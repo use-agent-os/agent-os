@@ -16,9 +16,9 @@ import functools
 import logging
 import time
 
-from agentos.safety.sandbox import SandboxLimits, run_sandboxed
+from agentos.safety.sandbox import SandboxLimits, _filtered_env, run_sandboxed
 from agentos.sandbox.backend.base import Backend
-from agentos.sandbox.types import SandboxRequest, SandboxResult
+from agentos.sandbox.types import SandboxPolicy, SandboxRequest, SandboxResult
 
 log = logging.getLogger(__name__)
 
@@ -33,6 +33,11 @@ def _limits_from_policy(request: SandboxRequest) -> SandboxLimits:
         network=network,  # type: ignore[arg-type]
         env_whitelist=tuple(policy.env_allowlist),
     )
+
+
+def child_env(policy: SandboxPolicy) -> dict[str, str]:
+    """What a command sees of the gateway's environment, as :meth:`NoopBackend.run` has it."""
+    return _filtered_env(policy.env_allowlist)
 
 
 class NoopBackend(Backend):
@@ -87,4 +92,4 @@ class NoopBackend(Backend):
         )
 
 
-__all__ = ["NoopBackend"]
+__all__ = ["NoopBackend", "child_env"]

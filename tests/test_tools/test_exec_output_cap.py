@@ -34,6 +34,7 @@ from agentos.sandbox.procio import CapturedStream, read_file_capped, truncation_
 from agentos.sandbox.types import SandboxRequest, SecurityLevel
 from agentos.tools.builtin import code_exec, shell
 from agentos.tools.types import current_tool_context
+from tests.fakes.bwrap import plain_bwrap
 
 FLOOD_BYTES = 28 << 20
 RSS_BUDGET = 5 << 20
@@ -169,22 +170,15 @@ async def test_bubblewrap_backend_flood_is_capped(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """The backend's read loop, with bwrap swapped for the flooding process."""
-    monkeypatch.setattr(
-        bubblewrap,
-        "build_bwrap_argv",
-        lambda _request, *, binary: [sys.executable, "-c", _FLOOD],
-    )
-    backend = bubblewrap.BubblewrapBackend()
-    monkeypatch.setattr(backend, "available", lambda: True)
+    backend = bubblewrap.BubblewrapBackend(plain_bwrap(tmp_path))
+    flood = (sys.executable, "-c", _FLOOD)
     policy = build_policy(
         SecurityLevel.STANDARD, "shell.exec", tmp_path, SandboxSettings(sandbox=True)
     )
-    request = SandboxRequest(argv=("true",), cwd=tmp_path, action_kind="shell.exec", policy=policy)
+    request = SandboxRequest(argv=flood, cwd=tmp_path, action_kind="shell.exec", policy=policy)
 
     # bwrap is swapped for the flood here too, so the warm-up floods as well.
-    warm_request = SandboxRequest(
-        argv=("true",), cwd=tmp_path, action_kind="shell.exec", policy=policy
-    )
+    warm_request = SandboxRequest(argv=flood, cwd=tmp_path, action_kind="shell.exec", policy=policy)
     result, growth = await _peak_rss_growth(
         lambda: backend.run(request), lambda: backend.run(warm_request)
     )

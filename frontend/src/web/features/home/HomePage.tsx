@@ -201,12 +201,15 @@ function readinessTone(status?: string): OverviewTone {
 function StatusPill({
   state,
   waiting,
+  more,
   review,
   status,
   stale,
 }: {
   state: NeedsState
   waiting: number
+  /** More wait than are counted. */
+  more: boolean
   review: number
   status: string | undefined
   /** Offline with figures from before it. */
@@ -219,7 +222,12 @@ function StatusPill({
     </Badge>
   )
   if (waiting > 0) {
-    return pill('warn', tPlural('webPagesOverview.inboxWaiting', waiting))
+    return pill(
+      'warn',
+      more
+        ? t('webPagesOverview.inboxWaitingAtLeast', { count: waiting })
+        : tPlural('webPagesOverview.inboxWaiting', waiting),
+    )
   }
   if (review > 0) {
     return pill('neutral', tPlural('webPagesOverview.homeNeedsReviewCount', review))
@@ -862,7 +870,7 @@ export function HomePage() {
   const reads = useAttentionReads()
   const activity = useActivityInbox((s) => s.items)
   const setupWaiting = useSetupProposals((s) => pendingProposals(s.items).length)
-  const { items: current } = useAttentionInbox()
+  const { items: current, more } = useAttentionInbox()
   // The inbox follows the socket at once, the page after its two-second grace:
   // through that grace the list stays as it was, so a blip moves nothing.
   const blip = connection === 'connected' && rpcState !== 'connected'
@@ -1010,6 +1018,7 @@ export function HomePage() {
           <StatusPill
             state={needsNow}
             waiting={needs.waitingCount + unloaded}
+            more={more}
             review={needs.reviewCount}
             status={doctor.data?.status}
             stale={offline && anyData}
@@ -1032,6 +1041,7 @@ export function HomePage() {
             state={needsNow}
             list={needs}
             total={attentionCount(items)}
+            more={more}
             findings={openFindings(doctor.data?.findings).length}
             offline={offline}
             versionMismatch={versionMismatch}

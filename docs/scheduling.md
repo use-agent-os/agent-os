@@ -491,11 +491,17 @@ job cannot do with the grants it has, and how to add it:
 
 ```text
 This job runs with what it was granted, and reports success either way:
-  - no shell and no file writes (exec_command, write_file, edit_file); add --elevated
+  - no shell and no file writes (exec_command, write_file, edit_file), and it reads files and git only in the agent's workspace; add --mode auto
   - cannot start subagents (sessions_spawn); add --delegation
   - cannot start coding harnesses (sessions_spawn runtime='acp'); add --acp <harness ids>
   `agentos cron update <id> --dev` grants all three (a shell, subagents and the installed coding harnesses).
 ```
+
+Reading belongs to the first line: without a permission mode the file, search
+and git tools of a job stay in the agent's workspace, so a nightly report on a
+project in another folder says it was refused while the run counts as a success.
+Give the job a mode, or make that folder the agent's workspace. The exception is
+`workspace_strict = false` in the config, which lifts this for every turn.
 
 `--json` carries the same as `missingGrants` (`[{grant, lacks, fix}]`, empty
 for a job with all three and for the other job kinds); the `cron` tool's add

@@ -1401,7 +1401,7 @@ agentos wallet export <addr> --private-key   # prints the raw key; always asks t
 agentos wallet list / rename <addr> <label> / primary <addr> / remove <addr> --yes|-y   # remove also stops the wallet's DCA mandates, triggers and brackets (re-importing the key revives none)
 agentos wallet balances [<addr>] [--chain base|robinhood] [--refresh] [--hidden] [--json]   # ledger view; --refresh re-reads the chain first (throttled to once per 10 s per wallet); --hidden lists junk tokens too
 
-agentos trade status                        # swap route, chains, limits, vault state; --json adds syncKind (why a sync runs: background, requested, initial), ledgerRepair ("full sync required") after a ledger repair migration, and per chain rpcUsage: what the engine sent that chain since the gateway started (since in ms; per lane requests, calls, failed (no answer, HTTP >= 400 or a non-JSON body; a JSON-RPC error is not counted), methods = calls by method; rpc = the configured endpoint, read = the public node the bulk balance read tries first; null until the engine has used the chain; never a URL)
+agentos trade status                        # swap route, chains, limits, vault state; --json adds syncKind (why a sync runs: background, requested, initial), ledgerRepair ("full sync required") after a ledger repair migration, and per chain rpcUsage: what the engine sent that chain since the gateway started (since in ms; per lane requests, calls, failed (no answer, HTTP >= 400 or a non-JSON body; a JSON-RPC error is not counted), methods = calls by method; rpc = the configured endpoint, read = the public node the bulk balance read tries first; null until the engine has used the chain; never a URL), and per chain authPausedUntil/authPauseReason: the refused-key pause while it runs (when the background sync asks again, in ms, and the refusal; both null when no pause is running)
 agentos trade probe                         # is the swap route (the AgentOS DEX) reachable? (--json exits 1 when not ok)
 agentos trade tokens --chain robinhood AAPL # search; verified Stock Tokens are marked ✓
 agentos trade quote --chain base --in ETH --out USDC (--amount 0.01 | --usd 5) [--wallet <addr>] [--slippage <pct>]
@@ -2065,7 +2065,7 @@ decide it with these RPCs. There is no CLI command for them yet.
 | `devices.enroll.complete` | `code`, `pubkey` (65-byte uncompressed P-256, base64), `keyFormat?` (`p256-raw`), `label?` | `{deviceId, label, gatewayId, epoch}`: spends the code and pairs the key. The label is the one the code was minted with; `label` here is used only when that was empty. A key that cannot be paired is refused once the code has matched and before it is spent: `devices.already_paired`, `devices.key_revoked`, `devices.key_format` (not a point on P-256), `devices.full`, `devices.vault_locked`; `devices.not_saved` when the file could not be written. Also on the `enroll` surface. What `agentos devices enroll` calls |
 | `devices.list` | none | `{devices: [{deviceId, label, keyFormat (`p256-raw` \| `webauthn`), createdAt, lastUsedAt, current, synced}], epoch, state}`; `synced` is true for a passkey its platform syncs to other devices, null for a key that is not a passkey; owner only |
 | `devices.revoke` | `deviceId` | `{revoked, epoch}`: ends the device, its sessions, its open connections and its unspent challenges; owner on the gateway's own machine (as for `devices.pair.mint`) or a device unpairing itself on a signed connection. `devices.revoke_not_persisted`: cut off in this process, but the file could not be written and the device returns at the next restart |
-| `devices.challenge` | `method` | `{nonce, expiresAt, gatewayId, deviceId, method, statementVersion}` (plus `credentialId`, `rpId` for a browser's passkey; `statementVersion` is `2`, the statement with `secretsHash`, and a gateway without it predates that): a single-use nonce (120 s) for one signed request to `method`. Paired devices only. A signed request replaces the params with `{signed: {params, statement, signature, secrets?, secretsSalt}}`: `params` is the JSON text of the real params, `statement` the JSON text of `{gatewayId, deviceId, method, paramsHash, secretsHash, nonce, expiresAt}` (`paramsHash` = SHA-256 hex of `params`), `signature` the device key's P-256 signature (base64url `r\|\|s`) over `agentos/device-request/v1\0` + `statement`, and `secrets` carries passwords and keys, which are never in `params`. `secretsHash` = SHA-256 hex of `agentos/device-request-secrets/v1\0` + the 32 bytes of `secretsSalt` (base64url, drawn at random per request, never stored; one byte repeated is refused) + the `secrets` block (count, then each name in sorted order with its string or list of strings, every count and UTF-8 length a 4-byte big-endian prefix), over an empty block when there are none; a statement without it is refused with `device.signature_invalid`. A browser's passkey sends a WebAuthn assertion instead: `signature` (DER) with `authenticatorData` and `clientDataJSON` (base64url), over the challenge SHA-256(`agentos/device-request/v1\0` + `statement`), user-verified, from the gateway's own origin. From a device, `devices.pair.mint`, `trading.orders.approve`, `trading.dca.approve\|resume\|update`, `trading.trigger.approve\|resume`, `trading.bracket.approve\|resume`, `wallet.export` and `wallet.exportBatch` are refused unsigned with `device.signature_required`; from a browser session the signed class is wider (every trading and wallet write, `config.set\|patch\|apply`, `env.*`, `secrets.*`, agents, skills, cron, MCP, channels, `sessions.patch`, `exec.approval.resolve`, `chat.unlock`); each accepted signed request is recorded in the ledger |
+| `devices.challenge` | `method` | `{nonce, expiresAt, gatewayId, deviceId, method, statementVersion}` (plus `credentialId`, `rpId` for a browser's passkey; `statementVersion` is `2`, the statement with `secretsHash`, and a gateway without it predates that): a single-use nonce (120 s) for one signed request to `method`. Paired devices only. A signed request replaces the params with `{signed: {params, statement, signature, secrets?, secretsSalt}}`: `params` is the JSON text of the real params, `statement` the JSON text of `{gatewayId, deviceId, method, paramsHash, secretsHash, nonce, expiresAt}` (`paramsHash` = SHA-256 hex of `params`), `signature` the device key's P-256 signature (base64url `r\|\|s`) over `agentos/device-request/v1\0` + `statement`, and `secrets` carries passwords and keys, which are never in `params`. `secretsHash` = SHA-256 hex of `agentos/device-request-secrets/v1\0` + the 32 bytes of `secretsSalt` (base64url, drawn at random per request, never stored; one byte repeated is refused) + the `secrets` block (count, then each name in sorted order with its string or list of strings, every count and UTF-8 length a 4-byte big-endian prefix), over an empty block when there are none; a statement without it is refused with `device.signature_invalid`. A browser's passkey sends a WebAuthn assertion instead: `signature` (DER) with `authenticatorData` and `clientDataJSON` (base64url), over the challenge SHA-256(`agentos/device-request/v1\0` + `statement`), user-verified, from the gateway's own origin. From a device, `devices.pair.mint`, `trading.orders.approve`, `trading.dca.approve\|resume\|update`, `trading.trigger.approve\|resume`, `trading.bracket.approve\|resume`, `wallet.export`, `wallet.exportBatch` and `work.change.approve` are refused unsigned with `device.signature_required`; from a browser session the signed class is wider (every trading and wallet write, `config.set\|patch\|apply`, `env.*`, `secrets.*`, agents, skills, cron, MCP, channels, `sessions.patch`, `exec.approval.resolve`, `chat.unlock`, `work.change.approve\|revise`); each accepted signed request is recorded in the ledger |
 | `chat.unlock` | `sessionKey`, `mode`, `idleMinutes`, `maxHours` | `{sessionKey, applies, unlocked, mode, idleExpiresAt, expiresAt, idleMinutes, maxHours, available, now}` (times in ms; `now` is the gateway's clock, so count down from `expiresAt - now`, never against the browser's own clock): from a paired browser's passkey session, signed (`device.signature_required` unsigned), unlocks that chat for that browser's sign-in, so the turns it starts there run at the owner's `[permissions] mode` (`mode`) instead of Ask until `[auth.devices] unlock_idle_minutes` with no turn from it or `unlock_max_hours` (see [remote access](remote-access.md#chats-from-a-browser)). `mode`, `idleMinutes` and `maxHours` are the terms the console showed, as `chat.unlock.status` gave them: when they are not what the gateway would grant now, `chat.unlock_terms_changed` and nothing changes; a missing one is refused. `unlocked: false, available: false` when `unlock_idle_minutes` is 0. `available: false` with `unlocked: true` is valid: no new unlock is offered, the live one still runs. From any other connection: `applies: false`, nothing changes. Sends `chat.unlock.changed` (the same object) to that browser session's connections. `exec.approval.resolve` takes `unlock: true` with `unlockMode`, `unlockIdleMinutes`, `unlockMaxHours` in a browser's signed answer to unlock the prompt's chat too, under the same rule (on a mismatch the prompt is not answered either; an unlock never grants more than the signed `unlockMode` nor lasts longer than the signed `unlockIdleMinutes` and `unlockMaxHours`, even if the owner raised them while the answer was taken); ignored unsigned, when denying, for a prompt raised in a subagent's or harness's session, and for a plugin's prompt. The result carries `unlock` only when it unlocked |
 | `chat.lock` | `sessionKey` | the same object, `unlocked: false`: locks that chat for that browser's sign-in now; its next tool call asks again. Unsigned. `applies: false` from any other connection |
 | `chat.unlock.status` | `sessionKey` | the same object: whether that chat is unlocked for this browser's sign-in, and until when. `applies: false` from any other connection |
@@ -2537,7 +2537,11 @@ recorded does it show each session's lifetime totals instead (that fallback
 cannot filter by date, tool or skill). A dim line under the table says which:
 "Recorded per model call since <first call, UTC>" or "Lifetime session
 totals"; `--json` carries the same as `source` (`records` or
-`session_totals`) and `recordedSince` (epoch ms or `null`). If `usage.db`
+`session_totals`) and `recordedSince` (epoch ms or `null`). At most 500
+breakdown rows come back, most recent first; `--limit <n>` (1–5000) changes
+the cap. When more rows match, `--json` carries `truncated: true`, the table
+says so underneath, and CSV/export warn on stderr; the total still covers
+every matching row. If `usage.db`
 cannot be read the command fails (`usage.history_unavailable`) rather than
 show lifetime totals; a corrupt `usage.db` is instead renamed to
 `usage.db.corrupt-<UTC time>` and a new one started (see
@@ -2549,15 +2553,21 @@ report (`usage.operator_required`): run it again once the command ends.
 
 ```sh
 agentos cost [--by-model] [--json] [--csv]
+agentos cost --daily [--start-date YYYY-MM-DD] [--end-date YYYY-MM-DD] [--tz <zone>]
+agentos cost --by-agent [--start-date YYYY-MM-DD] [--end-date YYYY-MM-DD] [--tz <zone>]
 agentos cost --start-date YYYY-MM-DD --end-date YYYY-MM-DD
 agentos cost --agent-id <agent-id> --channel-type <channel-type>
 agentos cost --tool-name <tool-name> --skill <skill-name>
+agentos cost --limit 100
 agentos cost --export /path/to/export.csv
 ```
 
 | Option | Purpose |
 | --- | --- |
 | `--by-model` | Group aggregate rows by model. |
+| `--daily` | One row per day of the date range (below). |
+| `--by-agent` | One row per agent for the date range (below). |
+| `--tz` | With `--daily` or `--by-agent`: where a day starts, as an IANA name (`Europe/Berlin`) or a UTC offset (`+07:00`). Default: this machine's time zone. |
 | `--json` | Emit machine-readable JSON. |
 | `--csv` | Emit machine-readable CSV. |
 | `--start-date` | Filter by start date (YYYY-MM-DD). |
@@ -2566,7 +2576,26 @@ agentos cost --export /path/to/export.csv
 | `--channel-type` | Filter by channel type. |
 | `--tool-name` | Filter by tool name. |
 | `--skill` | Filter by skill name. |
+| `--limit` | Max breakdown rows, most recent first (default 500, max 5000); `truncated` says whether more matched. |
 | `--export` | Path to export results (JSON/CSV). |
+
+`--daily` and `--by-agent` print the sums of the `usage.daily` RPC, the ones the
+Usage page shows. They differ from the other views:
+
+- They cover a date range: the last 7 days ending today by default, at most 400
+  days. With only `--end-date`, the 7 days up to it; with only `--start-date`,
+  from it to today. The dates are days in `--tz`, not UTC days.
+- The gateway sums every recorded call in the range, so no row limit applies
+  and the total is complete. They take no agent, channel, tool or skill filter
+  and no `--limit`; combining them is an error, as is using more than one of
+  `--by-model`, `--daily` and `--by-agent`.
+- A day before the first recorded call is shown as "not recorded", not as $0.
+  In `--json` that day has `recorded: false` and `null` figures (empty cells in
+  CSV), and `totals` is `null` when nothing in the range was recorded. A day
+  after the first record on which nothing was written shows $0.
+- Usage with no agent id is listed as "Unattributed" (`agentId: ""`).
+- Usage across all agents is yours: from an agent's shell they are refused
+  (`usage.operator_required`), even with the agent's token.
 
 ### `agentos usage quota`
 

@@ -42,6 +42,7 @@ from agentos.session.storage import SessionStorage
 from agentos.work.github import RATE_LIMITED, GitHubError
 from agentos.work.model import TICKET_TOOLS
 from tests.fakes.fake_github import FakeGitHub
+from tests.test_work.git_rig import nowhere
 
 ALICE, MALLORY, AGENT = 1, 2, 900
 AGENT_BINDINGS = ["token", "process", "window"]
@@ -293,6 +294,7 @@ class Gateway:
             clock=self.hub.now_ms,
             which=_which,
             run_timeout_s=self.run_timeout_s,
+            repository=nowhere(self.path.parent),
         )
         work_wiring.set_work_service(self.service)
         if self.starts:
@@ -1008,7 +1010,8 @@ async def test_start_continues_what_the_last_process_left(
     async def _gone(*_args: Any, **_kwargs: Any) -> Any:
         raise RuntimeError("the process ended here")
 
-    broken = (first.service.engine, "_stage") if left != "running" else (first.runtime, "enqueue")
+    engine, runtime = first.service.engine, first.runtime
+    broken = (engine, "stage_reply") if left != "running" else (runtime, "enqueue")
     monkeypatch.setattr(*broken, _gone)
     await first.service.run_waiting()
     assert (await first.tickets())[0]["stage"] == ("replying" if left != "running" else "running")

@@ -138,6 +138,7 @@ DIGEST_REQUIRED: frozenset[str] = frozenset(
         "trading.dca.approve",
         "trading.trigger.approve",
         "trading.bracket.approve",
+        "work.change.approve",
     }
 )
 
@@ -757,6 +758,7 @@ _SUBJECT_KEYS = (
     ("bracket", "bracketId"),
     ("wallet", "address"),
     ("device", "deviceId"),
+    ("ticket", "ticketId"),
 )
 
 

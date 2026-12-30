@@ -12,18 +12,26 @@ import { RailLink } from './RailLink'
  * moves a rail button; an increase is announced politely.
  */
 export function InboxButton({ onNavigate }: { onNavigate?: () => void }) {
-  const { count } = useAttentionInbox()
+  const { count, more } = useAttentionInbox()
   const previous = useRef(count)
   const [announcement, setAnnouncement] = useState('')
 
   useEffect(() => {
     if (count > previous.current) {
-      setAnnouncement(tPlural('webShell.attentionAnnounce', count))
+      setAnnouncement(
+        more
+          ? t('webShell.attentionAtLeast', { count })
+          : tPlural('webShell.attentionAnnounce', count),
+      )
     }
     previous.current = count
-  }, [count])
+  }, [count, more])
 
-  const label = count > 0 ? t('webShell.railInboxCount', { count }) : t('webShell.railInbox')
+  const label = more
+    ? t('webShell.railInboxAtLeast', { count })
+    : count > 0
+      ? t('webShell.railInboxCount', { count })
+      : t('webShell.railInbox')
   return (
     <>
       <SimpleTooltip label={t('webShell.railInbox')} side="right">

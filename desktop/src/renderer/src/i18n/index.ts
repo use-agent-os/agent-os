@@ -3,6 +3,7 @@ import { attention } from './en/attention'
 import { browser } from './en/browser'
 import { files } from './en/files'
 import { flows } from './en/flows'
+import { github } from './en/github'
 import { jobs } from './en/jobs'
 import { notifications } from './en/notifications'
 import { proposal } from './en/proposal'
@@ -39,6 +40,7 @@ const en = {
   ...acp,
   ...attention,
   ...flows,
+  ...github,
   ...files,
   ...workspace,
   ...browser,

@@ -41,6 +41,12 @@ export type WorkStatusResult = {
   lastError?: string | null
   failures: number
   nextPollAt?: number | null
+  change: WorkChangeStatus
+}
+
+export type WorkChangeStatus = {
+  state: 'off' | 'blocked' | 'ready'
+  reason?: string | null
 }
 
 export type WorkStopParams = {
@@ -66,9 +72,15 @@ export type WorkTicket = {
   sessionKey?: string | null
   attempt: number
   replyUrl?: string | null
+  change?: WorkTicketChange | null
   createdAt: number
   updatedAt: number
   endedAt?: number | null
+}
+
+export type WorkTicketChange = {
+  attempt: number
+  state: 'writing' | 'ready' | 'approved' | 'published' | 'discarded' | 'superseded' | 'failed'
 }
 
 export type WorkTicketsParams = {

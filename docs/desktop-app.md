@@ -273,6 +273,160 @@ as the Web UI and `agentos cron`, with a natural-language schedule builder.
 See [Scheduling](scheduling.md). **Skills** (⌘⇧S) browses and installs
 skills; see [Skills](features/skills.md).
 
+## GitHub work
+
+An agent can answer mentions in GitHub issues and pull requests: see
+[GitHub work](github-work.md) for what it does and how to set it up. **GitHub**
+in the sidebar (⌘⇧G) shows that work in the app. The row and the key are there
+while the gateway has it, switched on or off; an older gateway has neither.
+
+- **The source**: whether GitHub is being read. When it is not, the page gives
+  the reason, what to do about it, the setting and the commands to copy.
+- **Needs you**: the tickets that wait for you, with why and the next step.
+- **Tickets**: all others, working, answered and stopped, with a filter. Open one
+  to see its comments, what was decided on each and why. Its links lead to the
+  thread and the reply on GitHub, and to the session of the latest run.
+- **Decisions**: every comment that was decided, the latest first.
+- While GitHub work is off, the page shows the steps that set it up. It cannot
+  save them.
+
+Titles, names and comments are shown as plain text. A character that shows
+nothing or turns the text around gets a visible mark, such as `U+202E`.
+
+After a new connection the page reads everything again. While the app is not
+connected it keeps what it read last and says so. When you change to another
+address in Settings › Gateway, nothing of the last gateway stays. Behind an SSH
+tunnel the address is the same for every machine, so there the page goes by the
+repository and the agent's GitHub account: until the gateway has named them after a
+new connection, what is shown counts as old and nothing can be stopped, and if one
+of them differs, all of it is dropped. If no answer comes for ten seconds, the page
+says so and offers **Try again**. Two gateways with the same repository and the same
+account look like one, and so do two with the same repository when the first has
+never read GitHub and so knows no account.
+
+**Stop ticket** is in an opened ticket. It says what it does and asks first. If the
+gateway has not answered after ten seconds, you can close the question; the app
+still tells you how it ended. Only the gateway's owner may stop one, so the app has
+to prove that it is yours. A gateway the app started knows it, a gateway on another
+machine goes by the token or by the key of a paired Mac. Everywhere else it cannot
+tell the app from an agent's connection:
+
+| The app's gateway | Can the app stop a ticket? |
+| --- | --- |
+| Started by the app | Yes |
+| On another machine, at its own address, with the token | Yes, unless the gateway asks for paired devices |
+| On another machine, and this Mac is [paired](remote-access.md#paired-devices) with it | Yes |
+| On this Mac, Run mode **Managed**, and it was running before the app (started in a terminal) | No. Stop the gateway there and press **Restart** in Settings › Gateway |
+| On this Mac, Run mode **External** | No, and this Mac cannot be paired with it. Stop the gateway where it was started, then set Run mode to **Managed**: the app starts its own |
+| On another machine, through an SSH tunnel | No, and pairing does not work through a tunnel |
+| On another machine, through a proxy or Tailscale Serve there, and this Mac is not paired | No. [Pair this Mac](remote-access.md#paired-devices); the gateway has to ask for paired devices (`auth.devices`) |
+
+Where it cannot, there is no button; the page says why. The ticket can then be
+stopped in the web console: run `agentos console --unlock` on the gateway's machine and
+open the link it prints. It works once, for two minutes, and names an address of that
+machine: open it there, or through a tunnel on the same port. If an agent was running a command at the moment the app
+connected, the gateway may refuse the page as a whole. Wait for the command to
+finish, then press **Reconnect**.
+
+### Tickets that need you
+
+A ticket that waits for you is also in **Needs you** in the toolbar, with why, and in
+the count on its icon. A click opens it here, or its change when one is ready for
+review. The app reads this list on every connection and again when the gateway says that
+something changed, never on a timer. "Nothing needs you" is said only once the gateway
+has answered for the tickets on the connection there is now. If they could not be read,
+the list says so and offers **Try again**. The gateway lists at most 100 tickets at a
+time, the ones opened last. If it has more, the counts say "at least", and the GitHub
+page has the rest.
+
+The app notifies you once for each ticket and reason:
+
+- Only for a ticket that is new since the app knows the list. Neither a start of the app
+  nor a new connection announces what waited before. What the same gateway has new after
+  a reconnect is still told. Several new ones at once are one notification.
+- **The agent needs approval** in Settings › Notifications switches it on and off, and Do
+  not disturb and the choice for a window in front apply as for the others.
+- It says what it is first, then the repository, the number and why. The title comes
+  last, in quotes and cut: anybody can write one. With **Show details** off it says none
+  of that.
+
+The menu bar item has a row with their number. A click on it opens the page, or the
+ticket if only one waits.
+
+The app tells one gateway from another as [the page does](#github-work), by the
+repository and the agent's account, and by the address. The list starts empty with each
+connection. When another gateway answers, notifications about the last one's tickets
+leave the bell and the app's window, though not Notification Center, and what the new
+one has waiting is not announced. If the gateway fails to say which one it is, the app
+asks again each time it reads the list. Until it knows, it announces nothing after a
+reconnect, and a change that is ready opens its ticket. A gateway that names no
+repository counts as another one after each new connection.
+
+When more than 100 tickets wait, one that was opened before those listed is not
+announced; the GitHub page has it.
+
+### Reviewing a change
+
+**Not available yet:** this release makes no change of the code (see
+[GitHub work](github-work.md#changing-code-not-available-yet)), so no ticket has one
+and nothing leads to this page. A gateway on a Mac will not write any later either, as
+the check of a change needs Linux. It answers questions.
+
+A ticket with a change has **Review change**. It opens the change in place of the
+page, in this order:
+
+1. **What approving does**: the repository, the branch it goes into and the one it
+   comes from, the commit, the pull request, whether anything of it is public, and what
+   you asked for if it is your own request.
+2. **Check**: how it ended, by the gateway's own record and not by what it printed,
+   with the command and the output.
+3. **Files**: a list (one tab stop, arrow keys inside) and the changed lines of each
+   file, beside each other where the window has room. A file with more than 400 changed
+   lines starts closed. The gateway points out files that change what runs by itself or
+   the rules agents follow. If fewer or more lines came than it counted, the file says
+   so. The lines of a version that was discarded or replaced can be read for 30 days
+   from then on, and after that each file says that they can no longer be read. Those
+   of a version that was approved once stay, as it may be public.
+4. **Texts for GitHub**: every text that would become public, word for word.
+5. **Your decision**, last. **Go to your decision** at the top leads there.
+
+Titles, names, lines, output and texts are plain text here too, each drawn inside its
+own line. The title, the texts and your own words are set apart as quotes.
+
+If another version replaces the one you read, it waits until you press **Show the new
+version**. The page keeps what it read while the app is not connected, and does not say
+then what is public. A change belongs to one gateway: when the app goes to another one,
+the page goes back to that gateway's tickets.
+
+**Approve and open draft pull request** (or **Approve and update pull request**),
+**Ask for changes** and **Discard** each ask once more. What can be done in which state,
+and what the confirmation warns of, is the same as
+[in the web console](web-ui.md#reviewing-a-change). An approval names the commit and the
+digest of the version on the page, and the confirmation shows both in full. An open
+confirmation belongs to the version it was opened for: once that moved on, it can only
+be closed. A double click never confirms.
+
+- **On a Mac that is paired** with the gateway, an approval is signed. The app then shows
+  a dialog of its own with the change, the commit and the digest, and asks for Touch ID
+  if this Mac has it. **Settings › Security** has no say in that.
+- **On any other gateway** that takes the app for yours, Touch ID is asked for when
+  **Confirm with Touch ID** is on. Publishing cannot be undone, so it counts as
+  high-risk.
+- If that is cancelled, takes too long or fails, nothing is sent, and the confirmation
+  says so. Neither is anything sent if, by the time you confirm, another version came,
+  another gateway answers, the connection is away, the change was not read again yet, or
+  you left the page.
+- If the gateway gives no answer for ten seconds, you can leave. A failure is then told
+  in a message with the number of the thread.
+- After a new connection the page says **Last known**, and the decisions are off, until
+  the change was read again.
+- If a try had no answer, it may have gone through. The confirmation keeps saying so, also
+  when a later try is refused.
+
+Deciding needs the same proof as **Stop ticket**: the table above holds for both. Where
+the app cannot give it, you can still read the change, and in place of the decision the
+page says why and what to do.
+
 ## Workspace panel
 
 The **workspace panel** shows the agent's work while the conversation stays
@@ -470,7 +624,9 @@ The tray icon beside it opens **Needs you**: approvals of every kind, agent
 questions (`ask_user`), subagent and coding-agent runs that ended and
 scheduled runs that failed or were held back for quota (the gateway's
 `activity.inbox`, with **Mark read**, shared with every console), and
-runtime issues in one list, with a count on the icon. Rows use the same
+runtime issues in one list, with a count on the icon.
+[GitHub tickets that need you](#tickets-that-need-you) are in it too, each a link to
+the GitHub page. Rows use the same
 state glyphs as the Web UI (working, needs you, done, failed, idle), and a
 conversation with a pending approval or question shows the "needs you" hand
 in the sidebar. Approve, deny, pick an answer or type a reply right there; the same
@@ -527,7 +683,8 @@ Nothing here was run on macOS: the screenshot is the renderer in Chromium on Lin
 ## Notifications
 
 The app notifies you when a reply finishes or fails, when an approval is
-needed, when a scheduled job runs, and when the gateway stops on its own.
+needed, when a [GitHub ticket needs you](#tickets-that-need-you), when a scheduled job
+runs, and when the gateway stops on its own.
 While you are watching the session in question it only plays the sound. The
 toolbar bell keeps recent notifications, a Do not disturb switch (30 min,
 1 h, 3 h, until tomorrow 9:00) and a sound toggle. Settings › Notifications
@@ -641,7 +798,8 @@ when Settings closes.
   **Send a test**. It holds what happens while the window is in front
   (nothing, a banner in the app, or a system notification), Do not disturb,
   whether notifications show details, which events notify (a reply finishes,
-  a reply fails, the agent needs approval, a scheduled job runs, a swap
+  a reply fails, the agent needs approval (or a GitHub ticket needs you), a
+  scheduled job runs, a swap
   settles, the gateway stops on its own), the sound, the Dock badge and
   bounce, and a link to the macOS permission.
 - **Security** holds **Confirm with Touch ID**: Off, high-risk approvals, or
@@ -730,7 +888,8 @@ The app and the engine update together from one release.
 
 The full list is in Settings › Shortcuts (⌘/). Wherever AgentOS and the
 Claude desktop app share an action they use the same keys; AgentOS's own
-sheets (Skills, Scheduled jobs, the trading desk) keep keys of their own.
+sheets and pages (Skills, Scheduled jobs, the trading desk, GitHub work) keep
+keys of their own.
 
 | Keys | Action |
 | --- | --- |
@@ -749,6 +908,7 @@ sheets (Skills, Scheduled jobs, the trading desk) keep keys of their own.
 | ⌘⇧S | Open skills |
 | ⌘⇧J | Open scheduled jobs |
 | ⌘⇧T | Switch Chat / Trade |
+| ⌘⇧G | Open GitHub work (while the gateway has it) |
 | ⌘+ / ⌘− / ⌘0 | Larger UI / smaller UI / actual size |
 | Escape | Stop the current reply, or close a sheet (beside the chat, the workspace panel hands focus back to the composer) |
 | Return (or ⌘Return) | Send; the other key adds a new line (Settings › Behaviour) |

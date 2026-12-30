@@ -4157,7 +4157,7 @@ wheels = [
 
 [[package]]
 name = "use-agent-os"
-version = "2026.12.27"
+version = "2026.12.30.post1"
 source = { editable = "." }
 dependencies = [
     { name = "agent-client-protocol" },
@@ -4198,6 +4198,7 @@ dependencies = [
     { name = "structlog" },
     { name = "tomli-w" },
     { name = "typer" },
+    { name = "tzdata" },
     { name = "uvicorn", extra = ["standard"] },
     { name = "websockets" },
     { name = "yoyo-migrations" },
@@ -4306,6 +4307,7 @@ requires-dist = [
     { name = "tokenizers", marker = "extra == 'recommended'", specifier = ">=0.15,<0.23" },
     { name = "tomli-w", specifier = ">=1.0" },
     { name = "typer", specifier = ">=0.20,<0.25" },
+    { name = "tzdata", specifier = ">=2024.1" },
     { name = "uvicorn", extras = ["standard"], specifier = ">=0.30,<0.43" },
     { name = "weasyprint", marker = "extra == 'document-extras'", specifier = ">=60.0,<69.0" },
     { name = "websockets", specifier = ">=13.0,<17.0" },

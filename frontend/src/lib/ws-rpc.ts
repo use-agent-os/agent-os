@@ -9,6 +9,9 @@ export class RpcError extends Error {
   details?: unknown
 }
 
+/** The message of a request that found no open connection: it never left. */
+export const NOT_CONNECTED = 'Not connected'
+
 type Pending = { resolve: (v: unknown) => void; reject: (e: Error) => void }
 type Handler = (...args: unknown[]) => void
 
@@ -199,7 +202,7 @@ export class WsRpcClient {
   private send<T = unknown>(method: string, params: Record<string, unknown> = {}): Promise<T> {
     return new Promise<T>((resolve, reject) => {
       if (!this.ws || this.ws.readyState !== this.WebSocketImpl.OPEN) {
-        reject(new Error('Not connected'))
+        reject(new Error(NOT_CONNECTED))
         return
       }
       const id = String(++this.reqId)

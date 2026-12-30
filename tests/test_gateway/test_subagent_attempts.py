@@ -942,3 +942,194 @@ async def test_recording_blocked_tools_keeps_a_retrys_mark(rig: _Rig) -> None:
     record = attempts.attempt_of(origin)
     assert record is not None and record["superseded_by_session"] == second_key
     assert origin[subagent_announce.BLOCKED_TOOLS_KEY] == blocked
+
+
+async def test_a_failed_release_write_strands_neither_messages_nor_a_new_retry(
+    rig: _Rig, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Item 2 of #4293: the release's row write fails, the persisted mark stays.
+
+    The attempt is current again in this process, so it takes messages and a
+    fresh retry even though its row still says a retry replaced it. The child
+    the failed spawn left is still fenced and closed.
+    """
+    from agentos.tools.builtin import spawn_retry
+
+    first_key = (await rig.spawn(task="t"))["session_key"]
+    rig.workers.gate(first_key).set()
+    await _until(lambda: any(e.child_session_key == first_key for e in rig.reported), "A's end")
+    releasing = asyncio.Event()
+    write_attempt = spawn_retry.write_attempt
+
+    async def _write(mgr: Any, key: str, record: dict[str, Any]) -> None:
+        if releasing.is_set() and key == first_key:
+            releasing.clear()  # the clearing write fails once; later writes land
+            raise RuntimeError("row write failed")
+        await write_attempt(mgr, key, record)
+
+    monkeypatch.setattr(spawn_retry, "write_attempt", _write)
+    enqueue = rig.runtime.enqueue
+
+    async def _broken(*_args: Any, **_kwargs: Any) -> Any:
+        releasing.set()
+        raise ToolError("harness unavailable")
+
+    monkeypatch.setattr(rig.runtime, "enqueue", _broken)
+    with pytest.raises(ToolError, match="harness unavailable"):
+        await rig.spawn(retry_of=first_key)
+    monkeypatch.setattr(rig.runtime, "enqueue", enqueue)
+    while spawn_retry._releases:
+        await asyncio.gather(*spawn_retry._releases)
+    await _settled()
+
+    # The mark is still persisted: only this process knows it was released.
+    record = attempts.attempt_of((await rig.manager.get_session(first_key)).origin)
+    assert record is not None and record.get("superseded_by")
+    sent = await _message(rig, first_key, message="carry on")
+    assert sent.status == "queued" and sent.task_id
+    await _until(lambda: rig.workers.started.count(first_key) == 2, "A's second turn")
+    assert (await rig.spawn(retry_of=first_key))["attempt"] == 2
+
+
+async def test_the_boot_sweep_releases_a_mark_with_no_successor_and_heals_one_with(
+    rig: _Rig, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Item 3 of #4293: a restart between claiming a retry and its outcome.
+
+    The stranded mark (no successor row) is cleared at boot; a mark whose
+    successor row exists only loses the finish's session name, which the
+    sweep writes back -- that attempt stays refused. A failed spawn's own
+    released row is never cleared.
+    """
+    from agentos.tools.builtin import spawn_retry
+
+    sweep = getattr(spawn_retry, "release_stranded_superseded_marks", None)
+    assert callable(sweep), "no boot sweep for stranded superseded marks"
+    first_key = (await rig.spawn(task="t"))["session_key"]
+    rig.workers.gate(first_key).set()
+    await _until(lambda: any(e.child_session_key == first_key for e in rig.reported), "A's end")
+    record = attempts.attempt_of((await rig.manager.get_session(first_key)).origin)
+    assert record is not None
+    await spawn_retry.write_attempt(
+        rig.manager, first_key, {**record, "superseded_by": "attempt-gone"}
+    )
+    left_key = "agent:main:subagent:released-left"
+    await rig.manager.create(
+        session_key=left_key,
+        spawned_by=MAIN,
+        origin={
+            "kind": "subagent",
+            "attempt": {
+                "id": "attempt-left",
+                "number": 2,
+                "retry_of": first_key,
+                "released": True,
+                "superseded_by": "released",
+            },
+        },
+    )
+    third_key = (await rig.spawn(task="u"))["session_key"]
+    fourth_key = (await rig.spawn(retry_of=third_key))["session_key"]
+    third = attempts.attempt_of((await rig.manager.get_session(third_key)).origin)
+    assert third is not None and third["superseded_by_session"] == fourth_key
+    await spawn_retry.write_attempt(
+        rig.manager,
+        third_key,
+        {k: v for k, v in third.items() if k != "superseded_by_session"},
+    )
+    # A restart: nothing of this process's attempt state is left.
+    monkeypatch.setattr(attempts, "_SUPERSEDED", set())
+    monkeypatch.setattr(attempts, "_RETRY_OUTCOMES", {})
+    monkeypatch.setattr(attempts, "_PENDING_RETRIES", {})
+
+    assert await sweep(rig.manager) == 1
+
+    first = attempts.attempt_of((await rig.manager.get_session(first_key)).origin)
+    assert first is not None and "superseded_by" not in first
+    third = attempts.attempt_of((await rig.manager.get_session(third_key)).origin)
+    assert third is not None and third["superseded_by_session"] == fourth_key
+    assert third.get("superseded_by")
+    left = attempts.attempt_of((await rig.manager.get_session(left_key)).origin)
+    assert left is not None and left["superseded_by"] == "released"
+    # The stranded attempt is current again; the replaced and released ones refuse.
+    sent = await _message(rig, first_key, message="carry on")
+    assert sent.status == "queued" and sent.task_id
+    await rig.manager.set_lifecycle(third_key, "open")  # as if its close had failed
+    await _refused_in_every_mode(rig, third_key)
+    await _refused_in_every_mode(rig, left_key)
+    with pytest.raises(ToolError, match=f"already retried; retry the latest attempt, {fourth_key}"):
+        await rig.spawn(retry_of=third_key)
+    with pytest.raises(ToolError, match="already retried"):
+        await rig.spawn(retry_of=left_key)
+    assert (await rig.spawn(retry_of=first_key))["attempt"] == 2
+    rig.workers.gate(fourth_key).set()
+
+
+async def test_a_second_retry_claim_while_the_first_spawn_starts_is_refused(
+    rig: _Rig, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The mark has no successor row yet while its spawn runs: still replaced."""
+    first_key = (await rig.spawn(task="t"))["session_key"]
+    rig.workers.gate(first_key).set()
+    await _until(lambda: any(e.child_session_key == first_key for e in rig.reported), "A's end")
+    enqueue = rig.runtime.enqueue
+
+    async def _claim_again_then_spawn(*args: Any, **kwargs: Any) -> Any:
+        with pytest.raises(ToolError, match="already retried"):
+            await rig.spawn(retry_of=first_key)
+        await _refused_in_every_mode(rig, first_key)
+        return await enqueue(*args, **kwargs)
+
+    monkeypatch.setattr(rig.runtime, "enqueue", _claim_again_then_spawn)
+    second_key = (await rig.spawn(retry_of=first_key))["session_key"]
+    monkeypatch.setattr(rig.runtime, "enqueue", enqueue)
+    rig.workers.gate(second_key).set()
+
+
+@pytest.mark.parametrize("clearing_fails", [False, True])
+@pytest.mark.parametrize("cancels", [1, 2])
+async def test_a_cancel_while_the_claim_writes_its_mark_strands_nothing(
+    rig: _Rig, monkeypatch: pytest.MonkeyPatch, cancels: int, clearing_fails: bool
+) -> None:
+    """The mark's write lands although the call is cancelled, and no spawn follows."""
+    from agentos.tools.builtin import spawn_retry
+
+    first_key = (await rig.spawn(task="t"))["session_key"]
+    rig.workers.gate(first_key).set()
+    await _until(lambda: any(e.child_session_key == first_key for e in rig.reported), "A's end")
+    write_attempt = spawn_retry.write_attempt
+    marked, clearing, go_on = asyncio.Event(), asyncio.Event(), asyncio.Event()
+
+    async def _write(mgr: Any, key: str, record: dict[str, Any]) -> None:
+        if record.get("superseded_by"):
+            await write_attempt(mgr, key, record)
+            marked.set()
+            await asyncio.Event().wait()  # until the cancel
+        clearing.set()
+        await go_on.wait()
+        if clearing_fails:
+            raise RuntimeError("row write failed")
+        await write_attempt(mgr, key, record)
+
+    monkeypatch.setattr(spawn_retry, "write_attempt", _write)
+    call = asyncio.ensure_future(rig.spawn(retry_of=first_key))
+    await marked.wait()
+    call.cancel()
+    await _until(clearing.is_set, "the mark being cleared")
+    if cancels == 2:
+        call.cancel()  # stop pressed twice: the clearing goes on by itself
+    else:
+        go_on.set()
+    with pytest.raises(asyncio.CancelledError):
+        await call
+    go_on.set()
+    while spawn_retry._releases:
+        await asyncio.gather(*spawn_retry._releases)
+    monkeypatch.setattr(spawn_retry, "write_attempt", write_attempt)
+
+    record = attempts.attempt_of((await rig.manager.get_session(first_key)).origin)
+    assert record is not None and ("superseded_by" in record) is clearing_fails
+    sent = await _message(rig, first_key, message="carry on")
+    assert sent.status == "queued" and sent.task_id
+    await _until(lambda: rig.workers.started.count(first_key) == 2, "A's second turn")
+    assert (await rig.spawn(retry_of=first_key))["attempt"] == 2

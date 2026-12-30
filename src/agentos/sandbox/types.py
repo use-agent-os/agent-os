@@ -170,6 +170,10 @@ class SandboxRequest:
     stdin: bytes | None = None
     env: dict[str, str] = field(default_factory=dict)
     reason: str = ""
+    #: Bytes kept of each output stream; ``None`` is the backend's own limit.
+    #: For a listing the gateway reads itself, never for what an agent is shown:
+    #: the result has it as ``stdout_bytes``.
+    output_cap: int | None = None
 
     def with_policy(self, policy: SandboxPolicy) -> SandboxRequest:
         return SandboxRequest(
@@ -180,6 +184,7 @@ class SandboxRequest:
             stdin=self.stdin,
             env=dict(self.env),
             reason=self.reason,
+            output_cap=self.output_cap,
         )
 
 
@@ -203,6 +208,8 @@ class SandboxResult:
     truncated_stderr: bool = False
     timed_out: bool = False
     backend_notes: tuple[str, ...] = field(default_factory=tuple)
+    #: ``stdout`` as it was printed, for a request with an ``output_cap``.
+    stdout_bytes: bytes | None = None
 
     @property
     def ok(self) -> bool:

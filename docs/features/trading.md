@@ -63,7 +63,7 @@ reads (with `unlock_mode = "auto"` a read can unlock the vault).
   `wallet.balances` reports per chain and the CLI prints under the table.
   A token that has never answered is not asked again on every pass, only on
   the hourly full read, a resync, or when it moves; the read stays `partial`
-  until it answers.
+  until it answers or is hidden as junk (below).
   `trading.status` and `trading.portfolio` carry `syncing` and `syncKind`,
   why the pass in flight runs: `background` (the loop's own clock),
   `requested` (a resync, a wallet import, a `--refresh`) or `initial` (a
@@ -74,7 +74,10 @@ reads (with `unlock_mode = "auto"` a read can unlock the vault).
   A token is hidden automatically when nobody lists it (not in the chain's
   token lists), nobody trades it (no DexScreener pool with at least
   $1,000 behind it; an unreachable price source is not a verdict) and the
-  wallet never acted on it (never sold, sent, swapped or quoted it). Hidden
+  wallet never acted on it (never sold, sent, swapped or quoted it). A token
+  whose contract reverts `balanceOf` is judged by the same rule, and once
+  hidden no longer keeps the read `partial`; a timeout, a rate limit or any
+  other failure of the node never gets a token judged. Hidden
   tokens keep their ledger rows — the balance is real — but are left out of
   balances, portfolio, history, the totals, the agent's view and the sync's
   every-60-seconds scan (they are re-read hourly and re-judged daily, so a
@@ -261,7 +264,10 @@ a JSON-RPC error inside an HTTP 200 is an answer and is not counted. An
 endpoint that refuses the credentials (HTTP 401/403) twice in a row is left
 alone by the background sync for 1, 2, 5, then every 15 minutes: its
 wallets read `failed` with the refusal as the reason, a resync still tries at
-once, and the first answer or a new URL ends the pause. Timeouts, rate limits
+once, and the first answer or a new URL ends the pause. While a pause runs,
+`trading.status` says so per chain (`authPausedUntil`, when the background
+sync asks again, in ms, and `authPauseReason`, the refusal; both `null` when
+no pause is running). Timeouts, rate limits
 (HTTP 429) and server errors never pause the sync.
 
 Every `[trading]` key is also an environment variable with
@@ -343,11 +349,12 @@ Trading** pane has a *Test key* button (`trading.probe`).
   someone's authority stands behind: your approval of that order, your
   approval of the mandate or trigger that made it, the agent's guardrail
   policy (an agent order under the threshold and inside the cap), or your
-  own order. The last two rest on the engine's memory of the placement — the
-  guardrails' verdict for an agent order, the operator connection for a
-  manual one — never on the row: a row whose `initiator` no longer names who
-  placed it is not signed, whatever its seal says, and so is an order with
-  no record at all. An order in flight across a gateway restart loses that
+  own order. The last two rest on the engine's memory of the placement — who
+  placed it and, for an agent order, the guardrails' verdict — never on the
+  row. Your own order is checked to be yours when it is placed, not again at
+  the signature, so closing the window it came from does not stop it. A row
+  whose `initiator` no longer names who placed it is not signed, whatever
+  its seal says, and so is an order with no record at all. An order in flight across a gateway restart loses that
   record with the engine that placed it, and is not signed — it fails with
   `trading.no_signing_authority` (nothing in flight is signed silently
   across a restart); re-place it, or approve it, to run it. An order marked

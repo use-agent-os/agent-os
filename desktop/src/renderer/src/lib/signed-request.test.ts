@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { DeviceSignRequest, DeviceSignResult } from '@shared/device'
-import { isTouchIdDeclined } from '~/lib/biometric-gate'
+import { isTouchIdDeclined, useTouchIdPrompt } from '~/lib/biometric-gate'
 import { desktopApi } from '~/lib/desktop-api'
 import { NO_DEVICE_ACCESS, useDeviceAccess } from '~/stores/device-access'
 import { secretsHash } from '@/lib/secrets-commitment'
@@ -197,6 +197,29 @@ describe('signRequestParams', () => {
       signRequestParams(call, 'trading.bracket.approve', { bracketId: 'b1' }),
     ).rejects.toThrow(/did not send the terms/)
     expect(signRequest).not.toHaveBeenCalled()
+  })
+
+  it('signs the approval of a change by its own terms, and says what is asking', async () => {
+    const terms = {
+      ticketId: 't7',
+      attempt: 1,
+      commit: 'c'.repeat(40),
+      approvalDigest: 'd'.repeat(64),
+    }
+    let asking: string | null = null
+    signRequest.mockImplementation(async () => {
+      asking = useTouchIdPrompt.getState().key
+      return SIGNED
+    })
+    await signRequestParams(call, 'work.change.approve', terms)
+    // Nothing is read again: what is signed is what was on the page.
+    expect(call.mock.calls).toEqual([['devices.challenge', { method: 'work.change.approve' }]])
+    expect(signRequest.mock.calls[0]![0]).toMatchObject({
+      paramsText: JSON.stringify(terms),
+      canonical: null,
+    })
+    expect(asking).toBe('ticket:t7')
+    expect(useTouchIdPrompt.getState().key).toBeNull()
   })
 
   it('throws TouchIdDeclined for a dismissed sheet and says why for the rest', async () => {

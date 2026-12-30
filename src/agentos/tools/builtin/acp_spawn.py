@@ -32,6 +32,7 @@ from agentos.acp.policy import (
     MANAGED_WORKTREE_ORIGIN_KEY,
     OWNER_ROOT_ORIGIN_KEY,
     PermissionMode,
+    bound_origin,
     stricter_mode,
 )
 from agentos.acp.registry import get_harness, normalize_agent_id
@@ -1209,6 +1210,7 @@ async def spawn_acp_session(
     elif worktree_name or worktree_base_ref or setup_approval_id:
         raise ToolError("worktree_name / worktree_base_ref / setup_approval_id need worktree=true")
 
+    binding = harness_binding(ctx, owner_key)
     origin: dict[str, Any] = {
         "kind": "acp",
         "agent_id": harness,
@@ -1219,9 +1221,10 @@ async def spawn_acp_session(
         "parent_task_id": parent_task_id,
         "task": task,
         # Kept on the row and bound at the start of every harness turn (after a
-        # restart too): the mode fixed now, and who answers the prompts.
+        # restart too): the mode fixed now, and who answers the prompts of a turn
+        # that names no sender of its own.
         "permission_mode": row_permission_mode,
-        **harness_binding(ctx, owner_key),
+        **binding,
     }
     if scheduled:
         # The run takes the result inside its turn; the row says so too, so no
@@ -1317,6 +1320,7 @@ async def spawn_acp_session(
         "mode": "followup",
         "run_kind": run_kinds.ACP,
         "update_envelope_cache": False,
+        "harness_binding": binding,
     }
     if isinstance(message_id, str) and message_id:
         enqueue_kwargs["persisted_user_message_id"] = message_id
@@ -1415,7 +1419,7 @@ def _registered_worktree(path: Path, state_dir: Path) -> bool:
 
 
 def harness_binding(ctx: Any, owner_agent: str) -> dict[str, Any]:
-    """Who answers a harness turn's permission prompts, as kept in the row's origin.
+    """Who answers a harness turn's permission prompts, as the turn carries it.
 
     ``attended``: the sender is an operator's turn, or a subagent in a chain you
     started yourself (``authority.operator_root``); ``False`` for automation
@@ -1428,9 +1432,10 @@ def harness_binding(ctx: Any, owner_agent: str) -> dict[str, Any]:
     turn's mode while that run lasts (``policy.row_job_mode``). ``owner_root``: a
     reference to the root of the sender's chain when you started it, which lets a
     managed-worktree session run under ``[acp].owner_worktree_mode``
-    (``policy.row_owner_worktree``) when the turn itself is yours too. Written
-    at spawn and again by every follow-up through the tools; a turn that reaches
-    the row another way is judged by its own route, so it never inherits it.
+    (``policy.row_owner_worktree``) when the turn itself is yours too. Queued
+    with every turn the tools send (``TaskRun.harness_binding``), so a turn runs
+    under its own sender's whatever was queued since; :func:`turn_binding` reads
+    it back. The row keeps the spawn's, for a turn that carries none.
     """
     from agentos.acp.policy import is_unattended_ctx
 
@@ -1452,6 +1457,33 @@ def harness_binding(ctx: Any, owner_agent: str) -> dict[str, Any]:
         JOB_GRANT_ORIGIN_KEY: context_grant_ref(ctx),
         OWNER_ROOT_ORIGIN_KEY: context_root_ref(ctx),
     }
+
+
+def turn_binding(run: Any, ctx: ToolContext, session: Any) -> dict[str, Any] | None:
+    """Who sent the harness turn *run*, which runs on *ctx*; ``None`` for the row's sender.
+
+    A turn the tools queued carries its sender. One a person or a client sent to
+    the session itself (its composer, ``sessions.send``) is its own sender, read
+    from the context its route gives it. Any other turn without a sender (a text
+    the runtime queued, a message queued before turns carried one) falls back to
+    the row. Only the runtime's own record is read, never the route's metadata or
+    provenance, which can hold what a client sent.
+    """
+    from agentos.gateway.task_runtime import owner_turn
+
+    queued = getattr(run, "harness_binding", None)
+    if isinstance(queued, dict):
+        return dict(queued)
+    if not owner_turn(run.envelope):
+        return None
+    owner = normalize_owner_agent_id(
+        str(_field(session, "agent_id") or parse_agent_id(run.session_key))
+    )
+    own = harness_binding(ctx, owner)
+    # Whether the session itself is of your chain stays the row's to say: typing
+    # into a session never loosens it (the turn being yours is asked as well).
+    own[OWNER_ROOT_ORIGIN_KEY] = _origin(session).get(OWNER_ROOT_ORIGIN_KEY)
+    return own
 
 
 async def _load_subagents_tool() -> None:
@@ -1543,7 +1575,7 @@ async def send_to_acp_session(
     runtime = sessions_tool._get_task_runtime()
 
     ctx = current_tool_context.get()
-    # This sender decides who answers the follow-up's prompts (bound at turn start).
+    # This sender decides who answers the follow-up's prompts: the turn carries it.
     owner = normalize_owner_agent_id(
         str(_field(session, "agent_id") or parse_agent_id(session_key))
     )
@@ -1560,14 +1592,13 @@ async def send_to_acp_session(
     # does say who answers the prompts of the turn it starts, like every
     # sender: that turn is bounded by its sender's mode, not the parent's.
     foreign = bool(parent_key) and not from_the_parent
-    # The keys this follow-up writes, merged into the row as it is when written.
-    # A caller with no tool context writes them too (as nobody's), so it never
-    # inherits the previous sender's.
-    own: dict[str, Any] = harness_binding(ctx, owner)
-    origin.update(own)
+    # Carried by the turn, never written on the row: a turn queued before this one
+    # keeps its own sender. A caller with no tool context is nobody, so its turn
+    # never inherits another's.
+    binding = harness_binding(ctx, owner)
     refused = manager.harness_mode_refusal(
         session_key,
-        origin,
+        bound_origin(origin, binding),
         acp_config_of(sessions_tool._gateway_config),
         owner_rooted=operator_root(ctx) is not None,
         turn_mode=harness_turn_mode(ctx),
@@ -1575,6 +1606,8 @@ async def send_to_acp_session(
     )
     if refused is not None:
         raise SafeToolError(f"{refused.code}: {refused} Close it and spawn a new session.")
+    # The keys this follow-up writes, merged into the row as it is when written.
+    own: dict[str, Any] = {}
     if ctx is not None and ctx.session_key and ctx.session_key == parent_key and ctx.task_id:
         # Join the sender's current spawn group so the reply wakes it.
         own["parent_task_id"] = origin["parent_task_id"] = ctx.task_id
@@ -1582,7 +1615,7 @@ async def send_to_acp_session(
     async def _write(**fields: Any) -> None:
         # Under the row guard every ACP writer of the row holds, on the row as it
         # is now: the previous turn's end-of-turn write must not drop this
-        # sender's binding, nor this write drop that turn's bookkeeping.
+        # sender's keys, nor this write drop that turn's bookkeeping.
         async with manager.row_guard(session_key):
             current = await mgr.get_session(session_key)
             fresh = _origin(current) if current is not None else dict(origin)
@@ -1678,6 +1711,7 @@ async def send_to_acp_session(
             route=envelope,
             run_kind=run_kinds.ACP,
             stopped_for=str(parent_key),
+            harness_binding=binding,
         )
     else:
         handle = await messaging_service.queue_turn(
@@ -1697,6 +1731,7 @@ async def send_to_acp_session(
             authority=authority_from_context(ctx),
             # That turn and no other: the parent is told who stopped it.
             running_task_id=stop_only,
+            harness_binding=binding,
         )
     changed = getattr(handle, "mode_reason", None)
     if stop_only is not None and changed:

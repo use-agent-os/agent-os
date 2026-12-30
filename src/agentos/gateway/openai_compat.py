@@ -23,12 +23,13 @@ endpoint") can then drive an AgentOS agent with the gateway token.
   ``400`` before a session or a turn exists. It is never written on the
   session, so the next request, a wake and a subagent run on the agent's
   model again. The answer's ``model`` stays the agent the client named.
-* Parameters: ``n > 1``, a JSON ``response_format``, unsupported function options
-  and ``logprobs`` change what the answer is, so they are
-  ``400`` rather than silently not honoured (:func:`check_supported_params`).
-  Sampling and length knobs (``temperature``, ``max_tokens``, ``stop``...)
-  are ignored: clients send them by default, and the agent's own settings
-  decide.
+* Parameters: ``n > 1``, a JSON ``response_format``, unsupported function options,
+  ``logprobs``, audio output and ``web_search_options`` change what the answer
+  is, so they are ``400`` rather than silently not honoured
+  (:func:`check_supported_params`). Sampling and length knobs
+  (``temperature``, ``max_tokens``, ``stop``...) are type-checked and then
+  ignored: clients send them by default, and the agent's own settings decide.
+  A name this API does not know is ignored unchecked.
 * History: a session that keeps its own history (header or ``user``) gets
   only the trailing user message(s) after the last assistant message; a
   throwaway one gets the earlier messages folded into one user turn as a
@@ -449,6 +450,56 @@ def _unsupported(param: str, message: str) -> OpenAIError:
     return OpenAIError(400, message, param=param, openai_code="unsupported_parameter")
 
 
+def _is_number(value: Any) -> bool:
+    # ``bool`` is an ``int`` in Python, not in JSON.
+    return isinstance(value, int | float) and not isinstance(value, bool)
+
+
+def _is_integer(value: Any) -> bool:
+    return isinstance(value, int) and not isinstance(value, bool)
+
+
+def _is_string(value: Any) -> bool:
+    return isinstance(value, str)
+
+
+def _is_stop(value: Any) -> bool:
+    return isinstance(value, str) or (
+        isinstance(value, list) and all(isinstance(item, str) for item in value)
+    )
+
+
+#: Accepted and ignored (see the module docstring), so only the type is
+#: checked: never a range or a length, and never a type OpenAI itself takes.
+_IGNORED_PARAMS: tuple[tuple[Callable[[Any], bool], str, tuple[str, ...]], ...] = (
+    (
+        _is_number,
+        "a number",
+        ("temperature", "top_p", "presence_penalty", "frequency_penalty"),
+    ),
+    (_is_integer, "an integer", ("max_tokens", "max_completion_tokens", "seed")),
+    (_is_stop, "a string or a list of strings", ("stop",)),
+    (
+        lambda value: isinstance(value, dict),
+        "an object",
+        ("logit_bias", "metadata", "prediction"),
+    ),
+    (lambda value: isinstance(value, bool), "a boolean", ("store",)),
+    (
+        _is_string,
+        "a string",
+        (
+            "reasoning_effort",
+            "verbosity",
+            "service_tier",
+            "prompt_cache_key",
+            "prompt_cache_retention",
+            "safety_identifier",
+        ),
+    ),
+)
+
+
 def _client_tools(body: dict[str, Any]) -> ClientTools | None:
     from agentos.provider.types import ClientToolInputSchema, ToolDefinition
 
@@ -522,9 +573,10 @@ def check_supported_params(body: dict[str, Any]) -> ClientTools | None:
     A client asking for three choices, strict JSON or
     log-probabilities must not get a ``200`` with one free-text answer it
     then trusts. Everything else that only tunes sampling or length is
-    ignored (see the module docstring).
+    ignored (see the module docstring), but a value of the wrong type is a
+    client bug and refused. ``null`` is the same as leaving a parameter out.
     """
-    if not isinstance(body.get("stream", False), bool):
+    if not isinstance(body.get("stream"), bool | None):
         raise _unsupported("stream", "stream must be a boolean")
     options = body.get("stream_options")
     if options is not None and (
@@ -546,8 +598,29 @@ def check_supported_params(body: dict[str, Any]) -> ClientTools | None:
                 "response_format other than {'type': 'text'} is not supported: the agent "
                 "answers in free text (ask for JSON in the message instead)",
             )
-    if body.get("logprobs") or body.get("top_logprobs"):
+    # By identity: ``0 == False`` in Python, and 0 is not a boolean.
+    if body.get("logprobs") is not None and body["logprobs"] is not False:
         raise _unsupported("logprobs", "logprobs are not available from an agent")
+    top_logprobs = body.get("top_logprobs")
+    if top_logprobs is not None and (not _is_integer(top_logprobs) or top_logprobs != 0):
+        raise _unsupported("top_logprobs", "logprobs are not available from an agent")
+    if body.get("modalities") not in (None, ["text"]):
+        raise _unsupported("modalities", 'modalities must be ["text"]: the agent answers in text')
+    if body.get("audio") is not None:
+        raise _unsupported("audio", "audio output is not available from an agent")
+    if body.get("web_search_options") is not None:
+        raise _unsupported(
+            "web_search_options",
+            "web_search_options is not supported: the agent decides when to search with its "
+            "own tools",
+        )
+    if body.get("user") is not None and not _is_string(body["user"]):
+        # Checked here too: the session header makes ``session_key_for`` skip it.
+        raise _unsupported("user", "user must be a string")
+    for matches, expected, params in _IGNORED_PARAMS:
+        for param in params:
+            if body.get(param) is not None and not matches(body[param]):
+                raise _unsupported(param, f"{param} must be {expected}")
     return _client_tools(body)
 
 

@@ -184,6 +184,40 @@ def retry_released_here(attempt_id: str) -> bool:
     return bool(attempt_id) and _RETRY_OUTCOMES.get(attempt_id) == RELEASED
 
 
+def retry_starting_here(attempt_id: str) -> bool:
+    """Whether a retry of *attempt_id* claimed in this process is still starting.
+
+    Its ``superseded_by`` mark is persisted before its row exists, so the
+    mark alone -- with no successor row yet -- is not a stranded one.
+    """
+    return bool(attempt_id) and attempt_id in _PENDING_RETRIES
+
+
+#: The ``superseded_by`` value of a failed spawn's own row, left behind when
+#: its retry was released: that attempt is fenced for good, not stranded.
+RELEASED_MARK = "released"
+
+
+def unfinished_mark(record: Mapping[str, Any] | None) -> str | None:
+    """The ``superseded_by`` mark of *record* when no successor was ever named.
+
+    The claim persists the mark before the spawn's outcome; the finish names
+    the successor session on the row. A mark without that name is either a
+    retry still starting, a finish whose row write failed (the successor
+    row exists), or a stranded mark -- the release's clearing write failed,
+    or a restart came between the claim and the outcome, and no successor
+    row exists. Only the last is released, and only once the successor
+    lookup (:func:`retried_by`) and the in-process state say so. A failed
+    spawn's own released row (:data:`RELEASED_MARK`) is never unfinished.
+    """
+    if record is None or record.get("released") or record.get("superseded_by_session"):
+        return None
+    mark = record.get("superseded_by")
+    if not isinstance(mark, str) or not mark or mark == RELEASED_MARK:
+        return None
+    return mark
+
+
 async def retried_by(storage: Any, session_key: str, spawned_by: Any) -> str | None:
     """The session that retries the child *session_key*, read from the retry's row.
 
@@ -213,6 +247,20 @@ def stale_attempt(origin: Mapping[str, Any] | None, attempt_id: str | None) -> b
     if record.get("superseded_by") or record["id"] in _SUPERSEDED:
         return True
     return bool(attempt_id) and attempt_id != record.get("id")
+
+
+def counts_in_group(origin: Mapping[str, Any] | None) -> bool:
+    """Whether the spawn group this child was started in still counts its attempt.
+
+    A replaced attempt does not. One whose retry is still starting does (it is
+    current again should that spawn fail), and so does one whose retry this
+    process saw fail, also when its row still carries the mark (the release's
+    clearing write failed).
+    """
+    if not stale_attempt(origin, None):
+        return True
+    attempt_id = str((attempt_of(origin) or {}).get("id") or "")
+    return retry_starting_here(attempt_id) or retry_released_here(attempt_id)
 
 
 def completion_outcome(payload: Mapping[str, Any] | str | None) -> str:

@@ -50,6 +50,15 @@ export async function notify(ev: NotifyEvent): Promise<Delivery> {
   return decision
 }
 
+/** The banners about GitHub tickets go with the gateway they are from. */
+export function dismissTicketBanners(): void {
+  for (const { id } of toast.getToasts()) {
+    if (String(id).startsWith(bannerId('approval', 'github:'))) toast.dismiss(id)
+  }
+}
+
+const bannerId = (kind: NotifyEvent['kind'], tag: string) => `notify:${kind}:${tag}`
+
 function targetTag(target: NotifyTarget): string {
   switch (target.type) {
     case 'session':
@@ -58,6 +67,8 @@ function targetTag(target: NotifyTarget): string {
       return target.jobId ?? 'all'
     case 'trading':
       return target.orderId ?? 'all'
+    case 'github':
+      return `github:${target.ticket ?? 'all'}`
     default:
       return target.type
   }
@@ -79,7 +90,7 @@ function showBanner(ev: NotifyEvent): void {
   const description = [ev.subtitle, ev.body].filter(Boolean).join(' · ')
   const canOpen = ev.target.type !== 'none'
   toast[TONE[ev.kind]](ev.title, {
-    id: `notify:${ev.kind}:${targetTag(ev.target)}`,
+    id: bannerId(ev.kind, targetTag(ev.target)),
     description: description || undefined,
     duration: 6000,
     action: canOpen

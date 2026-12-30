@@ -10,6 +10,9 @@ import {
   type AttentionReads,
   type ReadState,
 } from '@/lib/attention-reads'
+import { ticketLabel, ticketLine, ticketPath } from '@/lib/github/waiting'
+import { waitingGlyph } from '@/lib/github/words'
+import type { WorkTicket } from '@/lib/protocol/work.generated'
 import type { IssueKind, RuntimeIssue } from '@/lib/runtime-issues'
 import type { RpcState } from '@/lib/ws-rpc'
 import type { ActivityState } from '@/views/activity/StatusGlyph'
@@ -202,6 +205,8 @@ export interface NeedsRow {
   /** What kind of thing it is, then its detail. */
   meta: string
   state: ActivityState
+  /** A GitHub ticket: its name is drawn with a mark for each character that hides. */
+  ticket?: WorkTicket
 }
 
 /** "3 requests" on a row that stands for more than one, so the counts add up. */
@@ -258,6 +263,17 @@ export function needsRow(item: AttentionItem): NeedsRow {
         title: item.questions?.[0]?.question || item.title,
         meta: line(t('webPagesOverview.inboxKindQuestion'), grouped(item)),
       }
+    case 'github': {
+      const ticket = item.ticket!
+      return {
+        ...waiting,
+        to: ticketPath(ticket),
+        title: ticketLabel(ticket),
+        meta: ticketLine(ticket),
+        state: waitingGlyph(ticket),
+        ticket,
+      }
+    }
     case 'child':
     case 'cron': {
       const failed = item.activity?.state === 'failed'

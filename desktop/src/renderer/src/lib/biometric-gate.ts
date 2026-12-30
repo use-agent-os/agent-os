@@ -14,9 +14,11 @@ import { useSettings } from '~/stores/settings'
  *
  * - `approve-high`: a high-risk approval (the card's "risk-high" stamp).
  * - `approve`: any other approval.
+ * - `publish`: a change that becomes public, asked for like a high-risk approval. The
+ *   dialog that asks says itself what came of it.
  * - `vault`: a private-key export or a wallet removal, whatever the risk.
  */
-export type GateKind = 'approve-high' | 'approve' | 'vault'
+export type GateKind = 'approve-high' | 'approve' | 'publish' | 'vault'
 
 /** Whether `mode` asks for a fingerprint before `kind`. */
 export function needsTouchId(mode: TouchIdMode, kind: GateKind): boolean {
@@ -55,7 +57,10 @@ export function toastTouchIdFailure(
       toast.error(t('trading.touchId.unavailable'), { id: TOAST_ID })
       return
     default:
-      toast.error(t('trading.touchId.failed'), { id: TOAST_ID })
+      toast.error(
+        t(kind === 'publish' ? 'trading.touchId.failed.publish' : 'trading.touchId.failed'),
+        { id: TOAST_ID },
+      )
   }
 }
 

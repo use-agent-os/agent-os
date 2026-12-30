@@ -155,7 +155,7 @@ async def _handle_workspace_files_download(params: dict | None, ctx: RpcContext)
     The URL is bound to this WebSocket connection, expires with the ticket
     and is re-checked against the workspace rules on every request.
     """
-    from agentos.gateway.download_grants import get_download_grants
+    from agentos.gateway.download_grants import get_download_grants, pairing_for_grant
 
     _refuse_agent_caller(ctx)
     body = _params(params)
@@ -175,7 +175,13 @@ async def _handle_workspace_files_download(params: dict | None, ctx: RpcContext)
     # ``session_key`` carries the agent id for this kind: the route resolves
     # the workspace root from it again.
     grant = grants.mint(
-        conn_id, "workspace", "/".join(parts), agent_id, name=info.name, mime=info.mime
+        conn_id,
+        "workspace",
+        "/".join(parts),
+        agent_id,
+        name=info.name,
+        mime=info.mime,
+        pairing=pairing_for_grant(ctx),
     )
     return {
         "url": grant.path,

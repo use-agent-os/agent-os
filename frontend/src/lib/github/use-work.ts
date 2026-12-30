@@ -16,26 +16,40 @@ import { readAgain, readOlder, type Page, type Reading } from './window'
 // What the page reads and when it reads it again.
 //
 // Live: `work.changed` names the parts that changed, and only those are read
-// again, one read per part at a time. A new connection reads everything again
-// (the shell's `useGatewayCacheSync`). While the tab is hidden the page listens
-// to no change and asks nothing of its own accord (a new connection still reads
-// once); shown again, it reads every part once.
+// again, one read per part at a time. While the page is hidden it listens to no
+// change and asks nothing of its own accord; shown again, it reads every part once.
+//
+// A new connection has to read everything again, and that is up to the app around
+// this: nothing here listens for one. The web console does it in
+// `web/shell/use-gateway-cache-sync.ts`, also while the page is hidden.
 
 export const WORK_KEYS: Record<Part, readonly string[]> = {
   source: ['github-work', 'status'],
   events: ['github-work', 'events'],
   tickets: ['github-work', 'tickets'],
+  changes: ['github-work', 'changes'],
 }
 
+/**
+ * The gateway is not the internet: often it runs on this machine, and the connection to it
+ * is up while the browser says that it is offline. By default a query would wait then for
+ * a network it does not need, and with it whatever waits for its answer, a stop included.
+ */
+export const GATEWAY_QUERY = { networkMode: 'always' } as const
+
 /** A coded answer (refused, not available) does not change by asking again. */
-const retry = (count: number, error: unknown) => !errorCode(error) && count < 1
+export const retry = (count: number, error: unknown) => !errorCode(error) && count < 1
 
 export function useWorkStatus() {
   const rpc = useRpc()
   return useQuery({
+    ...GATEWAY_QUERY,
     queryKey: WORK_KEYS.source,
-    queryFn: async () => {
+    queryFn: async ({ signal }) => {
       await rpc.waitForConnection()
+      // Asked for while there was no connection, and not wanted any more: a page that
+      // comes and goes meanwhile would send one for each time.
+      signal.throwIfAborted()
       return rpc.call<WorkStatusResult>('work.status')
     },
     refetchInterval: (query) => statusDelay(query.state.data, query.state.dataUpdatedAt),
@@ -58,6 +72,7 @@ function useWindow<T>(
   const wanted = useRef(false)
   const [loadingOlder, setLoadingOlder] = useState(false)
   const query = useQuery({
+    ...GATEWAY_QUERY,
     queryKey,
     queryFn: async ({ signal }): Promise<Page<T>> => {
       await rpc.waitForConnection()
@@ -155,6 +170,7 @@ export function useWorkLive(visible: boolean): void {
       source: createEventInvalidator(queryClient, WORK_KEYS.source),
       events: createEventInvalidator(queryClient, WORK_KEYS.events),
       tickets: createEventInvalidator(queryClient, WORK_KEYS.tickets),
+      changes: createEventInvalidator(queryClient, WORK_KEYS.changes),
     }
     const off = rpc.on('work.changed', (payload: unknown) => {
       for (const part of changedParts(payload)) parts[part].notify()

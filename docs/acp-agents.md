@@ -439,7 +439,10 @@ wrote and then runs, and it does not check where an edit lands. The rule is appl
 a turn anyone else sends to such a session (an agent's connection or an API
 request through `sessions.send` / `chat.send`, another chain's `sessions_send`,
 a wake, a turn resumed after a restart) runs under `permission_mode`, whoever
-started the session, and your own next follow-up follows your mode again. The
+started the session, and your own next follow-up follows your mode again. A
+queued turn keeps the sender that queued it: messages from other sessions that
+arrive before it starts change neither its mode nor who its prompts name, and
+what you type into the session yourself is asked as yours. The
 worktree decides where the harness starts and keeps its
 edits off your checkout; it is not a sandbox: an `approve-all` harness has the
 host shell.

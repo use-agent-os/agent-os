@@ -70,11 +70,15 @@ export const webPagesOverview = defineNamespace('webPagesOverview', {
   homeNeedsTrade: 'A trade waits for your approval',
   homeNeedsMoreWaiting_one: '{count} more waiting',
   homeNeedsMoreWaiting_other: '{count} more waiting',
+  homeNeedsMoreWaitingAtLeast: 'At least {count} more waiting',
   homeNeedsMoreReview_one: '{count} more to review',
   homeNeedsMoreReview_other: '{count} more to review',
   homeNeedsOpenInbox: 'Open Inbox',
   homeNeedsItems_one: '{count} item',
   homeNeedsItems_other: '{count} items',
+  // The gateway has more GitHub tickets than it lists.
+  homeNeedsItemsAtLeast: 'at least {count} items',
+  countAtLeast: 'at least {count}',
   homeNeedsGrouped_one: '{count} request',
   homeNeedsGrouped_other: '{count} requests',
   homeNeedsStale: 'Not connected to the gateway. This is what was waiting before that.',
@@ -138,6 +142,7 @@ export const webPagesOverview = defineNamespace('webPagesOverview', {
   inboxCaughtUpHint: 'Nothing needs you right now. New items land here as they arrive.',
   inboxWaiting_one: '{count} waiting',
   inboxWaiting_other: '{count} waiting',
+  inboxWaitingAtLeast: 'At least {count} waiting',
   inboxGroupApprovalsHint: 'Each runs only after you decide.',
   inboxGroupQuestionsHint: 'Your answer is sent as the next message.',
   inboxGroupIssuesHint: 'Problems the runtime found, with their fixes.',
@@ -239,7 +244,7 @@ export const webPagesOverview = defineNamespace('webPagesOverview', {
 
   // Inbox
   inboxTitle: 'Inbox',
-  inboxSubtitle: 'Everything waiting on you, answered in place.',
+  inboxSubtitle: 'Everything waiting on you, answered here or one click away.',
   inboxRecheck: 'Re-check',
   inboxSummary: 'Waiting',
   inboxApprovals: 'Approvals',

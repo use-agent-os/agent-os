@@ -3,6 +3,8 @@ import { act, renderHook, waitFor } from '@testing-library/react'
 import { createElement, type ReactNode } from 'react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { useApprovals } from '@/services/approval-monitor'
+import { NO_TICKETS, useWaitingTickets } from '@/lib/waiting-tickets'
+import { ticket } from '@/test/github-work'
 import { useConnection } from '@/stores/connection'
 import type { TraySummary } from '@shared/tray'
 import { useLive } from '~/stores/live'
@@ -75,6 +77,7 @@ beforeEach(() => {
   useConnection.getState().setState('connected')
   useLive.setState({ ids: new Set() })
   useApprovals.setState({ pending: [] })
+  useWaitingTickets.setState(NO_TICKETS)
 })
 
 afterEach(() => {
@@ -91,6 +94,8 @@ describe('useTraySummary', () => {
       liveTurns: 2,
       approvalsPending: 1,
       tradeApprovals: 0,
+      tickets: 0,
+      moreTickets: false,
       nextMandate: null,
     })
     expect(trading('trading.orders.list')).toBe(false)
@@ -106,6 +111,8 @@ describe('useTraySummary', () => {
           liveTurns: 0,
           approvalsPending: 1,
           tradeApprovals: 1,
+          tickets: 0,
+          moreTickets: false,
           nextMandate: { label: 'ETH → USDC', at: SOON },
         }),
       { timeout: 3_000 },
@@ -122,6 +129,20 @@ describe('useTraySummary', () => {
     act(() => emit('trading.approval.requested'))
     await waitFor(() => expect(trading('trading.orders.list')).toBe(true))
     await waitFor(() => expect(lastSummary()?.tradeApprovals).toBe(1), { timeout: 3_000 })
+  })
+
+  it('counts the GitHub tickets while there is a connection, and asks for nothing', async () => {
+    useWaitingTickets.setState({
+      tickets: [ticket(1, { stage: 'needs_you' }), ticket(2, { stage: 'needs_you' })],
+      more: true,
+    })
+    renderHook(() => useTraySummary(), { wrapper })
+    await waitFor(() => expect(lastSummary()).toMatchObject({ tickets: 2, moreTickets: true }))
+    act(() => useConnection.getState().setState('disconnected'))
+    await waitFor(() => expect(lastSummary()).toMatchObject({ tickets: 0, moreTickets: false }), {
+      timeout: 3_000,
+    })
+    expect(rpcCall).not.toHaveBeenCalled()
   })
 
   it('pushes nothing in a browser tab', async () => {

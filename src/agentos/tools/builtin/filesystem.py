@@ -4,10 +4,11 @@ from __future__ import annotations
 
 import asyncio
 import bisect
+import contextlib
 import csv
-import fnmatch
 import functools
 import io
+import itertools
 import json
 import os
 import posixpath
@@ -15,7 +16,8 @@ import re
 import threading
 import zipfile
 from collections.abc import Iterable
-from pathlib import Path
+from pathlib import Path, PurePath
+from typing import TYPE_CHECKING
 from xml.etree import ElementTree as ET
 
 import structlog
@@ -35,7 +37,7 @@ from agentos.tools.fuzzy_match import (
 from agentos.tools.path_policy import reject_foreign_host_path
 from agentos.tools.read_tracking import record_file_seen, staleness
 from agentos.tools.registry import tool
-from agentos.tools.search_ignore import IgnoreRules, walk
+from agentos.tools.search_process import run_search
 from agentos.tools.types import (
     SafeToolError,
     ToolError,
@@ -43,6 +45,9 @@ from agentos.tools.types import (
     current_tool_context,
 )
 from agentos.tools.write_tracking import record_workspace_file_write
+
+if TYPE_CHECKING:
+    from agentos.sandbox.sensitive_paths import ProtectedPlaces
 
 log = structlog.get_logger(__name__)
 
@@ -362,65 +367,64 @@ def _is_within_any_root(candidate: Path, roots: tuple[Path, ...]) -> bool:
     return False
 
 
-def _workspace_strict_read_block(
-    tool_name: str,
-    resolved: Path,
-    original_path: str,
-) -> dict[str, object] | None:
-    """Return a block envelope when *resolved* escapes the strict workspace."""
-
-    roots = _strict_read_roots()
-    if not roots:
-        return None
-    candidate = resolved.expanduser().resolve(strict=False)
-    if not _is_within_any_root(candidate, roots):
-        root_labels = ", ".join(str(root) for root in roots)
-        return {
-            "status": "blocked",
-            "reason": "workspace_strict",
-            "tool": tool_name,
-            "path": original_path,
-            "resolved_path": str(candidate),
-            "workspace": str(roots[0]),
-            "allowed_roots": [str(root) for root in roots],
-            "message": (
-                f"{tool_name} blocked: {candidate} is outside active read roots ({root_labels})."
-            ),
-            "retryable": False,
-        }
-    return None
+def _as_given(path: str) -> Path:
+    """*path* made absolute by its text alone: what it says, not where it leads."""
+    text = os.path.join(_workspace_root() or Path.cwd(), os.path.expanduser(path))
+    text = os.path.normpath(text)
+    # Two leading slashes are one directory here, and normpath keeps them.
+    return Path("/" + text.lstrip("/") if os.name == "posix" else text)
 
 
-def _gate_workspace_strict_read(tool_name: str, resolved: Path, original_path: str) -> None:
+#: Not files but views of the running system. A link in them leads wherever a
+#: process works at the moment, the workspace included.
+_SYSTEM_VIEWS = (Path("/proc"), Path("/sys"), Path("/dev"))
+
+
+def _gate_workspace_strict_read(
+    tool_name: str, resolved: Path, original_path: str, *, shown: str | None = None
+) -> None:
     """Raise when a read target/base escapes the strict workspace.
 
     Call this after sensitive-path checks so sensitive hard-blocks keep higher
     priority, and before existence/metadata checks so strict mode does not
-    become an existence oracle for outside paths.
+    become an existence oracle for outside paths. The refusal repeats the path
+    as the caller wrote it (*shown*, when *original_path* was made from it) and
+    never says where it leads: for a link, that is news to the caller.
     """
-
-    blocked = _workspace_strict_read_block(tool_name, resolved, original_path)
-    if blocked is not None:
-        raise WorkspaceAccessError(str(blocked["message"]))
-
-
-def _workspace_strict_candidate_marker(
-    tool_name: str,
-    candidate: Path,
-    original_path: str | None = None,
-    strict_root: Path | None = None,
-    strict_roots: tuple[Path, ...] | None = None,
-) -> str | None:
-    """Return a per-candidate blocked marker for directory/search tools."""
-
-    roots = (strict_root,) if strict_root is not None else (strict_roots or _strict_read_roots())
+    roots = _strict_read_roots()
     if not roots:
-        return None
-    resolved = candidate.expanduser().resolve(strict=False)
-    if not _is_within_any_root(resolved, roots):
+        return
+    given = _as_given(original_path)
+    system_view = _is_within_any_root(given, _SYSTEM_VIEWS) and not _is_within_any_root(
+        given, roots
+    )
+    if system_view or not _is_within_any_root(Path(os.path.realpath(resolved)), roots):
         root_labels = ", ".join(str(root) for root in roots)
-        return f"[blocked] {candidate}: outside active read roots ({root_labels})"
-    return None
+        raise WorkspaceAccessError(
+            f"{tool_name} blocked: {shown or original_path} is outside active read roots"
+            f" ({root_labels})."
+        )
+
+
+def confined_read_path(tool_name: str, path: str | None, *, shown: str | None = None) -> Path:
+    """*path* (default: the workspace) where the file tools read it, or a refusal.
+
+    For a tool that reads by path without being a file tool. *shown* is the
+    path as the caller gave it, when that is not *path*.
+    """
+    given = shown or path or "."
+    resolved = _resolve_base(path)
+    blocked = _sensitive_access_block(tool_name, resolved, given)
+    if blocked is not None:
+        raise SafeToolError(str(blocked["message"]))
+    _gate_workspace_strict_read(tool_name, resolved, path or given, shown=given)
+    return resolved
+
+
+def _outside_marker(candidate: str, roots: tuple[Path, ...]) -> str:
+    """The line a listing or search shows for a link that leads outside *roots*."""
+    root_labels = ", ".join(str(root) for root in roots)
+    return f"[blocked] {candidate}: outside active read roots ({root_labels})"
 
 
 def _protected_path(
@@ -442,18 +446,40 @@ def _protected_path(
     return marker, action, decide(action, _permission_mode())
 
 
+def protected_places(roots: tuple[Path, ...]) -> ProtectedPlaces:
+    """What :func:`_protected_path` does not allow in *roots*, for many paths at once."""
+    from agentos.sandbox.sensitive_paths import ProtectedPlaces, floor_only
+    from agentos.tools.builtin.shell import _permission_mode
+
+    opened = decide(ActionClass.SECRET, _permission_mode()) is Verdict.ALLOW
+    with floor_only() if opened else contextlib.nullcontext():
+        return ProtectedPlaces.of(roots, workspace=_workspace_root())
+
+
+def _protected_block(tool_name: str, resolved: Path, original_path: str, marker: str) -> dict:
+    """The refusal of a protected path.
+
+    It names the protected place only when the path as given does. A link into
+    one is refused without saying where it leads.
+    """
+    from agentos.sandbox.sensitive_paths import build_block_envelope
+
+    given = _as_given(original_path)
+    if given != resolved and f"{os.path.expanduser(marker)}/" not in f"{given.as_posix()}/":
+        marker = "where this link leads"
+    return build_block_envelope(f"{tool_name} {original_path}", marker, tool_name=tool_name)
+
+
 def _sensitive_access_block(tool_name: str, resolved: Path, original_path: str) -> dict | None:
     """Return a block envelope for a protected host path the mode does not open.
 
     ``read_file`` asks instead under Ask and Auto (:func:`_gate_secret_read`);
     the listing and search tools have no prompt of their own and refuse.
     """
-    from agentos.sandbox.sensitive_paths import build_block_envelope
-
     marker, _action, verdict = _protected_path(resolved)
     if marker is None or verdict is Verdict.ALLOW:
         return None
-    return build_block_envelope(f"{tool_name} {original_path}", marker, tool_name=tool_name)
+    return _protected_block(tool_name, resolved, original_path, marker)
 
 
 async def _gate_secret_read(
@@ -468,13 +494,11 @@ async def _gate_secret_read(
     did not start is refused. AgentOS's own vault and config are refused in
     every mode.
     """
-    from agentos.sandbox.sensitive_paths import build_block_envelope
-
     marker, _action, verdict = _protected_path(resolved)
     if marker is None or verdict is Verdict.ALLOW:
         return None
     if verdict is Verdict.DENY:
-        return build_block_envelope(f"{tool_name} {original_path}", marker, tool_name=tool_name)
+        return _protected_block(tool_name, resolved, original_path, marker)
     from agentos.tools.builtin.shell import (
         _approval_elevation_state,
         _check_exec_approval,
@@ -534,8 +558,8 @@ def _gate_workspace_lockdown_write(tool_name: str, resolved: Path, original_path
         return
     allowed = ", ".join(str(root) for root in roots) or "none"
     raise ToolError(
-        f"{tool_name} blocked by workspace lockdown: {original_path} resolves to "
-        f"{resolved}, outside allowed roots: {allowed}."
+        f"{tool_name} blocked by workspace lockdown: {original_path} is outside"
+        f" allowed roots: {allowed}."
     )
 
 
@@ -576,13 +600,12 @@ async def _gate_out_of_workspace_write(
     queue the shell tool uses; a protected path is refused for a turn the
     owner did not start.
     """
-    from agentos.sandbox.sensitive_paths import build_block_envelope
     from agentos.tools.builtin.shell import ASK_MODE_WARNING, _permission_mode
 
     mode = _permission_mode()
     sensitive, _secret_class, secret_verdict = _protected_path(resolved)
     if sensitive is not None and secret_verdict is Verdict.DENY:
-        return build_block_envelope(f"{tool_name} {original_path}", sensitive, tool_name=tool_name)
+        return _protected_block(tool_name, resolved, original_path, sensitive)
 
     gate_confined_write(tool_name, resolved, original_path)
 
@@ -610,7 +633,7 @@ async def _gate_out_of_workspace_write(
 
     prior_elevation = _approval_elevation_state()
     try:
-        return await _check_exec_approval(
+        refusal = await _check_exec_approval(
             tool_name=tool_name,
             command=f"{tool_name} {original_path}",
             workdir=None,
@@ -621,6 +644,11 @@ async def _gate_out_of_workspace_write(
         )
     finally:
         _restore_approval_elevation(prior_elevation)
+    if refusal is not None and "warning" in refusal and _strict_read_roots():
+        # The log says where the write would go. A confined turn hears only
+        # what it wrote itself.
+        refusal["warning"] = warning.replace(str(resolved), original_path)
+    return refusal
 
 
 @tool(
@@ -1393,6 +1421,11 @@ async def edit_file(
     return f"Edited {p} [match={match.strategy}]: {summary}"
 
 
+# The protected-path check costs about a millisecond an entry, so a folder of
+# 30,000 files kept a thread busy for over half a minute.
+LIST_DIR_MAX_ENTRIES = 5000
+
+
 @tool(
     name="list_dir",
     concurrency="parallel",
@@ -1422,16 +1455,15 @@ async def list_dir(path: str) -> str:
         dirs: list[str] = []
         files: list[str] = []
         blocked_entries: list[str] = []
-        for entry in sorted(p.iterdir(), key=lambda e: e.name):
-            marker = _workspace_strict_candidate_marker(
-                "list_dir",
-                entry,
-                strict_roots=strict_roots,
-            )
-            if marker is not None:
-                blocked_entries.append(marker)
+        with os.scandir(p) as found:
+            # Folders first, so that one is not cut off behind thousands of files.
+            by_kind = sorted(found, key=lambda e: (not e.is_dir(follow_symlinks=False), e.name))
+        for entry in map(Path, by_kind[:LIST_DIR_MAX_ENTRIES]):
+            resolved = Path(os.path.realpath(entry))
+            if strict_roots and not _is_within_any_root(resolved, strict_roots):
+                blocked_entries.append(_outside_marker(str(entry), strict_roots))
                 continue
-            if _is_sensitive_access_path(entry.resolve(strict=False), workspace=workspace_root):
+            if _is_sensitive_access_path(resolved, workspace=workspace_root):
                 continue
             if entry.is_dir():
                 dirs.append(f"[dir]  {entry.name}/")
@@ -1444,21 +1476,32 @@ async def list_dir(path: str) -> str:
                     except OSError:
                         size = 0
                 files.append(f"[file] {entry.name} ({size} bytes)")
-        return dirs + files + blocked_entries
+        notes = []
+        if len(by_kind) > LIST_DIR_MAX_ENTRIES:
+            notes.append(
+                f"(Looked at the first {LIST_DIR_MAX_ENTRIES} entries, folders and then files by"
+                " name; there are more. Use glob_search with a part of the name, such as"
+                " 'report*', to find one.)"
+            )
+        return dirs + files + blocked_entries + notes
 
-    entries = await loop.run_in_executor(None, _list)
-    if not entries:
+    lines = await loop.run_in_executor(None, _list)
+    if not lines:
         return f"{path}: (empty directory)"
-    return "\n".join(entries)
+    return "\n".join(lines)
 
 
 GLOB_SEARCH_DEFAULT_MAX_RESULTS = 200
-GREP_SEARCH_MAX_LINE_CHARS = 400
 _GREP_OUTPUT_MODES = ("content", "files", "count")
 _IGNORED_HINT = (
     " (version-control, dependency, cache and .gitignore'd paths were skipped;"
     " pass include_ignored=true to search them too)"
 )
+
+
+def _is_plain(part: str) -> bool:
+    """Whether a component of a glob pattern names one entry, without a wildcard."""
+    return not any(char in part for char in "*?[")
 
 
 def _pattern_names_skipped_dir(pattern: str) -> bool:
@@ -1513,40 +1556,45 @@ async def glob_search(
     if not base.exists():
         raise FileNotFoundError(f"Path not found: {path or base}")
 
-    loop = asyncio.get_running_loop()
     strict_roots = _strict_read_roots()
     workspace_root = _workspace_root()
 
     normalized_pattern = pattern.lstrip("/\\") or "*"
-    # A pattern that names a skipped directory ('node_modules/foo/*.js') was
-    # aimed there; filtering its own target out would answer "no files".
-    filtered = not include_ignored and not _pattern_names_skipped_dir(normalized_pattern)
+    if strict_roots:
+        # What a pattern names before its first wildcard is a path like any
+        # other: refused outside the workspace, whether or not it exists.
+        aimed = base.joinpath(*itertools.takewhile(_is_plain, PurePath(normalized_pattern).parts))
+        _gate_workspace_strict_read("glob_search", aimed, str(aimed), shown=pattern)
     cap = max(1, max_results)
+    matches: list[str] = []
+    total = 0
+    skipped = 0
 
-    def _glob() -> tuple[list[str], int, int]:
-        rules = IgnoreRules(base) if filtered else None
-        matches: list[str] = []
-        total = 0
-        skipped = 0
-        for candidate in sorted(base.glob(normalized_pattern), key=lambda item: str(item)):
-            if rules is not None and rules.skips_anywhere(candidate, is_dir=candidate.is_dir()):
-                skipped += 1
-                continue
-            marker = _workspace_strict_candidate_marker(
-                "glob_search",
-                candidate,
-                strict_roots=strict_roots,
-            )
-            if marker is None and _is_sensitive_access_path(
-                candidate.resolve(strict=False), workspace=workspace_root
+    def take(found: list[tuple[str, bool]]) -> None:
+        nonlocal total
+        for name, blocked in found:
+            if not blocked and _is_sensitive_access_path(
+                Path(name).resolve(strict=False), workspace=workspace_root
             ):
                 continue
             total += 1
             if total <= cap:
-                matches.append(marker if marker is not None else str(candidate))
-        return matches, total, skipped
+                matches.append(_outside_marker(name, strict_roots) if blocked else name)
 
-    matches, total, skipped = await loop.run_in_executor(None, _glob)
+    request = {
+        "tool": "glob",
+        "base": str(base),
+        "pattern": normalized_pattern,
+        # A pattern that names a skipped directory ('node_modules/foo/*.js') was
+        # aimed there; filtering its own target out would answer "no files".
+        "filtered": not include_ignored and not _pattern_names_skipped_dir(normalized_pattern),
+        "roots": [str(root) for root in strict_roots],
+    }
+    loop = asyncio.get_running_loop()
+    async with contextlib.aclosing(run_search(request)) as messages:
+        async for message in messages:
+            await loop.run_in_executor(None, take, message["paths"])
+            skipped = message.get("skipped", 0)
     if not matches:
         hint = _IGNORED_HINT if skipped else ""
         return f"No files matched pattern '{pattern}' in {base}{hint}"
@@ -1555,37 +1603,6 @@ async def glob_search(
             f"(Showing {cap} of {total} paths. Narrow the pattern or path, or raise max_results.)"
         )
     return "\n".join(matches)
-
-
-def _include_matches(fp: Path, base: Path, include: str) -> bool:
-    """Return True when ``include`` names ``fp`` by filename or by relative path.
-
-    A bare glob (``*.py``, ``test_*.py``) describes the filename, so it is
-    matched against ``fp.name`` at any depth exactly as before. A glob that
-    carries a directory (``tests/*.py``) can only be matched against the path
-    relative to the search base -- matched against the filename alone it never
-    fires, and the tool answers "no matches" for code that exists.
-
-    Matching is ``fnmatch``, so ``*`` also spans ``/``; ``**/`` additionally
-    matches zero directories (``src/**/*.py`` includes ``src/a.py``), which
-    ``fnmatch`` alone would not give it.
-    """
-    if fnmatch.fnmatch(fp.name, include):
-        return True
-    try:
-        relative = fp.relative_to(base).as_posix()
-    except ValueError:  # rglob yields base-prefixed paths; defensive only
-        return False
-    if fnmatch.fnmatch(relative, include):
-        return True
-    return "**/" in include and fnmatch.fnmatch(relative, include.replace("**/", ""))
-
-
-def _clip_grep_line(line: str) -> str:
-    text = line.rstrip()
-    if len(text) > GREP_SEARCH_MAX_LINE_CHARS:
-        return text[:GREP_SEARCH_MAX_LINE_CHARS] + f"… [line cut: {len(text)} chars]"
-    return text
 
 
 @tool(
@@ -1665,119 +1682,89 @@ async def grep_search(
             f"Invalid output_mode '{output_mode}'; use one of: {', '.join(_GREP_OUTPUT_MODES)}"
         )
 
-    loop = asyncio.get_running_loop()
     strict_roots = _strict_read_roots()
     workspace_root = _workspace_root()
     cap = max(1, max_results)
     around = max(0, context) if output_mode == "content" else 0
 
-    def _search() -> tuple[list[str], bool, int]:
-        try:
-            regex = re.compile(pattern, re.IGNORECASE if ignore_case else 0)
-        except re.error as e:
-            # SafeToolError so the parser's diagnostic reaches the model
-            # (#2890). It describes the model's own ``pattern`` argument --
-            # "nothing to repeat at position 0" -- and quotes nothing from the
-            # workspace or the environment.
-            raise SafeToolError(f"Invalid regex pattern: {e}") from e
+    matches: list[str] = []
+    # Entries that count against the cap: matches in content mode, files
+    # otherwise. One past the cap is enough to know the list was cut.
+    counted = 0
+    skipped = 0
 
-        results: list[str] = []
-        # Entries that count against the cap: matches in content mode, files
-        # otherwise. One past the cap is enough to know the list was cut.
-        counted = 0
+    def take(name: str, count: int, hits: list[int], lines: dict[int, str]) -> None:
+        nonlocal counted
+        fp = Path(name)
+        # The protected-path check costs milliseconds per file (it resolves
+        # every listed prefix), which over a whole tree was most of a
+        # search's time. It gates what is disclosed, so it runs before
+        # anything about this file -- a line, its name, a count -- is
+        # reported, and only for the files that would report something.
+        if _is_sensitive_access_path(fp.resolve(strict=False), workspace=workspace_root):
+            return
+        if output_mode != "content":
+            counted += 1
+            if counted <= cap:
+                matches.append(name if output_mode == "files" else f"{name}: {count}")
+            return
 
-        def search_file(fp: Path) -> None:
-            nonlocal counted
-            try:
-                if _looks_binary(_read_binary_sample(fp), fp):
-                    return
-                # newline="" because the default translates a lone CR into
-                # a newline before anything counts lines, and split_lines
-                # because str.splitlines() also breaks on form feed, NEL
-                # and the rest. Either one numbers a hit differently from
-                # read_file, which reads the bytes and breaks on newlines
-                # -- and the model edits the file by the number this tool
-                # reports.
-                with fp.open("r", encoding="utf-8", errors="replace", newline="") as handle:
-                    text = handle.read()
-            except (PermissionError, OSError):
+        def shown(index: int) -> str:
+            return redact_file_output(lines[index], path=fp)
+
+        last_printed = -1
+        hit_set = set(hits)
+        for hit in hits:
+            counted += 1
+            if counted > cap:
                 return
-            lines = split_lines(text)
-            hits = [index for index, line in enumerate(lines) if regex.search(line)]
-            if not hits:
-                return
-            # The protected-path check costs milliseconds per file (it resolves
-            # every listed prefix), which over a whole tree was most of a
-            # search's time. It gates what is disclosed, so it runs before
-            # anything about this file -- a line, its name, a count -- is
-            # reported, and only for the files that would report something.
-            if _is_sensitive_access_path(fp.resolve(strict=False), workspace=workspace_root):
-                return
-            if output_mode != "content":
-                counted += 1
-                if counted <= cap:
-                    results.append(str(fp) if output_mode == "files" else f"{fp}: {len(hits)}")
-                return
+            if not around:
+                matches.append(f"{name}:{hit + 1}: {shown(hit)}")
+                continue
+            start = max(hit - around, last_printed + 1)
+            end = hit + around
+            if matches and start > last_printed + 1:
+                matches.append("--")
+            for index in range(start, end + 1):
+                if index not in lines or (index in hit_set and index > hit):
+                    # Past the last line, or a later match inside this one's
+                    # trailing context, which is printed, and counted, on its
+                    # own turn.
+                    end = index - 1
+                    break
+                separator = ":" if index in hit_set else "-"
+                matches.append(f"{name}{separator}{index + 1}{separator} {shown(index)}")
+            last_printed = max(last_printed, end)
 
-            def shown(index: int) -> str:
-                return redact_file_output(_clip_grep_line(lines[index]), path=fp)
-
-            last_printed = -1
-            hit_set = set(hits)
-            for hit in hits:
-                counted += 1
-                if counted > cap:
-                    return
-                if not around:
-                    results.append(f"{fp}:{hit + 1}: {shown(hit)}")
-                    continue
-                start = max(hit - around, last_printed + 1)
-                end = min(hit + around, len(lines) - 1)
-                if results and start > last_printed + 1:
-                    results.append("--")
-                for index in range(start, end + 1):
-                    if index in hit_set:
-                        if index > hit:
-                            # A later match inside this one's trailing context
-                            # is printed, and counted, on its own turn.
-                            end = index - 1
-                            break
-                        results.append(f"{fp}:{index + 1}: {shown(index)}")
-                    else:
-                        results.append(f"{fp}-{index + 1}- {shown(index)}")
-                last_printed = max(last_printed, end)
-
-        skipped = 0
-        if base.is_file():
-            search_file(base)
-        else:
-            rules = None if include_ignored else IgnoreRules(base)
-            for fp, is_dir in walk(base, rules):
+    request = {
+        "tool": "grep",
+        "base": str(base),
+        "pattern": pattern,
+        "ignore_case": bool(ignore_case),
+        "include": include,
+        "include_ignored": bool(include_ignored),
+        "content": output_mode == "content",
+        "wanted": cap,
+        "around": around,
+        "binary_suffixes": sorted(_BINARY_EXTENSIONS),
+        "roots": [str(root) for root in strict_roots],
+    }
+    loop = asyncio.get_running_loop()
+    async with contextlib.aclosing(run_search(request)) as messages:
+        async for message in messages:
+            if "blocked" in message:
+                matches.append(_outside_marker(message["blocked"], strict_roots))
+            elif "file" in message:
+                found = (message["count"], message["hits"], dict(message["lines"]))
+                await loop.run_in_executor(None, take, message["file"], *found)
                 if counted > cap:
                     break
-                marker = _workspace_strict_candidate_marker(
-                    "grep_search",
-                    fp,
-                    strict_roots=strict_roots,
-                )
-                if marker is not None:
-                    results.append(marker)
-                    continue
-                if is_dir or not fp.is_file():
-                    continue
-                if include and not _include_matches(fp, base, include):
-                    continue
-                search_file(fp)
-            if rules is not None:
-                skipped = rules.skipped
-
-        return results, counted > cap, skipped
-
-    matches, truncated, skipped = await loop.run_in_executor(None, _search)
+            else:
+                skipped = message["skipped"]
     if not matches:
         hint = _IGNORED_HINT if skipped else ""
         return f"No matches for '{pattern}'{hint}"
-    if truncated:
+    if counted > cap:
         unit = "matches" if output_mode == "content" else "files"
         matches.append(
             f"(Showing the first {cap} {unit}; there are more. Narrow the pattern, path or"

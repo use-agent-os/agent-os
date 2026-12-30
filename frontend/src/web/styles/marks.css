@@ -1,0 +1,23 @@
+/* The mark in place of a character that shows nothing or turns the text around
+ * (src/lib/github/marks.tsx): on the review page, on Home and in the Inbox. */
+
+@layer components {
+  .gr-mark {
+    margin-inline: 1px;
+    padding-inline: 0.1875rem;
+    border-radius: 0.1875rem;
+    font-family: var(--font-mono);
+    font-size: 0.6875rem;
+    white-space: nowrap;
+    color: var(--warn);
+    background: color-mix(in oklab, var(--warn) 12%, transparent);
+    box-shadow: inset 0 0 0 1px color-mix(in oklab, var(--warn) 34%, transparent);
+    user-select: none;
+  }
+}
+
+@media (forced-colors: active) {
+  .gr-mark {
+    border: 1px solid CanvasText;
+  }
+}

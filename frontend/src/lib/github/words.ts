@@ -1,7 +1,10 @@
 import { t, type MessageKey } from '@/i18n'
 import '@/i18n/en/webGithub'
+import { hasReadyChange } from '@/lib/attention-inbox'
 import type { ActivityState } from '@/views/activity/StatusGlyph'
 import type { WorkEvent, WorkTicket } from '@/lib/protocol/work.generated'
+import type { WorkChange, WorkChangeChecks } from '@/lib/protocol/work_change.generated'
+import { plain } from './logic'
 
 // Every fixed word the gateway answers `work.*` with, and its text.
 //
@@ -141,6 +144,57 @@ export const HOLD_WORDS: Record<string, Fix> = {
   safe_mode: { title: 'webGithub.holdSafeMode', fix: 'webGithub.holdSafeModeFix' },
 }
 
+/**
+ * Why changes of the code are held: `work.status` `change.reason`, and the `reason`
+ * of a decision refused with `work.change_held`.
+ */
+export const CHANGE_HOLD_WORDS: Record<string, Fix> = {
+  disabled: {
+    title: 'webGithub.changeDisabled',
+    fix: 'webGithub.changeDisabledFix',
+    setting: 'work.change.enabled',
+  },
+  not_available: {
+    title: 'webGithub.changeNotAvailable',
+    fix: 'webGithub.changeNotAvailableFix',
+  },
+  repository_changed: {
+    title: 'webGithub.changeRepository',
+    fix: 'webGithub.changeRepositoryFix',
+    setting: 'work.github.repo',
+  },
+  change_nobody_allowed: {
+    title: 'webGithub.changeNobodyAllowed',
+    fix: 'webGithub.changeNobodyAllowedFix',
+    setting: 'work.change.allowed_users',
+  },
+  change_user_cannot_ask: {
+    title: 'webGithub.changeUserCannotAsk',
+    fix: 'webGithub.changeUserCannotAskFix',
+    setting: 'work.change.allowed_users',
+  },
+  check_command_missing: {
+    title: 'webGithub.changeCheckMissing',
+    fix: 'webGithub.changeCheckMissingFix',
+    setting: 'work.change.check_command',
+  },
+  check_path_refused: {
+    title: 'webGithub.changeCheckPath',
+    fix: 'webGithub.changeCheckPathFix',
+    setting: 'work.change.check_read_paths',
+  },
+  change_tools_reduced: {
+    title: 'webGithub.changeToolsReduced',
+    fix: 'webGithub.changeToolsReducedFix',
+    setting: 'tools',
+  },
+  git_not_found: { title: 'webGithub.changeGitNotFound', fix: 'webGithub.changeGitNotFoundFix' },
+  cannot_confine: {
+    title: 'webGithub.changeCannotConfine',
+    fix: 'webGithub.changeCannotConfineFix',
+  },
+}
+
 /** `work.status` `lastError`: why the last read failed. */
 export const ERROR_WORDS: Record<string, Fix> = {
   account_mismatch: {
@@ -188,6 +242,9 @@ export const ERROR_WORDS: Record<string, Fix> = {
   thread_locked: { title: 'webGithub.errThreadLocked', fix: 'webGithub.errThreadLockedFix' },
   thread_moved: { title: 'webGithub.errThreadMoved', fix: 'webGithub.errThreadMovedFix' },
   thread_too_long: { title: 'webGithub.errThreadTooLong', fix: 'webGithub.errThreadTooLongFix' },
+  // Never of a read: of a change that was approved, on its ticket.
+  push_failed: { title: 'webGithub.errPushFailed', fix: 'webGithub.errPushFailedFix' },
+  publish_error: { title: 'webGithub.errPublish', fix: 'webGithub.errPublishFix' },
   internal: { title: 'webGithub.errInternal', fix: 'webGithub.errInternalFix' },
 }
 
@@ -204,6 +261,8 @@ export const STAGE_WORDS: Record<WorkTicket['stage'], MessageKey> = {
 /** Why a ticket is where it is, the next step in a few words, and in full. */
 interface TicketWord {
   why: MessageKey
+  /** The run, its change or its reply came to nothing: a failure, not a question to the owner. */
+  failed?: true
   do?: MessageKey
   next: MessageKey
 }
@@ -214,15 +273,27 @@ interface TicketWord {
  * error or a hold word instead: `replyTrouble`.
  */
 export const TICKET_WORDS: Record<string, TicketWord> = {
-  timed_out: { why: 'webGithub.whyTimedOut', do: 'webGithub.doAsk', next: 'webGithub.nextSession' },
-  run_failed: {
-    why: 'webGithub.whyRunFailed',
+  timed_out: {
+    why: 'webGithub.whyTimedOut',
+    failed: true,
     do: 'webGithub.doAsk',
     next: 'webGithub.nextSession',
   },
-  no_answer: { why: 'webGithub.whyNoAnswer', do: 'webGithub.doAsk', next: 'webGithub.nextSession' },
+  run_failed: {
+    why: 'webGithub.whyRunFailed',
+    failed: true,
+    do: 'webGithub.doAsk',
+    next: 'webGithub.nextRunFailed',
+  },
+  no_answer: {
+    why: 'webGithub.whyNoAnswer',
+    failed: true,
+    do: 'webGithub.doAsk',
+    next: 'webGithub.nextSession',
+  },
   interrupted: {
     why: 'webGithub.whyInterrupted',
+    failed: true,
     do: 'webGithub.doAsk',
     next: 'webGithub.nextInterrupted',
   },
@@ -233,32 +304,38 @@ export const TICKET_WORDS: Record<string, TicketWord> = {
   },
   reply_not_sent: {
     why: 'webGithub.whyReplyNotSent',
+    failed: true,
     do: 'webGithub.doAsk',
     next: 'webGithub.nextSession',
   },
   // The same end, when the gateway stopped before it could note it.
   delivery_timeout: {
     why: 'webGithub.whyReplyNotSent',
+    failed: true,
     do: 'webGithub.doAsk',
     next: 'webGithub.nextSession',
   },
   reply_thread_locked: {
     why: 'webGithub.whyReplyThreadLocked',
+    failed: true,
     do: 'webGithub.doUnlockThread',
     next: 'webGithub.nextLocked',
   },
   reply_not_found: {
     why: 'webGithub.whyReplyNotFound',
+    failed: true,
     do: 'webGithub.doStopGone',
     next: 'webGithub.nextAsk',
   },
   reply_rejected: {
     why: 'webGithub.whyReplyRejected',
+    failed: true,
     do: 'webGithub.doAsk',
     next: 'webGithub.nextSession',
   },
   reply_thread_moved: {
     why: 'webGithub.whyReplyThreadMoved',
+    failed: true,
     do: 'webGithub.doStopMoved',
     next: 'webGithub.nextMoved',
   },
@@ -267,7 +344,164 @@ export const TICKET_WORDS: Record<string, TicketWord> = {
     do: 'webGithub.doLookReply',
     next: 'webGithub.nextPostedAsOther',
   },
-  // These two never wait for the owner: the first ended, the second goes on by itself.
+  // A change of the code.
+  change_ready: { why: 'webGithub.whyChangeReady', next: 'webGithub.nextChangeReady' },
+  change_not_allowed: {
+    why: 'webGithub.whyChangerNotAllowed',
+    next: 'webGithub.nextChangerNotAllowed',
+  },
+  no_change: {
+    why: 'webGithub.whyNoChange',
+    failed: true,
+    do: 'webGithub.doAsk',
+    next: 'webGithub.nextChangeFailed',
+  },
+  change_too_large: {
+    why: 'webGithub.whyChangeTooLarge',
+    failed: true,
+    do: 'webGithub.doAsk',
+    next: 'webGithub.nextChangeFailed',
+  },
+  change_not_reviewable: {
+    why: 'webGithub.whyChangeNotReviewable',
+    failed: true,
+    do: 'webGithub.doAsk',
+    next: 'webGithub.nextChangeFailed',
+  },
+  repository_too_large: {
+    why: 'webGithub.whyRepositoryTooLarge',
+    failed: true,
+    do: 'webGithub.doAsk',
+    next: 'webGithub.nextChangeFailed',
+  },
+  fetch_failed: {
+    why: 'webGithub.whyFetchFailed',
+    failed: true,
+    do: 'webGithub.doAsk',
+    next: 'webGithub.nextChangeFailed',
+  },
+  change_has_link: {
+    why: 'webGithub.whyHasLink',
+    failed: true,
+    do: 'webGithub.doAsk',
+    next: 'webGithub.nextHasLink',
+  },
+  change_has_submodule: {
+    why: 'webGithub.whyHasSubmodule',
+    failed: true,
+    do: 'webGithub.doAsk',
+    next: 'webGithub.nextHasSubmodule',
+  },
+  change_has_repository: {
+    why: 'webGithub.whyHasRepository',
+    failed: true,
+    do: 'webGithub.doAsk',
+    next: 'webGithub.nextHasRepository',
+  },
+  change_has_special_file: {
+    why: 'webGithub.whyHasSpecialFile',
+    failed: true,
+    do: 'webGithub.doAsk',
+    next: 'webGithub.nextHasSpecialFile',
+  },
+  change_has_binary: {
+    why: 'webGithub.whyHasBinary',
+    failed: true,
+    do: 'webGithub.doAsk',
+    next: 'webGithub.nextHasBinary',
+  },
+  change_has_lfs_pointer: {
+    why: 'webGithub.whyHasLfsPointer',
+    failed: true,
+    do: 'webGithub.doAsk',
+    next: 'webGithub.nextHasLfsPointer',
+  },
+  change_has_forbidden_name: {
+    why: 'webGithub.whyHasForbiddenName',
+    failed: true,
+    do: 'webGithub.doAsk',
+    next: 'webGithub.nextHasForbiddenName',
+  },
+  change_path_too_long: {
+    why: 'webGithub.whyPathTooLong',
+    failed: true,
+    do: 'webGithub.doAsk',
+    next: 'webGithub.nextPathTooLong',
+  },
+  change_check_not_confined: {
+    why: 'webGithub.whyNotConfined',
+    failed: true,
+    do: 'webGithub.doCheckConfined',
+    next: 'webGithub.nextNotConfined',
+  },
+  change_commit_gone: {
+    why: 'webGithub.whyCommitGone',
+    failed: true,
+    do: 'webGithub.doStartOver',
+    next: 'webGithub.nextCommitGone',
+  },
+  change_public_unknown: {
+    why: 'webGithub.whyPublicUnknown',
+    failed: true,
+    do: 'webGithub.doAsk',
+    next: 'webGithub.nextPublicUnknown',
+  },
+  change_pull_unusable: {
+    why: 'webGithub.whyPullUnusable',
+    failed: true,
+    do: 'webGithub.doStartOver',
+    next: 'webGithub.nextPullUnusable',
+  },
+  publish_branch_moved: {
+    why: 'webGithub.whyBranchMoved',
+    failed: true,
+    do: 'webGithub.doStartOver',
+    next: 'webGithub.nextBranchMoved',
+  },
+  publish_pull_closed: {
+    why: 'webGithub.whyPullClosed',
+    failed: true,
+    do: 'webGithub.doPullClosed',
+    next: 'webGithub.nextPullClosed',
+  },
+  publish_fork_refused: {
+    why: 'webGithub.whyForkRefused',
+    failed: true,
+    next: 'webGithub.nextNotPublished',
+  },
+  publish_login_unusable: {
+    why: 'webGithub.whyLoginUnusable',
+    failed: true,
+    next: 'webGithub.nextLoginUnusable',
+  },
+  publish_refused: {
+    why: 'webGithub.whyPublishRefused',
+    failed: true,
+    next: 'webGithub.nextNotPublished',
+  },
+  publish_workflow_refused: {
+    why: 'webGithub.whyWorkflowRefused',
+    failed: true,
+    next: 'webGithub.nextWorkflowRefused',
+  },
+  publish_not_done: {
+    why: 'webGithub.whyPublishNotDone',
+    failed: true,
+    next: 'webGithub.nextNotPublished',
+  },
+  publish_not_as_approved: {
+    why: 'webGithub.whyNotAsApproved',
+    failed: true,
+    next: 'webGithub.nextNotAsApproved',
+  },
+  // These never wait for the owner: two are over, two go on by themselves.
+  change_discarded: {
+    why: 'webGithub.whyChangeDiscarded',
+    next: 'webGithub.nextChangeDiscarded',
+  },
+  change_held: { why: 'webGithub.whyChangeHeld', next: 'webGithub.nextChangeHeld' },
+  // On a version only: its ticket goes on.
+  change_put_back: { why: 'webGithub.whyPutBack', next: 'webGithub.nextPutBack' },
   agent_changed: { why: 'webGithub.whyAgentChanged', next: 'webGithub.nextAgentChanged' },
   repository_changed: { why: 'webGithub.whyRepositoryChanged', next: 'webGithub.nextRepository' },
 }
@@ -291,6 +525,55 @@ export const REASON_WORDS: Record<string, MessageKey> = {
   edited_by_other: 'webGithub.whyEditedByOther',
   daily_limit: 'webGithub.whyDailyLimit',
   comment_gone: 'webGithub.whyCommentGone',
+  change_request: 'webGithub.whyChangeRequest',
+  owner_note: 'webGithub.whyOwnerNote',
+  change_not_allowed: 'webGithub.whyChangeNotAllowed',
+  change_daily_limit: 'webGithub.whyChangeDailyLimit',
+  change_in_pull_request: 'webGithub.whyChangeInPull',
+}
+
+/** A change's `state`. */
+export const CHANGE_STATE_WORDS: Record<WorkChange['state'], MessageKey> = {
+  writing: 'webGithub.changeWriting',
+  ready: 'webGithub.changeReady',
+  approved: 'webGithub.changeApproved',
+  published: 'webGithub.changePublished',
+  discarded: 'webGithub.changeDiscarded',
+  superseded: 'webGithub.changeSuperseded',
+  failed: 'webGithub.changeFailed',
+}
+
+/**
+ * Whether anything of a change is public. A pushed commit stays in the agent's fork,
+ * also when no pull request came of it, so this never follows from the `state`. Once a
+ * change was approved, only what is noted is certain: a push or a draft that is not may
+ * just be missing.
+ */
+export function publicText(
+  change: Pick<WorkChange, 'approvedAt' | 'pushedAt' | 'pull' | 'head' | 'repo'>,
+): string {
+  const { approvedAt, pushedAt, pull, head, repo } = change
+  if (approvedAt == null && pushedAt == null) return t('webGithub.changeNotPublic')
+  const commit = t(pushedAt == null ? 'webGithub.changeMayBePublic' : 'webGithub.changePublic')
+  if (pull || !head) return commit
+  const branch = plain(`${head.owner}:${head.branch}`)
+  return `${commit} ${t('webGithub.draftMayBeOpen', { repo: plain(repo), branch })}`
+}
+
+/** How the check of a change ended, from the gateway's record of it. */
+export const CHECK_WORDS: Record<WorkChangeChecks['state'], MessageKey> = {
+  passed: 'webGithub.checkPassed',
+  failed: 'webGithub.checkFailed',
+  timed_out: 'webGithub.checkTimedOut',
+  not_started: 'webGithub.checkNotStarted',
+}
+
+/** What to look at twice in a changed file: its `flags`. */
+export const FLAG_WORDS: Record<string, MessageKey> = {
+  automation: 'webGithub.flagAutomation',
+  agent_rules: 'webGithub.flagAgentRules',
+  executable: 'webGithub.flagExecutable',
+  hidden_text: 'webGithub.flagHiddenText',
 }
 
 /** *table*'s entry for *word*, never one inherited from `Object`. */
@@ -334,6 +617,15 @@ export function holdText(reason: string | null | undefined): FixText {
   return fixText(entry(HOLD_WORDS, reason), reason ?? '', null)
 }
 
+/**
+ * Why changes of the code are held, from `change.reason` or a refused decision. What
+ * holds all of GitHub work holds them too.
+ */
+export function changeHoldText(reason: string | null | undefined): FixText {
+  const found = entry(CHANGE_HOLD_WORDS, reason) ?? entry(HOLD_WORDS, reason)
+  return fixText(found, reason ?? '', null)
+}
+
 /** Why the last read failed, from `lastError`: `word`, `word (HTTP n)` or `internal: Name`. */
 export function errorText(lastError: string | null | undefined): FixText {
   const said = (lastError ?? '').trim()
@@ -341,7 +633,12 @@ export function errorText(lastError: string | null | undefined): FixText {
   return fixText(entry(ERROR_WORDS, word), said, said === word ? null : said)
 }
 
-/** Why the last try to post a reply failed, while it is still tried; null before one did. */
+/** Whether an approved change of the ticket is on its way to GitHub: it owes no reply yet. */
+export function publishes(ticket: { stage: string; change?: WorkTicket['change'] }): boolean {
+  return ticket.stage === 'replying' && ticket.change?.state === 'approved'
+}
+
+/** Why the last try to post or to publish failed, while it is still tried; null before one did. */
 export function replyTrouble(reason: string | null | undefined): string | null {
   if (!reason) return null
   const said = entry(HOLD_WORDS, reason) ? holdText(reason) : errorText(reason)
@@ -374,6 +671,24 @@ export function ticketWhy(reason: string | null | undefined): TicketNote {
   }
 }
 
+/**
+ * Why a ticket waits for the owner, in one line of a list with other things that wait. A
+ * change that is ready comes first, also when an earlier approval of it came to nothing.
+ */
+export function waitingText(ticket: WorkTicket): string {
+  const { stageReason } = ticket
+  const { why } = ticketWhy(stageReason)
+  if (!hasReadyChange(ticket)) return why
+  const ready = t('webGithub.waitingChange')
+  return stageReason && stageReason !== 'change_ready' ? `${ready} · ${why}` : ready
+}
+
+/** The glyph for it: a change to review waits for the owner also where publishing it failed. */
+export function waitingGlyph(ticket: WorkTicket): 'needs_you' | 'failed' {
+  if (hasReadyChange(ticket)) return 'needs_you'
+  return entry(TICKET_WORDS, ticket.stageReason)?.failed ? 'failed' : 'needs_you'
+}
+
 export function decisionText(decision: string): string {
   const key = entry(DECISION_WORDS, decision)
   return key ? t(key) : t('webGithub.decidedUnknown', { word: decision })
@@ -382,6 +697,21 @@ export function decisionText(decision: string): string {
 export function reasonText(reason: string): string {
   const key = entry(REASON_WORDS, reason)
   return key ? t(key) : t('webGithub.whyDecisionUnknown', { word: reason })
+}
+
+export function changeStateText(state: string): string {
+  const key = entry(CHANGE_STATE_WORDS, state)
+  return key ? t(key) : t('webGithub.changeUnknown', { word: state })
+}
+
+export function checkText(state: string): string {
+  const key = entry(CHECK_WORDS, state)
+  return key ? t(key) : t('webGithub.checkUnknown', { word: state })
+}
+
+export function flagText(flag: string): string {
+  const key = entry(FLAG_WORDS, flag)
+  return key ? t(key) : t('webGithub.flagUnknown', { word: flag })
 }
 
 /** A ticket's stage as one of the shared state glyphs. */

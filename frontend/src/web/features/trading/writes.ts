@@ -18,8 +18,8 @@ import { TRADING_ROOT, TRADE_APPROVALS_KEY } from './data'
 // any other connection.
 //
 // A paired browser's views also ask the engine things nobody else on the
-// page asks: a live price for a swap or a bridge, a token by name, what a
-// wallet lets others spend. Those are not writes, but they make the gateway
+// page asks: a live price for a swap or a bridge, a token by name, the pool a
+// deposit would go into, what a wallet lets others spend. Those are not writes, but they make the gateway
 // call a price source or read the chain for a wallet, so they keep to the
 // same connection and go through `ask()`, behind a list of their own.
 
@@ -81,6 +81,7 @@ const WRITES: ReadonlySet<string> = new Set(TRADING_WRITE_METHODS)
 export const TRADING_TICKET_METHODS = [
   'trading.allowances.list',
   'trading.bridge.quote',
+  'trading.lp.pool',
   'trading.quote',
   'trading.tokens.search',
 ] as const

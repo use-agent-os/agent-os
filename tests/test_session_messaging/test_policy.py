@@ -257,3 +257,39 @@ async def test_a_caller_need_not_be_a_tool_context() -> None:
     assert (await rules.decide("read", _sessions(), None, OTHER_MAIN)).allowed
     operator = policy.Caller(session_key=MAIN, agent_id="main", operator=True)
     assert (await rules.decide("read", _sessions(), operator, OTHER_MAIN)).allowed
+
+
+async def test_decide_send_refuses_a_replaced_attempt_but_not_a_released_mark(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The superseded check in ``decide`` itself (the "Also" note of #4293).
+
+    A mark this process knows was released -- its clearing row write failed --
+    does not refuse; any other mark does, including a later claim's.
+    """
+    monkeypatch.setattr(policy, "_RELEASED_MARKS", set(), raising=False)
+    sessions = _sessions()
+    sessions.rows[CHILD] = {
+        "agent_id": "main",
+        "spawned_by": MAIN,
+        "lifecycle": "open",
+        "origin": {"attempt": {"id": "attempt-1", "number": 1, "superseded_by": "attempt-2"}},
+    }
+    refused = await _decide(
+        "send", sessions, _ctx(), CHILD, access=_access(), resolve_subagent_policy=_policy()
+    )
+    assert refused == policy.Decision(
+        False, f"Session '{CHILD}' was replaced by a retry and takes no new messages"
+    )
+    note = getattr(policy, "note_released_mark", None)
+    assert callable(note), "no released-mark registry for the message refusal"
+    note("attempt-1", "attempt-2")
+    allowed = await _decide(
+        "send", sessions, _ctx(), CHILD, access=_access(), resolve_subagent_policy=_policy()
+    )
+    assert allowed.allowed
+    sessions.rows[CHILD]["origin"]["attempt"]["superseded_by"] = "attempt-3"
+    refused_again = await _decide(
+        "send", sessions, _ctx(), CHILD, access=_access(), resolve_subagent_policy=_policy()
+    )
+    assert not refused_again.allowed

@@ -1,12 +1,12 @@
 import { useId } from 'react'
 import { t } from '@/i18n'
 import '@/i18n/en/webGithub'
+import { eventThread, githubUrl, plain } from '@/lib/github/logic'
+import type { useEvents } from '@/lib/github/use-work'
+import { decisionText, reasonText } from '@/lib/github/words'
 import type { WorkEvent } from '@/lib/protocol/work.generated'
 import { LoadingRegion, Skeleton } from '@/web/components/ui/states'
-import { eventThread, githubUrl, plain } from './logic'
 import { GitHubLink, Older, ReadError, When } from './parts'
-import type { useEvents } from './use-work'
-import { decisionText, reasonText } from './words'
 
 // What was decided on each comment, and why. "Would accept" is drawn apart from
 // the rest and says "not run": nothing happened for such a comment.
@@ -44,7 +44,11 @@ export function DecisionList({
   return (
     <ol role="list" className="gh-decisions" data-in-thread={inThread || undefined}>
       {events.map((event) => {
-        const login = plain(event.actorLogin) || t('webGithub.unnamedAccount')
+        // The owner's own words come from this console, not from an account on GitHub.
+        const login =
+          event.reason === 'owner_note'
+            ? t('webGithub.you')
+            : plain(event.actorLogin) || t('webGithub.unnamedAccount')
         const text = plain(event.excerpt)
         const who = inThread ? login : `${login} ${eventThread(event.repoThread, repo)}`
         const name = (

@@ -54,7 +54,7 @@ def _request(workspace: Path) -> SandboxRequest:
         cwd=workspace,
         action_kind="shell.background",
         policy=policy,
-        env={"PATH": "/bin:/usr/bin"},
+        env={"PATH": "/bin:/usr/bin", "OPENROUTER_API_KEY": "sk-not-a-real-one"},
     )
 
 
@@ -94,7 +94,10 @@ async def test_spawn_sandboxed_background_supports_seatbelt_and_cleans_files(
     assert argv[3:] == ("sh", "-lc", "sleep 10")
     kwargs = captured["kwargs"]
     assert kwargs["cwd"] == str(tmp_path)
-    assert kwargs["env"] == {"PATH": "/bin:/usr/bin"}
+    # What the policy names and a folder of its own, as in the foreground.
+    env = kwargs["env"]
+    assert isinstance(env, dict) and set(env) == {"PATH", "TMPDIR"}
+    assert env["PATH"] == "/bin:/usr/bin" and "agentos-seatbelt-tmp-" in env["TMPDIR"]
     assert spawned.process.pid == 12345
 
     session = shell._BgSession(

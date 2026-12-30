@@ -140,6 +140,31 @@ def lifecycle_denial(session_key: str, session: Any) -> str | None:
     return f"Session '{session_key}' is {lifecycle} and takes no new messages"
 
 
+#: ``(attempt id, superseded_by mark)`` pairs this process knows were
+#: released, whose clearing row write failed: the persisted mark is stranded
+#: (no successor row), so it must not refuse the attempt it names. Keyed by
+#: the exact mark, which a later claim overwrites with its own attempt id,
+#: so a new retry of the same attempt is refused again from its claim on.
+_RELEASED_MARKS: set[tuple[str, str]] = set()
+_RELEASED_MARKS_MAX = 4096
+
+
+def note_released_mark(attempt_id: str, mark: str) -> None:
+    """Remember that the ``superseded_by`` *mark* on *attempt_id* was released.
+
+    Only for a mark proven stranded -- its retry's spawn failed, or the boot
+    sweep found no successor row -- whose clearing write then failed. The
+    refusal below stays synchronous and never guesses from a missing
+    successor row: while a retry is still starting, its mark has no
+    successor row either, and that attempt must stay refused.
+    """
+    if not attempt_id or not mark:
+        return
+    if len(_RELEASED_MARKS) >= _RELEASED_MARKS_MAX:
+        _RELEASED_MARKS.clear()
+    _RELEASED_MARKS.add((attempt_id, mark))
+
+
 def superseded_denial(session_key: str, session: Any) -> str | None:
     """Why the spawned child *session* takes no message: a retry replaced it; else None.
 
@@ -149,11 +174,15 @@ def superseded_denial(session_key: str, session: Any) -> str | None:
     only when that spawn fails. From the claim on, a turn there would run
     next to the new attempt (in its worktree, for a coding harness), so the
     session is refused even while its row is still open: the close that
-    follows can fail, and a restart can come first.
+    follows can fail, and a restart can come first. The one exception is a
+    mark this process knows was released and could not clear from the row
+    (:func:`note_released_mark`): no successor exists for it to run beside.
     """
     origin = row_field(session, "origin")
     record = origin.get(ATTEMPT_ORIGIN_KEY) if isinstance(origin, dict) else None
     if not isinstance(record, dict) or not record.get("superseded_by"):
+        return None
+    if (str(record.get("id") or ""), str(record["superseded_by"])) in _RELEASED_MARKS:
         return None
     return f"Session '{session_key}' was replaced by a retry and takes no new messages"
 

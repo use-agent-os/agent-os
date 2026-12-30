@@ -12,7 +12,7 @@ import {
   statusDelay,
   until,
 } from './logic'
-import { status, ticket } from '@/test/web-github'
+import { status, ticket } from '@/test/github-work'
 import { ADD_AGENT, CONFIG_EXAMPLE, SIGN_IN } from './setup-example'
 
 describe('text and links from GitHub', () => {
@@ -135,8 +135,8 @@ describe('reading the state again', () => {
   it('takes the parts a change names, and all of them when it names none', () => {
     expect(changedParts({ reasons: ['tickets', 'source'] })).toEqual(['source', 'tickets'])
     expect(changedParts({ reasons: ['later'] })).toEqual([])
-    expect(changedParts({})).toEqual(['source', 'events', 'tickets'])
-    expect(changedParts(undefined)).toEqual(['source', 'events', 'tickets'])
+    expect(changedParts({})).toEqual(['source', 'events', 'tickets', 'changes'])
+    expect(changedParts(undefined)).toEqual(['source', 'events', 'tickets', 'changes'])
   })
 })
 

@@ -17,6 +17,9 @@ export interface TraySources {
   orders: readonly Pick<Order, 'status'>[]
   /** The engine's own count of awaiting orders, when it sent one. */
   ordersPending: number
+  /** GitHub tickets that need the user, and whether the gateway has more than it lists. */
+  tickets: number
+  moreTickets: boolean
   /** Live DCA mandates (`trading.dca.list`). */
   mandates: readonly Mandate[]
 }
@@ -61,6 +64,8 @@ export function traySummaryFrom(src: TraySources): TraySummary {
     liveTurns: src.liveTurns,
     approvalsPending: src.toolApprovals + tradeApprovals,
     tradeApprovals,
+    tickets: src.tickets,
+    moreTickets: src.moreTickets,
     nextMandate: nextMandate(src.mandates),
   }
 }
@@ -70,6 +75,8 @@ export function sameSummary(a: TraySummary, b: TraySummary): boolean {
     a.liveTurns === b.liveTurns &&
     a.approvalsPending === b.approvalsPending &&
     a.tradeApprovals === b.tradeApprovals &&
+    a.tickets === b.tickets &&
+    a.moreTickets === b.moreTickets &&
     a.nextMandate?.label === b.nextMandate?.label &&
     a.nextMandate?.at === b.nextMandate?.at
   )

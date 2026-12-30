@@ -5,17 +5,21 @@ from __future__ import annotations
 import asyncio
 import json
 import os
+import re
 import sys
 import time
 from pathlib import Path
 
 import pytest
 
+from agentos.work import github
 from agentos.work.github import (
+    Fork,
     GhProcess,
     GhResult,
     GitHub,
     GitHubError,
+    Upstream,
     child_environment,
     to_ms,
     to_stamp,
@@ -264,6 +268,144 @@ async def test_a_call_cut_short_says_why_while_an_output_is_still_read(
     else:
         assert isinstance(outcome, GitHubError) and outcome.code == ends
     assert asyncio.all_tasks() <= before | {call}  # nobody goes on reading
+
+
+# ── publishing a change ──────────────────────────────────────────────────────
+
+MINE = {
+    "nameWithOwner": "helper-bot/site",
+    "isArchived": False,
+    "owner": {"databaseId": 900},
+    "parent": {"nameWithOwner": "acme/site"},
+    "defaultBranchRef": {"name": "main"},
+    "ref": {"target": {"oid": "c" * 40}},
+}
+
+
+def _asked(repository: object, **more: object):
+    """A client whose every GraphQL answer is *repository*."""
+
+    async def _run(args, stdin):
+        assert "query" in json.loads(stdin) and "--method" not in args
+        return GhResult(0, json.dumps({"data": {"repository": repository}, **more}).encode())
+
+    return GitHub(_run, "acme/site")
+
+
+def _upstream(*nodes: object, **fields: object) -> dict[str, object]:
+    about = {"nameWithOwner": "acme/site", "isArchived": False, "forks": {"nodes": list(nodes)}}
+    return about | fields
+
+
+@pytest.mark.parametrize(
+    ("node", "taken"),
+    [
+        (MINE, True),
+        ({**MINE, "nameWithOwner": "helper-bot/renamed"}, True),
+        ({**MINE, "parent": {"nameWithOwner": "Acme/Site"}}, True),
+        ({**MINE, "owner": {"databaseId": 2}}, False),
+        ({**MINE, "parent": {"nameWithOwner": "acme/other"}}, False),
+    ],
+)
+async def test_a_fork_counts_by_its_owners_id_and_its_parent(node, taken: bool) -> None:
+    found = (await _asked(_upstream(node)).upstream(900, "agentos/x")).fork
+    assert (found is not None) is taken
+    if found is not None:
+        assert (found.repo, found.commit) == (node["nameWithOwner"], "c" * 40)
+
+
+def _selected(query: str) -> dict[str, object]:
+    """The fields a GraphQL query names, as nested keys. No arguments and no types."""
+    words = iter(re.findall(r"\.\.\. on \w+|\w+|[{}]", re.sub(r"\([^()]*\)", "", query)))
+
+    def _fields() -> dict[str, object]:
+        found: dict[str, object] = {}
+        last = ""
+        for word in words:
+            if word == "}":
+                break
+            if word == "{":
+                inner = _fields()
+                if last.startswith("..."):
+                    found |= inner
+                else:
+                    found[last] = inner
+            else:
+                last = word
+                if not word.startswith("..."):
+                    found[word] = {}
+        return found
+
+    return _fields()["query"]
+
+
+def _only(data: object, fields: dict[str, object]) -> object:
+    """*data* as GitHub answers it: what was asked for, and nothing else."""
+    if isinstance(data, list):
+        return [_only(item, fields) for item in data]
+    if not isinstance(data, dict):
+        return data
+    return {name: _only(data[name], inner) for name, inner in fields.items()}
+
+
+async def test_the_query_names_every_field_that_is_read() -> None:
+    """The simulation answers with all of them, whatever it was asked."""
+    whole = {"repository": _upstream(MINE)}
+    answer = _only(whole, _selected(github._FORK_QUERY))
+    assert answer == whole
+    found = await _asked(answer["repository"]).upstream(900, "agentos/x")
+    assert found == Upstream(False, Fork("helper-bot/site", False, True, "c" * 40))
+
+
+@pytest.mark.parametrize(
+    ("repository", "errors", "said"),
+    [
+        (None, [], "unexpected_answer"),
+        (None, [{"type": "NOT_FOUND"}], "not_found"),
+        (None, [{"type": "FORBIDDEN"}], "forbidden"),
+        (_upstream(), [{"type": "INTERNAL"}], "unexpected_answer"),
+        (_upstream(), [{"message": "no type"}], "unexpected_answer"),
+        (_upstream(), [{"type": "RATE_LIMITED"}], "rate_limited"),
+        (_upstream(forks=None), [], "unexpected_answer"),
+        (_upstream(None), [], "unexpected_answer"),
+        (_upstream({**MINE, "parent": None}), [], "unexpected_answer"),
+        (_upstream({**MINE, "owner": {}}), [], "unexpected_answer"),
+        (_upstream({k: v for k, v in MINE.items() if k != "ref"}), [], "unexpected_answer"),
+        (_upstream(MINE, nameWithOwner="acme/website"), [], "repository_moved"),
+    ],
+)
+async def test_half_an_answer_never_means_that_there_is_no_fork(repository, errors, said) -> None:
+    client = _asked(repository, **({"errors": errors} if errors else {}))
+    with pytest.raises(GitHubError) as caught:
+        await client.upstream(900, "agentos/x")
+    assert caught.value.code == said and not caught.value.status
+
+
+async def test_a_pull_request_from_another_branch_is_left_out() -> None:
+    """GitHub ignores a filter it cannot read, and answers with all there are."""
+
+    def _item(number: int, branch: str, repo: object) -> dict[str, object]:
+        head = {"ref": branch, "sha": "c" * 40, "repo": repo}
+        url = f"https://github.invalid/acme/site/pull/{number}"
+        about = {"number": number, "html_url": url, "state": "open", "user": {"id": 900}}
+        return about | {"head": head}
+
+    async def _run(args, _stdin):
+        assert "head=helper-bot:agentos/x" in args and "state=all" in args
+        items = [_item(1, "main", None), _item(2, "agentos/x", None)]
+        return GhResult(0, json.dumps(items).encode())
+
+    (pull,) = await GitHub(_run, "acme/site").pulls("helper-bot", "agentos/x")
+    assert (pull.number, pull.head_repo, pull.open, pull.author_id) == (2, None, True, 900)
+
+
+@pytest.mark.parametrize("answer", [{}, {"owner": None, "parent": None}, {"owner": "x"}])
+async def test_an_odd_answer_about_a_new_fork_names_nobody(answer: object) -> None:
+    async def _run(_args, _stdin):
+        return GhResult(0, json.dumps(answer).encode())
+
+    made = await GitHub(_run, "acme/site").create_fork()
+    assert (made.owner_id, made.parent) == (None, "")
 
 
 async def test_a_missing_program_is_a_failure_not_a_crash() -> None:

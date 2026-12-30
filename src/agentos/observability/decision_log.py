@@ -31,7 +31,13 @@ log = structlog.get_logger(__name__)
 
 SCHEMA_VERSION = 16
 _INTENT_SUMMARY_MAX_CHARS = 500
-_EMAIL_RE = re.compile(r"\b[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}\b", re.IGNORECASE)
+#: Group 1 is an address. The second alternative takes a run of the same
+#: characters that is none, in one piece: a run without an ``@`` was tried again
+#: from every word in it, and one message of 100 KB held the gateway for half a
+#: minute.
+_EMAIL_RE = re.compile(
+    r"(\b[A-Z0-9._%+-]++@[A-Z0-9.-]+\.[A-Z]{2,}\b)|\b[A-Z0-9._%+-]++", re.IGNORECASE
+)
 _URL_RE = re.compile(r"https?://[^\s<>'\"]+", re.IGNORECASE)
 _SECRET_ASSIGN_RE = re.compile(
     r"\b(api[_-]?key|token|secret|password|authorization)\s*[:=]\s*([^\s,;]+)",
@@ -220,7 +226,7 @@ def build_intent_summary(message: str, max_chars: int = _INTENT_SUMMARY_MAX_CHAR
     # coverage that held only by accident and not at all for an IP, a bare
     # service name or a port, which is what a container setup produces.
     text = mask_url_userinfo(text, mask="[secret]")
-    text = _EMAIL_RE.sub("[email]", text)
+    text = _EMAIL_RE.sub(lambda m: "[email]" if m.group(1) else m.group(0), text)
     text = _SECRET_ASSIGN_RE.sub(lambda m: f"{m.group(1)}=[secret]", text)
     # Path redaction runs before the generic long-secret catch-all: a
     # realistic path (most are 32+ chars once a couple of directories deep)

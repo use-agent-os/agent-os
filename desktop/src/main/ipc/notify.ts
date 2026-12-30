@@ -46,6 +46,13 @@ export function sanitizeTarget(raw: unknown): NotifyTarget {
       const orderId = text(obj.orderId, 128)
       return orderId ? { type: 'trading', orderId } : { type: 'trading' }
     }
+    case 'github': {
+      const ticket = text(obj.ticket, 128)
+      if (!ticket) return { type: 'github' }
+      return obj.review === true
+        ? { type: 'github', ticket, review: true }
+        : { type: 'github', ticket }
+    }
     case 'settings':
       return { type: 'settings' }
     default:

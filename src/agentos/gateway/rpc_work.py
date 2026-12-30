@@ -37,12 +37,12 @@ def _refuse_agent(ctx: RpcContext) -> None:
         )
 
 
-def _require_operator(ctx: RpcContext) -> None:
+def _require_operator(ctx: RpcContext, action: str = "Stopping a ticket") -> None:
     binding = agent_binding(ctx)
     if binding is not None:
         raise RpcHandlerError(
             "work.operator_required",
-            "Stopping a ticket is the owner's decision: an agent cannot make it, and neither "
+            f"{action} is the owner's decision: an agent cannot make it, and neither "
             "can a connection that proves no owner secret.",
             details=binding.to_dict(),
         )
@@ -100,7 +100,7 @@ def _next(rows: list[dict[str, Any]], limit: int, column: str) -> str | None:
     return f"{last[column]}:{last['row_id']}"
 
 
-def _ticket(row: dict[str, Any]) -> dict[str, Any]:
+def _ticket(row: dict[str, Any], change: dict[str, Any] | None = None) -> dict[str, Any]:
     try:
         opened_by = str(json.loads(row["grant_json"]).get("actor_login") or "")
     except (AttributeError, ValueError):
@@ -119,6 +119,7 @@ def _ticket(row: dict[str, Any]) -> dict[str, Any]:
         "sessionKey": row["session_key"],
         "attempt": row["attempt"],
         "replyUrl": row["reply_url"],
+        "change": change,
         "createdAt": row["created_at_ms"],
         "updatedAt": row["updated_at_ms"],
         "endedAt": row["ended_at_ms"],
@@ -156,11 +157,13 @@ async def _handle_work_tickets(params: dict | None, ctx: RpcContext) -> dict[str
     _refuse_agent(ctx)
     params = params if isinstance(params, dict) else {}
     limit = _limit(params)
-    rows = await _service().store.tickets(
+    service = _service()
+    rows = await service.store.tickets(
         limit=limit + 1, before=_cursor(params), stage=_stage(params)
     )
+    changes = await service.change_store.latest(row["ticket_id"] for row in rows[:limit])
     return {
-        "tickets": [_ticket(row) for row in rows[:limit]],
+        "tickets": [_ticket(row, changes.get(row["ticket_id"])) for row in rows[:limit]],
         "nextCursor": _next(rows, limit, "created_at_ms"),
     }
 
@@ -187,7 +190,9 @@ async def _handle_work_stop(params: dict | None, ctx: RpcContext) -> dict[str, A
     ticket_id = _ticket_id(params if isinstance(params, dict) else {})
     if ticket_id is None:
         raise ValueError("params.ticketId is required")
-    ticket, stopped = await _service().stop_ticket(ticket_id)
+    service = _service()
+    ticket, stopped = await service.stop_ticket(ticket_id)
     if ticket is None:
         raise RpcHandlerError("work.not_found", "No ticket has this id")
-    return {"ticket": _ticket(ticket), "stopped": stopped}
+    changes = await service.change_store.latest([ticket_id])
+    return {"ticket": _ticket(ticket, changes.get(ticket_id)), "stopped": stopped}

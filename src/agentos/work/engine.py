@@ -6,10 +6,12 @@ clock), so the order of the steps is all this module holds:
 1. :meth:`Engine.poll` reads new comments, verifies them and commits the
    decisions together with the cursor.
 2. :meth:`Engine.run_next` claims the oldest waiting ticket, runs one turn and
-   saves the cleaned answer, then hands it to the outbox.
+   saves the cleaned answer, then hands it to the outbox. A run for a change of
+   the code posts nothing: what it leaves waits for the owner.
 3. :meth:`Engine.deliver` posts the answer once: it looks for the reply's
    marker first, and right before posting whether the ticket is still open and
    the setup still holds.
+   A change the owner approved is published before that, see ``agentos.work.publish``.
 4. :meth:`Engine.recover` continues what a previous process left behind, and
    :meth:`Engine.set_aside` ends what belongs to an agent that was replaced.
 """
@@ -26,12 +28,15 @@ import structlog
 
 from agentos.work import github as gh
 from agentos.work import reply
+from agentos.work.change import CHANGE_REQUEST, DISABLED, OWNER_NOTE
 from agentos.work.model import (
     ACCEPT_OBSERVE,
     ACCEPTED,
     JOINED,
+    MAX_TRIES,
     REPLYING,
     SOURCE,
+    ChangePolicy,
     Comment,
     Decision,
     Policy,
@@ -65,6 +70,10 @@ class HeldError(Exception):
     """The setup does not hold any more, seen right before posting."""
 
 
+class RunSpoiledError(Exception):
+    """The run saw something it must not, or ran on a setup that changed. Its answer is void."""
+
+
 @dataclass(frozen=True, slots=True)
 class Settings:
     """What the owner configured when the gateway started. Used until it restarts."""
@@ -75,14 +84,26 @@ class Settings:
     allowed_ids: frozenset[int]
     accept_mode: str
     max_per_day: int
+    #: ``None``: nobody can ask for a change of the code.
+    change: ChangePolicy | None = None
 
 
 @dataclass(frozen=True, slots=True)
 class RunResult:
-    """How a turn ended: its *answer*, or a fixed word saying why there is none."""
+    """How a run ended: its *answer*, or a fixed word saying why there is none.
+
+    The other three are for a run that writes a change.
+    """
 
     answer: str = ""
     failed: str | None = None
+    #: The change is on record already, and the ticket has moved on with it.
+    recorded: bool = False
+    #: Changes are held now, which says nothing about this run: it waits again.
+    put_back: bool = False
+    #: What it did is void. It is done again, and once its tries are used up the
+    #: ticket waits for the owner with this word.
+    lost: str | None = None
 
 
 class Store(Protocol):
@@ -94,7 +115,7 @@ class Store(Protocol):
     async def open_threads(self, source: str, thread_keys: Any) -> set[str]: ...
     async def run_events(self, ticket_id: str, attempt: int) -> list[Row]: ...
     async def earlier(self, ticket: Row, *, allowed_ids: Any, limit: int) -> list[Row]: ...
-    async def next_queued(self, repo: str) -> Row | None: ...
+    async def next_queued(self, repo: str, *, changes_held: bool = True) -> Row | None: ...
     async def replying(self) -> list[Row]: ...
     async def set_source(self, source: str, *, now_ms: int, **fields: Any) -> None: ...
     async def record_page(
@@ -109,16 +130,26 @@ class Store(Protocol):
         now_ms: int,
     ) -> list[tuple[Comment, Decision]]: ...
     async def claim_run(
-        self, ticket_id: str, *, allowed_ids: Any, now_ms: int
+        self, ticket_id: str, *, allowed_ids: Any, change_ids: Any = None, now_ms: int
     ) -> tuple[Row | None, list[Row], int]: ...
     async def release_run(self, ticket_id: str, attempt: int, *, now_ms: int) -> bool: ...
     async def save_answer(
         self, ticket_id: str, attempt: int, text: str, *, now_ms: int
     ) -> bool: ...
-    async def fail_run(self, ticket_id: str, attempt: int, reason: str, *, now_ms: int) -> bool: ...
-    async def reply_failed(
-        self, ticket_id: str, attempt: int, reason: str, *, now_ms: int, url: str | None = None
+    async def fail_run(
+        self, ticket_id: str, attempt: int, reason: str, *, now_ms: int, changes_held: bool = False
     ) -> bool: ...
+    async def reply_failed(
+        self,
+        ticket_id: str,
+        attempt: int,
+        reason: str,
+        *,
+        now_ms: int,
+        url: str | None = None,
+        changes_held: bool = False,
+    ) -> bool: ...
+    async def resume_changes(self, repo: str, *, now_ms: int) -> bool: ...
     async def note_reply_error(self, ticket_id: str, attempt: int, error: str) -> bool: ...
     async def record_reply(
         self, ticket_id: str, attempt: int, *, body: str, url: str, posted_at_ms: int, now_ms: int
@@ -140,9 +171,21 @@ class Outbox(Protocol):
 StartTurn = Callable[[Row, Sequence[Row], Sequence[Row]], Awaitable[RunResult]]
 
 
+def for_change(events: Sequence[Row]) -> bool:
+    """Whether the run that took these comments writes a change, as its claim decided."""
+    return any(
+        event["mentioned"] and event["reason"] in (CHANGE_REQUEST, OWNER_NOTE) for event in events
+    )
+
+
 class Engine:
     """See the module's text. *changed* is told, right after a write that ``work.*``
-    shows, which of them to read again: ``source``, ``events`` or ``tickets``.
+    shows, which of them to read again: ``source``, ``events``, ``tickets`` or
+    ``changes``.
+
+    *write_change* runs a ticket a change was asked for in, as *start_turn* runs the
+    others. Without it, or while *change_hold* has a reason, no such run starts. *looked*
+    says whether that is known yet: right after a start it is not.
     """
 
     def __init__(
@@ -158,6 +201,9 @@ class Engine:
         hold: Callable[[], str | None],
         clock: Callable[[], int],
         changed: Callable[[str], None] = lambda _reason: None,
+        write_change: StartTurn | None = None,
+        change_hold: Callable[[], str | None] = lambda: DISABLED,
+        looked: Callable[[], bool] = lambda: True,
     ) -> None:
         self.settings = settings
         self._store = store
@@ -169,6 +215,9 @@ class Engine:
         self._hold = hold
         self._clock = clock
         self._changed = changed
+        self._write_change = write_change
+        self._change_hold = change_hold
+        self._looked = looked
 
     # ── 1. read and decide ───────────────────────────────────────────────────
 
@@ -189,6 +238,7 @@ class Engine:
             accept_mode=self.settings.accept_mode,
             allowed_ids=self.settings.allowed_ids,
             max_per_day=self.settings.max_per_day,
+            change=self.settings.change,
         )
         mine = cursors[self.settings.repo.lower()]
         since = str(mine["comments"])
@@ -220,6 +270,8 @@ class Engine:
                 self._changed("events")
             if any(decision.outcome in (ACCEPTED, JOINED) for _comment, decision in decided):
                 self._changed("tickets")  # a comment that joins may bring a new title
+            if any(decision.reason == CHANGE_REQUEST for _comment, decision in decided):
+                self._changed("changes")  # it may take the place of one that was ready
             if resume_at is not None or len(listed) < size:
                 break
             # A full page of one second's updates has no newer time to go on from.
@@ -352,16 +404,34 @@ class Engine:
 
     # ── 2. run ───────────────────────────────────────────────────────────────
 
+    def _change_ids(self) -> frozenset[int] | None:
+        """Who may ask for a change now. ``None``: no run for one starts."""
+        change = self.settings.change
+        if change is None or self._write_change is None or self._change_hold() is not None:
+            return None
+        return change.allowed_ids
+
+    def _changes_may_wait(self) -> bool:
+        """Whether a request for a change may have to wait, for all that is known now."""
+        return self._change_ids() is None or not self._looked()
+
     async def run_next(self) -> bool:
         """Run the ticket that has waited longest; ``False`` when none waits."""
         # Runs go one at a time, so a run still marked as running here has none:
         # it was thrown away, or what followed it failed. It counts as a try.
         await self._recover_runs()
-        waiting = await self._store.next_queued(self.settings.repo)
+        change_ids, write = self._change_ids(), self._write_change
+        if change_ids is not None:
+            if await self._store.resume_changes(self.settings.repo, now_ms=self._clock()):
+                self._changed("tickets")
+        waiting = await self._store.next_queued(self.settings.repo, changes_held=change_ids is None)
         if waiting is None:
             return False
         ticket, events, refused = await self._store.claim_run(
-            waiting["ticket_id"], allowed_ids=self.settings.allowed_ids, now_ms=self._clock()
+            waiting["ticket_id"],
+            allowed_ids=self.settings.allowed_ids,
+            change_ids=change_ids,
+            now_ms=self._clock(),
         )
         if refused:
             self._changed("events")
@@ -373,14 +443,22 @@ class Engine:
             earlier = await self._store.earlier(
                 ticket, allowed_ids=self.settings.allowed_ids, limit=MAX_EARLIER
             )
+            if write is not None and for_change(events):
+                self._changed("changes")
+                await self._end_change(ticket, await write(ticket, events, earlier))
+                return True
             result = await self._start_turn(ticket, events, earlier)
             body = "" if result.failed else self._clean(result.answer)
             if body:
                 if await self._store.save_answer(ticket_id, attempt, body, now_ms=self._clock()):
                     self._changed("tickets")
-                    await self._stage(ticket_id)
+                    await self.stage_reply(ticket_id)
             elif await self._store.fail_run(
-                ticket_id, attempt, result.failed or "no_answer", now_ms=self._clock()
+                ticket_id,
+                attempt,
+                result.failed or "no_answer",
+                now_ms=self._clock(),
+                changes_held=self._changes_may_wait(),
             ):
                 self._changed("tickets")
         except asyncio.CancelledError:
@@ -393,11 +471,25 @@ class Engine:
             raise
         return True
 
+    async def _end_change(self, ticket: Row, result: RunResult) -> None:
+        """Put on record how a run for a change ended, unless it did so itself."""
+        ticket_id, attempt, now = ticket["ticket_id"], ticket["attempt"], self._clock()
+        if result.put_back:
+            await self._store.release_run(ticket_id, attempt, now_ms=now)
+        elif result.lost and ticket["tries"] < MAX_TRIES:
+            await self._recover_runs()
+        elif not result.recorded:
+            why = result.lost or result.failed or "run_failed"
+            await self._store.fail_run(ticket_id, attempt, why, now_ms=now)
+        self._changed("changes")
+        self._changed("tickets")
+
     async def _recover_runs(self) -> None:
         if any(await self._store.recover_interrupted(now_ms=self._clock())):
             self._changed("tickets")
 
-    async def _stage(self, ticket_id: str) -> None:
+    async def stage_reply(self, ticket_id: str) -> None:
+        """Hand the saved answer of a ticket to the outbox. The second time does nothing."""
         ticket = await self._store.ticket(ticket_id)
         if ticket is None or not ticket["answer_text"]:
             return
@@ -495,7 +587,12 @@ class Engine:
     ) -> None:
         """The outbox will not send this reply any more: the owner has to look."""
         given_up = await self._store.reply_failed(
-            ticket_id, attempt, reason, now_ms=self._clock(), url=url
+            ticket_id,
+            attempt,
+            reason,
+            now_ms=self._clock(),
+            url=url,
+            changes_held=self._changes_may_wait(),
         )
         if given_up or url:
             self._changed("tickets")
@@ -530,7 +627,7 @@ class Engine:
         for ticket in await self._store.replying():
             state = await self._outbox.state(delivery_id(ticket["ticket_id"], ticket["attempt"]))
             if state is None:
-                await self._stage(ticket["ticket_id"])
+                await self.stage_reply(ticket["ticket_id"])
             elif state[0] == "dropped":
                 await self.reply_dropped(
                     ticket["ticket_id"], ticket["attempt"], state[1] or "reply_not_sent"
