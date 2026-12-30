@@ -34,7 +34,8 @@ when the app changes to another gateway. An address does not say which gateway i
 behind it (an SSH tunnel), so after a hello it compares the repository and the
 account of `work.status` before anything read earlier counts as current. While the
 page is closed nobody reads that, so everything is dropped then instead. The marks (`gr-mark`, `gr-row`) are
-styled in `github.css`, and what a change adds to them in `review.css`.
+styled in `github.css`, and what a change adds to them in `review.css`; `gr-mark` also in
+`attention-panel.css`, as **Needs you** is there without the page.
 
 What it does **not** take is the console's appearance. `frontend`'s
 stylesheets and the web console's own tree (`frontend/src/web`) are never
@@ -338,10 +339,12 @@ with a gateway that lists `work.status`: `GatewayProviders` binds
 `lib/github-needs.ts`, which loads `lib/github-needs-watch.ts` and the row of the
 panel on the first hello of such a gateway. That reads the list with the shared
 `@/lib/waiting-tickets-sync` and, after each answer, compares it with the list
-before, by ticket, run, reason and version of the change. Every connection starts
+before, by ticket, run, reason, version of the change and `updatedAt`. Every connection starts
 with an empty list and one `work.status`, whose repository and account say whether
-the same gateway answers; if not, or if it cannot be told, its first list is only
-noted. They use the kind `approval` and its switch, and the target `github`.
+the same gateway answers; if not, or if it names no repository, its first list is only
+noted (`sameGateway` in `app/gateway-cache.ts`, the page's rule, plus the address). If
+`work.status` fails, it is asked once more with each list that is read, and nothing is
+told or forgotten until it answers. They use the kind `approval` and its switch, and the target `github`.
 
 Native notifications are posted by **main** (`main/notify/notifier.ts`,
 Electron's `Notification`), not the renderer's web API, so a click can focus

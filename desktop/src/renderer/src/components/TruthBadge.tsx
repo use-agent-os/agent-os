@@ -11,11 +11,13 @@ import {
 } from '@/lib/runtime-truth'
 import { useWaitingTickets } from '@/lib/waiting-tickets'
 import { useRuntimeTruth } from '@/lib/useRuntimeTruth'
+import { useConnection } from '@/stores/connection'
 import { Button } from '~/components/ui/button'
 import { t } from '~/i18n'
 import { useRuntimeHost } from '~/lib/use-runtime-host'
 import { useTicketsRead } from '~/lib/use-tickets-read'
 import { useAttentionPanel } from '~/stores/attention'
+import { useDeviceAccess } from '~/stores/device-access'
 import { useGateway } from '~/stores/gateway'
 
 /** The desktop's words for the shared actions (it has no Health screen). */
@@ -88,6 +90,10 @@ function TruthPopover({
   const openAttention = useAttentionPanel((s) => s.setOpen)
   const more = useWaitingTickets((s) => s.more)
   const read = useTicketsRead()
+  const connected = useConnection((s) => s.state === 'connected')
+  const held = useDeviceAccess((s) => s.enroll)
+  // As the panel says it (EmptyPanel).
+  const known = connected && !held && read === 'answered'
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
@@ -138,7 +144,7 @@ function TruthPopover({
                 '{count}',
                 String(truth.attentionCount),
               )
-            : t(read === 'answered' ? 'truth.attention.none' : 'attention.empty.unknown')}
+            : t(known ? 'truth.attention.none' : 'attention.empty.unknown')}
         </span>
       </div>
       <div className="truth__pop-action">

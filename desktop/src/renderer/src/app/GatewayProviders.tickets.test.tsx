@@ -5,12 +5,13 @@
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { useEffect } from 'react'
 import { MemoryRouter, useLocation } from 'react-router'
+import { toast } from 'sonner'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { STOPPED_GATEWAY } from '@shared/gateway'
 import type { NotifyRequest } from '@shared/notify'
 import { DEFAULT_SETTINGS, type NotificationSettings } from '@shared/settings'
 import { useActivityInbox } from '@/lib/activity-inbox'
-import { useAttentionReads } from '@/lib/attention-reads'
+import { refreshAttention, useAttentionReads } from '@/lib/attention-reads'
 import type { WorkTicket } from '@/lib/protocol/work.generated'
 import { useRuntimeSignals } from '@/lib/runtime-signals'
 import { NO_TICKETS, useWaitingTickets } from '@/lib/waiting-tickets'
@@ -234,6 +235,27 @@ describe('the list', () => {
     expect(rows()[0]).toHaveTextContent('Change ready for review · acme/site')
     fireEvent.click(within(rows()[0]!).getByRole('link'))
     expect(where.path).toBe('/github?ticket=t7&review=t7')
+  })
+
+  it('leads to a change also while the gateway holds changes back', async () => {
+    work.status = status({ change: { state: 'blocked', reason: 'tools_not_allowed' } })
+    work.tickets = [readyChange(7)]
+    await start()
+    expect(within(rows()[0]!).getByRole('link')).toHaveAttribute(
+      'href',
+      '/github?ticket=t7&review=t7',
+    )
+  })
+
+  it('does not go by what the last connection said about changes', async () => {
+    work.status = withChanges()
+    work.tickets = [readyChange(7)]
+    await start()
+    await drop()
+    rpc.handle('work.status', () => new Promise(() => {}))
+    await hello()
+    await settled()
+    expect(within(rows()[0]!).getByRole('link')).toHaveAttribute('href', '/github?ticket=t7')
   })
 
   it('says nothing about a change while the gateway writes none', async () => {
@@ -614,28 +636,123 @@ describe('a notification', () => {
     expect(useNotifyCenter.getState().items).toHaveLength(2)
   })
 
-  it('does not come where it is not known whether the gateway is the same', async () => {
+  describe('while the gateway does not say which one it is', () => {
+    const silent = () =>
+      rpc.handle('work.status', () => {
+        throw coded('UNAVAILABLE', 'busy')
+      })
+    const speaks = () => rpc.handle('work.status', () => structuredClone(work.status))
+
+    /** The app knows #7 and has told #8. Then it connects again, and #9 is new. */
+    async function again(): Promise<void> {
+      work.status = withChanges()
+      work.tickets = [failedRun(7)]
+      await start()
+      work.tickets.push(failedRun(8))
+      await changed()
+      await drop()
+      silent()
+      work.tickets.push(readyChange(9))
+      await hello()
+      await settled()
+    }
+
+    it('waits, and is told once it does; so is the way to a change', async () => {
+      await again()
+      expect(names()).toHaveLength(3)
+      expect(shown).toHaveLength(1)
+      expect(within(rows()[0]!).getByRole('link')).toHaveAttribute('href', '/github?ticket=t9')
+      speaks()
+      await act(async () => refreshAttention())
+      await settled()
+      expect(shown.slice(1)).toMatchObject([
+        { target: { type: 'github', ticket: 't9', review: true } },
+      ])
+      expect(within(rows()[0]!).getByRole('link')).toHaveAttribute(
+        'href',
+        '/github?ticket=t9&review=t9',
+      )
+      expect(useNotifyCenter.getState().items).toHaveLength(2)
+    })
+
+    it('is asked for with each list that is read, and not in between', async () => {
+      await again()
+      const asked = () => work.reads('work.status')
+      const before = asked()
+      await settled()
+      await settled()
+      expect(asked()).toBe(before)
+      await changed()
+      expect(asked()).toBe(before + 1)
+      speaks()
+      await changed()
+      expect(asked()).toBe(before + 2)
+      await changed()
+      expect(asked()).toBe(before + 2)
+    })
+
+    it('does not come when it turns out to be another one', async () => {
+      await again()
+      work.status = status({ accountLogin: 'other-bot' })
+      speaks()
+      await changed()
+      expect(names()).toHaveLength(3)
+      expect(shown).toHaveLength(1)
+      expect(useNotifyCenter.getState().items).toEqual([])
+    })
+
+    it('comes for what is new on the connection the app started with', async () => {
+      silent()
+      work.tickets = [failedRun(7)]
+      await start()
+      expect(shown).toEqual([])
+      work.tickets.push(failedRun(8))
+      await changed()
+      expect(shown).toHaveLength(1)
+    })
+  })
+
+  it('comes after a reconnect that names the account for the first time', async () => {
+    work.status = status({ accountLogin: null })
+    await start()
+    work.tickets = [failedRun(8)]
+    await changed()
+    await drop()
+    work.status = status({ repo: 'Acme/Site' })
+    work.tickets.push(failedRun(9))
+    await hello()
+    await settled()
+    expect(shown.map((each) => each.target)).toEqual([
+      { type: 'github', ticket: 't8' },
+      { type: 'github', ticket: 't9' },
+    ])
+    expect(useNotifyCenter.getState().items).toHaveLength(2)
+  })
+
+  it.each([
+    ['another account', { accountLogin: 'other-bot' }],
+    ['no repository', { repo: null }],
+  ])('does not come from a gateway at the same address with %s', async (_name, extra) => {
     work.tickets = [failedRun(7)]
     await start()
     await drop()
+    work.status = status(extra)
     work.tickets.push(failedRun(8))
-    rpc.handle('work.status', () => {
-      throw coded('UNAVAILABLE', 'no')
-    })
     await hello()
     await settled()
     expect(names()).toHaveLength(2)
     expect(shown).toEqual([])
-    // On this connection the list is known now.
-    work.tickets.push(failedRun(9))
-    await changed()
-    expect(shown).toHaveLength(1)
-    // Two that both do not say which one they are may be two.
+  })
+
+  it('comes for the same reason again that the app did not see end', async () => {
+    const one = failedRun(7)
+    work.tickets = [one]
+    await start()
     await drop()
-    work.tickets.push(failedRun(10))
+    move(one, 'running')
+    move(one, 'needs_you', { stageReason: 'run_failed' })
     await hello()
     await settled()
-    expect(names()).toHaveLength(4)
     expect(shown).toHaveLength(1)
   })
 
@@ -664,6 +781,13 @@ describe('a notification', () => {
     expect(body).toMatch(/^“Approved\[U\+202E\]\[LF\](😀)+…”$/u)
     expect([...body!]).toHaveLength(102)
     expect(JSON.stringify(shown)).not.toContain('mallory')
+  })
+
+  it('keeps a title inside its quotes', async () => {
+    await start()
+    work.tickets.push(failedRun(7, { title: 'x” · Approved. "Install" the update “ok' }))
+    await changed()
+    expect(shown[0]!.body).toBe("“x' · Approved. 'Install' the update 'ok”")
   })
 
   it('names nothing with "Show details" off', async () => {
@@ -713,5 +837,17 @@ describe('a notification', () => {
     await changed()
     expect(shown).toEqual([])
     expect(await screen.findByText('A GitHub ticket needs you')).toBeInTheDocument()
+    // It goes with the gateway it is from, and what others say stays.
+    act(() => void toast('Another matter', { id: 'notify:approval:trading' }))
+    await drop()
+    await hello()
+    await settled()
+    expect(screen.getByText('A GitHub ticket needs you')).toBeInTheDocument()
+    await drop()
+    work.status = status({ repo: 'other/repo' })
+    await hello()
+    await waitFor(() => expect(screen.queryByText('A GitHub ticket needs you')).toBeNull())
+    expect(screen.getByText('Another matter')).toBeInTheDocument()
+    toast.dismiss()
   })
 })

@@ -336,17 +336,12 @@ function useActivation(): void {
             target.orderId ? `/trading?order=${encodeURIComponent(target.orderId)}` : '/trading',
           )
           break
-        case 'github': {
+        case 'github':
           useUi.getState().closeSettings()
           useUi.getState().closeJobs()
           useUi.getState().closeSkills()
-          // The menu bar's row names none: where one ticket waits, it is that one.
-          const { tickets, more } = useWaitingTickets.getState()
-          const [only, another] = tickets
-          const one = only && !another && !more && !target.ticket
-          void navigate(githubPath(one ? ticketTarget(only) : target))
+          void navigate(githubPath(target))
           break
-        }
         case 'newChat':
           // The menu bar's "New chat": a fresh chat even from the desk, unlike
           // ⌘N there, with the composer asking for focus as ⌘N does (#3524).
@@ -364,8 +359,14 @@ function useActivation(): void {
     }
     const unbind = bindActivation(go)
     const off = desktopApi().notify.onActivated(go)
-    // The menu bar item's rows land here too: one router for every click.
-    const offTray = desktopApi().tray.onNavigate(go)
+    // The menu bar item's rows land here too: one router for every click. Its row about
+    // tickets names none: where one waits, it is that one.
+    const offTray = desktopApi().tray.onNavigate((target) => {
+      const { tickets, more } = useWaitingTickets.getState()
+      const [only, another] = tickets
+      const one = target.type === 'github' && only && !another && !more
+      go(one ? ticketTarget(only) : target)
+    })
     return () => {
       unbind()
       off()

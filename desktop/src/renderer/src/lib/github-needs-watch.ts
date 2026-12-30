@@ -14,6 +14,7 @@ import { waitingText } from '@/lib/github/words'
 import type { WorkStatusResult, WorkTicket } from '@/lib/protocol/work.generated'
 import { useWaitingTickets } from '@/lib/waiting-tickets'
 import { bindWaitingTickets, loadWaitingTickets } from '@/lib/waiting-tickets-sync'
+import { sameGateway } from '~/app/gateway-cache'
 import { t } from '~/i18n'
 import {
   offersGitHub,
@@ -22,14 +23,22 @@ import {
   useGitHubNeeds,
   type NeedsRpc,
 } from '~/lib/github-needs'
-import { notify } from '~/lib/notifications/dispatch'
+import { dismissTicketBanners, notify } from '~/lib/notifications/dispatch'
 import { useNotifyCenter } from '~/stores/notify-center'
 import { useSettings } from '~/stores/settings'
 
+/** Which gateway answers, by its address and by what it says of itself. */
+interface Gateway {
+  url: string
+  status: WorkStatusResult
+}
+
 /** The list as it was last read. */
 interface Known {
-  /** The gateway that listed it, by `gatewayOf`; null when it did not say. */
-  gateway: string | null
+  /** The connection it was read over. */
+  connection: number
+  /** The gateway that listed it; null until it said which one it is. */
+  gateway: Gateway | null
   /** Why each ticket waits, by its id. */
   reasons: ReadonlyMap<string, string>
   /** The gateway had more than it listed: the others were opened before this. */
@@ -37,16 +46,22 @@ interface Known {
 }
 
 /**
- * What tells one gateway from another. The address alone does not, the repository and
- * the agent's account do. Without a repository it cannot be told.
+ * Whether the list that *before* gave is this gateway's as well. In doubt it is not,
+ * which costs a notification at most: another address, and no repository to go by.
  */
-function gatewayOf(url: string, { repo, accountLogin }: WorkStatusResult): string | null {
-  return repo ? JSON.stringify([url, repo.toLowerCase(), accountLogin ?? null]) : null
-}
+const isSame = (before: Gateway | null, after: Gateway): boolean =>
+  before !== null &&
+  before.url === after.url &&
+  !!after.status.repo &&
+  sameGateway(before.status, after.status)
 
-/** One reason to need the owner: a run after another, or another version, is a new one. */
+/**
+ * One reason to need the owner. A run after another, or another version, is a new one,
+ * and so is the same again later: a ticket that waits is written to only when it begins to.
+ */
 const reasonOf = (ticket: WorkTicket): string =>
   JSON.stringify([
+    ticket.updatedAt,
     ticket.attempt,
     ticket.stageReason ?? null,
     hasReadyChange(ticket) ? ticket.change?.attempt : null,
@@ -63,7 +78,7 @@ function noted(
   before: Known | null,
   tickets: readonly WorkTicket[],
   more: boolean,
-): Omit<Known, 'gateway'> {
+): Pick<Known, 'reasons' | 'listedFrom'> {
   const listed = tickets.map((ticket) => [ticket.ticketId, reasonOf(ticket)] as const)
   if (!more) return { reasons: new Map(listed), listedFrom: null }
   // A ticket that is missing from part of a list may still wait.
@@ -87,6 +102,9 @@ function cut(text: string, max: number): string {
     .join('')
     .trimEnd()}…`
 }
+
+/** What would end the quotes around a title and go on in the app's words. */
+const QUOTES = /["\u201c-\u201f\uff02]/g
 
 const nameOf = (ticket: WorkTicket) => threadName(spelled(ticket.repo), ticket.number)
 
@@ -114,7 +132,7 @@ function announce(tickets: readonly WorkTicket[]): void {
     })
     return
   }
-  const title = spelled(first.title).trim()
+  const title = spelled(first.title).replace(QUOTES, "'").trim()
   void notify({
     kind: 'approval',
     title: t('notify.ticket.title'),
@@ -129,37 +147,48 @@ export function watchGitHubNeeds(rpc: NeedsRpc): () => void {
   /** Counts what begins or ends one: what was asked before says nothing after it. */
   let connection = 0
   let known: Known | null = null
+  let identified: Promise<Gateway | null> = Promise.resolve(null)
+  /** The gateway was asked which one it is, and that failed. */
+  let unanswered = false
 
   const forget = () => {
     known = null
     useNotifyCenter.getState().dropTickets()
+    dismissTicketBanners()
   }
 
   /**
-   * Which gateway this connection leads to. What is known of another one is forgotten,
-   * and in doubt it is another one: that costs a notification at most.
+   * Which gateway this connection leads to. What is known of another one is forgotten.
+   * Null: it did not answer, so nothing is known of it, and nothing is forgotten.
    */
-  const identify = async (): Promise<string | null> => {
+  const identify = async (): Promise<Gateway | null> => {
     const on = connection
+    unanswered = false
     const status = await rpc.call<WorkStatusResult>('work.status').catch(() => null)
     if (on !== connection) return null
-    if (status) useGitHubNeeds.setState({ changes: status.change.reason !== 'not_available' })
-    const gateway = status && gatewayOf(rpc.currentUrl, status)
-    if (known && (gateway === null || known.gateway !== gateway)) forget()
+    if (!status) {
+      unanswered = true
+      return null
+    }
+    useGitHubNeeds.setState({ changes: status.change.reason !== 'not_available' })
+    const gateway = { url: rpc.currentUrl, status }
+    if (known && known.connection !== on && !isSame(known.gateway, gateway)) forget()
     return gateway
   }
-
-  let identified: Promise<string | null> = Promise.resolve(null)
 
   /** A list was read. */
   const compare = async () => {
     const { tickets, more } = useWaitingTickets.getState()
     const on = connection
+    // Once for each list that is read, so a gateway that cannot say it is not pressed.
+    if (unanswered) identified = identify()
     const gateway = await identified
     // Read on a connection that is over: the next one reads again.
     if (on !== connection) return
+    // It is not known whose list that was. What waits is told once it is.
+    if (!gateway && known && known.connection !== on) return
     const before = known
-    known = { gateway, ...noted(before, tickets, more) }
+    known = { connection: on, gateway, ...noted(before, tickets, more) }
     if (before) announce(tickets.filter((ticket) => isNew(before, ticket)))
   }
 

@@ -353,11 +353,17 @@ The app notifies you once for each ticket and reason:
 The menu bar item has a row with their number. A click on it opens the page, or the
 ticket if only one waits.
 
-The app tells one gateway from another as described above, by its address, the
-repository and the agent's account. When another one answers, the list starts empty,
-notifications about the last one's tickets leave the bell, and what the new one has
-waiting is not announced. While the gateway does not say which repository it reads, the
-app takes it for another one after each new connection.
+The app tells one gateway from another as [the page does](#github-work), by the
+repository and the agent's account, and by the address. The list starts empty with each
+connection. When another gateway answers, notifications about the last one's tickets
+leave the bell and the app's window, though not Notification Center, and what the new
+one has waiting is not announced. If the gateway fails to say which one it is, the app
+asks again each time it reads the list. Until it knows, it announces nothing after a
+reconnect, and a change that is ready opens its ticket. A gateway that names no
+repository counts as another one after each new connection.
+
+When more than 100 tickets wait, one that was opened before those listed is not
+announced; the GitHub page has it.
 
 ### Reviewing a change
 

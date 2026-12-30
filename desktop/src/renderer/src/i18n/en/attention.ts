@@ -14,6 +14,8 @@ export const attention = {
   'attention.atLeast': 'at least {count}',
   'attention.empty': 'Nothing needs you',
   'attention.empty.help': 'Approvals, agent questions and runtime issues land here as they happen.',
+  'attention.empty.help.tickets':
+    'Approvals, agent questions, GitHub tickets and runtime issues land here as they happen.',
   'attention.empty.unknown': 'Can’t tell what needs you',
   'attention.empty.unknown.help':
     'There is no live connection to the gateway, so this list cannot be trusted to be complete.',

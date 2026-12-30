@@ -77,6 +77,15 @@ describe('a click', () => {
     expect(at.path).toBe('/github?ticket=t7&review=t7')
   })
 
+  it('on a notification about several opens the page, whichever ticket waits now', () => {
+    useGitHubNeeds.setState({ changes: true })
+    useWaitingTickets.setState({ tickets: [waits(7)], more: false })
+    for (const click of [clicks.native!, activateTarget]) {
+      act(() => click({ type: 'github' }))
+      expect(at.path).toBe('/github')
+    }
+  })
+
   it("on the menu bar's row opens the page, or the one ticket that waits", () => {
     useWaitingTickets.setState({ tickets: [waits(7), waits(8)], more: false })
     act(() => clicks.tray!({ type: 'github' }))

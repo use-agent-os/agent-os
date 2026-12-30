@@ -7,6 +7,7 @@ import { NO_TICKETS, useWaitingTickets } from '@/lib/waiting-tickets'
 import { useConnection } from '@/stores/connection'
 import { ticket } from '@/test/github-work'
 import { useAttentionPanel } from '~/stores/attention'
+import { useDeviceAccess } from '~/stores/device-access'
 import { useGateway } from '~/stores/gateway'
 import { useSettings } from '~/stores/settings'
 import { TruthBadge } from './TruthBadge'
@@ -106,6 +107,19 @@ describe('TruthBadge (desktop)', () => {
       expect(pop).toHaveTextContent('Can’t tell what needs you')
       act(() => useAttentionReads.setState({ github: { at: 1_002, failed: false } }))
       expect(pop).toHaveTextContent('Nothing is waiting on you')
+    })
+
+    it('not while the gateway holds this Mac for pairing, nor before the first connection', () => {
+      const pop = facts()
+      act(() => useDeviceAccess.setState({ enroll: true }))
+      expect(pop).toHaveTextContent('Can’t tell what needs you')
+      act(() => useDeviceAccess.setState({ enroll: false }))
+      expect(pop).toHaveTextContent('Nothing is waiting on you')
+      act(() => {
+        useRuntimeSignals.getState().reset()
+        useConnection.getState().setState('connecting')
+      })
+      expect(pop).toHaveTextContent('Can’t tell what needs you')
     })
 
     it('none, on a gateway without GitHub work', () => {

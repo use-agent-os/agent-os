@@ -41,6 +41,7 @@ import { useDeviceAccess } from '~/stores/device-access'
 import { useGateway } from '~/stores/gateway'
 import { useSessions } from '~/stores/sessions'
 import { useUi } from '~/stores/ui'
+import { useGitHubOffered } from '~/views/github/use-github-sync'
 import { useNoteKeyboard } from '~/views/github/use-hand-over'
 import type { SettingsSection } from '~/views/settings/sections'
 
@@ -292,6 +293,7 @@ function EmptyPanel({ onNavigate }: { onNavigate: () => void }) {
   const live = useConnection((s) => s.state === 'connected')
   const held = useDeviceAccess((s) => s.enroll)
   const read = useTicketsRead()
+  const tickets = useGitHubOffered()
   const [title, help]: [MessageKey, MessageKey] = !live
     ? ['attention.empty.unknown', 'attention.empty.unknown.help']
     : held
@@ -300,7 +302,7 @@ function EmptyPanel({ onNavigate }: { onNavigate: () => void }) {
         ? ['attention.empty.unknown', 'attention.empty.tickets.help']
         : read === 'pending'
           ? ['attention.empty.checking', 'attention.empty.checking.help']
-          : ['attention.empty', 'attention.empty.help']
+          : ['attention.empty', tickets ? 'attention.empty.help.tickets' : 'attention.empty.help']
   return (
     <div className="attn__empty">
       <span className="attn__empty-title">{t(title)}</span>

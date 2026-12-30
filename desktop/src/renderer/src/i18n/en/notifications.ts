@@ -23,7 +23,7 @@ export const notifications = {
   'bell.label': 'Notifications',
   'bell.title': 'Notifications',
   'bell.empty': 'Nothing yet',
-  'bell.empty.help': 'Finished replies, approvals and job runs will collect here.',
+  'bell.empty.help': 'Finished replies, approvals, GitHub tickets and job runs will collect here.',
   'bell.muted': 'Muted until',
   'bell.unmute': 'Unmute',
   'bell.mute': 'Do not disturb',
