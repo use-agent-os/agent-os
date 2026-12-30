@@ -418,16 +418,23 @@ describe('a gateway that is away, or another one', () => {
     }
   })
 
-  it('takes a decision on its own change after another one was there', async () => {
-    const { rpc, work } = await openChange([change()])
-    work.status = { ...work.status, accountLogin: 'another-bot' }
-    await hello(rpc)
-    await waitFor(() => expect(at.path).toBe('/github'))
-    act(() => at.go('/github?review=t7'))
-    await screen.findByRole('button', { name: APPROVE })
-    await pass(500)
-    current()
-  })
+  it.each([1, 2, 3])(
+    'takes a decision on its own change after another one was there: read %i times',
+    async (times) => {
+      const { rpc, work } = await openChange([change()])
+      for (let reads = 1; reads < times; reads++) {
+        act(() => work.change('changes'))
+        await pass(3_000)
+      }
+      work.status = { ...work.status, accountLogin: 'another-bot' }
+      await hello(rpc)
+      await waitFor(() => expect(at.path).toBe('/github'))
+      act(() => at.go('/github?review=t7'))
+      await screen.findByRole('button', { name: APPROVE })
+      await pass(500)
+      current()
+    },
+  )
 
   it('that failed to read the change again takes none', async () => {
     const { rpc } = await openChange([change()])
