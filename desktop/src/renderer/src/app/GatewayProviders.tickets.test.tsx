@@ -433,6 +433,24 @@ describe('another gateway', () => {
     expect(shown).toEqual([])
   })
 
+  it('at another address is another one, also with the same repository and account', async () => {
+    work.tickets = [failedRun(7)]
+    await start()
+    work = gateway()
+    work.tickets = [failedRun(3, { ticketId: 'o3' })]
+    await act(async () => {
+      rpc.drop()
+      useGateway.setState({
+        status: { ...STOPPED_GATEWAY, state: 'running', url: 'http://10.0.0.5:18791' },
+      })
+    })
+    await settled()
+    await hello()
+    await settled()
+    expect(names()).toEqual(['acme/site#3 Question 3'])
+    expect(shown).toEqual([])
+  })
+
   it('behind the same address: the same, from its hello on, also when it does not answer', async () => {
     work.tickets = [failedRun(7)]
     await start()
@@ -466,8 +484,10 @@ describe('another gateway', () => {
   })
 
   it('that has no GitHub work: the tickets go, and it is asked for nothing', async () => {
-    work.tickets = [failedRun(7)]
     await start()
+    work.tickets = [failedRun(7)]
+    await changed()
+    expect(useNotifyCenter.getState().items).toHaveLength(1)
     await drop()
     const asked = rpc.asked.length
     rpc.methods = ['sessions.list']
@@ -475,6 +495,7 @@ describe('another gateway', () => {
     await settled()
     expect(rpc.asked).toHaveLength(asked)
     expect(list()).toHaveTextContent('Nothing needs you')
+    expect(useNotifyCenter.getState().items).toEqual([])
   })
 
   it('an answer of the last connection says nothing about this one', async () => {
