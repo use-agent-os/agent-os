@@ -1502,6 +1502,49 @@ async def test_a_mistake_that_is_corrected_loses_nothing(
     assert len(await right.tickets()) == 3  # the old thread still has its ticket
 
 
+async def test_setting_aside_is_tried_again_before_anything_runs_or_is_posted(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Else the new agent would post what another one wrote, and run its tickets."""
+    hub, path = FakeGitHub(), tmp_path / "sessions.db"
+    first = await Gateway(_config(tmp_path), hub, path).open()
+    await first.settle()
+    hub.say(7, ALICE, "@helper-bot saved, not posted")
+    await first.service.poll_once()
+    await first.service.run_waiting()
+    hub.say(8, ALICE, "@helper-bot still waiting")
+    await first.service.poll_once()
+    await first.close()
+    hub.tick(3600)
+
+    fresh = {"agent": {"id": "fresh"}, "work": {"agent_id": "fresh"}}
+    second = await Gateway(_config(tmp_path, **fresh), hub, path).open()
+    real, tries = second.service.store.retire, 0
+
+    async def _fails(**kwargs: Any) -> int:
+        nonlocal tries
+        tries += 1
+        if tries <= 3:
+            raise sqlite3.OperationalError("database is locked")
+        return await real(**kwargs)
+
+    monkeypatch.setattr(second.service.store, "retire", _fails)
+    calls = len(hub.calls)
+    # Each loop meets the failure once: none may take it as done.
+    await second.service.post_waiting()
+    await second.service.run_waiting()
+    await second.service.poll_once()
+    assert tries == 3 and len(hub.calls) == calls and second.messages == []
+    assert {t["ended_at_ms"] for t in await second.tickets()} == {None}
+
+    await second.settle()
+    assert tries == 4  # and once it worked, not again
+    assert {(t["stage"], t["stage_reason"]) for t in await second.tickets()} == {
+        ("stopped", "agent_changed")
+    }
+    assert second.messages == [] and second.replies(7) == second.replies(8) == []
+
+
 # ── what the loops meet for hours ────────────────────────────────────────────
 
 
