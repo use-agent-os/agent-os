@@ -1,6 +1,7 @@
 import { useEffect, useRef } from 'react'
 import { useLocation, useNavigate } from 'react-router'
 import { useRpc } from '@/app/providers'
+import { useWaitingTickets } from '@/lib/waiting-tickets'
 import { useApprovals } from '@/services/approval-monitor'
 import { useConnection } from '@/stores/connection'
 import { sessionRunStatus } from '@/views/sessions/logic'
@@ -9,6 +10,7 @@ import type { NotifyTarget } from '@shared/notify'
 import { sessionPath } from '~/components/sidebar/SessionRow'
 import { t } from '~/i18n'
 import { desktopApi, isDesktop } from '~/lib/desktop-api'
+import { githubPath, ticketTarget } from '~/lib/github-needs'
 import { orderToastFinished } from '~/lib/order-toasts'
 import { useGateway } from '~/stores/gateway'
 import { useNotifyCenter, unseenCount } from '~/stores/notify-center'
@@ -334,6 +336,12 @@ function useActivation(): void {
             target.orderId ? `/trading?order=${encodeURIComponent(target.orderId)}` : '/trading',
           )
           break
+        case 'github':
+          useUi.getState().closeSettings()
+          useUi.getState().closeJobs()
+          useUi.getState().closeSkills()
+          void navigate(githubPath(target))
+          break
         case 'newChat':
           // The menu bar's "New chat": a fresh chat even from the desk, unlike
           // ⌘N there, with the composer asking for focus as ⌘N does (#3524).
@@ -351,8 +359,14 @@ function useActivation(): void {
     }
     const unbind = bindActivation(go)
     const off = desktopApi().notify.onActivated(go)
-    // The menu bar item's rows land here too: one router for every click.
-    const offTray = desktopApi().tray.onNavigate(go)
+    // The menu bar item's rows land here too: one router for every click. Its row about
+    // tickets names none: where one waits, it is that one.
+    const offTray = desktopApi().tray.onNavigate((target) => {
+      const { tickets, more } = useWaitingTickets.getState()
+      const [only, another] = tickets
+      const one = target.type === 'github' && only && !another && !more
+      go(one ? ticketTarget(only) : target)
+    })
     return () => {
       unbind()
       off()

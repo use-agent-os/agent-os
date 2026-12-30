@@ -207,10 +207,11 @@ describe('trading write guard', () => {
     expect(rpc.calls).toEqual([])
   })
 
-  it('asks only for prices, a token and the allowances, and only on a paired browser', async () => {
+  it('asks only for prices, a token, a pool and the allowances, and only on a paired browser', async () => {
     expect([...TRADING_TICKET_METHODS]).toEqual([
       'trading.allowances.list',
       'trading.bridge.quote',
+      'trading.lp.pool',
       'trading.quote',
       'trading.tokens.search',
     ])

@@ -33,7 +33,7 @@ from collections import deque
 from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import MISSING, asdict, dataclass, field, fields
 from pathlib import Path, PurePosixPath
-from typing import Any
+from typing import Any, Literal
 
 import structlog
 
@@ -118,16 +118,16 @@ def _dir_name(name: str) -> str:
 
 
 class WorktreeGitConfigError(WorktreeError):
-    """The repository's git config cannot be read, or names a filter the gateway
-    cannot switch off, so the gateway runs no git command there."""
+    """The repository's git config cannot be read, or names a filter or hook the
+    gateway cannot switch off, so the gateway runs no git command there."""
 
     code = "ACP_WORKTREE_GIT_CONFIG_REFUSED"
 
 
 #: The gateway's own git calls run no repository code: no hooks
 #: (``post-checkout`` on ``worktree add``), no fsmonitor command, no external
-#: diff and no submodule recursion. Filter drivers are switched off by name
-#: (:func:`_filter_overrides`).
+#: diff and no submodule recursion. Filter drivers and the hooks the config
+#: names are switched off by name (:func:`_filter_overrides`).
 _GIT_SAFE_CONFIG = (
     "-c",
     "core.hooksPath=/dev/null",
@@ -138,79 +138,137 @@ _GIT_SAFE_CONFIG = (
     "-c",
     "submodule.recurse=false",
 )
-#: A filter name the overrides can carry (``-c`` splits at the first ``=``).
-_FILTER_NAME_RE = re.compile(r"^[^=\n\x00]{1,200}$")
+#: A filter or hook name the overrides can carry (``-c`` splits at the first ``=``).
+#: U+FFFD is what :func:`_run_git` puts where the name's bytes are not UTF-8: an
+#: override built from it would name another filter or hook and leave the real
+#: one on. A name that really holds U+FFFD is refused with it.
+_FILTER_NAME_RE = re.compile(r"^[^=\n\x00\ufffd]{1,200}$")
 _MAX_FILTERS = 64
+#: What switches off one ``filter.<name>`` and one ``hook.<name>`` (git 2.54 runs
+#: ``hook.<name>.command`` on its events, wherever ``core.hooksPath`` points).
+_NAMED_OFF = {
+    "filter": (("smudge", ""), ("clean", ""), ("process", ""), ("required", "false")),
+    "hook": (("enabled", "false"),),
+}
+#: Set on every gateway git call. A ref can name an object the repository
+#: lacks, and git then fetches it from a promisor remote, through whatever
+#: program ``remote.<name>.uploadpack``, an ``ext::`` URL or ``core.sshCommand``
+#: names. The gateway's calls never fetch: lazy fetching is off (git 2.45 and
+#: later) and no transport is allowed (older git).
+_GIT_NO_FETCH_ENV = {"GIT_NO_LAZY_FETCH": "1", "GIT_ALLOW_PROTOCOL": ""}
 
 
 async def _filter_overrides(cwd: str | os.PathLike[str]) -> tuple[str, ...]:
-    """``-c`` overrides that switch off every filter driver git sees at *cwd*.
+    """``-c`` overrides that switch off every filter driver and config-named
+    hook git sees at *cwd*.
 
     Any worktree can define ``filter.<name>.smudge``/``clean``/``process`` in
     the repository's shared config, and git runs them on checkout, ``status``
-    and ``diff``. The names are read from every scope git reads there
-    (includes and ``includeIf`` too), and each one's commands are set empty and
-    not required. Raises :class:`WorktreeGitConfigError` when they cannot be read.
+    and ``diff``; and ``hook.<name>.command``, which git runs on that hook's
+    events (``reference-transaction`` on every ref update). The names are read
+    from every scope git reads there (includes and ``includeIf`` too); each
+    filter's commands are set empty and not required, each hook is disabled.
+    Raises :class:`WorktreeGitConfigError` when they cannot be read, or when a
+    name cannot be carried by an override (an ``=``, bytes that are not UTF-8).
+
+    The names are read before the command that uses the overrides, so one added
+    in between is missed. No gateway call that converts files depends on that
+    (see :func:`_git`); a hook added in between still runs on a ref update.
     """
-    rc, out, err = await _run_git(
-        "config", "--name-only", "-z", "--get-regexp", r"^filter\.", cwd=cwd
-    )
-    if rc == 1 and not out:
-        return ()
+    # Every key, sorted out below. Not ``--get-regexp``: git matches its regex
+    # in the process locale, and in a UTF-8 one a key whose name starts with a
+    # byte that is not UTF-8 matches nothing, so the hook was never listed.
+    rc, out, err = await _run_git("config", "--name-only", "-z", "--list", cwd=cwd)
     if rc != 0:
         raise WorktreeGitConfigError(
             f"cannot read the git config at {cwd} ({err or f'exit {rc}'}); "
             "the gateway runs no git command there"
         )
-    names: list[str] = []
+    names: list[tuple[str, str]] = []
     for key in out.split("\x00"):
         section, _, rest = key.partition(".")
         name, dot, _var = rest.rpartition(".")
-        if section.lower() != "filter" or not dot or name in names:
+        kind = section.lower()
+        if kind not in _NAMED_OFF or not dot or (kind, name) in names:
             continue
         if not _FILTER_NAME_RE.match(name):
             raise WorktreeGitConfigError(
-                f"the git config at {cwd} defines a filter whose name cannot be switched off; "
+                f"the git config at {cwd} defines a {kind} whose name cannot be switched off; "
                 "the gateway runs no git command there"
             )
-        names.append(name)
+        names.append((kind, name))
     if len(names) > _MAX_FILTERS:
         raise WorktreeGitConfigError(
-            f"the git config at {cwd} defines more than {_MAX_FILTERS} filters; "
+            f"the git config at {cwd} defines more than {_MAX_FILTERS} filters and hooks; "
             "the gateway runs no git command there"
         )
     overrides: list[str] = []
-    for name in names:
-        for var, value in (("smudge", ""), ("clean", ""), ("process", ""), ("required", "false")):
-            overrides += ["-c", f"filter.{name}.{var}={value}"]
+    for kind, name in names:
+        for var, value in _NAMED_OFF[kind]:
+            overrides += ["-c", f"{kind}.{name}.{var}={value}"]
     return tuple(overrides)
 
 
-async def _git(
-    *args: str,
-    cwd: str | os.PathLike[str],
-    also: Sequence[str | os.PathLike[str]] = (),
-) -> tuple[int, str, str]:
+async def _git(*args: str, cwd: str | os.PathLike[str]) -> tuple[int, str, str]:
     """Run a gateway git command at *cwd* with no repository code switched on.
 
     Every gateway git call on a repository or worktree goes through here. The
-    filter drivers are read at *cwd* and at each directory in *also* (another
-    worktree the command reaches into, whose own ``config.worktree`` applies).
+    filter drivers and config-named hooks are read at *cwd*.
+
+    What each call can still run when the shared config changes under it:
+
+    - ``reset``, ``status``, ``diff`` (and ``ls-files`` and ``diff-index
+      --cached`` on a worktree's index, :func:`_worktree_state` and
+      :func:`_staged_gitlink`) convert or compare files. They run in a
+      private git directory (:func:`_worktree_git`) and never open the
+      repository's config: nothing.
+    - ``rev-parse``, ``config``, ``merge-base``, ``rev-list``, ``branch
+      --merged``, ``ls-files``, ``check-ignore`` and ``worktree prune`` read
+      the config but convert no file and update no ref: no filter, no hook.
+      Fetching a missing object was their one way to a program, and it is off
+      (``_GIT_NO_FETCH_ENV``).
+    - ``worktree remove`` always runs with ``--force``, which skips git's own
+      ``status`` in the worktree (the gateway checks first, privately:
+      :func:`remove_worktree`). It deletes the files and the entry: nothing.
+    - ``worktree add --no-checkout -b`` and ``branch -d``/``-D`` update refs in
+      the real git directory, so git reads its config for the
+      ``reference-transaction`` hook. Hook files are off for good
+      (``core.hooksPath``); a ``hook.<name>`` is off only if it was there when
+      the names were read.
     """
-    overrides: list[str] = []
-    for where in (cwd, *also):
-        overrides += await _filter_overrides(where)
+    overrides = await _filter_overrides(cwd)
     if args[0] in {"reset", "diff", "status"}:
-        return await _worktree_git(*args, cwd=cwd)
+        return await _worktree_git(*args, cwd=cwd, read_skipped=args[0] != "reset")
     return await _run_git(*overrides, *args, cwd=cwd)
 
 
-async def _worktree_git(*args: str, cwd: str | os.PathLike[str]) -> tuple[int, str, str]:
+#: For the private ``status`` and ``diff``. The private git directory has no
+#: ``core.sparseCheckout``, so git would trust every skip-worktree bit in the
+#: worktree's index and not look at a file outside the sparse patterns that
+#: was written back with new content. With it on, git clears the bit of each
+#: such file that is on disk (as its own ``status`` in the worktree does) and
+#: compares it. ``GIT_OPTIONAL_LOCKS=0`` keeps that in memory: the worktree's
+#: index is not rewritten, so a bit set by hand (``update-index
+#: --skip-worktree``) is still there for the worktree's own git. Not for
+#: ``reset``: the private directory has no patterns, and a checkout there is
+#: the full one.
+_READ_SKIPPED_ENV = {
+    "GIT_OPTIONAL_LOCKS": "0",
+    "GIT_CONFIG_COUNT": "1",
+    "GIT_CONFIG_KEY_0": "core.sparseCheckout",
+    "GIT_CONFIG_VALUE_0": "true",
+}
+
+
+async def _worktree_git(
+    *args: str, cwd: str | os.PathLike[str], read_skipped: bool = False
+) -> tuple[int, str, str]:
     """Use the linked index and objects without reopening repository config.
 
     These calls need a checkout and its HEAD, never a writable branch. A
     detached HEAD in a private git directory also keeps config.worktree and
     conditional includes out of the command that actually converts files.
+    *read_skipped*: see :data:`_READ_SKIPPED_ENV`.
     """
     rc, out, _ = await _run_git(
         "rev-parse",
@@ -247,6 +305,8 @@ async def _worktree_git(*args: str, cwd: str | os.PathLike[str]) -> tuple[int, s
             GIT_CONFIG_GLOBAL=os.devnull,
             GIT_CONFIG_NOSYSTEM="1",
         )
+        if read_skipped:
+            env.update(_READ_SKIPPED_ENV)
         return await _run_git(*args, cwd=cwd, env=env)
 
 
@@ -256,6 +316,7 @@ async def _run_git(
     if env is None:
         env = dict(os.environ)
     env.setdefault("GIT_TERMINAL_PROMPT", "0")
+    env.update(_GIT_NO_FETCH_ENV)
     proc = await asyncio.create_subprocess_exec(
         "git",
         *_GIT_SAFE_CONFIG,
@@ -508,17 +569,72 @@ _STATUS = ("status", "--porcelain", "--untracked-files=normal", "--ignore-submod
 
 
 async def is_dirty(path: str | os.PathLike[str]) -> bool:
+    return await _worktree_state(Path(path)) == "dirty"
+
+
+async def _worktree_state(path: Path) -> Literal["clean", "dirty", "submodule"]:
+    """Check local changes and distinguish a submodule checkout from a replacement."""
     rc, out, _err = await _git(*_STATUS, cwd=path)
+    if rc != 0 or out.strip() or await _staged_gitlink(path):
+        return "dirty"
+
+    # --ignore-submodules=all also hides an unstaged type change at a gitlink.
+    # Inspect the entry itself without following a symlink into another tree.
+    rc, out, _err = await _worktree_git("ls-files", "--stage", "-z", cwd=path)
     if rc != 0:
-        # Unknown state: treat as dirty so nothing gets thrown away.
+        return "dirty"
+    checked_out = False
+    for entry in out.split("\x00"):
+        meta, tab, name = entry.partition("\t")
+        if not tab or not meta.startswith("160000 "):
+            continue
+        if "\ufffd" in name:
+            # An undecodable path cannot be ruled out as a checkout.
+            checked_out = True
+            continue
+        sub = path / name
+        try:
+            mode = sub.lstat().st_mode
+        except FileNotFoundError:
+            continue  # An uninitialised submodule can be absent.
+        except OSError:
+            return "dirty"  # Unknown state: keep the worktree.
+        if not stat.S_ISDIR(mode):
+            return "dirty"
+        if os.path.lexists(sub / ".git"):
+            checked_out = True
+    return "submodule" if checked_out else "clean"
+
+
+async def _staged_gitlink(path: str | os.PathLike[str]) -> bool:
+    """Whether the index at *path* adds, moves or drops a gitlink against HEAD.
+
+    ``_STATUS`` hides every submodule change, this one too. It is read from
+    the index and HEAD's tree alone: no file in the worktree and no
+    submodule's repository is opened.
+    """
+    rc, out, _err = await _worktree_git(
+        "diff-index",
+        "--cached",
+        "--raw",
+        "--no-renames",
+        "--ignore-submodules=none",
+        "-z",
+        "HEAD",
+        cwd=path,
+    )
+    if rc != 0:
         return True
-    return bool(out.strip())
+    # ``:<old mode> <new mode> <old id> <new id> <status>`` NUL ``<path>`` NUL
+    return any(
+        "160000" in entry[1:].split(" ", 2)[:2] for entry in out.split("\x00") if entry[:1] == ":"
+    )
 
 
 #: The report's ``notice`` when the repository's git config was not safe to run git under.
 WORKTREE_REPORT_SKIPPED = (
     "changes not read: the repository's git config could not be read or defines a filter "
-    "the gateway cannot switch off, so the gateway ran no git command there"
+    "or hook the gateway cannot switch off, so the gateway ran no git command there"
 )
 
 
@@ -610,6 +726,16 @@ def _shell_quote(value: str) -> str:
     return shlex.quote(value)
 
 
+async def _has_module_repositories(path: Path) -> bool:
+    """Removal would also delete repositories in the worktree's git directory."""
+    rc, modules, err = await _git(
+        "rev-parse", "--path-format=absolute", "--git-path", "modules", cwd=path
+    )
+    if rc != 0 or not modules:
+        raise WorktreeError(f"cannot find the git directory of {path}: {err}")
+    return Path(modules).is_dir()
+
+
 async def _merged_branches(repo: str) -> set[str]:
     rc, out, _err = await _git("branch", "--merged", "--format=%(refname:short)", cwd=repo)
     if rc != 0:
@@ -621,16 +747,26 @@ async def remove_worktree(
     info: WorktreeInfo, *, force: bool = False, delete_branch: bool = False
 ) -> None:
     path = Path(info.path)
-    if path.exists() and not force and await is_dirty(path):
-        raise WorktreeDirtyError(
-            f"Worktree {info.name} has uncommitted changes; commit them or pass force"
-        )
-    args = ["worktree", "remove"]
-    if force:
-        args.append("--force")
-    args.append(str(path))
-    # Its own status check runs in the worktree, under that worktree's config.
-    rc, _out, err = await _git(*args, cwd=info.repo_root, also=[path] if path.is_dir() else [])
+    if path.exists() and not force:
+        state = await _worktree_state(path)
+        if state == "dirty":
+            raise WorktreeDirtyError(
+                f"Worktree {info.name} has uncommitted changes; commit them or pass force"
+            )
+        if state == "submodule" or await _has_module_repositories(path):
+            raise WorktreeError(
+                "git worktree remove failed: working trees containing submodules cannot be "
+                "removed; pass force"
+            )
+    # Always ``--force``: without it git runs its own ``status`` in the
+    # worktree, under the repository's config as it is at that moment, and so
+    # any clean filter added since the gateway read the names. The checks
+    # above stand in for that ``status``, without the repository's config:
+    # changed and untracked files, a file outside the sparse patterns written
+    # back (``_READ_SKIPPED_ENV``), a gitlink staged in the index
+    # (:func:`_staged_gitlink`), a replacement at a gitlink path and a
+    # checked-out submodule. One ``--force`` still refuses a locked worktree.
+    rc, _out, err = await _git("worktree", "remove", "--force", str(path), cwd=info.repo_root)
     if rc != 0:
         if not force and path.exists():
             raise WorktreeError(f"git worktree remove failed: {err}")

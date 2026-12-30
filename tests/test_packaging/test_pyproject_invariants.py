@@ -62,6 +62,7 @@ INTENTIONALLY_UNCAPPED = {
     # CalVer — the version number tracks the year, not the API.
     "structlog",
     "html2text",
+    "tzdata",
     # Stable, narrow surface: `safe_load`, `Template.render`, a TTLCache, a `dumps`.
     "brotli",
     "jinja2",
@@ -214,6 +215,20 @@ def test_mcp_sdk_is_a_base_dependency(project_table: dict) -> None:
 
     assert "mcp" in base
     assert "mcp" not in extras
+
+
+def test_tzdata_is_an_unconditional_base_dependency(project_table: dict) -> None:
+    """`zoneinfo` needs an IANA database on every platform (#4163 item 4).
+
+    The transitive copies are platform-gated (pandas: win32/emscripten,
+    tzlocal: win32), so a marker here — or moving it to an extra — puts
+    hosts with no system tz database back on the fixed-offset fallback in
+    `usage.daily`, an hour off across a DST change.
+    """
+
+    specs = [spec for spec in project_table["dependencies"] if _dep_name(spec) == "tzdata"]
+    assert len(specs) == 1, f"expected one base tzdata spec, got {specs}"
+    assert ";" not in specs[0], f"tzdata must not carry a platform marker: {specs[0]}"
 
 
 def test_no_dead_extras(project_table: dict) -> None:

@@ -12,6 +12,7 @@
  * A gateway that predates the methods does not list them in its hello: the
  * store stays unsupported and no card is ever shown.
  */
+import { noteRead, noteReadError, onAttentionRefresh } from '@/lib/attention-reads'
 import { noteOperatorHello } from '@/lib/operator-standing'
 import { useSetupProposals, type SetupProposal } from '@/lib/setup-proposals-store'
 import { RpcError, type WsRpcClient } from '@/lib/ws-rpc'
@@ -51,10 +52,13 @@ function normalise(raw: SetupProposal): SetupProposal {
 }
 
 async function load(rpc: SetupRpc): Promise<void> {
+  const at = Date.now()
   try {
     const res = await rpc.call<{ proposals?: unknown[] }>(SETUP_LIST_METHOD, { limit: LIST_LIMIT })
     useSetupProposals.getState().replace((res?.proposals ?? []).filter(isProposal).map(normalise))
+    noteRead('setup', at)
   } catch (error) {
+    noteReadError('setup', at, error)
     // A connection the gateway binds to an agent (an exec window is open) may not
     // read; the card area then shows nothing but the standing says why.
     if (error instanceof RpcError && error.code === 'setup.operator_required') {
@@ -81,6 +85,7 @@ export function startSetupSync(rpc: SetupRpc, hello?: unknown): () => void {
     const supported = listed === null ? true : listed.includes(SETUP_LIST_METHOD)
     store().setSupported(supported)
     if (supported) void load(rpc)
+    else noteRead('setup', Date.now())
   }
   const poll = (): void => {
     if (rpc.state !== 'connected' || !store().supported) return
@@ -98,6 +103,9 @@ export function startSetupSync(rpc: SetupRpc, hello?: unknown): () => void {
     rpc.on('setup.proposal.decided', upsert),
     rpc.on('_state', (state) => {
       if (state === 'disconnected') store().reset()
+    }),
+    onAttentionRefresh('setup', () => {
+      if (store().supported) return load(rpc)
     }),
   ]
   if (hello !== undefined) onHello(hello)

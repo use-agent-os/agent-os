@@ -1,11 +1,12 @@
 import './attention-panel.css'
 import { AlertTriangle, CheckCheck, Inbox } from 'lucide-react'
 import { useEffect, useId, useRef, useState } from 'react'
-import { useNavigate } from 'react-router'
+import { Link, useNavigate } from 'react-router'
 import { toast } from 'sonner'
 import { useRpc } from '@/app/providers'
 import { composeAskAnswer } from '@/lib/ask-questions'
 import type { AttentionItem, AttentionMember } from '@/lib/attention-inbox'
+import { refreshAttention, useAttentionReads, type AttentionRead } from '@/lib/attention-reads'
 import { gate, requireConnection, type Gate } from '@/lib/disabled-reason'
 import { usePendingQuestions } from '@/lib/pending-questions'
 import {
@@ -30,13 +31,18 @@ import {
 import { useConnection } from '@/stores/connection'
 import { sessionPath } from '~/components/sidebar/SessionRow'
 import { Button } from '~/components/ui/button'
-import { t } from '~/i18n'
+import { t, type MessageKey } from '~/i18n'
+import { useGitHubNeeds } from '~/lib/github-needs'
 import { useRuntimeHost } from '~/lib/use-runtime-host'
+import { useTicketsRead } from '~/lib/use-tickets-read'
 import { cn } from '~/lib/utils'
 import { useAttentionPanel } from '~/stores/attention'
+import { useDeviceAccess } from '~/stores/device-access'
 import { useGateway } from '~/stores/gateway'
 import { useSessions } from '~/stores/sessions'
 import { useUi } from '~/stores/ui'
+import { useGitHubOffered } from '~/views/github/use-github-sync'
+import { useNoteKeyboard } from '~/views/github/use-hand-over'
 import type { SettingsSection } from '~/views/settings/sections'
 
 /** Where an issue's "Open settings" lands in the desktop's Settings sheet. */
@@ -50,13 +56,14 @@ const SETTINGS_FOR: Record<SettingsTarget, SettingsSection> = {
 /**
  * The toolbar's "needs you" panel: the desktop's attention inbox. Same list
  * as the web console's Inbox (`useAttentionInbox`: approvals of every
- * namespace, `ask_user` questions, typed runtime issues), its own compact
- * popover. Everything is answerable in place; the desktop can also restart
- * its own gateway, after a confirmation.
+ * namespace, `ask_user` questions, GitHub tickets, typed runtime issues), its
+ * own compact popover. All but a ticket is answerable in place, and that is one
+ * click away; the desktop can also restart its own gateway, after a confirmation.
  */
 export function AttentionPanel() {
   const host = useRuntimeHost()
-  const { count } = useAttentionInbox(host)
+  const { count, more } = useAttentionInbox(host)
+  const said = more ? t('attention.atLeast').replace('{count}', String(count)) : count
   const open = useAttentionPanel((s) => s.open)
   const setOpen = useAttentionPanel((s) => s.setOpen)
   const popId = useId()
@@ -67,7 +74,7 @@ export function AttentionPanel() {
       <Button
         variant={open ? 'secondary' : 'ghost'}
         size="icon"
-        aria-label={count > 0 ? `${label} (${count})` : label}
+        aria-label={count > 0 ? `${label} (${said})` : label}
         title={label}
         aria-haspopup="dialog"
         aria-expanded={open}
@@ -90,7 +97,8 @@ export function AttentionPanel() {
 
 function AttentionPopover({ id, onClose }: { id: string; onClose: () => void }) {
   const host = useRuntimeHost()
-  const { items, issues } = useAttentionInbox(host)
+  const { items, issues, more } = useAttentionInbox(host)
+  const TicketRow = useGitHubNeeds((s) => s.Row)
   const rpcState = useConnection((s) => s.state)
   const dismissed = useDismissedIssues((s) => s.ids)
   const restoreAll = useDismissedIssues((s) => s.restoreAll)
@@ -98,6 +106,11 @@ function AttentionPopover({ id, onClose }: { id: string; onClose: () => void }) 
   const onCloseRef = useRef(onClose)
   const answer = gate(requireConnection(rpcState))
   const hidden = issues.filter((i) => dismissed.includes(i.id)).length
+  // What the keyboard was on can go at any time, answered elsewhere. It goes on in the list.
+  const { had, handlers } = useNoteKeyboard()
+  useEffect(() => {
+    if (had.current && document.activeElement === document.body) ref.current?.focus()
+  })
 
   useEffect(() => {
     onCloseRef.current = onClose
@@ -129,13 +142,15 @@ function AttentionPopover({ id, onClose }: { id: string; onClose: () => void }) 
       className="attn__pop app-no-drag"
       role="dialog"
       aria-label={t('attention.title')}
+      tabIndex={-1}
+      {...handlers}
     >
       <div className="attn__head">
         <span className="attn__title">{t('attention.title')}</span>
         {items.some((item) => item.activity) ? <MarkAllRead /> : null}
       </div>
       {items.length === 0 ? (
-        <EmptyPanel />
+        <EmptyPanel onNavigate={onClose} />
       ) : (
         <ul className="attn__list">
           {items.map((item) => (
@@ -146,6 +161,8 @@ function AttentionPopover({ id, onClose }: { id: string; onClose: () => void }) 
                 <SetupProposalCard proposal={item.setup} />
               ) : item.kind === 'question' ? (
                 <QuestionRow item={item} answer={answer} onNavigate={onClose} />
+              ) : item.ticket && TicketRow ? (
+                <TicketRow item={item} onNavigate={onClose} />
               ) : item.activity ? (
                 <ActivityRow item={item} onNavigate={onClose} />
               ) : item.issue ? (
@@ -159,6 +176,7 @@ function AttentionPopover({ id, onClose }: { id: string; onClose: () => void }) 
           ))}
         </ul>
       )}
+      {items.length > 0 ? <TicketsNote more={more} onNavigate={onClose} /> : null}
       <div className="attn__foot">
         <span>{t('attention.gap')}</span>
         {hidden > 0 ? (
@@ -207,18 +225,89 @@ function MarkAllRead() {
   )
 }
 
+/** Reads the tickets once more, and the way to the page that says what is wrong. */
+function TicketsAgain({ onNavigate }: { onNavigate: () => void }) {
+  const read = useAttentionReads((s) => s.github)
+  // Until an answer of any kind takes the place of the one that failed.
+  const [asked, setAsked] = useState<AttentionRead | null>(null)
+  const busy = !!read && asked === read
+  return (
+    <span className="attn__buttons">
+      <Button
+        aria-disabled={busy || undefined}
+        onClick={() => {
+          if (busy || !read) return
+          setAsked(read)
+          refreshAttention()
+        }}
+      >
+        {busy ? t('attention.tickets.checking') : t('attention.tryAgain')}
+      </Button>
+      <GitHubLink onNavigate={onNavigate} />
+    </span>
+  )
+}
+
+function GitHubLink({ onNavigate }: { onNavigate: () => void }) {
+  return (
+    <Link to="/github" className="attn__link" onClick={onNavigate}>
+      {t('attention.tickets.page')}
+    </Link>
+  )
+}
+
+/** Under a list: what is missing from it, or may be. */
+function TicketsNote({ more, onNavigate }: { more: boolean; onNavigate: () => void }) {
+  const live = useConnection((s) => s.state === 'connected')
+  const read = useTicketsRead()
+  if (read === 'failed') {
+    return (
+      <div className="attn__note" data-tickets="failed">
+        <span>{t('attention.tickets.failed')}</span>
+        <TicketsAgain onNavigate={onNavigate} />
+      </div>
+    )
+  }
+  if (live && read === 'pending') {
+    return (
+      <div className="attn__note" data-tickets="pending">
+        {t('attention.tickets.checking')}
+      </div>
+    )
+  }
+  if (!more) return null
+  return (
+    <div className="attn__note" data-tickets="more">
+      <span>{t('attention.tickets.more')}</span>
+      <GitHubLink onNavigate={onNavigate} />
+    </div>
+  )
+}
+
 /**
  * Empty only means "nothing waits" while the view is live: connected now (the
- * client drops a silent socket within 2.5 tick intervals). No clock needed.
+ * client drops a silent socket within 2.5 tick intervals), not held for pairing,
+ * and answered for the GitHub tickets. No clock needed.
  */
-function EmptyPanel() {
+function EmptyPanel({ onNavigate }: { onNavigate: () => void }) {
   const live = useConnection((s) => s.state === 'connected')
+  const held = useDeviceAccess((s) => s.enroll)
+  const read = useTicketsRead()
+  const tickets = useGitHubOffered()
+  const [title, help]: [MessageKey, MessageKey] = !live
+    ? ['attention.empty.unknown', 'attention.empty.unknown.help']
+    : held
+      ? ['attention.empty.unknown', 'attention.empty.held.help']
+      : read === 'failed'
+        ? ['attention.empty.unknown', 'attention.empty.tickets.help']
+        : read === 'pending'
+          ? ['attention.empty.checking', 'attention.empty.checking.help']
+          : ['attention.empty', tickets ? 'attention.empty.help.tickets' : 'attention.empty.help']
   return (
     <div className="attn__empty">
-      <span className="attn__empty-title">
-        {live ? t('attention.empty') : t('attention.empty.unknown')}
-      </span>
-      <span>{live ? t('attention.empty.help') : t('attention.empty.unknown.help')}</span>
+      <span className="attn__empty-title">{t(title)}</span>
+      <span>{t(help)}</span>
+      {!held && read === 'failed' ? <TicketsAgain onNavigate={onNavigate} /> : null}
     </div>
   )
 }

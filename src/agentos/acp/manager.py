@@ -417,10 +417,10 @@ class AcpSessionManager:
         turn_mode: str | None = None,
         mode_cap: str | None = None,
     ) -> None:
-        """Bind ``session_key`` from what its row keeps (``permission_mode``,
-        ``attended``, ``requested_by``, written at spawn and by each follow-up)
-        and the live config (:meth:`turn_permission_mode`; *owner_rooted* is
-        the turn's own, as there).
+        """Bind ``session_key`` from *origin*, the row as this turn reads it
+        (``policy.bound_origin``: the row's ``permission_mode``, the turn's own
+        ``attended`` and ``requested_by``), and the live config
+        (:meth:`turn_permission_mode`; *owner_rooted* is the turn's own, as there).
 
         Called at the start of every harness turn: the bridge's in-memory
         binding ends with each turn (``SessionManager.finish`` drops a session's
@@ -1313,23 +1313,24 @@ class AcpSessionManager:
         mode_id: str,
         *,
         acp_config: Any,
-        sender_agent: str | None,
+        binding: Mapping[str, Any] | None,
         owner_rooted: bool = False,
         turn_mode: str | None = None,
         mode_cap: str | None = None,
     ) -> None:
         """Refuse a harness mode that may stop it asking, unless this session's
-        turns run under ``approve-all`` (``policy.check_harness_mode``)."""
-        from agentos.acp.policy import check_harness_mode
+        turns run under ``approve-all`` (``policy.check_harness_mode``).
+
+        *binding* is the caller's (``acp_spawn.harness_binding``), as a turn it
+        queued would carry it."""
+        from agentos.acp.policy import bound_origin, check_harness_mode
 
         row = await self._get_session_row(session_key)
         origin = dict(getattr(row, "origin", None) or {}) if row is not None else {}
-        if sender_agent:
-            origin["sender_agent"] = sender_agent
         mode = (
             self.turn_permission_mode(
                 session_key,
-                origin,
+                bound_origin(origin, binding),
                 acp_config,
                 owner_rooted=owner_rooted,
                 turn_mode=turn_mode,
@@ -1345,7 +1346,7 @@ class AcpSessionManager:
         mode_id: str,
         *,
         acp_config: Any = None,
-        sender_agent: str | None = None,
+        binding: Mapping[str, Any] | None = None,
         owner_rooted: bool = False,
         turn_mode: str | None = None,
         mode_cap: str | None = None,
@@ -1354,7 +1355,7 @@ class AcpSessionManager:
             session_key,
             mode_id,
             acp_config=acp_config,
-            sender_agent=sender_agent,
+            binding=binding,
             owner_rooted=owner_rooted,
             turn_mode=turn_mode,
             mode_cap=mode_cap,
@@ -1389,7 +1390,7 @@ class AcpSessionManager:
         value: Any,
         *,
         acp_config: Any = None,
-        sender_agent: str | None = None,
+        binding: Mapping[str, Any] | None = None,
         owner_rooted: bool = False,
         turn_mode: str | None = None,
         mode_cap: str | None = None,
@@ -1403,7 +1404,7 @@ class AcpSessionManager:
                 session_key,
                 str(value),
                 acp_config=acp_config,
-                sender_agent=sender_agent,
+                binding=binding,
                 owner_rooted=owner_rooted,
                 turn_mode=turn_mode,
                 mode_cap=mode_cap,

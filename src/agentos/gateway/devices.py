@@ -698,6 +698,19 @@ class DeviceRegistry:
                 return None
             return state
 
+    def standing_pairing(self, device_id: Any) -> tuple[str, int, str] | None:
+        """Which pairing of *device_id* stands right now; ``None`` when none does.
+
+        The id is derived from the key, so a device paired again has the same
+        one. What outlives a single call and rides on a device keeps this
+        instead: a new pairing, or a rotated credential, is not the old one.
+        """
+        with self._lock:
+            device = self.get(device_id) if self.standing(device_id) is not None else None
+            if device is None:
+                return None
+            return device.device_id, device.created_at, device.token_generation
+
     # ── Proofs ───────────────────────────────────────────────────────────────
 
     def verify_connect(

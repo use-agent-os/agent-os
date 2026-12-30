@@ -18,6 +18,7 @@ import shutil
 import subprocess
 import sys
 from collections.abc import Iterator
+from dataclasses import replace
 from pathlib import Path
 
 import pytest
@@ -27,6 +28,7 @@ from agentos.sandbox.config import SandboxSettings
 from agentos.sandbox.policy import build_policy
 from agentos.sandbox.types import SandboxPolicy, SandboxRequest, SecurityLevel
 from agentos.tools.env_passthrough import clear_env_passthrough, register_env_passthrough
+from tests.fakes.bwrap import plain_bwrap
 
 LINUX_ONLY = pytest.mark.skipif(
     not sys.platform.startswith("linux"), reason="bubblewrap is Linux-only"
@@ -154,14 +156,8 @@ async def test_process_bwrap_starts_does_not_inherit_the_gateway_env(
 ) -> None:
     """What bwrap inherits is what the sandboxed child inherits."""
     monkeypatch.setenv(SECRET_KEY, SECRET_VALUE)
-    monkeypatch.setattr(
-        bubblewrap,
-        "build_bwrap_argv",
-        lambda _request, *, binary: [sys.executable, "-c", _PRINT_ENV],
-    )
-    backend = bubblewrap.BubblewrapBackend()
-    monkeypatch.setattr(backend, "available", lambda: True)
-    request = _request(tmp_path)
+    backend = bubblewrap.BubblewrapBackend(plain_bwrap(tmp_path))
+    request = replace(_request(tmp_path), argv=(sys.executable, "-c", _PRINT_ENV))
 
     result = await backend.run(request)
 

@@ -22,6 +22,8 @@ export const webShell = defineNamespace('webShell', {
   pageInboxDescription: 'Approvals, questions and runtime issues',
   pageTimeline: 'Timeline',
   pageTimelineDescription: 'Recent agent work, in order',
+  pageGithub: 'GitHub',
+  pageGithubDescription: 'Mentions the agent answered, refused or needs you for',
   pageTasks: 'Task Manager',
   pageTasksDescription: 'Running and recent agent work, with Stop',
   pageSettings: 'Settings',
@@ -45,6 +47,7 @@ export const webShell = defineNamespace('webShell', {
   railHome: 'Home',
   railInbox: 'Inbox',
   railInboxCount: 'Inbox, {count} items need attention',
+  railInboxAtLeast: 'Inbox, at least {count} items need attention',
   railStatus: 'Status and account',
   agentSwitcher: 'Agent: {agent}',
   agentSwitcherLabel: 'Filter by agent',
@@ -167,4 +170,5 @@ export const webShell = defineNamespace('webShell', {
   // Attention
   attentionAnnounce_one: '{count} item needs attention',
   attentionAnnounce_other: '{count} items need attention',
+  attentionAtLeast: 'At least {count} items need attention',
 } as const)

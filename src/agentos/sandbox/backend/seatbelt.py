@@ -372,7 +372,7 @@ class SeatbeltBackend(Backend):
                 proc,
                 timeout=wall,
                 terminate=_terminate_process_group,
-                cap=_OUTPUT_BYTE_CAP,
+                cap=request.output_cap or _OUTPUT_BYTE_CAP,
                 stdin=request.stdin,
             )
             timed_out = collected.timed_out
@@ -400,6 +400,7 @@ class SeatbeltBackend(Backend):
                 backend_used=self.name,
                 policy_used=request.policy.summary(),
                 truncated_stdout=collected.stdout.truncated,
+                stdout_bytes=bytes(collected.stdout.data) if request.output_cap else None,
                 truncated_stderr=collected.stderr.truncated,
                 timed_out=timed_out,
                 backend_notes=tuple(n.to_user_string() for n in notes),

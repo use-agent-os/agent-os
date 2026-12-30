@@ -23,6 +23,7 @@ from __future__ import annotations
 import os
 import sys
 from collections.abc import Mapping
+from pathlib import Path
 
 #: Interpreter flag that keeps the script directory / cwd off ``sys.path``.
 SAFE_PATH_FLAG = "-P"
@@ -65,4 +66,63 @@ def launch_env(env: Mapping[str, str] | None = None) -> dict[str, str]:
     return cleaned
 
 
-__all__ = ["SAFE_PATH_FLAG", "capture_launch_env", "launch_env", "python_argv"]
+def _read_pyvenv_cfg(venv_dir: Path) -> dict[str, str]:
+    try:
+        lines = (venv_dir / "pyvenv.cfg").read_text(encoding="utf-8").splitlines()
+    except OSError:
+        return {}
+    parsed: dict[str, str] = {}
+    for raw in lines:
+        if "=" not in raw:
+            continue
+        key, value = raw.split("=", 1)
+        parsed[key.strip().lower()] = value.strip()
+    return parsed
+
+
+def python_invocation(python_exe: str) -> tuple[str, dict[str, str]]:
+    """Return the Python to run a script with, plus any env it needs.
+
+    On Windows a uv-created venv ``python.exe`` is a launcher that re-execs the
+    base interpreter, which flashes a console window even with
+    ``CREATE_NO_WINDOW``. Run the base interpreter directly instead and overlay
+    the venv paths so the script still imports what the gateway can. Everywhere
+    else the running interpreter is already the right one.
+    """
+    if sys.platform != "win32":
+        return python_exe, {}
+
+    interpreter = Path(python_exe)
+    if interpreter.name.lower() == "pythonw.exe":
+        # pythonw has no stdout to capture.
+        sibling = interpreter.with_name("python.exe")
+        if sibling.exists():
+            interpreter = sibling
+
+    venv_dir = interpreter.parent.parent
+    cfg = _read_pyvenv_cfg(venv_dir)
+    home = cfg.get("home", "")
+    site_packages = venv_dir / "Lib" / "site-packages"
+    if "uv" not in cfg or not home:
+        return str(interpreter), {}
+
+    base_python = Path(home) / "python.exe"
+    if not (base_python.exists() and site_packages.exists()):
+        return str(interpreter), {}
+
+    env_overlay = {"VIRTUAL_ENV": str(venv_dir)}
+    pythonpath = [str(site_packages)]
+    existing = os.environ.get("PYTHONPATH", "")
+    if existing:
+        pythonpath.append(existing)
+    env_overlay["PYTHONPATH"] = os.pathsep.join(pythonpath)
+    return str(base_python), env_overlay
+
+
+__all__ = [
+    "SAFE_PATH_FLAG",
+    "capture_launch_env",
+    "launch_env",
+    "python_argv",
+    "python_invocation",
+]

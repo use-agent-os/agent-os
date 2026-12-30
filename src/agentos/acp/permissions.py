@@ -652,7 +652,8 @@ class ApprovalQueuePermissionBridge:
         session as having no operator, exactly as ``tools/builtin/shell.py``
         decides it for exec approvals. ``interactive`` overrides that (a
         subagent in a chain you started yourself). ``requested_by`` is the
-        ``(agent id, session key)`` that spawned it, named in its prompts.
+        ``(agent id, session key)`` that spawned it, named in its prompts; each
+        bind sets it anew, so a turn without one names nobody.
         ``reject_unanswered`` is for a scheduled job's harness: a prompt its
         fixed mode does not approve is rejected (the harness goes on without
         that edit or command) instead of failing the turn. Each bind sets it
@@ -677,6 +678,8 @@ class ApprovalQueuePermissionBridge:
             self._session_modes[session_key] = permission_mode
         if requested_by is not None:
             self._requesters[session_key] = requested_by
+        else:
+            self._requesters.pop(session_key, None)
         if interactive is None and requester_ctx is not None:
             interactive = not is_unattended_ctx(requester_ctx)
         if interactive is not None:

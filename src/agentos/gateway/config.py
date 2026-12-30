@@ -44,6 +44,7 @@ from agentos.sandbox.config import SandboxSettings
 from agentos.session.keys import normalize_agent_id
 from agentos.skills.injector import DEFAULT_MAX_SKILLS_PROMPT_CHARS
 from agentos.skills.outline import DEFAULT_MAX_SKILL_VIEW_CHARS
+from agentos.work.config import WorkChangeConfig, WorkConfig
 
 
 class ContextOverflowPolicy(StrEnum):
@@ -1564,8 +1565,11 @@ def _router_tier_profile_defaults(profile: str | None) -> dict:
             ),
             "c2": _tier(
                 provider="gemini",
-                model="gemini-4-argon",
-                description="Gemini strong route: 4 Argon for complex coding and reasoning.",
+                model="gemini-4-carbon",
+                description=(
+                    "Gemini strong route: 4 Carbon with medium thinking for complex "
+                    "coding and reasoning."
+                ),
                 thinking_level="medium",
             ),
             "c3": _tier(
@@ -3616,6 +3620,7 @@ class GatewayConfig(BaseSettings):
     push: PushConfig = Field(default_factory=PushConfig)
     hooks: HooksConfig = Field(default_factory=HooksConfig)
     plugins: PluginsConfig = Field(default_factory=PluginsConfig)
+    work: WorkConfig = Field(default_factory=WorkConfig)
 
     # Component enable flags
     control_ui: ControlUiConfig = Field(default_factory=ControlUiConfig)
@@ -4293,6 +4298,9 @@ def _drop_default_sections(data: dict[str, Any], config: GatewayConfig) -> None:
     gateway = data.get("gateway")
     if isinstance(gateway, dict) and config.gateway.http == GatewayHttpConfig():
         gateway.pop("http", None)
+    work = data.get("work")
+    if isinstance(work, dict) and config.work.change == WorkChangeConfig():
+        work.pop("change", None)
 
 
 def _delete_path(obj: dict[str, Any], path: str) -> None:

@@ -33,6 +33,8 @@ interface ShellState {
   /** The agent New session preselects. */
   activeAgent: string | null
   filters: SessionFilters
+  /** The chat being opened or displayed, read by empty-session cleanup. */
+  openSession: string | null
   drawerOpen: boolean
   paletteOpen: boolean
   /** The first-run setup bar is on screen: other shell bars and setup links give way to it. */
@@ -57,6 +59,7 @@ export const useShell = create<ShellState>((set, get) => ({
   paneWidth: readPaneWidth(),
   activeAgent: null,
   filters: NO_FILTERS,
+  openSession: null,
   drawerOpen: false,
   paletteOpen: false,
   paletteReturnFocus: null,
@@ -116,6 +119,7 @@ export function resetShellForTests(): void {
     paneWidth: readPaneWidth(),
     activeAgent: null,
     filters: NO_FILTERS,
+    openSession: null,
     drawerOpen: false,
     paletteOpen: false,
     paletteReturnFocus: null,

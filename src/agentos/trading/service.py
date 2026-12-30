@@ -69,10 +69,12 @@ from agentos.trading.chains import (
     RpcSource,
     UnsupportedChainError,
     checksum_address,
+    configured_rpc_urls,
     is_native,
     normalize_address,
     redact_rpc_url,
     resolve_rpc,
+    scrub_rpc_urls,
 )
 from agentos.trading.decode import (
     decode_calldata,
@@ -483,18 +485,24 @@ SigningAuthority = Literal["order_approval", "mandate_approval", "agent_policy",
 class _PlacementAuthority:
     """The authority an order was placed under, as the engine placed it (#4266).
 
-    Held in memory only, beside the signer: the guardrails' verdict for an
-    agent order, the operator connection for a manual one. The signer reads an
-    order's ``agent_policy`` / ``operator_session`` from here, never from the
-    row, and a row that no longer names who placed it is not signed. A gateway
-    restart loses the record, and with it the order's authority: an order in
-    flight then has no one's word to sign on.
+    Held in memory only, beside the signer: who placed the order, and the
+    guardrails' verdict for an agent's. The signer reads an order's
+    ``agent_policy`` / ``operator_session`` from here, never from the row, and
+    a row that no longer names who placed it is not signed. A gateway restart
+    loses the record, and with it the order's authority: an order in flight
+    then has no one's word to sign on.
+
+    The order's ``session_key`` is not part of it, on purpose (#4275). The
+    operator is proven once, by the gateway, when the order is placed
+    (``rpc_trading._initiator``); the key only files the order under a chat,
+    and for a manual order it is whatever the client sent, so comparing it at
+    the signature would prove nothing. Nor does a closed or different
+    connection withdraw the operator's word: an order they placed outlives the
+    window it was placed from.
     """
 
     #: Who the engine placed the order for: ``agent`` or ``manual``.
     initiator: str
-    #: The operator connection (session) a manual order was placed on.
-    session_key: str | None = None
     #: The guardrails' verdict for an agent order, once it has been judged.
     verdict: guardrails.GuardVerdict | None = None
 
@@ -647,7 +655,10 @@ class TradingService:
         self.last_sync_at: float | None = None
         self.discovery = BlockscoutDiscovery(http=self._http, now=now)
         self.curator = TokenCurator(self.ledger, self.prices, now=now)
-        self._hidden_sync_at = 0.0
+        # (chain id, wallet key) -> when that pair last read its hidden tokens.
+        # Per pair, and stamped only on success, so a pair whose chain fails
+        # the hourly pass stays due for the next one instead of waiting an hour.
+        self._hidden_sync_at: dict[tuple[int, str], float] = {}
         self.syncer = WalletSyncer(
             self.ledger,
             self.prices,
@@ -1166,6 +1177,7 @@ class TradingService:
             row["rpcSource"] = source
             row["healthy"] = healthy
             row["rpcUsage"] = self._rpc_usage(chain)
+            row["authPausedUntil"], row["authPauseReason"] = self._auth_pause_status(chain)
             chains.append(row)
         vault = self.vault.status()
         providers = []
@@ -1222,6 +1234,27 @@ class TradingService:
             return None
         usage = client.usage()
         return {"since": int(usage["since"] * 1000), "rpc": usage["rpc"], "read": usage["read"]}
+
+    def _auth_pause_status(self, chain: ChainSpec) -> tuple[int | None, str | None]:
+        """The refused-key pause ``trading.status`` shows for a chain, if one is running.
+
+        ``(until, reason)``: when the background sync asks again (ms) and the
+        refusal that paused it, scrubbed of the keyed URL (a provider's 403
+        detail may repeat the key; the gateway scrubs errors, not this
+        result). ``(None, None)`` when no pause is running: none counted,
+        one refusal not yet a pause, the pause over, or the configured URL
+        no longer the refused one. Reading the status ends nothing; the
+        next pass still drops a stale record and says so.
+        """
+        pause = self._auth_pauses.get(chain.chain_id)
+        if pause is None or pause.url != self._rpc_url(chain) or self._now() >= pause.until:
+            return None, None
+        return int(pause.until * 1000), self._scrub_rpc_text(pause.reason, pause.url)
+
+    def _scrub_rpc_text(self, text: str, url: str) -> str:
+        """*text* with every configured RPC URL (and *url*) cut to its host."""
+        configured = configured_rpc_urls(dict(getattr(self.config, "rpc_urls", {}) or {}))
+        return scrub_rpc_urls(text, [url, *configured])
 
     def _log_rpc_usage(self) -> None:
         """About once an hour, one line per chain: what it was sent since the last line."""
@@ -2639,10 +2672,6 @@ class TradingService:
             try:
                 if wallets is None:
                     wallets = self.vault.list() if wallet is None else [self.vault.resolve(wallet)]
-                # Hidden tokens ride along once an hour; the fast lane skips them.
-                include_hidden = self._now() - self._hidden_sync_at >= HIDDEN_RESCAN_S
-                if include_hidden and wallet is None and not chains:
-                    self._hidden_sync_at = self._now()
                 for record in wallets:
                     for chain in chains or self.chains():
                         paused = self._auth_paused(chain)
@@ -2653,6 +2682,14 @@ class TradingService:
                                 chain, record.key, f"paused, key refused: {paused.reason}"
                             )
                             continue
+                        # Hidden tokens ride along once an hour per pair; the
+                        # fast lane skips them. The stamp is taken below, only
+                        # once this pair's hourly read has succeeded.
+                        hidden_key = (chain.chain_id, record.key)
+                        include_hidden = (
+                            self._now() - self._hidden_sync_at.get(hidden_key, 0.0)
+                            >= HIDDEN_RESCAN_S
+                        )
                         self._sync_first_sweep = (
                             full
                             or self.ledger.sync_state(chain.chain_id, record.key) is None
@@ -2681,6 +2718,8 @@ class TradingService:
                             self._auth_refused(chain, exc)
                         else:
                             self._auth_answered(chain)
+                            if include_hidden and not self.syncer.hourly_read_failed:
+                                self._hidden_sync_at[hidden_key] = self._now()
                 self.last_sync_at = self._now()
             finally:
                 self.syncing = False
@@ -2720,7 +2759,9 @@ class TradingService:
         if pause is None:
             pause = self._auth_pauses[chain.chain_id] = _AuthPause(url=self._rpc_url(chain))
         pause.refusals += 1
-        pause.reason = str(exc)
+        # Scrubbed as recorded: the pause reason is shown in trading.status,
+        # the paused chain read and the log, and a 403 detail may echo the key.
+        pause.reason = self._scrub_rpc_text(str(exc), pause.url)
         if pause.refusals < AUTH_REFUSALS_BEFORE_PAUSE or self._now() < pause.until:
             # Not yet two in a row, or the pause is running and this refusal only
             # confirms it: a requested pass and later wallets of a pass still ask.
@@ -5352,8 +5393,7 @@ class TradingService:
         (#4266).
         """
         self._placement_authorities[str(row["order_id"])] = _PlacementAuthority(
-            initiator=str(row.get("initiator") or ""),
-            session_key=row.get("session_key"),
+            initiator=str(row.get("initiator") or "")
         )
         try:
             self.ledger.insert_order(row)
@@ -5554,7 +5594,8 @@ class TradingService:
           without parking (under the threshold, inside the cap), as this
           engine placed it.
         * ``operator_session``: the operator's own order, placed by this
-          engine on a connection that proved the operator.
+          engine on a connection that proved the operator. Proven at the
+          placement only: the connection may be gone by the signature.
 
         ``agent_policy`` and ``operator_session`` are read from the engine's
         own memory of the placement (``_placement_authorities``), never from

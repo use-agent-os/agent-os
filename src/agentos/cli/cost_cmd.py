@@ -3,11 +3,14 @@
 from __future__ import annotations
 
 import csv
+import io
 import json
+import os
 from collections import defaultdict
-from datetime import UTC, datetime
+from datetime import UTC, datetime, tzinfo
 from pathlib import Path
 from typing import Any, cast
+from zoneinfo import ZoneInfo
 
 import typer
 from rich.table import Table
@@ -26,6 +29,18 @@ app = typer.Typer(help="Inspect usage and estimated cost.")
 def cost(
     ctx: typer.Context,
     by_model: bool = typer.Option(False, "--by-model", help="Group aggregate rows by model"),
+    by_agent: bool = typer.Option(
+        False, "--by-agent", help="Sum the date range by agent (default: the last 7 days)"
+    ),
+    daily: bool = typer.Option(
+        False, "--daily", help="Sum the date range by day (default: the last 7 days)"
+    ),
+    time_zone: str = typer.Option(
+        None,
+        "--tz",
+        help="With --daily or --by-agent: where a day starts, as an IANA name or a UTC "
+        "offset like +07:00 (default: this machine's time zone)",
+    ),
     json_output: bool = typer.Option(False, "--json", help="Emit machine-readable JSON"),
     csv_output: bool = typer.Option(False, "--csv", help="Emit machine-readable CSV"),
     start_date: str = typer.Option(None, "--start-date", help="Filter by start date (YYYY-MM-DD)"),
@@ -34,6 +49,11 @@ def cost(
     channel_type: str = typer.Option(None, "--channel-type", help="Filter by channel type"),
     tool_name: str = typer.Option(None, "--tool-name", help="Filter by tool name"),
     skill: str = typer.Option(None, "--skill", help="Filter by skill name"),
+    limit: int = typer.Option(
+        None,
+        "--limit",
+        help="Max breakdown rows to show, most recent first (default 500, max 5000)",
+    ),
     export_path: str = typer.Option(None, "--export", help="Path to export results (JSON/CSV)"),
 ) -> None:
     """Show aggregate usage/cost from the running gateway."""
@@ -44,7 +64,37 @@ def cost(
     if ctx.invoked_subcommand is not None:
         return
 
-    params = {}
+    if by_model + by_agent + daily > 1:
+        raise typer.BadParameter("use one of --by-model, --by-agent and --daily")
+    if by_agent or daily:
+        # ``usage.daily`` sums the whole range and takes no filter: refuse one
+        # rather than print unfiltered figures under it.
+        unsupported = {
+            "--agent-id": agent_id,
+            "--channel-type": channel_type,
+            "--tool-name": tool_name,
+            "--skill": skill,
+            "--limit": limit,
+        }
+        given = [name for name, value in unsupported.items() if value is not None]
+        if given:
+            raise typer.BadParameter(
+                f"{', '.join(given)} cannot be combined with --daily or --by-agent"
+            )
+        _range_report(
+            by_agent=by_agent,
+            start_date=start_date,
+            end_date=end_date,
+            time_zone=time_zone,
+            json_output=json_output,
+            csv_output=csv_output,
+            export_path=export_path,
+        )
+        return
+    if time_zone is not None:
+        raise typer.BadParameter("--tz needs --daily or --by-agent")
+
+    params: dict[str, Any] = {}
     if start_date:
         params["startDate"] = start_date
     if end_date:
@@ -57,6 +107,8 @@ def cost(
         params["toolName"] = tool_name
     if skill:
         params["skill"] = skill
+    if limit is not None:
+        params["limit"] = limit
 
     async def _run(client) -> dict[Any, Any]:
         return cast(dict[Any, Any], await client.usage_cost(params))
@@ -64,14 +116,13 @@ def cost(
     payload = run_gateway_sync(_run, json_output=(json_output or csv_output or bool(export_path)))
 
     rows = payload.get("breakdown", [])
+    truncated = bool(payload.get("truncated"))
 
     if export_path:
         path = Path(export_path)
         path.parent.mkdir(parents=True, exist_ok=True)
         is_csv = csv_output or path.suffix.lower() == ".csv"
         if is_csv:
-            import io
-
             f = io.StringIO()
             writer = csv.writer(f)
             writer.writerow(
@@ -112,11 +163,11 @@ def cost(
         else:
             path.write_text(json.dumps(payload, indent=2), encoding="utf-8")
         console.print(f"Exported usage data to {export_path}")
+        if truncated:
+            typer.echo(_truncated_line(len(rows)), err=True)
         return
 
     if csv_output:
-        import io
-
         f = io.StringIO()
         writer = csv.writer(f)
         writer.writerow(
@@ -151,6 +202,8 @@ def cost(
                 ]
             )
         print_text(f.getvalue().strip())
+        if truncated:
+            typer.echo(_truncated_line(len(rows)), err=True)
         return
 
     if by_model:
@@ -177,6 +230,8 @@ def cost(
                         for model, data in sorted(grouped.items())
                     ],
                     "totalCostUsd": payload.get("totalCostUsd"),
+                    "truncated": truncated,
+                    "limit": payload.get("limit"),
                 }
             )
             return
@@ -193,6 +248,8 @@ def cost(
                 f"${data['cost']:.6f}",
             )
         console.print(table)
+        if truncated:
+            console.print(f"[dim]{_truncated_line(len(rows), grouped=True)}[/dim]")
         return
 
     if json_output:
@@ -226,6 +283,187 @@ def cost(
     basis = _basis_line(payload)
     if basis:
         console.print(f"[dim]{basis}[/dim]")
+    if truncated:
+        console.print(f"[dim]{_truncated_line(len(rows))}[/dim]")
+
+
+_SUM_FIELDS = (
+    ("Input", "inputTokens"),
+    ("Output", "outputTokens"),
+    ("CacheRead", "cacheReadTokens"),
+    ("CacheWrite", "cacheWriteTokens"),
+    ("Calls", "modelCalls"),
+)
+
+
+def _range_report(
+    *,
+    by_agent: bool,
+    start_date: str | None,
+    end_date: str | None,
+    time_zone: str | None,
+    json_output: bool,
+    csv_output: bool,
+    export_path: str | None,
+) -> None:
+    """``--daily`` and ``--by-agent``: the sums ``usage.daily`` keeps for a date range.
+
+    The gateway sums every recorded call of the range, so unlike a grouping of
+    the ``usage.cost`` rows neither these rows nor the total depend on a row limit.
+    """
+    params: dict[str, Any] = {}
+    if time_zone is not None:
+        params["timeZone"] = time_zone
+    else:
+        params["timeZone"], params["utcOffsetMinutes"] = _local_time_zone()
+    if start_date is not None:
+        params["startDate"] = start_date
+    if end_date is not None:
+        params["endDate"] = end_date
+
+    async def _run(client: Any) -> dict[str, Any]:
+        return cast(dict[str, Any], await client.usage_daily(params))
+
+    payload = run_gateway_sync(_run, json_output=(json_output or csv_output or bool(export_path)))
+    report = _range_payload(payload, by_agent=by_agent)
+    rows = report["byAgent" if by_agent else "days"]
+
+    path = Path(export_path) if export_path else None
+    if csv_output or (path is not None and path.suffix.lower() == ".csv"):
+        text = _range_csv(rows, by_agent=by_agent)
+    else:
+        text = json.dumps(report, indent=2)
+    if path is not None:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(text, encoding="utf-8", newline="")
+        console.print(f"Exported usage data to {export_path}")
+        return
+    if csv_output:
+        print_text(text.strip())
+        return
+    if json_output:
+        print_json(report)
+        return
+    _render_range_table(report, rows, by_agent=by_agent)
+
+
+def _local_time_zone() -> tuple[str, int]:
+    """This machine's time zone, and its offset now for a gateway that lacks the name."""
+    from agentos.session.manager import _resolve_local_tz_name
+
+    now = datetime.now().astimezone()
+    offset = now.utcoffset()
+    minutes = int(offset.total_seconds() // 60) if offset is not None else 0
+    name = _resolve_local_tz_name()
+    if name == "UTC" and minutes and not os.environ.get("AGENTOS_TIMEZONE"):
+        # The name could not be found (Windows has no IANA one): the offset still can.
+        name = now.strftime("%:z")
+    return name, minutes
+
+
+def _named_zone(name: str) -> tzinfo:
+    """The zone an answer's ``timeZone`` names: an IANA name or an offset like ``+07:00``."""
+    if name[:1] in {"+", "-"}:
+        return cast(tzinfo, datetime.strptime(name, "%z").tzinfo)
+    return ZoneInfo(name)
+
+
+def _range_payload(payload: dict[str, Any], *, by_agent: bool) -> dict[str, Any]:
+    """The JSON of ``--daily`` / ``--by-agent``.
+
+    ``usage.daily`` lists a day from before the first recorded call as zeros.
+    Nothing is known about it, so its figures are ``null`` here and
+    ``recorded`` is false; so is ``totals`` when no day of the range is recorded.
+    """
+    since = payload.get("recordedSince")
+    first_day = None
+    if payload.get("recording") and since is not None:
+        first = datetime.fromtimestamp(since / 1000, _named_zone(payload["timeZone"]))
+        first_day = first.date().isoformat()
+    report = {
+        key: payload.get(key)
+        for key in ("timeZone", "startDate", "endDate", "recording", "recordedSince")
+    }
+    covered = first_day is not None and first_day <= payload["endDate"]
+    if by_agent:
+        report["byAgent"] = payload.get("agents") or []
+    else:
+        days = []
+        for day in payload.get("days") or []:
+            recorded = first_day is not None and day["date"] >= first_day
+            figures = {k: v if recorded else None for k, v in day.items() if k != "date"}
+            days.append({"date": day["date"], "recorded": recorded, **figures})
+        report["days"] = days
+    report["totals"] = payload.get("totals") if covered else None
+    return report
+
+
+def _range_csv(rows: list[dict[str, Any]], *, by_agent: bool) -> str:
+    """One record per row; the figures of a day that was not recorded are empty."""
+    f = io.StringIO()
+    writer = csv.writer(f)
+    fields = [*_SUM_FIELDS, *([("Sessions", "sessions")] if by_agent else []), ("Cost", "costUsd")]
+    writer.writerow(["Agent" if by_agent else "Date", *(name for name, _ in fields)])
+    for row in rows:
+        label = row["agentId"] if by_agent else row["date"]
+        writer.writerow([label, *(row.get(key) for _, key in fields)])
+    return f.getvalue()
+
+
+def _render_range_table(
+    report: dict[str, Any], rows: list[dict[str, Any]], *, by_agent: bool
+) -> None:
+    window = f"{report['startDate']} to {report['endDate']}, {report['timeZone']}"
+    if not report["recording"]:
+        console.print("This gateway keeps no per-call usage history (in-memory session store).")
+        return
+    if by_agent:
+        title = f"Cost by Agent ({window})"
+        label = "Agent"
+    else:
+        title = f"Cost by Day ({window})"
+        label = "Date"
+    table = Table(title=title, show_header=True, header_style=ACCENT_HEADER)
+    table.add_column(label)
+    columns = [("Input", "inputTokens"), ("Output", "outputTokens"), ("Calls", "modelCalls")]
+    if by_agent:
+        columns.append(("Sessions", "sessions"))
+    for name, _ in columns:
+        table.add_column(name, justify="right")
+    table.add_column("Cost", justify="right")
+    for row in rows:
+        if by_agent:
+            name = row["agentId"] or "Unattributed"
+        else:
+            name = row["date"]
+        if row.get("recorded") is False:
+            table.add_row(name, *("-" for _ in columns), "not recorded")
+            continue
+        table.add_row(
+            name,
+            *(f"{int(row.get(key) or 0):,}" for _, key in columns),
+            f"${float(row.get('costUsd') or 0.0):.6f}",
+        )
+    console.print(table)
+    totals = report["totals"]
+    if totals is None:
+        console.print("[dim]total: not recorded[/dim]")
+    else:
+        console.print(f"[dim]total: ${float(totals.get('costUsd') or 0.0):.6f}[/dim]")
+    if report["recordedSince"] is None:
+        console.print("[dim]Per-call history starts with the next model call.[/dim]")
+    else:
+        basis = _basis_line({"source": "records", "recordedSince": report["recordedSince"]})
+        console.print(f"[dim]{basis}[/dim]")
+
+
+def _truncated_line(shown: int, *, grouped: bool = False) -> str:
+    """Say the breakdown was capped, so a partial list is never read as all of it."""
+    subject = f"Grouped from the {shown} most recent rows" if grouped else f"Showing {shown} rows"
+    return (
+        f"{subject}; more match (truncated). Raise --limit or narrow the filters. "
+        "The total covers every matching row."
+    )
 
 
 def _basis_line(payload: dict[Any, Any]) -> str | None:
@@ -272,8 +510,6 @@ def savings(
         return
 
     if csv_output:
-        import io
-
         f = io.StringIO()
         writer = csv.writer(f)
         writer.writerow(

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import inspect
+import re
 from collections.abc import AsyncIterator, Awaitable, Callable
 from contextlib import AbstractAsyncContextManager, asynccontextmanager
 from dataclasses import dataclass
@@ -61,14 +62,20 @@ class _DeliveryTarget:
 class _SynthesisStreamCollector:
     """Collect the final assistant text emitted by one synthesis task."""
 
-    def __init__(self) -> None:
+    def __init__(self, delivery_target: _DeliveryTarget | None = None) -> None:
+        #: The chat the turn's text is delivered to, if any.
+        self.delivery_target = delivery_target
         self._text_deltas: list[str] = []
         self._done_text = ""
-        #: The turn ran a tool that answers on its own: ``message`` sent to a
-        #: chat, or ``sessions_spawn`` started children whose results come later.
-        self.handed_on = False
+        #: ``sessions_spawn`` started children whose results come later.
+        self._spawned = False
+        #: Each successful ``message`` send's ``(target, thread_id)``.
+        self._message_sends: list[tuple[str | None, str | None]] = []
 
     async def __call__(self, event: Any) -> None:
+        self.note(event)
+
+    def note(self, event: Any) -> None:
         event_kind = _event_kind(event)
         if event_kind == "text_delta":
             text = _optional_str(_event_value(event, "text"))
@@ -82,10 +89,27 @@ class _SynthesisStreamCollector:
             tool_name = _event_value(event, "tool_name")
             arguments = _event_value(event, "arguments")
             action = arguments.get("action") if isinstance(arguments, dict) else None
-            if tool_name == "sessions_spawn" or (
-                tool_name == "message" and action in (None, "", "send")
-            ):
-                self.handed_on = True
+            if tool_name == "sessions_spawn":
+                self._spawned = True
+            elif tool_name == "message" and action in (None, "", "send"):
+                args = arguments if isinstance(arguments, dict) else {}
+                self._message_sends.append(
+                    (_id_str(args.get("target")), _id_str(args.get("thread_id")))
+                )
+
+    def handed_on(self, delivery_target: _DeliveryTarget | None) -> bool:
+        """Whether the turn answered some other way than its own text.
+
+        It delegated again (spawned children, whose results come later), or
+        sent its answer with the ``message`` tool to the chat that asked.
+        A send to another chat is not that chat's answer.
+        """
+        if self._spawned:
+            return True
+        return any(
+            _message_send_reaches(target, thread_id, delivery_target)
+            for target, thread_id in self._message_sends
+        )
 
     def text(self) -> str:
         if self._text_deltas:
@@ -98,6 +122,185 @@ class _SynthesisStreamCollector:
 
         text = self.text()
         return bool(text) and _unwrap_sentinel(text) in _SENTINELS
+
+    def answered(self, delivery_target: _DeliveryTarget) -> bool:
+        """Whether the turn surely gave *delivery_target* an answer of its own.
+
+        Text, or a ``message`` send to that chat. Stricter than
+        :meth:`handed_on`, which gives a send whose chat cannot be told the
+        benefit of the doubt: here the doubt means "not answered".
+        """
+        if self.text().strip() and not self.silent():
+            return True
+        chat = (delivery_target.channel_id, delivery_target.thread_id)
+        return any(
+            any(_same_chat_id(sent, asked) for sent in (target, thread_id) for asked in chat)
+            and _message_send_reaches(target, thread_id, delivery_target)
+            for target, thread_id in self._message_sends
+        )
+
+
+#: Tools that give a turn a subagent's result inside itself.
+_RESULT_TOOLS = frozenset({"sessions_yield", "sessions_history"})
+
+
+class TurnAnswerWatch:
+    """What a turn told its chat after it last took a subagent's result in.
+
+    "Let me ask a helper", said before the wait, is not an answer with the
+    helper's result.
+    """
+
+    def __init__(self) -> None:
+        self._since = _SynthesisStreamCollector()
+        self._streamed = False
+
+    def note(self, event: Any) -> None:
+        kind = _event_kind(event)
+        if kind == "tool_result" and _event_value(event, "tool_name") in _RESULT_TOOLS:
+            self._since = _SynthesisStreamCollector()
+            return
+        if kind == "text_delta":
+            self._streamed = True
+        elif kind == "done" and self._streamed:
+            return  # the whole turn's text again, what came before the wait included
+        self._since.note(event)
+
+    def answered_chat(
+        self, envelope: Any, stream_event_sink: Any
+    ) -> tuple[str, str | None, str | None] | None:
+        """The chat ``(channel, to, thread)`` the turn answered, if it surely did.
+
+        A wake turn's text goes where its collector delivers it; any other
+        turn's goes to its route's reply target.
+        """
+        if isinstance(stream_event_sink, _SynthesisStreamCollector):
+            chat = stream_event_sink.delivery_target
+        elif getattr(getattr(envelope, "reply_target", None), "kind", None) == "channel":
+            chat = _delivery_target_from_envelope(envelope)
+        else:
+            chat = None
+        if chat is None or not self._since.answered(chat):
+            return None
+        return (chat.channel_name, chat.channel_id, chat.thread_id)
+
+
+def _id_str(value: Any) -> str | None:
+    """A chat/thread id as text; a numeric id names the same chat."""
+    if isinstance(value, str) and value:
+        return value
+    if isinstance(value, int) and not isinstance(value, bool):
+        return str(value)
+    return None
+
+
+def _chat_id_kind(value: str) -> str | None:
+    """The namespace an id's shape unambiguously belongs to, if any.
+
+    Only shapes that name one kind of thing across the adapters: a Slack
+    conversation (``C``/``G``/``D`` ids) is not a Slack user (``U``/``W``
+    ids, which address that user's DM), a numeric id is a Telegram chat or
+    topic or a Discord channel, a ``<seconds>.<microseconds>`` value is a
+    Slack ``thread_ts``, and a Teams conversation id carries ``@thread.``.
+    Everything else -- a mailbox address, an email ``Message-ID`` thread
+    key (the same ``local@domain`` shape as a mailbox, so the two can
+    never be told apart by shape), a Telegram ``@username``, a channel
+    name -- has no kind here: it cannot be compared with the asking
+    chat's id, so it never proves a send went elsewhere.
+    """
+    if re.fullmatch(r"[CGD](?=[A-Z0-9]*\d)[A-Z0-9]+", value):
+        return "slack-conversation"
+    if re.fullmatch(r"[UW](?=[A-Z0-9]*\d)[A-Z0-9]+", value):
+        return "slack-user"
+    if re.fullmatch(r"-?\d+", value):
+        return "numeric"
+    if re.fullmatch(r"\d+\.\d+", value):
+        return "timestamp"
+    if "@thread." in value:
+        return "teams-conversation"
+    return None
+
+
+def _normalized_chat_id(value: str) -> str:
+    """*value* without the part that names a message inside the chat.
+
+    A Teams channel-thread conversation id appends ``;messageid=<id>`` to
+    the conversation id; the conversation is the same with or without it.
+    """
+    if "@thread." in value:
+        return value.split(";", 1)[0]
+    return value
+
+
+def _same_chat_id(left: str | None, right: str | None) -> bool:
+    return (
+        left is not None
+        and right is not None
+        and _normalized_chat_id(left) == _normalized_chat_id(right)
+    )
+
+
+def _same_kind_differs(left: str | None, right: str | None) -> bool:
+    """Whether two ids are the same kind of id naming different chats.
+
+    Different text is not a different chat: an email send is addressed to
+    a mailbox while the asking route is keyed by the thread's
+    ``Message-ID``, and a Slack DM send may name the user (``U...``)
+    while the route names the DM conversation (``D...``). Only ids of
+    one kind that differ prove the send went to another chat.
+    """
+    if left is None or right is None or _same_chat_id(left, right):
+        return False
+    kind = _chat_id_kind(left)
+    return kind is not None and kind == _chat_id_kind(right)
+
+
+def _message_send_reaches(
+    target: str | None, thread_id: str | None, delivery_target: _DeliveryTarget | None
+) -> bool:
+    """Whether a ``message`` send can be the answer of the chat that asked.
+
+    Conservative: a send counts unless it provably went to another chat,
+    or to a different thread of that chat. Proof needs ids of the same
+    kind that differ (see :func:`_same_kind_differs`); ids that cannot be
+    compared -- an email mailbox against a ``Message-ID`` thread key, a
+    Slack user id or channel name against a conversation id, a Telegram
+    ``@username`` against a numeric chat id -- count as before this
+    check existed, so an answer that reached the asking chat is never
+    followed by the failure notice. The channel name is never compared
+    either: it is a configured name with aliases (``tg`` for
+    ``telegram``, or a personal name for either). A send that names no
+    target, and any send when there is no delivery target (the console),
+    counts as before.
+    """
+    if delivery_target is None:
+        return True
+    channel_id = delivery_target.channel_id
+    delivery_thread = delivery_target.thread_id
+    if _same_chat_id(thread_id, channel_id):
+        # Discord, MS Teams and email are addressed by ``thread_id`` when
+        # one is given (the message tool puts it in ``reply_to``), so a
+        # send whose thread is the asking chat reached it whatever its
+        # target names (a parent channel, a mailbox).
+        return True
+    if _same_chat_id(target, channel_id) or _same_chat_id(target, delivery_thread):
+        # The asking chat (or its thread, addressed as the target): only
+        # a provably different thread is not its answer.
+        return not _same_kind_differs(thread_id, delivery_thread)
+    if _same_kind_differs(target, channel_id):
+        # Another chat. A matching thread does not rescue it: on the
+        # adapters where the target selects the chat (Telegram, Slack)
+        # the thread is inside the target chat, so the same topic or
+        # ``thread_ts`` in another chat is still another chat.
+        return False
+    if (
+        channel_id is None
+        and _same_kind_differs(target, delivery_thread)
+        and not _same_chat_id(thread_id, delivery_thread)
+    ):
+        # Only the thread is known, and the send names a different one.
+        return False
+    return not _same_kind_differs(thread_id, delivery_thread)
 
 
 #: Sent to the chat when the turn that was to answer with the subagents'
@@ -489,7 +692,7 @@ class BackgroundCompletionManager:
         dispatch_guard: DispatchGuard | None = None,
     ) -> None:
         group_id = self.group_id(parent_session_key, parent_task_id)
-        stream_collector = _SynthesisStreamCollector()
+        stream_collector = _SynthesisStreamCollector(delivery_target)
         handle: Any = None
         try:
             await self._wait_for_parent_task_to_release(task_runtime, parent_task_id)
@@ -603,14 +806,16 @@ class BackgroundCompletionManager:
         parent_session_key: str,
         synthesis_task_id: str,
         task_runtime: Any,
+        delivery_target: _DeliveryTarget | None = None,
     ) -> bool:
         """Whether a wake turn with no text answers some other way.
 
-        It sent its answer with the ``message`` tool, or delegated again:
-        spawned children (and possibly yielded to them), whose results come
-        in a later wake or notice.
+        It sent its answer with the ``message`` tool to the chat that
+        asked (*delivery_target*), or delegated again: spawned children
+        (and possibly yielded to them), whose results come in a later
+        wake or notice.
         """
-        if stream_collector.handed_on:
+        if stream_collector.handed_on(delivery_target):
             return True
         from agentos.gateway.subagent_announce import spawned_more_work
 
@@ -691,7 +896,11 @@ class BackgroundCompletionManager:
         if stream_collector.silent():
             answer = ""  # it chose to say nothing (``NO_REPLY``): not sent, not a failure
         elif not answer and not await self._wake_turn_handed_on(
-            stream_collector, parent_session_key, synthesis_task_id, task_runtime
+            stream_collector,
+            parent_session_key,
+            synthesis_task_id,
+            task_runtime,
+            delivery_target,
         ):
             # Succeeded with nothing to say and nothing left to say it: the
             # chat got no completion notice either, so it would hear nothing.

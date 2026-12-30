@@ -1213,7 +1213,13 @@ indexes. The exact memory shape depends on the configured provider and local
 embedding support.
 
 An external memory provider (`[memory.provider]`) is asked for recall before
-every turn. `[memory] recall_timeout_seconds` (default `1.5`) is a hard
+every turn of a private conversation, a scheduled job or heartbeat that runs in
+the main session included. Group and channel chats, jobs with a session of their
+own, subagents and stateless prompts get none, as with `MEMORY.md`. Each agent
+has a store of its own: one whose provider was not available when the gateway
+started has no external memory until the next start (the log says
+`memory.no_external_store`), and never uses another agent's.
+`[memory] recall_timeout_seconds` (default `1.5`) is a hard
 deadline on that recall: a slower recall does not hold the turn, which goes on
 without it and logs `memory.recall_timeout`. The late recall is not cancelled;
 it finishes in the background and its result stands in on the session's next
@@ -2203,6 +2209,61 @@ Route names are 1-64 of `a-z 0-9 _ -` and cannot be `agent` or `wake`. Hooks
 settings apply on the next request. See [HTTP API → Inbound
 webhooks](http-api.md#inbound-webhooks).
 
+## GitHub Work
+
+```toml
+[work]
+enabled = false                   # answer GitHub mentions as tickets
+accept_mode = "observe"           # observe | off: comments without a mention
+agent_id = "helper"               # an agent of its own, never main
+max_runs_per_day = 20             # mentions accepted in any 24 hours
+
+[work.github]
+repo = "acme/site"                # one repository, owner/name
+gh_config_dir = "~/.config/gh/agentos-helper"   # where gh keeps that account's login
+account_id = 1234567              # the agent account's numeric id
+poll_seconds = 60                 # 15 to 3600
+allowed_users = [{ id = 7654321, login = "alice" }]
+```
+
+| Key | Default | Meaning |
+| --- | --- | --- |
+| `work.enabled` | `false` | Read the repository's comments and answer mentions. |
+| `work.accept_mode` | `observe` | A comment by an allowed person that does not mention the agent: `observe` records "would accept", `off` records nothing. Neither starts a run. |
+| `work.agent_id` | none | The agent that answers. `main` and `trading` are refused, and so is an agent with skills: it needs `skills = []`. |
+| `work.max_runs_per_day` | `20` | Mentions accepted in any 24 hours, 1 to 500. More are refused with `daily_limit`. |
+| `work.github.repo` | none | The repository, as `owner/name`. |
+| `work.github.gh_config_dir` | none | `GH_CONFIG_DIR` for the agent account's own `gh` login. A folder under `~/.config/gh/`. |
+| `work.github.account_id` | none | That account's numeric id. Nothing is read or posted while `gh` is signed in as another account. |
+| `work.github.poll_seconds` | `60` | Seconds between reads. Failures back off up to 30 minutes. |
+| `work.github.allowed_users` | `[]` | Who may ask. Only `id` counts; `login` is a note for you. |
+
+`[work]` is an owner-only setting: an agent's connection and a connection that
+does not prove it is you cannot change it, and a file edit is held until
+`agentos config reload`. It is read at startup. Once a change is approved,
+nothing is read, run or posted until you restart the gateway. Setup steps, the reasons it may refuse to start, and what a reply can
+contain: [GitHub work](github-work.md).
+
+### Changes of the code: no effect yet
+
+`[work.change]` is for a later release. This one reads the table and refuses
+values that make no sense, and nothing else: it changes no answer, starts
+nothing and publishes nothing, whatever is in it.
+
+| Key | Default | Meaning, once it has an effect |
+| --- | --- | --- |
+| `work.change.enabled` | `false` | Allow requests for a change. Until then `work.status` answers `not_available` for `true`. |
+| `work.change.allowed_users` | `[]` | Who may ask for one, as in `work.github.allowed_users`. Everybody here has to be in that list too. |
+| `work.change.check_command` | `[]` | The command that checks a finished change, as a list of arguments. Required. |
+| `work.change.check_read_paths` | `[]` | Folders the check may read besides the change, by absolute path. |
+| `work.change.check_timeout_minutes` | `10` | Longest check, 1 to 60. |
+| `work.change.run_timeout_minutes` | `20` | Longest turn that writes a change, 5 to 60. |
+| `work.change.max_runs_per_day` | `5` | Requests accepted in any 24 hours, 1 to 100, besides `work.max_runs_per_day`. |
+| `work.change.max_diff_kb` | `256` | Largest change, 16 to 512. |
+
+The table is left out of a config the gateway writes while it has these
+defaults: the release before this one refuses a file that has it.
+
 ## Raw Config Editing
 
 For advanced settings, inspect `agentos.toml.example` and edit the active
@@ -2229,7 +2290,7 @@ event listing `hot` and `restartRequired` paths. Restart to apply those.
 `plugins`, `skills.install_policy`, `browser.binary_path`, `browser.cdp_port`,
 `browser.attach_confirmed`, `browser.allow_unsafe_evaluate`, `cors`,
 `control_ui.allowed_origins`, `gateway.bind`, `gateway.public_origin`,
-`gateway.http`, `state_dir` or `observability.otlp_*` is never applied from a file
+`gateway.http`, `state_dir`, `work` or `observability.otlp_*` is never applied from a file
 edit alone: the file is one same-user write away for an agent's shell on a
 host without the OS sandbox, and the config RPCs refuse an agent those
 settings. The running values stay, the gateway logs `config.reload_held`,
@@ -2254,8 +2315,8 @@ and the `agents.create`/`agents.update`/`agents.delete` RPCs, which fail with
 `agent.operator_required`) or the routing bindings (`bindings`, and
 `agents.bindings.add`/`agents.bindings.remove`). Your web console (unbound on loopback), the
 desktop app and your own CLI keep them, and a file edit of them applies as
-before. `permissions.owner_dm_mode` (how much your own direct message may do) is
-refused to an unbound connection too, like `[setup]`: change it from a console
+before. `permissions.owner_dm_mode` (how much your own direct message may do) and `[work]`
+(who on GitHub may ask) are refused to an unbound connection too, like `[setup]`: change it from a console
 that proved it is you, the CLI or the config file.
 
 **A restart does not apply them either.** The gateway keeps the values of

@@ -1,7 +1,13 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import type { TraySummary } from '@shared/tray'
 import type { Mandate } from '~/views/trading/types'
-import { createSummaryThrottle, mandateLabel, nextMandate, traySummaryFrom } from './tray-summary'
+import {
+  createSummaryThrottle,
+  mandateLabel,
+  nextMandate,
+  sameSummary,
+  traySummaryFrom,
+} from './tray-summary'
 
 function mandate(patch: {
   id?: string
@@ -26,6 +32,8 @@ const EMPTY_SOURCES = {
   toolApprovals: 0,
   orders: [],
   ordersPending: 0,
+  tickets: 0,
+  moreTickets: false,
   mandates: [],
 }
 
@@ -75,8 +83,23 @@ describe('traySummaryFrom', () => {
       liveTurns: 2,
       approvalsPending: 3,
       tradeApprovals: 2,
+      tickets: 0,
+      moreTickets: false,
       nextMandate: null,
     })
+  })
+
+  it('names the GitHub tickets beside the approvals, not among them', () => {
+    const s = traySummaryFrom({
+      ...EMPTY_SOURCES,
+      toolApprovals: 1,
+      tickets: 100,
+      moreTickets: true,
+    })
+    expect(s).toMatchObject({ approvalsPending: 1, tickets: 100, moreTickets: true })
+    expect(sameSummary(s, { ...s })).toBe(true)
+    expect(sameSummary(s, { ...s, tickets: 99 })).toBe(false)
+    expect(sameSummary(s, { ...s, moreTickets: false })).toBe(false)
   })
 
   it("trusts the engine's own count when the page holds fewer", () => {
@@ -94,6 +117,8 @@ describe('traySummaryFrom', () => {
       liveTurns: 0,
       approvalsPending: 0,
       tradeApprovals: 0,
+      tickets: 0,
+      moreTickets: false,
       nextMandate: null,
     })
   })
@@ -106,6 +131,8 @@ describe('createSummaryThrottle', () => {
     liveTurns: 0,
     approvalsPending,
     tradeApprovals: 0,
+    tickets: 0,
+    moreTickets: false,
     nextMandate: null,
   })
 

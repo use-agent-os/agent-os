@@ -38,6 +38,7 @@ from agentos.acp.attachments import discard_snapshots, names_snapshots
 from agentos.engine.outcome import completed_outcome, outcome_from_error
 from agentos.engine.steering import SteeringMessage, bind_steering
 from agentos.engine.turn_progress import TurnStopSignal, bind_turn_stop_signal
+from agentos.gateway.background_completion import TurnAnswerWatch
 from agentos.gateway.routing import (
     PARENT_COLLECTS_METADATA_KEY,
     RouteEnvelope,
@@ -164,6 +165,9 @@ DEFERRED_USER_TEXT_KEY = "deferred_user_text"
 #: (``DEFERRED_USER_TEXT_KEY`` is dropped when the task ends): what was asked
 #: stays readable next to the envelope in ``input_provenance``.
 PEER_MESSAGE_TEXT_KEY = "peer_message_text"
+#: Task-ledger ``details`` key of a coding-harness turn's sender
+#: (``TaskRun.harness_binding``).
+HARNESS_BINDING_KEY = "harness_binding"
 
 #: Told when a turn ended, however it ended: ``(task_id, session_key,
 #: input_provenance, status, reason)``. Runs after the turn's waiters were
@@ -188,6 +192,9 @@ _IDEMPOTENCY_SCAN_LIMIT = 50
 _OWNER_SPAWNS_MAX = 4096
 #: Turns remembered for the unlock their wakes follow (``TaskRuntime._note_wake_unlock``).
 _WAKE_UNLOCKS_MAX = 4096
+
+#: How many ended turns' answered chats are remembered.
+_ANSWERED_CHATS_MAX = 4096
 
 
 @dataclass(frozen=True)
@@ -324,6 +331,13 @@ def _api_derived_route(base: RouteEnvelope) -> RouteEnvelope:
     return base
 
 
+def harness_binding_of(record: Any) -> dict[str, Any] | None:
+    """The ``harness_binding`` the ledger row *record* was queued with, if any."""
+    details = getattr(record, "details", None)
+    binding = details.get(HARNESS_BINDING_KEY) if isinstance(details, dict) else None
+    return dict(binding) if isinstance(binding, dict) else None
+
+
 @dataclass(frozen=True)
 class TaskRun:
     task_id: str
@@ -356,6 +370,11 @@ class TaskRun:
     # later runtime send, and never stored: it ends with the turn.
     model_override: str | None = None
     client_tools: ClientTools | None = None
+    # Who queued this turn on a coding-harness session: whose mode bounds it
+    # and who answers its prompts (``acp_spawn.harness_binding``). Only the
+    # tools pass one. Kept off the envelope, whose metadata can hold what a
+    # client or a channel sent, and which the session's next turns reuse.
+    harness_binding: dict[str, Any] | None = None
     # Optional in-process sink for the structured events produced by this
     # specific task's turn stream. Used by channel delivery to mirror the
     # same live text stream that WebUI already receives without changing
@@ -479,6 +498,7 @@ class _RuntimeTask:
     fresh_user_session: bool = False
     model_override: str | None = None
     client_tools: ClientTools | None = None
+    harness_binding: dict[str, Any] | None = None
     stream_event_sink: TaskStreamEventSink | None = None
     done: asyncio.Event = field(default_factory=asyncio.Event)
     #: Set once the run's end has been through the terminal listener (a child
@@ -546,6 +566,8 @@ class _RuntimeTask:
     tool_started_ms: int | None = None
     #: Tool calls started and not yet answered: tool use id -> (name, start ms).
     open_tools: dict[str, tuple[str | None, int]] = field(default_factory=dict)
+    #: What the turn has told its chat (:meth:`TaskRuntime.answered_chat`).
+    answer: TurnAnswerWatch = field(default_factory=TurnAnswerWatch)
 
     def note_stream_event(self, event: Any) -> bool:
         """Follow the turn's tool calls from its stream; True when the current tool changed.
@@ -899,6 +921,9 @@ class TaskRuntime:
         #: wake its children send back follows (:meth:`_note_wake_unlock`). In
         #: memory only: after a restart every wake runs locked.
         self._wake_unlocks: OrderedDict[str, UnlockRef] = OrderedDict()
+        #: task id of a turn that succeeded -> the chat it answered
+        #: (:meth:`answered_chat`). In memory only.
+        self._answered_chats: OrderedDict[str, tuple[str, str | None, str | None]] = OrderedDict()
         self._owner_standing: OwnerStanding | None = None
         self._state_lock = asyncio.Lock()
         # In-flight counters track tasks that have actually acquired a slot.
@@ -1028,12 +1053,35 @@ class TaskRuntime:
         if task.terminal_emitted:
             return
         try:
+            task.answer.note(event)
             changed = task.note_stream_event(event)
         except Exception:  # noqa: BLE001 - bookkeeping never fails a turn
             log.debug("task_runtime.tool_tracking_failed", exc_info=True)
             return
         if changed:
             self._notify_changed("tool")
+
+    def _note_answered_chat(self, task: _RuntimeTask) -> None:
+        try:
+            chat = task.answer.answered_chat(task.envelope, task.stream_event_sink)
+        except Exception:  # noqa: BLE001 - unknown is "not answered"; a turn still ends
+            log.debug("task_runtime.answered_chat_failed", exc_info=True)
+            return
+        if chat is None:
+            return
+        self._answered_chats[task.task_id] = chat
+        while len(self._answered_chats) > _ANSWERED_CHATS_MAX:
+            self._answered_chats.popitem(last=False)
+
+    def answered_chat(self, task_id: str) -> tuple[str, str | None, str | None] | None:
+        """The chat ``(channel, to, thread)`` the ended turn *task_id* answered.
+
+        Known from the moment the turn is no longer active. ``None`` unless it
+        succeeded and surely gave that chat an answer, after it last took a
+        subagent's result in; also for a turn that still runs, and after a
+        restart.
+        """
+        return self._answered_chats.get(task_id)
 
     @property
     def terminal_publications(self) -> TerminalPublications:
@@ -1062,11 +1110,16 @@ class TaskRuntime:
         preempt_by: str | None = None,
         model_override: str | None = None,
         client_tools: ClientTools | None = None,
+        harness_binding: dict[str, Any] | None = None,
     ) -> TaskHandle:
         """Queue a turn for ``envelope.session_key``.
 
         ``model_override`` is the provider model for this turn alone, ahead of
         the session's and the agent's (``TaskRun.model_override``).
+
+        ``harness_binding`` is the sender of a turn on a coding-harness session
+        (``TaskRun.harness_binding``). It is on the task's ledger row, so a
+        message queued again after a restart keeps its sender.
 
         ``deferred_input`` writes the user message to the transcript later
         instead of before the call: when a running turn takes it (mode
@@ -1151,6 +1204,8 @@ class TaskRuntime:
             and peer_envelope.from_provenance(envelope.input_provenance) is not None
         ):
             record.details[PEER_MESSAGE_TEXT_KEY] = message
+        if harness_binding is not None and isinstance(record.details, dict):
+            record.details[HARNESS_BINDING_KEY] = dict(harness_binding)
         if deferred_input is not None and isinstance(record.details, dict):
             record.details["deferred_user_message"] = True
             record.details[DEFERRED_USER_TEXT_KEY] = message
@@ -1181,6 +1236,7 @@ class TaskRuntime:
             fresh_user_session=fresh_user_session,
             model_override=model_override or None,
             client_tools=client_tools,
+            harness_binding=dict(harness_binding) if harness_binding is not None else None,
             stream_event_sink=stream_event_sink,
             deferred_input=deferred_input,
             idempotency_key=idempotency_key or None,
@@ -1654,6 +1710,7 @@ class TaskRuntime:
         expected_running_task_id: str | None = None,
         owner_turn_id: str | None = None,
         console_route: RouteEnvelope | None = None,
+        harness_binding: dict[str, Any] | None = None,
     ) -> TaskHandle:
         """Queue a turn on *session_key*: a follow-up, unless *mode* says otherwise.
 
@@ -1703,6 +1760,10 @@ class TaskRuntime:
         else's, and after a restart, neither changes anything. They never
         widen *authority*: a ceiling given with them still bounds the turn,
         and one that carries no console root keeps the bare route.
+
+        *harness_binding* is the sender of a turn on a coding-harness session
+        (:meth:`enqueue`). Without one, a turn that *origin_task_id* or
+        *owner_turn_id* caused on its own session keeps that turn's.
         """
         if mode not in ("followup", STEER_QUEUE_MODE, PREEMPT_QUEUE_MODE):
             raise ValueError(f"send mode must be followup, steer or preempt (got {mode!r})")
@@ -1712,6 +1773,9 @@ class TaskRuntime:
         child_route: RouteEnvelope | None = None
         owner_route: RouteEnvelope | None = None
         exchange = await self._task_exchange(origin_task_id) if origin_task_id else None
+        caused_by = origin_task_id or owner_turn_id
+        if harness_binding is None and caused_by:
+            harness_binding = await self._task_harness_binding(caused_by, session_key)
         wake_unlock: UnlockRef | None = None
         if authority is None and origin_task_id:
             authority = await self._task_ceiling(origin_task_id)
@@ -1744,6 +1808,7 @@ class TaskRuntime:
                 expected_running_task_id=expected_running_task_id,
                 deferred_input=deferred_input,
                 wake_unlock=wake_unlock,
+                harness_binding=harness_binding,
             )
         async with self._idempotent_send_lock:
             existing = await self._task_with_idempotency_key(session_key, idempotency_key)
@@ -1771,6 +1836,7 @@ class TaskRuntime:
                 expected_running_task_id=expected_running_task_id,
                 deferred_input=deferred_input,
                 wake_unlock=wake_unlock,
+                harness_binding=harness_binding,
             )
 
     def _note_wake_unlock(self, task_id: str, envelope: RouteEnvelope) -> None:
@@ -2129,6 +2195,22 @@ class TaskRuntime:
             return None
         return authority_from_stored_metadata(details.get("metadata"))
 
+    async def _task_harness_binding(self, task_id: str, session_key: str) -> dict[str, Any] | None:
+        """Who queued the harness turn *task_id*, when it ran on *session_key*.
+
+        Read as :meth:`_task_ceiling` reads the ceiling, a ledger error included.
+        """
+        live = self._tasks.get(task_id)
+        if live is not None:
+            ran_on, binding = live.envelope.session_key, live.harness_binding
+        else:
+            row = await self._storage.get_agent_task(task_id)
+            ran_on = str(getattr(row, "session_key", "") or "")
+            binding = harness_binding_of(row)
+        if binding is None or canonicalize_session_key(ran_on) != session_key:
+            return None
+        return binding
+
     async def _task_exchange(self, task_id: str) -> dict[str, Any] | None:
         """The exchange between sessions the turn *task_id* belongs to, as route metadata.
 
@@ -2166,6 +2248,7 @@ class TaskRuntime:
         deferred_input: DeferredUserInput | None = None,
         expected_running_task_id: str | None = None,
         wake_unlock: UnlockRef | None = None,
+        harness_binding: dict[str, Any] | None = None,
     ) -> TaskHandle:
         cached = self._last_envelope_by_session.get(session_key)
         if cached is not None:
@@ -2225,6 +2308,7 @@ class TaskRuntime:
                 stream_event_sink=stream_event_sink,
                 update_envelope_cache=False,
                 idempotency_key=idempotency_key,
+                harness_binding=harness_binding,
             )
         if cached is None:
             envelope = RouteEnvelope(
@@ -2247,6 +2331,7 @@ class TaskRuntime:
                 # a peer's envelope and its idempotency key included.
                 update_envelope_cache=provenance is None,
                 idempotency_key=idempotency_key,
+                harness_binding=harness_binding,
             )
         if provenance is None:
             return await self.enqueue(
@@ -2257,6 +2342,7 @@ class TaskRuntime:
                 deferred_input=deferred_input,
                 stream_event_sink=stream_event_sink,
                 idempotency_key=idempotency_key,
+                harness_binding=harness_binding,
             )
         # Caller-provided provenance is a one-shot override: build an
         # ephemeral envelope from the cached metadata but with this
@@ -2273,6 +2359,7 @@ class TaskRuntime:
             stream_event_sink=stream_event_sink,
             update_envelope_cache=False,
             idempotency_key=idempotency_key,
+            harness_binding=harness_binding,
         )
 
     async def task_with_idempotency_key(self, session_key: str, key: str) -> TaskHandle | None:
@@ -3320,6 +3407,7 @@ class TaskRuntime:
                         fresh_user_session=task.fresh_user_session,
                         model_override=task.model_override,
                         client_tools=task.client_tools,
+                        harness_binding=task.harness_binding,
                         stream_event_sink=task.stream_event_sink,
                         stream_observer=functools.partial(self._observe_stream, task),
                         terminal_publications=self._terminal_publications,
@@ -4005,6 +4093,8 @@ class TaskRuntime:
                 self._running_by_session.pop(task.envelope.session_key, None)
             self._tasks.pop(task.task_id, None)
             self._note_owner_turn_end(task)
+            if status == AgentTaskStatus.SUCCEEDED:
+                self._note_answered_chat(task)
             self._reporting[task.task_id] = task.reported
             # Keep the short write lock stable for this session. Popping it can
             # split callers across old/new lock objects while callbacks or

@@ -511,7 +511,6 @@ async def test_a_command_given_no_input_starts_with_its_input_closed(
     else:
         module = bubblewrap_mod
         monkeypatch.setattr(bubblewrap_mod.BubblewrapBackend, "available", lambda self: True)
-        monkeypatch.setattr(bubblewrap_mod, "build_bwrap_argv", lambda *a, **k: ["bwrap"])
         runner = bubblewrap_mod.BubblewrapBackend()
     monkeypatch.setattr(module.asyncio, "create_subprocess_exec", fake_create_subprocess_exec)
 

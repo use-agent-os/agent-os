@@ -19,6 +19,7 @@ render a command the operator can copy.
 
 from __future__ import annotations
 
+import os
 import re
 import shlex
 from typing import TYPE_CHECKING
@@ -43,6 +44,18 @@ AUTO_INSTALL_KINDS = frozenset(INSTALL_KINDS - MANUAL_INSTALL_KINDS)
 #: a binary also has to mark it executable, which no one argv does; it runs
 #: through :func:`agentos.skills.hub.deps.install_download`.
 ARGV_INSTALL_KINDS = frozenset(AUTO_INSTALL_KINDS - {"download"})
+
+
+def installer_env() -> dict[str, str]:
+    """What a package manager sees of the environment, whoever starts it.
+
+    A package brings scripts of its own, so no more than ``exec_command`` gets:
+    none of AgentOS's own keys. ``PATH`` is the owner's, unchanged.
+    """
+    from agentos.tools.env_passthrough import build_subprocess_env
+
+    return {**build_subprocess_env(), "PATH": os.environ.get("PATH", os.defpath)}
+
 
 # Strict allowlists — an install spec must never reach a shell as a flag or as
 # a second command, and must not turn into a different operation on the

@@ -26,6 +26,7 @@ from agentos.session.keys import (
     normalize_agent_id,
     parse_agent_id,
 )
+from agentos.session.models import AgentTaskStatus
 from agentos.session.naming import normalize_session_name
 from agentos.session.status_notes import STATUS_NOTE_ORIGIN_KEY, status_note_of
 from agentos.session_messaging import errors as messaging_errors
@@ -2031,10 +2032,17 @@ async def sessions_history(
         session = await mgr.get_session(session_key)
         if session is None:
             raise ToolError(f"Session not found: {session_key}")
+        from agentos.gateway.subagent_announce import answered_child_run
         from agentos.tools.builtin.acp_spawn import compact_acp_history, row_is_acp
 
+        # Before the read: a run that ends during it may not be in the page.
+        ended_run = await answered_child_run(session_key, session_manager=mgr)
         if answer_offset is not None:
-            return await _answer_page(mgr, session_key, answer_offset, acp=row_is_acp(session))
+            page = await _answer_page(mgr, session_key, answer_offset, acp=row_is_acp(session))
+            read = json.loads(page)
+            if ended_run and read["answer"] and read["next_offset"] is None:
+                _note_answer_read(ctx, ended_run)
+            return page
         messages = await mgr.read_recent_transcript(session_key, limit)
         if row_is_acp(session):
             # Tool bodies clipped so the harness's own text survives truncation.
@@ -2049,7 +2057,10 @@ async def sessions_history(
         history.update(
             await structured_output_fields(session, session_manager=mgr, acp=row_is_acp(session))
         )
-        return json.dumps(history)
+        result = json.dumps(history)
+        if ended_run and _shows_final_answer(messages, result):
+            _note_answer_read(ctx, ended_run)
+        return result
     except ToolError:
         raise
     except (ImportError, AttributeError, NotImplementedError) as exc:
@@ -2066,6 +2077,33 @@ async def sessions_history(
 ANSWER_PAGE_RESULT_CHARS = 3_900
 #: Transcript ceiling for ``sessions_history`` results (default for tools: 2,000).
 SESSIONS_HISTORY_PERSIST_CHARS = 4_000
+
+
+def _shows_final_answer(messages: Any, result: str) -> bool:
+    """Whether the caller surely reads a finished child's answer in this listing.
+
+    The answer is its last message, and the listing is short enough that no
+    cap between the tool and the model cuts it. A longer one may arrive
+    without its end, so it is not counted.
+    """
+    if not messages or len(result) > ANSWER_PAGE_RESULT_CHARS:
+        return False
+    last = _row_dict(messages[-1]) or {}
+    return last.get("role") == "assistant" and bool(last.get("content"))
+
+
+def _note_answer_read(ctx: ToolContext | None, child_task_id: str) -> None:
+    """The calling turn has the child's answer: the chat needs no notice of it."""
+    if ctx is None:
+        return
+    from agentos.gateway.subagent_announce import note_child_heard
+
+    note_child_heard(
+        ctx.session_key,
+        ctx.task_id,
+        child_task_id=child_task_id,
+        status=AgentTaskStatus.SUCCEEDED,
+    )
 
 
 def _encoded(payload: dict[str, Any]) -> str:
@@ -2291,6 +2329,15 @@ async def sessions_yield(
             result = await asyncio.wait_for(
                 runtime.wait(latest.task_id),
                 timeout=timeout_seconds,
+            )
+        if ctx is not None:
+            from agentos.gateway.subagent_announce import note_child_heard
+
+            note_child_heard(
+                ctx.session_key,
+                ctx.task_id,
+                child_task_id=result.task_id,
+                status=result.status,
             )
         waited: dict[str, object] = {
             "session_key": session_key,

@@ -68,7 +68,7 @@ from agentos.gateway.websocket import (
 )
 from agentos.gateway.ws_transport import GatewayWebSocketProtocol
 from agentos.goals import get_goal_service, set_goal_service
-from agentos.paths import default_agentos_home
+from agentos.paths import default_agentos_home, gateway_state_dir
 from agentos.permissions import (
     configured_cron_default_elevated,
     configured_default_elevated,
@@ -726,8 +726,7 @@ async def mirror_cron_result_to_session(
 
 
 def _state_path(config: GatewayConfig, filename: str) -> Path:
-    state_root = Path(config.state_dir or default_agentos_home() / "state")
-    return state_root / filename
+    return gateway_state_dir(config) / filename
 
 
 def _gateway_home(config: GatewayConfig) -> Path:
@@ -946,6 +945,13 @@ async def dispatch_task_runtime_turn(
     if not isinstance(workspace_strict, bool):
         # Unset: the route decides (the owner reads anywhere, others stay in).
         workspace_strict = None
+    work_tree = run.envelope.runtime_state.work_tree
+    if work_tree is not None:
+        # A run that writes a change: its own folder, whatever the config says of the
+        # agent's, and nothing outside it. Without it there is nowhere to write.
+        if not work_tree.is_dir():
+            raise FileNotFoundError("the folder of this run is gone")
+        workspace_dir, workspace_strict = work_tree, True
     tool_context = tool_context_from_envelope(
         run.envelope,
         workspace_dir=str(workspace_dir),
@@ -994,10 +1000,14 @@ async def dispatch_task_runtime_turn(
         from agentos.gateway.acp_dispatch import acp_turn_stream
         from agentos.gateway.turn_recovery import recovery_marker
         from agentos.tools.authority import operator_root
-        from agentos.tools.builtin.acp_spawn import harness_mode_cap, harness_turn_mode
+        from agentos.tools.builtin.acp_spawn import (
+            harness_mode_cap,
+            harness_turn_mode,
+            turn_binding,
+        )
 
         # Whether this very turn is in a chain you started, from its own route:
-        # the row only says who wrote it last. A turn an agent's connection, an
+        # the row only says who spawned it. A turn an agent's connection, an
         # API request, a channel, a scheduled job or a restart queued is not.
         owner_rooted = (
             operator_root(tool_context) is not None
@@ -1015,6 +1025,8 @@ async def dispatch_task_runtime_turn(
                 turn_mode=harness_turn_mode(tool_context) if owner_rooted else None,
                 # A locked browser chat's turn: its harness asks, read per turn.
                 mode_cap=harness_mode_cap(tool_context),
+                # Whose mode bounds it and who answers its prompts: who queued it.
+                binding=turn_binding(run, tool_context, session),
             ),
             run.session_key,
             event_emitter,
@@ -1829,6 +1841,8 @@ class GatewayServer:
     _learning_curator: Any = field(default=None, repr=False)
     #: ``flows.FlowService``: Image Flows runs, stopped (interrupted) on close.
     _flows: Any = field(default=None, repr=False)
+    #: ``gateway.work_wiring.WorkService``: GitHub mentions answered as tickets.
+    _work: Any = field(default=None, repr=False)
 
     @property
     def shutdown_task(self) -> asyncio.Task | None:
@@ -2014,6 +2028,10 @@ class GatewayServer:
                 await recovery.stop()
             except Exception:  # noqa: BLE001 - shutdown must not raise
                 log.debug("gateway.turn_recovery_stop_failed", exc_info=True)
+        # GitHub work continues at the next start from its tables.
+        from agentos.gateway.work_wiring import close_work_service
+
+        await close_work_service(self._work)
         # The wake worker stops before the runtime drains: retried against a
         # runtime that admits nothing, every pass would only count failed
         # attempts. Its outbox stays installed until after the drain, so a
@@ -2848,6 +2866,17 @@ async def build_services(
     _set_sessions_gateway_config(config)
 
     session_storage = get_session_storage(session_manager)
+
+    # A retry claimed by the previous process, cut off before its spawn's
+    # outcome, left the previous attempt marked superseded with no
+    # successor: release those marks before anything can refuse the attempt
+    # (a message, a fresh retry, its own result). Never blocks boot.
+    try:
+        from agentos.tools.builtin.spawn_retry import release_stranded_superseded_marks
+
+        await release_stranded_superseded_marks(session_manager)
+    except Exception:  # noqa: BLE001 - boot carries on without the sweep
+        log.warning("build_services.stranded_mark_sweep_failed", exc_info=True)
 
     # Setup proposals: an agent files them, the operator decides (gateway/setup_proposals.py).
     if session_storage is not None:
@@ -4550,6 +4579,16 @@ async def start_gateway_server(
             )
         except Exception as exc:  # noqa: BLE001 - flows must never block the gateway
             log.warning("gateway.flows_init_failed", error=str(exc))
+
+        # GitHub mentions answered as tickets (``[work]``, off by default).
+        from agentos.gateway.work_wiring import start_work_service
+
+        server_handle._work = await start_work_service(
+            config,
+            services=svc,
+            task_runtime=task_runtime,
+            safe_mode_active=lambda: boot_tracker.safe_mode_active,
+        )
 
     app.state.gateway_ready = True
     readiness.mark_serving()

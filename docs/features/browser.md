@@ -101,20 +101,23 @@ confirmation.
 | action | args | what it does |
 | --- | --- | --- |
 | `navigate` | `url` | open a URL in the current tab; returns final URL, title, and the page's interactive elements with refs |
-| `snapshot` | `full`, `selector`, `depth` (all optional) | read the page again: interactive elements by default, the whole tree with text when `full` is true, scoped to a CSS `selector` and/or limited to `depth` levels |
+| `snapshot` | `full`, `urls`, `selector`, `depth` (all optional) | read the page again: interactive elements by default, the whole tree with text when `full` is true, with each link's address when `urls` is true, scoped to a CSS `selector` and/or limited to `depth` levels |
 | `click` | `ref` | click an element by ref |
 | `type` | `ref`, `text` | type into a field (secret-guarded) |
 | `fill` | `ref`, `text` | clear then set a field's value (secret-guarded) |
 | `select` | `ref`, `value` | choose a `<select>` option |
-| `wait` | `condition` | wait for a selector or ref to appear, or a number of milliseconds |
+| `hover` | `ref` | move the pointer over an element, for menus and tooltips that open on hover |
+| `wait` | one of `condition`, `text`, `url` | wait for a selector or ref to appear or a number of milliseconds (`condition`), for text to appear on the page (`text`), or for the address to match (`url`) |
 | `press` | `key` | keyboard key (Enter, Tab, …) |
-| `scroll` | `direction` | scroll the viewport |
+| `scroll` | `direction`, `amount`, `selector` (all optional) | scroll the page, or the element `selector` names: `up`, `down`, `left` or `right` (default `down`) by `amount` pixels (default 300) |
 | `back` | — | history back |
+| `forward` | — | history forward |
+| `reload` | — | load the current page again, by opening its address (see [Reloading](#reloading)) |
 | `get_text` | `selector` (default `body`) | the text of the first element the selector (or ref) matches, bounded by `snapshot_max_chars` |
 | `title` | — | the page title |
 | `url` | — | the page URL |
 | `batch` | `steps` | run up to 20 of the actions above in order, in one call |
-| `screenshot` | — | capture the page |
+| `screenshot` | — | capture the page as an image, saved in the workspace |
 | `tabs` | — | list the open tabs: id (`t1`, `t2`, …), which one is active, title and URL |
 | `tab_new` | `url` (optional) | open a new tab and work in it; with a `url`, navigate it |
 | `tab_switch` | `tab` | work in tab `t<N>` |
@@ -128,7 +131,8 @@ confirmation.
 
 ### What an action returns
 
-`click`, `type`, `fill`, `select`, `press`, `scroll`, `back` and `wait` answer
+`click`, `type`, `fill`, `select`, `hover`, `press`, `scroll`, `back`,
+`forward` and `wait` answer
 with what they did to the page, so the model rarely needs a separate snapshot:
 
 - `"page": "unchanged"` — nothing in the interactive view changed; refs the
@@ -142,7 +146,7 @@ with what they did to the page, so the model rarely needs a separate snapshot:
 When the delta or the new page is longer than about 2,000 characters, the
 answer names the page (URL and title) and says how to look instead of inlining
 it, so a click that opens a long article does not cost thousands of tokens the
-model may not need. After a click, key press, select or back, the answer waits
+model may not need. After a click, key press, select, back or forward, the answer waits
 (up to 5 s) for a navigation the action started to finish before reading the
 page; this needs the dialog supervisor's CDP connection, and without it a read
 that races a navigation is retried once.
@@ -153,6 +157,107 @@ view. A delta is only ever used against the exact view the model last read;
 anything else (another view in between, a new browser, a page too large to
 have been shown) gets the whole view.
 
+### Waiting
+
+`wait` takes exactly one thing to wait for:
+
+- `condition`: a CSS selector or a ref that has to appear, or a number of
+  milliseconds.
+- `text`: text that has to appear anywhere on the page. The match is a
+  case-sensitive substring, so `Order placed` does not match `order placed`.
+- `url`: what the address has to become. Without a `*` it is a part of the
+  address (`/receipt`); with one it is a glob over the whole address
+  (`**/orders/*`). It is compared with the address and never opened, so the
+  navigation checks do not apply to it.
+
+`text` and `url` are for what a click starts and finishes later: a result that
+loads into the page, or a redirect after a form is sent. In a `batch` they sit
+between the action and the read:
+
+```json
+{"action": "batch", "steps": [
+  {"action": "click", "ref": "e7"},
+  {"action": "wait", "url": "**/receipt"},
+  {"action": "wait", "text": "Order placed"},
+  {"action": "get_text", "selector": "main"}
+]}
+```
+
+A wait gives up after 25 seconds, and the error says what did not happen and
+which action shows the page as it is (`snapshot`, or `url` for the address).
+In managed mode a `text` wait is refused on a private address, like a read:
+whether the page holds some text is its content.
+
+### Scrolling
+
+`scroll` with nothing else moves the page down 300 pixels. The page view lists
+every interactive element whether or not it is on screen, so scrolling is not
+how the agent reads a long page (`snapshot` and `get_text` are); it is for
+pages that load more as they are scrolled, and for lists and panes that scroll
+on their own.
+
+- `direction`: `up`, `down`, `left` or `right`.
+- `amount`: how many pixels, from 1 to 100,000. A large amount stops at the
+  end, so it is also "to the bottom".
+- `selector`: a CSS selector (or a ref) for the element to scroll instead of
+  the page, such as a chat history or a table body.
+
+```json
+{"action": "scroll", "direction": "down", "amount": 2000, "selector": "#feed"}
+```
+
+The answer is the page view after the scroll: `page: changed` with what came
+in, or `page: unchanged` when nothing new did, which is also what scrolling at
+the end answers. The engine accepts any direction or amount and silently falls
+back to its default, so the tool refuses a value it would not honour.
+
+### Reloading
+
+`reload` loads the page again by opening the address it is on. It answers like
+`navigate`: the address, the title and the whole interactive view, with fresh
+refs.
+
+It does not use the browser's own reload. That repeats the request that
+produced the page, and for the answer to a submitted form it sends the form
+again: reloading an order confirmation would place the order a second time. A
+browser asks a person before it does that; the engine does not ask. Opening
+the address is a plain GET, so a form is never sent twice. When the page was
+the answer to a form, what comes back is whatever the site serves for a GET of
+that address.
+
+Because it is a navigation, the address goes through the same checks as
+`navigate` (allowlist, private addresses): a page the agent could not have
+navigated to is not loaded again. For an address with a `#fragment` the
+document is loaded without the fragment first and the fragment is then
+restored, since opening the same address with its fragment only moves within
+the document that is already there; that leaves two extra entries in the
+tab's history, so `back` from there passes through them.
+
+`forward` and `back` with nowhere to go succeed and answer `page: unchanged`.
+
+### Where links go
+
+A link in the page view is its name and a ref: `- link "Pricing" [ref=e3]`.
+That is enough to click it, not to know where it leads. `snapshot` with
+`urls: true` adds the address to each link's line, resolved against the page:
+
+```
+- link "Pricing" [ref=e3, url=https://example.com/pricing]
+- link "Contact" [ref=e4, url=mailto:hello@example.com]
+```
+
+Use it to choose among links without opening them, to report the links a page
+has, or to open one in a tab of its own with `tab_new`. It is off unless asked
+for, because an address is often longer than the rest of its line: `navigate`
+and the answer of an action never carry addresses. It combines with `full`,
+`selector` and `depth`, and scoping it (`selector: "main"`) keeps a link-heavy
+page inside `snapshot_max_chars`.
+
+The addresses are page content like the rest of the snapshot: they come inside
+the untrusted envelope, and a credential in one (a password before the `@`, a
+bearer or access token) is masked like any other page text, so an address that
+was masked is for reading, not for opening.
+
 ### Long pages
 
 A view over `snapshot_max_chars` is cut on a line break, and the answer's
@@ -160,6 +265,38 @@ A view over `snapshot_max_chars` is cut on a line break, and the answer's
 `selector` (such as `main` or `#content`) or a `depth`, or `get_text` with a
 selector for prose. On link-heavy pages (a long article, a repository page) the
 interactive view is still large; scoping it, or reading text, is the way in.
+
+### Screenshots
+
+`screenshot` captures what the page shows and saves it in the session's
+workspace, under `screenshots/`:
+
+```json
+{"success": true, "action": "screenshot",
+ "path": "screenshots/browser-20261229-071530-3fa2c1.png", "size_bytes": 66423,
+ "note": "Saved in the workspace: the image tool can read it and publish_artifact can send it to the user."}
+```
+
+The path is relative to the workspace, so the agent's other tools take it as it
+is. The browser tool does not look at the image itself:
+
+- the `image` tool reads it with a vision model, for what the page view cannot
+  say (layout, a chart, a rendered canvas, whether something is visibly broken);
+- `publish_artifact` sends it to the user.
+
+The engine first writes the image into a directory of its own on the host.
+`publish_artifact` cannot send a file from there, and in a strict workspace the
+`image` tool cannot read it, so the tool moves the image into the workspace and
+leaves nothing behind. A context that may not write
+to its workspace (workspace lockdown, a write-deny rule that covers
+`screenshots/`) is refused before the page is captured. A screenshot of a
+private or internal page is refused in managed mode, as before, and the frame
+that marks the agent's tab is hidden while the image is taken. Screenshots are
+ordinary workspace files: nothing deletes them.
+
+With no workspace (a caller outside a session) the image stays where the engine
+wrote it and the answer carries the engine's own path, inside the untrusted
+envelope.
 
 ### Tabs
 
@@ -375,7 +512,8 @@ Every field can also be set via `AGENTOS_BROWSER_*` environment variables.
   need a real signed-in identity, attach mode (your own Chrome) is the intended
   path, not fingerprint evasion.
 - Cloud CDP providers (Browserbase, Browser Use) are not supported.
-- File upload/download, raw CDP passthrough, and vision-model screenshot analysis
-  are out of scope.
+- File upload/download and raw CDP passthrough are out of scope. The browser
+  tool does not analyze a screenshot itself; the `image` tool does, on the file
+  `screenshot` saves (see [Screenshots](#screenshots)).
 - In-page sub-resource requests are not intercepted for SSRF in managed mode
   (only top-level navigation is).

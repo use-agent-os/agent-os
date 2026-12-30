@@ -5,6 +5,7 @@ import { PetOverlay } from '~/components/pet/PetOverlay'
 import { Sidebar } from '~/components/Sidebar'
 import { Toolbar } from '~/components/Toolbar'
 import { UpdateNotices } from '~/components/UpdateNotices'
+import { GITHUB_COMBO } from '~/components/sidebar/QuickActions'
 import { sessionPath } from '~/components/sidebar/SessionRow'
 import { t } from '~/i18n'
 import { desktopApi } from '~/lib/desktop-api'
@@ -24,6 +25,7 @@ import { JobsPanel } from '~/views/jobs/JobsPanel'
 import { SettingsPanel } from '~/views/settings/SettingsPanel'
 import { SkillsPanel } from '~/views/skills/SkillsPanel'
 import { useDeskToggle } from '~/views/trading/desk/useDeskToggle'
+import { useGitHubOffered, useGitHubSync } from '~/views/github/use-github-sync'
 import {
   FILES_COMBO,
   useWorkspaceShortcuts,
@@ -41,6 +43,8 @@ export function AppShell() {
   useNotificationSignals()
   useTraySummary()
   useQuickAskRouting()
+  useGitHubSync()
+  const github = useGitHubOffered()
 
   return (
     <div className="flex h-full">
@@ -61,6 +65,7 @@ export function AppShell() {
       {/* The workspace panel's content, and its sheet. Beside a chat it is
           drawn in the session route's column instead (WorkspaceSide). */}
       <WorkspacePanelHost />
+      {github ? <GitHubShortcut /> : null}
       <PetOverlay />
       {/* First run: installs the engine before anything else is usable. */}
       <SetupOverlay />
@@ -80,7 +85,8 @@ function useOpenSettingsFromMenu() {
  *  ⌘, settings · ⌘N new session · ⌘B sidebar · ⇧⌘K search · ⌘/ shortcuts ·
  *  ⇧⌘F files · ⇧⌘B browser · ⌘\ workspace panel · ⌘[ ⌘] back / forward ·
  *  ⇧⌘[ ⇧⌘] previous / next session. AgentOS's own sheets keep their keys:
- *  ⇧⌘S skills · ⇧⌘J jobs · ⇧⌘T trading desk. Registered with the console's
+ *  ⇧⌘S skills · ⇧⌘J jobs · ⇧⌘T trading desk · ⇧⌘G GitHub work, while the
+ *  gateway has it (GitHubShortcut). Registered with the console's
  *  registry so they show in its cheat sheet and respect open overlays. */
 export function useShellShortcuts() {
   const navigate = useNavigate()
@@ -267,6 +273,28 @@ export function useShellShortcuts() {
       if (to) void navigate(to)
     },
   )
+}
+
+/**
+ * ⇧⌘G opens GitHub work. A component, so that the key is bound and listed only
+ * while the gateway has it. On the page already, the opened ticket stays open.
+ */
+export function GitHubShortcut() {
+  const navigate = useNavigate()
+  const { pathname } = useLocation()
+  useKeyboardShortcut(
+    {
+      combo: GITHUB_COMBO,
+      description: t('settings.shortcuts.github'),
+      category: t('settings.shortcuts.app'),
+      allowInInputs: true,
+    },
+    (e) => {
+      e.preventDefault()
+      if (pathname !== '/github') void navigate('/github')
+    },
+  )
+  return null
 }
 
 /**

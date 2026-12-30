@@ -942,3 +942,126 @@ async def test_doctor_names_the_actual_reason_a_turn_was_not_resumed(env: _Env) 
     assert "the turn asked for the restart itself" in finding.detail
     assert "attempts" not in finding.detail
     assert "safe mode" not in finding.detail
+
+
+# ---------------------------------------------------------------------------
+# A recovery that raises does not stay pending/running
+# ---------------------------------------------------------------------------
+
+
+def _settle_recorder(
+    monkeypatch: pytest.MonkeyPatch,
+) -> list[tuple[str, bool]]:
+    """Record held-wake settlements instead of sending wakes."""
+    calls: list[tuple[str, bool]] = []
+
+    async def _settle(session_key: str, *, resumed: bool, **_kwargs: Any) -> int:
+        calls.append((session_key, resumed))
+        return 0
+
+    monkeypatch.setattr("agentos.gateway.subagent_announce.settle_wakes_held_for_recovery", _settle)
+    return calls
+
+
+async def test_a_consider_that_raises_releases_the_pending_recovery(
+    env: _Env, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # Registered as pending, then deciding what to do with it raises: the
+    # recovery must not report itself recovering (and hold the session's
+    # subagent wakes) for the rest of the process lifetime.
+    record = await _interrupted_session(env, tail="round_complete")
+    settled = _settle_recorder(monkeypatch)
+
+    def _boom(_rows: Any) -> Any:
+        raise RuntimeError("the transcript tail is unreadable")
+
+    monkeypatch.setattr("agentos.gateway.turn_recovery.classify_transcript_tail", _boom)
+    recovery = env.recovery()
+    await recovery.scan()
+    await recovery.wait_idle(timeout=RECOVERY_IDLE_TIMEOUT_S)
+
+    assert not recovery.is_recovering(KEY)
+    assert not recovery.has_recovery(KEY)
+    assert recovery.snapshot()["found"] == 0
+    assert recovery.snapshot()["pending"] == 0
+    # Its held wakes are settled as not resumed, not held for a resume that
+    # is never coming in this process.
+    assert settled == [(KEY, False)]
+    assert env.runner is not None and env.runner.turns == []
+    # Nothing final is persisted (no "reported"): the next boot retries.
+    assert (await _state(env, record.task_id)) == {}
+
+    monkeypatch.undo()
+    again = env.recovery()
+    await again.scan()
+    await again.wait_idle(timeout=RECOVERY_IDLE_TIMEOUT_S)
+    assert env.runner is not None and len(env.runner.turns) == 1
+    assert (await _state(env, record.task_id))["state"] == "resumed"
+
+
+async def test_a_run_that_raises_releases_the_running_recovery(
+    env: _Env, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # The resume attempt raises outside the task runtime's own failure
+    # reporting (here: enqueue itself): state was already persisted
+    # "running", and only _finish settles held wakes, so without a release
+    # the session stays recovering until the process ends.
+    record = await _interrupted_session(env, tail="round_complete")
+    settled = _settle_recorder(monkeypatch)
+    assert env.runtime is not None
+
+    async def _boom_enqueue(*_args: Any, **_kwargs: Any) -> Any:
+        raise RuntimeError("the task runtime is unavailable")
+
+    monkeypatch.setattr(env.runtime, "enqueue", _boom_enqueue)
+    recovery = env.recovery()
+    await recovery.scan()
+    await recovery.wait_idle(timeout=RECOVERY_IDLE_TIMEOUT_S)
+
+    assert not recovery.is_recovering(KEY)
+    assert not recovery.has_recovery(KEY)
+    assert recovery.snapshot()["found"] == 0
+    assert recovery.snapshot()["running"] == 0
+    assert settled == [(KEY, False)]
+    assert env.runner is not None and env.runner.turns == []
+    # The attempt counted and the state stayed non-final: the next boot
+    # carries on instead of the turn being reported and dropped.
+    state = await _state(env, record.task_id)
+    assert (state["state"], state["attempts"]) == ("running", 1)
+
+    monkeypatch.undo()
+    again = env.recovery()
+    await again.scan()
+    await again.wait_idle(timeout=RECOVERY_IDLE_TIMEOUT_S)
+    assert env.runner is not None and len(env.runner.turns) == 1
+    state = await _state(env, record.task_id)
+    assert (state["state"], state["attempts"]) == ("resumed", 2)
+
+
+async def test_a_failed_settle_still_releases_the_recovery(
+    env: _Env, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # Settling the held wakes raises too: the recovery is still
+    # deregistered, so the boot sweep for orphaned holds (which skips
+    # sessions a recovery claims) can settle them instead.
+    await _interrupted_session(env, tail="round_complete")
+
+    async def _broken_settle(*_args: Any, **_kwargs: Any) -> int:
+        raise RuntimeError("the outbox is locked")
+
+    monkeypatch.setattr(
+        "agentos.gateway.subagent_announce.settle_wakes_held_for_recovery",
+        _broken_settle,
+    )
+
+    def _boom(_rows: Any) -> Any:
+        raise RuntimeError("the transcript tail is unreadable")
+
+    monkeypatch.setattr("agentos.gateway.turn_recovery.classify_transcript_tail", _boom)
+    recovery = env.recovery()
+    await recovery.scan()
+    await recovery.wait_idle(timeout=RECOVERY_IDLE_TIMEOUT_S)
+
+    assert not recovery.is_recovering(KEY)
+    assert not recovery.has_recovery(KEY)
+    assert recovery.snapshot()["found"] == 0

@@ -8,8 +8,10 @@ import logging
 import re
 import sqlite3
 import time
-from collections.abc import Awaitable, Callable, Iterable
+from collections.abc import AsyncIterator, Awaitable, Callable, Iterable
+from contextlib import asynccontextmanager
 from datetime import UTC, datetime
+from enum import Enum
 from functools import wraps
 from itertools import product
 from typing import Any, Concatenate, Literal
@@ -27,6 +29,8 @@ from agentos.session.models import (
     TranscriptEntry,
 )
 from agentos.session.turn_write import TurnWriteRefusedError, TurnWriteToken
+from agentos.session.work_change_tables import WORK_CHANGE_DDL
+from agentos.session.work_tables import WORK_DDL
 
 log = logging.getLogger(__name__)
 
@@ -870,6 +874,8 @@ class SessionStorage:
         await self._conn.execute(_CREATE_PEER_CONVERSATIONS)
         await self._conn.execute(_CREATE_MEMORY_DURABLE_RECEIPTS)
         await self._conn.execute(_CREATE_IDX_MEMORY_DURABLE_RECEIPTS_SESSION)
+        for statement in (*WORK_DDL, *WORK_CHANGE_DDL):
+            await self._conn.execute(statement)
         # FTS5 full-text search index + auto-sync triggers
         await self._conn.execute(_CREATE_TRANSCRIPT_FTS)
         await self._conn.execute(_CREATE_FTS_TRIGGER_INSERT)
@@ -1230,6 +1236,24 @@ class SessionStorage:
             raise RuntimeError("Storage not connected. Call connect() first.")
         return self._conn
 
+    @asynccontextmanager
+    async def transaction(self) -> AsyncIterator[Any]:
+        """Several statements as one write: all of them, or none when the block raises.
+
+        Holds the lock every write of this class holds, so nothing else commits
+        in between. For stores kept in modules of their own.
+        """
+        async with self._write_lock:
+            try:
+                if not self.conn.in_transaction:
+                    await self.conn.execute("BEGIN IMMEDIATE")
+                yield self.conn
+                await self.conn.commit()
+            except BaseException:
+                if self.conn.in_transaction:
+                    await self.conn.rollback()
+                raise
+
     # ── Session CRUD ────────────────────────────────────────────────────────
 
     @_serialized_write
@@ -1247,6 +1271,42 @@ class SessionStorage:
         )
         await self.conn.execute(sql, values)
         await self.conn.commit()
+
+    @_serialized_write
+    async def update_session_fields(
+        self,
+        session_key: str,
+        fields: dict[str, Any],
+        *,
+        expected_session_id: str | None = None,
+    ) -> bool:
+        """Write only *fields* of a session row; ``False`` when it is not there.
+
+        A targeted UPDATE rather than :meth:`upsert_session`, for the same
+        reason as :meth:`touch_session`: the rest of the row stays as the
+        other writers made it. With *expected_session_id* the identity
+        check is part of the statement, so a same-key reset that lands
+        between the caller's read and this write cannot be overwritten by
+        values computed for the session that was reset away: the update
+        simply matches no row.
+        """
+        session_key = canonicalize_session_key(session_key)
+        columns = [name for name in fields if name in SessionNode.model_fields]
+        if not columns:
+            return False
+        assignments = ", ".join(f"{name} = ?" for name in columns)
+        values = [
+            _serialize(fields[name].value if isinstance(fields[name], Enum) else fields[name])
+            for name in columns
+        ]
+        sql = f"UPDATE sessions SET {assignments} WHERE session_key = ?"
+        values.append(session_key)
+        if expected_session_id is not None:
+            sql += " AND session_id = ?"
+            values.append(expected_session_id)
+        cur = await self.conn.execute(sql, values)
+        await self.conn.commit()
+        return bool(cur.rowcount)
 
     @_serialized_write
     async def set_session_pinned_at(self, session_key: str, pinned_at: int | None) -> bool:
@@ -1507,6 +1567,28 @@ class SessionStorage:
         async with self.conn.execute(sql, params) as cur:
             row = await cur.fetchone()
         return str(row[0]) if row else None
+
+    async def list_unfinished_superseded_sessions(self, *, limit: int = 500) -> list[SessionNode]:
+        """Attempts marked superseded whose successor was never named, oldest first.
+
+        The boot sweep's input (:func:`agentos.session.attempts.unfinished_mark`
+        says which of these are stranded): a claim persists the mark before
+        the spawn's outcome and the finish names the successor session, so a
+        mark without that name is a retry that was still starting when the
+        process ended, a finish whose row write failed, or a release whose
+        clearing write failed. A failed spawn's own released row is excluded.
+        """
+        sql = (
+            "SELECT * FROM sessions WHERE json_valid(origin) AND "
+            "json_extract(origin, '$.attempt.superseded_by') IS NOT NULL AND "
+            "json_extract(origin, '$.attempt.superseded_by') != 'released' AND "
+            "json_extract(origin, '$.attempt.superseded_by_session') IS NULL AND "
+            "NOT COALESCE(json_extract(origin, '$.attempt.released'), 0) "
+            "ORDER BY created_at ASC, session_key ASC LIMIT ?"
+        )
+        async with self.conn.execute(sql, (limit,)) as cur:
+            rows = await cur.fetchall()
+        return [SessionNode(**_deserialize_row(dict(r))) for r in rows]
 
     async def count_child_sessions(self, parent_key: str) -> int:
         """How many sessions ``parent_key`` spawned."""

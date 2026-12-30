@@ -23,14 +23,16 @@ implies it is the price comparison.
 Two consequences worth carrying into any presentation of these numbers:
 
 * Only **input** tokens are priced. Output tokens, which are dearer per token
-  on every tier, are not counted — the figure is a conservative floor.
+  on every tier, are not counted, while input read from the prompt cache is
+  counted at the full input price — so the figure is an estimate that can be
+  above or below the real difference, not a minimum.
 * ``savings_pct`` has the whole-turn ``actual`` plus the input-side saving as
   its denominator, so it differs from an input-only percentage.
 * The per-turn value is clamped at zero, so a turn routed onto the top tier
   contributes nothing rather than a negative.
 
 **Scope:** routing only. The other savings mechanisms in the telemetry block
-(tool-result projection, short-reply enforcement, cache hits, thinking mode)
+(tool-result projection, short-reply enforcement, prompt-cache savings, thinking mode)
 are deliberately excluded so the headline number is attributable to the router
 and nothing else.
 """
@@ -85,8 +87,9 @@ class SavingsReport:
     input-side saving, so it differs from an input-only percentage.
 
     ``top_tier_cost_usd`` is ``actual_cost_usd`` plus the input-side savings.
-    Because the engine prices only input tokens, this understates what the top
-    tier would really have charged — its output tokens are dearer too.
+    It can be higher or lower than what the top tier would really have charged,
+    for the same two reasons: output tokens are not priced, and cached input is
+    counted at the full input price.
     """
 
     start_date: str | None

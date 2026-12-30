@@ -784,6 +784,7 @@ def test_a_job_says_what_it_cannot_do_with_the_grants_it_has() -> None:
         ("acp", "--acp <harness ids>"),
     ]
     assert "no shell and no file writes" in plain[0]["lacks"]
+    assert "reads files and git only in the agent's workspace" in plain[0]["lacks"]
     assert [(item["grant"], item["fix"]) for item in read_only] == [
         ("acp", "--acp-mode approve-all")
     ]

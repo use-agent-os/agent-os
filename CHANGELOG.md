@@ -6,7 +6,195 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
 ## [Unreleased]
 
+## [2026.12.30.post1] - 2026-12-30
+
 ### Added
+- **`agentos cost` by day and by agent.** `agentos cost --daily` prints one row
+  per day and `--by-agent` one per agent, for the last 7 days or the range you
+  give with `--start-date` and `--end-date`, as a table, `--json`, `--csv` or
+  `--export`. Days start in this machine's time zone unless you pass `--tz`.
+  Every recorded call counts, so the row limit does not apply, and a day from
+  before the first record reads "not recorded" instead of $0. See
+  [`docs/usage-and-cost.md`](docs/usage-and-cost.md#group-by-day-or-agent).
+- **Web console: set how many subagents an agent runs at once.** The form of
+  an agent in Settings › Agents has a **Subagents at once** field. Leave it
+  blank for the gateway's default. Until now this was only in Settings ›
+  Advanced, as JSON.
+
+### Changed
+- **The OpenAI-compatible API refuses more parameters it cannot honour.** On
+  `POST /v1/chat/completions` a parameter of the wrong type is now a `400` that
+  names it, also when the parameter is otherwise ignored: a client that sends
+  `"temperature": "0.7"` or `"max_tokens": 64.0` has to send a number and an
+  integer. `audio`, `modalities` other than `["text"]` and `web_search_options`
+  are refused instead of dropped. `"stream": null` now counts as left out, and
+  names the API does not know are still ignored. See
+  [`docs/http-api.md`](docs/http-api.md).
+- **`git_commit` refuses where it would have to leave something out.** This is
+  about turns confined to their workspace (see Security below). Where a commit
+  hook would run, or where only the repository names a filter or how to sign,
+  the answer says so and nothing is committed: commit there from your own turn
+  or a terminal. A linked worktree works in such a turn only when the
+  repository it belongs to is in the workspace too, and a repository with more
+  than 500,000 files is refused. The git tools need git 2.26 or newer there.
+- **`list_dir` looks at the first 5,000 entries of a folder.** Folders come
+  before files, each by name, and a last line says when there are more. A
+  folder with 30,000 files kept the call busy for half a minute.
+- **A scheduled job says that it reads only in its workspace.** Adding or
+  showing a job without a permission mode now names this next to the missing
+  shell. Give the job a mode (`--mode auto`) if it has to read elsewhere. See
+  [`docs/scheduling.md`](docs/scheduling.md).
+
+### Security
+- **Git and searches stay in the workspace in a turn you did not start.** The
+  git tools and `glob_search` were not held to the agent's workspace there as
+  `read_file` is, so somebody else in a chat, a program on the HTTP API or a
+  scheduled job without a permission mode could get at files outside it. In
+  these turns, and in every turn with `workspace_strict = true`, git now uses
+  only a repository that lies wholly in the workspace, fetches nothing, and runs
+  no hook and no program that only the repository names. Filters from your own
+  git settings, such as Git LFS, still run. A search follows no link out of the
+  workspace, and a refusal no longer says where a link leads. Your own turns
+  (console, desktop, CLI, your direct messages, jobs with a mode) work as
+  before. See
+  [`docs/tools-and-sandbox.md`](docs/tools-and-sandbox.md#workspace-controls).
+- **Git leaves out the files `read_file` refuses.** In the same turns
+  `git_status`, `git_diff` and `git_commit` leave out credentials, files such as
+  `.env` and `id_rsa`, and what AgentOS keeps for itself, and say so under the
+  answer. This goes by where a file is and what it is called, so a secret in a
+  file with an ordinary name is still shown.
+- **Recall from an external memory provider follows the rule for `MEMORY.md`.**
+  Group and channel chats, jobs with a session of their own and subagents get
+  none; before, what it recalled could become part of a turn there. An agent
+  whose provider did not start no longer reads or writes the memory of `main`.
+  See [`docs/configuration.md`](docs/configuration.md).
+- **Background commands and package managers get no keys of the gateway.** With
+  the sandbox on, a command started with `background_process` could see the
+  gateway's whole environment, provider keys included. It now gets what a
+  command in the foreground gets. The package managers that install what a skill
+  needs no longer see AgentOS's own keys either; your `PATH` is unchanged.
+- **Download links of a paired device end with the device.** A link it was
+  given could keep working for up to five minutes after you revoked the device.
+  It now stops at once, also when the device is paired again, its token is rotated
+  or the device file fails its integrity check. See
+  [`docs/remote-access.md`](docs/remote-access.md).
+
+### Fixed
+- **A search pattern can no longer hold up the gateway.** `grep_search` and
+  `glob_search` run in a process of their own. One that spends more than ten
+  seconds on a single line or name, because of the pattern or a `.gitignore`
+  rule, is stopped with an answer that says what to change. Before, every
+  session waited for it.
+- **Masking secrets takes no longer than the text warrants.** Some long texts
+  without a secret in them kept the gateway busy for seconds, one message of
+  100 KB for half a minute. This was in file and command output, error messages
+  and log summaries. What is masked is the same.
+- **A stopped command leaves nothing in the bubblewrap sandbox.** One that was
+  cancelled in its first moments could go on running without anybody waiting
+  for it.
+- **Trading: a junk token that cannot be read is now hidden.** A token whose
+  contract refuses to say what a wallet holds was never judged as junk, so the
+  wallet's balances stayed marked `partial` for good. It is now hidden by the
+  usual rule: unlisted, no real pool, never used by the wallet. A node or price
+  source that fails does not get a token hidden.
+- **Trading: a new liquidity position names its pool.** On a paired browser the
+  **New position** form did not say which pool the deposit goes into, and the
+  signing sheet read "NOT NAMED". The form now shows the pool with its fee
+  tier, what is in it, the paired token's address and a warning when the pool
+  runs a hook, and the deposit goes into that pool or is refused. With the pair
+  or fee tier left open it takes the pool with the most in it, which can be
+  another one than before. Until the pool is found nothing can be signed.
+- **No second message about a helper whose result you already have.** When a
+  turn waited for its subagent and answered you with the result, the chat still
+  got a "Subagent X completed" line. It is now left out. When it cannot be told
+  whether the answer reached that chat, the line is still sent.
+- **A helper that is being retried is waited for.** When another helper of the
+  same group finished while the retry was starting, the parent was told the
+  group was done without it. The group now waits until the retry has started or
+  failed.
+- **A turn of a coding harness runs with the rights of whoever queued it.** A
+  later follow-up to the same harness session could change the permission mode
+  of a turn that was already waiting, and the other way round. Each queued turn
+  now keeps its own sender's, also after a restart. An unattended API turn sent
+  straight to a harness session follows `non_interactive_permissions`.
+- **A retry cancelled while it starts no longer locks its helper.** The attempt
+  could stay marked as replaced with no retry behind it, and refused messages
+  until a new retry or a restart.
+
+## [2026.12.30] - 2026-12-30
+
+### Added
+- **Desktop trading: make a swap recurring.** The receipt of a swap you just
+  made on Base now has a "Make it recurring" button when you have no
+  automations yet. It opens the DCA form with that token filled in and the
+  first buy unchecked; nothing is created until you review it and confirm.
+- **Groundwork for changes asked for on GitHub.** Nothing you can use yet: the
+  config takes a `[work.change]` table that has no effect in this release, and
+  `work.status` says `not_available` when it is switched on. Mentions are
+  answered as before. See
+  [`docs/github-work.md`](docs/github-work.md#changing-code-not-available-yet).
+- **Browser tool: see where links go.** A link in the page view was a name and
+  a ref, so the agent had to click it, or run `eval`, to learn its address.
+  `snapshot` with `urls: true` now adds the address to each link's line. It is
+  off unless asked for, to keep the usual views short. See
+  [`docs/features/browser.md`](docs/features/browser.md#where-links-go).
+- **Browser tool: a screenshot the agent can use.** `screenshot` answered with
+  a path in the engine's own directory on the host: `publish_artifact` cannot
+  send a file from there, and in a strict workspace the `image` tool cannot
+  read it, so the agent could not show the image and often could not look at
+  it. The image is now saved in
+  the session's workspace (`screenshots/browser-….png`) and the answer carries
+  that workspace-relative path. See
+  [`docs/features/browser.md`](docs/features/browser.md#screenshots).
+- **Browser tool: scroll by an amount, sideways, and inside an element.**
+  `scroll` moved the page 300 pixels up or down and nothing else. It now takes
+  an `amount` in pixels (a large one reaches the end, for pages that load more
+  as you scroll), `left` and `right`, and a `selector` for a list or pane that
+  scrolls on its own. See
+  [`docs/features/browser.md`](docs/features/browser.md#scrolling).
+- **Browser tool: hover, forward and reload.** `hover` moves the pointer over
+  an element, for menus and tooltips that only open on hover, and answers with
+  what appeared. `forward` is the other half of `back`. `reload` loads the page
+  again by opening its address rather than with the browser's own reload, which
+  re-sends a submitted form without asking, so reloading an order confirmation
+  would place the order again. See
+  [`docs/features/browser.md`](docs/features/browser.md#reloading).
+- **Ask an agent on GitHub.** Mention the agent's own GitHub account in an
+  issue or pull request comment and it answers there, once. You name the
+  repository, the agent and the people who may ask in the new `[work]` config
+  section; it is off until you do. Each request becomes a ticket, a follow-up in
+  the same thread reaches the same ticket, every run has a session of its own,
+  and a restart neither loses nor repeats a reply. Ticket turns can browse and read
+  files in the agent's workspace; search, history and diffs are not covered
+  yet, and nothing on GitHub can change a setting or approve anything. See
+  [`docs/github-work.md`](docs/github-work.md).
+- **GitHub tickets that need you, on Home and in the Inbox.** A ticket whose run or
+  reply failed was only listed on the GitHub page, while Home could say "All clear".
+  See [`docs/web-ui.md`](docs/web-ui.md#attention-inbox).
+- **A GitHub page in the web console.** It shows the tickets that need you
+  first, with the next step; whether GitHub is being read, and when it is not,
+  what to fix and how the fix takes effect; every ticket with its comments; and
+  why each comment was accepted, refused or only noted. Stop a ticket there once
+  the browser is unlocked. See
+  [`docs/web-ui.md`](docs/web-ui.md#github).
+- **A GitHub page in the macOS app.** **GitHub** in the sidebar (⌘⇧G) shows what
+  the web console's page does: the tickets that need you, whether GitHub is being
+  read and what to fix when it is not, every ticket with its comments, and **Stop
+  ticket**. Where the app cannot prove that it is yours, it says why and what to
+  do. See [`docs/desktop-app.md`](docs/desktop-app.md#github-work).
+- **GitHub tickets that need you, all over the macOS app.** They are in **Needs you**
+  in the toolbar and in its count, one click from the ticket; a new one sends one
+  notification; and the menu bar item has a row with their number. "Nothing needs
+  you" now waits until the gateway has answered for them. See
+  [`docs/desktop-app.md`](docs/desktop-app.md#tickets-that-need-you).
+- **Browser tool: wait for text or for an address.** `wait` took a selector or
+  a number of milliseconds, so after a click that loads a result or sends a
+  form the agent guessed a delay or polled with `snapshot`. `wait` with `text`
+  now waits for that text to appear on the page, and with `url` for the address
+  to match (a part of it, or a glob such as `**/receipt`). A wait that runs out
+  says what did not happen and how to look at the page instead of the engine's
+  bare `Wait timed out`. See
+  [`docs/features/browser.md`](docs/features/browser.md#waiting).
 - **Browser tool: switch, close and open tabs.** A link that opens a new tab
   moves the agent into it, and until now there was no way back: `back` does
   nothing in a tab with no history, and the page the agent was on stayed open
@@ -22,8 +210,190 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
   to "Start chatting". It closes setup and opens Scheduled jobs, where the
   "Morning briefing" template is one click away; nothing is created until
   you save a job there.
+- **Client functions on the OpenAI-compatible API.** Send `tools` with
+  `POST /v1/chat/completions` to replace the agent's own tools for that
+  request, up to 128 functions. The agent's call comes back with
+  `finish_reason: "tool_calls"` and nothing runs on the gateway: your client
+  decides whether to run it and sends the result as a `tool` message in the
+  next request. `tool_choice`, `parallel_tool_calls: false` and the legacy
+  `functions` / `function_call` fields are accepted.
+- **A log line for how long a microphone transcription took.** A successful
+  transcription logs one `audio.transcribed` event with the provider, the
+  upload size in bytes and `upload_ms`, `provider_ms` and `total_ms`. It
+  holds no audio, transcript or key.
+- **Trading: `trading.status` shows a refused-key pause.** When an endpoint
+  refuses your key twice in a row, the background sync leaves that chain alone
+  for a while. Each chain row now has `authPausedUntil` and `authPauseReason`;
+  both are `null` when no pause is running.
+
+### Changed
+- **Trading sync re-reads the last 200 blocks instead of 10.** Ten blocks
+  covered only a second or two on Base and Robinhood Chain, so a transfer an
+  RPC node reported late could be missed. Blocks read twice are not booked
+  twice.
+- **Home leads with what needs you.** The web console's Home opens with the
+  approvals, questions and other requests waiting on you, then finished work
+  to review, each row a link to where it is dealt with; health and activity
+  follow. It used to say "Nothing needs you" whenever the doctor report was
+  clean, even with an approval waiting. It now reads "All clear" only once
+  the doctor report and every list behind the Inbox have been read on the
+  current connection and nothing waits. When one of those reads fails it says
+  that it cannot confirm, and Refresh tries again.
+- **`usage.cost` returns at most 500 rows unless you ask for more.** Pass
+  `limit` (1 to 5000), or `agentos cost --limit <n>`. The most recent groups
+  come first, `truncated` says whether more matched, and the total still covers
+  every matching row.
+
+### Security
+- **Managed ACP worktrees: fewer ways for a repository to run a program.** The
+  gateway's git calls no longer run hooks named in the repository's config or
+  fetch missing objects from its remote, and removing a worktree no longer runs
+  a clean filter planted there. A worktree with changes is still refused without
+  `force`.
+- **Trading: an RPC key no longer shows in a chain's error text.** When a
+  provider's error repeated your key without the rest of the URL, a key in the
+  URL's query (`?apikey=<key>`) could show in `authPauseReason`, and a key in
+  the query or the path in the reason of a failed chain read and in the gateway
+  log. The key is now removed as soon as the error arrives. A reason stored
+  earlier is replaced by the chain's next sync.
+- **Trading: an RPC key no longer shows in the liquidity cards' warnings.** The
+  LP cards and the liquidity book read the chain through a client of their own.
+  When a provider's error repeated your key, it could show in the warnings of
+  `agentos trade lp positions` and of the liquidity book, and in the gateway
+  log. The key is now removed as soon as the error arrives.
+- **Desktop: the window cannot load `file://` URLs from another host.**
+  Content shown in the app could name `file://<other-host>/...` in an image
+  or other resource and make the OS connect to that host, which on Windows
+  can send your credentials over SMB. Such requests are now cancelled in the
+  main window and in Quick Ask. The app's own files still load.
+- **`memory_search` no longer returns transcripts of sessions the caller may
+  not read.** With transcript indexing on (`memory.session_source_enabled`),
+  `source="sessions"` or `"all"` could return text from the agent's other
+  sessions to a turn from the OpenAI-compatible API, or to an agent narrowed
+  by `[session_access]`. Those hits are now dropped, as `session_search`
+  already does. Curated memory and knowledge base hits are unchanged.
+
+### Fixed
+- **Gemini: `xhigh` and `minimal` thinking only go to models that take them.**
+  `xhigh` went to every Gemini 4 model and `minimal` to any model; now `xhigh`
+  is sent only to 4 Neon, 4 Hydrogen and Helium (others get `high`), and
+  `minimal` becomes `low` on Gemini 4, 3.8 Flash and 3.x Pro, which do not list
+  it. On 2.5 `low` is equivalent to `minimal` (both map to a 1,024-token
+  budget). 3.8 Flash with thinking off gets no level at all. Checked against
+  Google's documentation, not against the live API. The Gemini profile's c2 tier
+  is now 4 Carbon (medium thinking) instead of the deprecated 4 Argon; saved
+  configs are not changed.
+- **A corrupt `usage.db` no longer breaks usage reports for good.** When
+  SQLite reports the file as corrupt, the gateway renames it to
+  `usage.db.corrupt-<UTC time>` beside the original, starts an empty
+  `usage.db` and logs one warning, `usage_tracker.corrupt_db_moved_aside`.
+  Nothing is deleted and reports start over. A locked, missing or unreadable
+  file is not renamed.
+- **A late reply's usage no longer lands in a session you reset.** When a
+  stopped turn's reply finished storing after the session was reset, its
+  tokens were added to the new session's totals. They are now left out.
+- **A held completion notice goes to the chat it was held for.** On a session
+  shared across channels, a helper's notice that waited for the running turn
+  was sent to whichever chat spoke last. It now goes to the route from the
+  moment it was held.
+- **After a restart, old held wakes are not sent.** A helper result that was
+  waiting for a parent turn from before the recovery age limit used to wake
+  the parent about something long gone. It is now marked expired instead.
+- **A retried helper does not leave its previous attempt running.** If the
+  parent's call was cancelled just after a retry started, the attempt it
+  replaced could stay open beside the new one. It is now stopped and closed
+  in every case.
+- **Trading: a trigger does not stay open on a leg that can never fill.** A
+  trigger's order that failed after losing its link to the trigger left the
+  fire open. The fire is now found by order id and settles with the order.
+- **Trading: a finished order is never signed again.** The gateway also
+  forgets its in-memory signing records once an order is final. Before, one
+  record per order ever placed stayed until the gateway restarted, DCA buys
+  and trigger fires included.
+- **Trading: fewer timeouts while scanning long stretches of history.** A
+  log request wider than 50,000 blocks now waits up to 30 seconds instead of
+  10 before the window is halved and retried.
+- **Desktop: a job's detail timeline uses the job's timezone.** The upcoming
+  runs were computed in your local timezone, not the job's.
+- **Trading: a liquidity deposit can pin its pool by id.** `trading.lp.add`
+  ignored a `poolId` sent beside `token`, and refused one in a request signed
+  by a paired browser. The deposit now goes into that pool or is refused, and
+  the signing sheet shows the pinned pool.
+- **A console that connects late is sent the paired-devices integrity
+  alert.** `trading.integrity.alert` for a changed paired-devices file went
+  out once, so with no console connected nobody got it. A console that
+  connects while the file still fails the check is now sent it once.
+- **Trading: a failed sync no longer uses up the hourly hidden-token read.** A
+  wallet and chain whose sync failed waited another hour for its hidden tokens.
+  It is now retried on the next regular pass.
+- **A helper result sent to another chat no longer counts as your answer.** When
+  the agent used the `message` tool to write to a different chat, the chat that
+  asked got neither the answer nor a notice. It now gets the notice.
+- **`/abort` and `/reset` in a channel send one message.** The extra "The task
+  was cancelled before it finished." no longer follows the command's reply.
+- **A turn recovery that fails no longer holds helper results until a restart.**
+  The results are released, and `/ready` and the doctor stop reporting a resume
+  in progress.
+- **A helper can be retried after an interrupted retry.** A failed write or a
+  restart in the middle of a retry could leave the earlier attempt refusing
+  messages and further retries, and lose its result.
+- **Daily usage uses the right timezone on hosts without a timezone database.**
+  `usage.daily` could be an hour off across a daylight saving change. `tzdata`
+  is now installed with AgentOS.
+- **Web console: a failed Start no longer leaves an empty session in the list.**
+  The New session page removes it when you change the agent or leave. A session
+  whose first message may have arrived before the connection dropped is kept.
 
 ## [2026.12.27] - 2026-12-27
+
+### Added
+- **Run one agent on a different LLM provider.** Set `provider` and `model`
+  on an agent (`agentos agents add analyst --provider ollama --model
+  qwen3:8b`, `[[agents]]` in the config, or the Agents settings page) and the
+  others stay on the gateway's provider. An explicit provider needs a model
+  and bypasses the Pilot Router and the fallback chain. Missing credentials
+  fail the turn; it is not retried on the gateway's provider. See
+  [`docs/agents.md`](docs/agents.md#choose-a-provider-and-model).
+- **Inspect nodes and run approved commands on them.** `agentos nodes` has
+  `list`, `describe`, `approve`, `reject`, `approvals`, `remove` and
+  `invoke NODE_ID COMMAND`, which calls the new RPC `node.invoke`. A command
+  runs only when the node declares it, your approval holds it and the
+  gateway's policy allows it. `clipboard.read`, `screen.capture`,
+  `system.run` and `camera` commands must be approved by name with
+  `--dangerous` and run only from the gateway's own machine.
+- **A `node` tool for the agent, off by default.** With
+  `[tools.node] enabled = true` the agent can list nodes and run `notify`
+  and `clipboard.write` on a node you approved them for. It is offered only
+  in a turn you typed yourself in the desktop app, the console or the CLI,
+  never to a subagent, scheduled job, channel message or API turn. It never
+  runs a dangerous command, and it is refused in Ask mode because it cannot
+  ask you.
+- **Pair a device for one machine's key, with its own token.** On a gateway
+  with `[auth.devices] mode = "required"`, `agentos devices request` on the
+  new machine queues its key for five minutes; `pending`, `approve` and
+  `reject` on the gateway host decide, and the code that `approve` prints
+  works for that key only. When the gateway uses token auth, a paired CLI,
+  desktop app or browser keeps a device token of its own, which
+  `agentos devices rotate-token` and `revoke-token` replace or suspend. A
+  device token cannot authenticate a node or read `/metrics`.
+- **`agentos devices revoke-sessions`.** The CLI command for
+  `devices.session.revoke`: with `DEVICE_ID` on the gateway host, or with no
+  argument on the paired machine itself, it ends that device's HTTP sessions
+  and leaves it paired.
+- **Plugins can add channels, tool approval checks, gateway methods and HTTP
+  routes.** An enabled plugin can register a managed channel, one
+  `before_tool_call` check that can require your approval in the web or
+  desktop console, methods called through the RPC `plugins.call`, and JSON
+  routes at `POST /api/v1/plugins/<plugin>/<path>`. Methods answer only the
+  local owner, and routes only the desktop app's direct local connection;
+  agents and paired devices are refused. A plugin channel allows direct
+  messages unless its adapter sets a policy. Plugins still load only when
+  named in `[plugins] enabled`.
+- **Limit which models `X-AgentOS-Model` may pick.** Set
+  `model_override_allowlist` in `[gateway.http]` to the exact model ids a
+  request may choose; `[]` turns the header off. Left unset, any model the
+  provider lists is allowed, as before. A model outside the list is refused
+  with `403` (`model_override_denied`) before a turn starts.
 
 ### Changed
 - **In Auto, a command it cannot read goes back to the agent before it asks
@@ -35,6 +405,27 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
   The same command sent again unchanged asks you as before. A command that
   cannot be undone, touches a protected path or is on your own warnlist
   still asks straight away.
+- **A single tool result is capped at 8 MiB of characters by default.** The
+  cap now also covers results from `tools.invoke` and a result replaced by a
+  hook, which had no limit. It is far above what any built-in tool returns,
+  so normal results pass unchanged.
+- **Chat history shows which send produced a user message.** A user row in
+  chat history now carries `idempotency_key`, the key the client sent with
+  `chat.send`. Rows stored before this release have none. A database
+  migration adds the column when the gateway starts.
+- **A stopped turn ends by what was stored of its reply.** A stop waits up to
+  five seconds for the reply write. If the reply was stored, it stays in
+  history, its usage counts and a run whose whole reply was produced ends
+  `completed`. If not, the run ends `cancelled` with
+  `error_class: "reply_not_saved"`, and `task.cancelled` says so in
+  `terminal_message`.
+
+### Security
+- **A helper's failure no longer puts session keys or provider errors in the
+  chat.** The footer under a reply whose subagent did not succeed used to
+  show the helper's session key, its terminal reason and the raw provider
+  error. It now shows the helper's display name and a fixed phrase such as
+  "failed" or "timed out". Two helpers of the same agent are numbered.
 
 ### Fixed
 - **Fewer false Auto prompts for commands that read plainly.** Auto now
@@ -49,6 +440,22 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
   there, and a credential file's name inside the single-quoted pattern
   `grep` searches for (`grep -Ei 'lock|\.npmrc'`) is no longer taken for the
   file.
+- **A reply that was not saved cannot turn up later.** A reply write that a
+  stop gave up on before its commit began could finish later and land behind
+  a newer turn's messages. That write is now refused for good.
+- **Desktop: the schedule editor previews next runs in the job's timezone.**
+  The preview was computed in your local timezone.
+- **Web and desktop: clearing a job's timezone back to UTC is saved.**
+  Before, the old zone was kept.
+- **Desktop: one clear button in the session search field.** The field drew
+  the browser engine's clear glyph next to its own.
+- **Web: two messages with the same text are no longer mixed up.** A message
+  you just sent is matched to its history row by its send key, so a repeated
+  text does not attach to the wrong row.
+- **Web: the session count stays right past the list limit.** When there are
+  more sessions than the list loads, counts use the total the gateway
+  reports, and deleting a session lowers it. A delete the gateway refuses
+  now shows an error and keeps the row.
 
 ## [2026.12.25] - 2026-12-25
 

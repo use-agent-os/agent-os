@@ -1,6 +1,7 @@
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { useRpc } from '@/app/providers'
+import { useWaitingTickets } from '@/lib/waiting-tickets'
 import { useApprovals } from '@/services/approval-monitor'
 import { useConnection } from '@/stores/connection'
 import { desktopApi, isDesktop } from '~/lib/desktop-api'
@@ -27,7 +28,7 @@ interface OrderList {
 
 /**
  * Keeps the menu bar item current: live turns, approvals waiting (tool
- * approvals and desk orders), the next DCA buy. Bound once from the shell;
+ * approvals and desk orders), the GitHub tickets that need you, the next DCA buy. Bound once from the shell;
  * pushes at most once a second, and not at all in a browser tab.
  */
 export function useTraySummary(): void {
@@ -35,6 +36,11 @@ export function useTraySummary(): void {
   const liveTurns = useLive((s) => s.ids.size)
   const toolApprovals = useApprovals((s) => s.pending.length)
   const desk = useDeskWaiting(desktop)
+  // As for the desk: without a connection nothing waits that could be acted on.
+  const connected = useConnection((s) => s.state === 'connected')
+  const waiting = useWaitingTickets()
+  const tickets = connected ? waiting.tickets.length : 0
+  const moreTickets = connected && waiting.more
 
   const summary = useMemo(
     () =>
@@ -43,9 +49,19 @@ export function useTraySummary(): void {
         toolApprovals,
         orders: desk.orders,
         ordersPending: desk.ordersPending,
+        tickets,
+        moreTickets,
         mandates: desk.mandates,
       }),
-    [liveTurns, toolApprovals, desk.orders, desk.ordersPending, desk.mandates],
+    [
+      liveTurns,
+      toolApprovals,
+      desk.orders,
+      desk.ordersPending,
+      desk.mandates,
+      tickets,
+      moreTickets,
+    ],
   )
 
   const throttle = useRef<SummaryThrottle | null>(null)

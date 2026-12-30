@@ -723,6 +723,24 @@ def _user_turns(history: list[Message]) -> int:
     )
 
 
+async def _to_its_end(call: Awaitable[ToolResult]) -> ToolResult:
+    """Await *call*, also when this is cancelled meanwhile (a time limit, a stop).
+
+    A file tool works in a thread, which a cancelled call would leave writing. The
+    cancellation is raised once the call has ended.
+    """
+    doing, cancelled = asyncio.ensure_future(call), False
+    while not doing.done():
+        try:
+            await asyncio.wait({doing})
+        except asyncio.CancelledError:
+            cancelled = True
+    if cancelled:
+        doing.exception()  # looked at, so it is not reported as never retrieved
+        raise asyncio.CancelledError
+    return doing.result()
+
+
 class Agent:
     """Explicit state-machine agent.
 
@@ -768,6 +786,9 @@ class Agent:
         self._turn_call_logger = turn_call_logger
         self._tool_registry: ToolRegistry | None = tool_registry
         self._client_tools = tool_context.client_tools if tool_context is not None else None
+        # The workspace was made for this turn and is taken away after it.
+        disposable = tool_context is not None and tool_context.disposable_workspace
+        self._finish_tool_calls = disposable
         # Cumulative spend ceilings, re-read between iterations. The turn-start
         # gate alone would let one turn with an unbounded tool loop run
         # arbitrarily far past a ceiling, which is the shape a runaway
@@ -779,7 +800,9 @@ class Agent:
         # turn (``agentos.checkpoints``); ``None`` when no policy is wired.
         self._checkpointer: TurnCheckpointer | None = (
             TurnCheckpointer(self.config.checkpoints, session_key)
-            if self.config.checkpoints is not None and self.config.checkpoints.enabled
+            if self.config.checkpoints is not None
+            and self.config.checkpoints.enabled
+            and not disposable
             else None
         )
 
@@ -4381,7 +4404,8 @@ class Agent:
                         await self._checkpointer.before_tool(
                             tc.tool_name, tc.arguments, self.config.workspace_dir
                         )
-                    result = await self.tool_handler(tc)
+                    call = self.tool_handler(tc)
+                    result = await (_to_its_end(call) if self._finish_tool_calls else call)
                     if result.effective_arguments is not None:
                         result = _note_hook_adjusted_arguments(result, tc.arguments)
             except Exception as exc:  # noqa: BLE001

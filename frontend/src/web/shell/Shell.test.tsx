@@ -150,7 +150,7 @@ describe('pages and titles', () => {
         .getAllByRole('link')
         .map((l) => l.querySelector('[data-page-label]')?.textContent)
     expect(group('Overview')).toEqual(['Home', 'Usage', 'Trading', 'Inbox', 'Timeline', 'Settings'])
-    expect(group('Work')).toEqual(['Sessions', 'Task Manager', 'Scheduled jobs'])
+    expect(group('Work')).toEqual(['Sessions', 'Task Manager', 'Scheduled jobs', 'GitHub'])
     expect(within(pages).getAllByRole('link', { name: 'Settings' })).toHaveLength(1)
     // The description is no longer a second line of text: it is the link's
     // accessible description.
@@ -163,7 +163,7 @@ describe('pages and titles', () => {
     await user.keyboard('{ArrowDown}')
     expect(within(pages).getByRole('link', { name: 'Usage' })).toHaveFocus()
     await user.keyboard('{End}')
-    expect(within(pages).getByRole('link', { name: 'Scheduled jobs' })).toHaveFocus()
+    expect(within(pages).getByRole('link', { name: 'GitHub' })).toHaveFocus()
     await user.keyboard('{ArrowDown}')
     expect(within(pages).getByRole('link', { name: 'Home' })).toHaveFocus()
     await user.click(within(pages).getByRole('link', { name: /Scheduled jobs/ }))

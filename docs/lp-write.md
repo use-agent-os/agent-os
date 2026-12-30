@@ -156,7 +156,9 @@ beside it (`trading.invalid`); nothing is ranked. With `toPosition` the id
 must be the position's pool. Alone, `poolId` is another name for the target.
 A request signed by a paired browser may pin its pool only that way: the id
 whole, beside the token's address (or `toPosition`); anything else in
-`poolId` is refused with `trading.signed_params_ambiguous`.
+`poolId` is refused with `trading.signed_params_ambiguous`. The web console's
+**New position** form reads the pool with `trading.lp.pool`, shows it, and sends
+its `poolId` and paired token (`quote`) beside `token`.
 Approval/rejection/wait stay on the existing owner-only
 `trading.orders.approve|reject` and `trading.orders.wait`.
 

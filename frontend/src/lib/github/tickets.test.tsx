@@ -1,0 +1,183 @@
+// What a list of tickets says about each of them, and which lists are read.
+import { renderHook, waitFor } from '@testing-library/react'
+import { describe, expect, it } from 'vitest'
+import { FakeRpc } from '@/test/fake-rpc'
+import { FakeWork, status, ticket } from '@/test/github-work'
+import { providersFor } from '@/test/providers'
+import { changesWait, nextStep, rowNote, stageOf, stopEffect, threadOf } from './tickets'
+import { olderOf, rowsOf, useAllTickets } from './use-tickets'
+import { ticketWhy } from './words'
+
+const HERE = 'acme/site'
+
+describe('the name of a thread', () => {
+  it('is its number in the repository that is read, and the whole of it in any other', () => {
+    expect(threadOf(ticket(7), 'Acme/Site')).toBe('#7')
+    expect(threadOf(ticket(7), 'acme/other')).toBe('acme/site#7')
+    expect(threadOf(ticket(7), null)).toBe('acme/site#7')
+  })
+})
+
+describe('what is said beside the stage', () => {
+  it('is nothing while there is nothing more to say', () => {
+    for (const stage of ['queued', 'running', 'replying', 'answered', 'stopped'] as const) {
+      expect(rowNote(ticket(7, { stage }), HERE)).toBeNull()
+    }
+  })
+
+  it('is why it needs the owner, and what to do', () => {
+    const one = ticket(7, { stage: 'needs_you', stageReason: 'run_failed' })
+    expect(rowNote(one, HERE)).toEqual({ stage: null, ...ticketWhy('run_failed') })
+  })
+
+  it('does not ask for a new mention in a repository that is not read', () => {
+    const one = ticket(7, { stage: 'needs_you', stageReason: 'run_failed' })
+    const said = rowNote(one, 'acme/other')!
+    expect(said.why).toBe('The run failed')
+    expect(said.todo).toBe('Its repository is not read now.')
+    expect(said.setting).toBe('work.github.repo')
+    // That reply is on GitHub, whatever is read.
+    const posted = { ...one, stageReason: 'posted_as_other_account' }
+    expect(rowNote(posted, 'acme/other')).toEqual(rowNote(posted, HERE))
+  })
+
+  it('says that a waiting ticket of another repository waits for the setting', () => {
+    const said = rowNote(ticket(7, { stage: 'replying' }), 'acme/other')!
+    expect(said.stage).toBe('The reply is saved and waits')
+    expect(said.next).toContain('within 7 days')
+    expect(said.setting).toBe('work.github.repo')
+    // Read again, and it had no turn since.
+    const back = ticket(7, { stage: 'queued', stageReason: 'repository_changed' })
+    expect(rowNote(back, HERE)).toBeNull()
+  })
+
+  it('says why the last try to post failed, while it is tried again', () => {
+    const one = ticket(7, { stage: 'replying', stageReason: 'network' })
+    expect(rowNote(one, HERE)!.why).toMatch(/^The last try failed: .+ It is tried again$/)
+  })
+})
+
+describe('a failed answer while changes are held', () => {
+  const one = (extra = {}) => ticket(7, { stage: 'needs_you', stageReason: 'run_failed', ...extra })
+  const beside = 'it goes on by itself once changes are not held any more'
+
+  it('says that a change of its thread goes on by itself', () => {
+    for (const stageReason of ['run_failed', 'no_answer', 'interrupted', 'reply_thread_locked']) {
+      expect(nextStep(one({ stageReason }), HERE, true)).toContain(beside)
+      expect(nextStep(one({ stageReason }), HERE)).not.toContain(beside)
+    }
+  })
+
+  it('says nothing of it where none can wait, or where the change itself is what failed', () => {
+    for (const other of [
+      one({ isPull: true }),
+      one({ stageReason: 'change_ready' }),
+      one({ stageReason: 'no_change' }),
+      one({ stageReason: 'sender_not_allowed' }),
+      one({ stage: 'queued', stageReason: 'change_held' }),
+    ])
+      expect(nextStep(other, HERE, true)).not.toContain('If a change was asked for')
+    expect(nextStep(one(), 'acme/other', true)).not.toContain(beside)
+    expect(nextStep(ticket(7), HERE, true)).toBeNull()
+  })
+
+  it.each(['run_failed', 'timed_out', 'interrupted'])(
+    'does not let the owner wait for a change whose own run ended with %s',
+    (stageReason) => {
+      const ran = (attempt: number) =>
+        one({ stageReason, attempt, change: { attempt: 2, state: 'failed' } })
+      expect(nextStep(ran(2), HERE, true)).toBe(nextStep(ran(2), HERE))
+      // A run after it was for a question again.
+      expect(nextStep(ran(3), HERE, true)).toContain(beside)
+    },
+  )
+
+  it('says so of a published change whose reply failed, as a later request may wait', () => {
+    const change = { attempt: 1, state: 'published' as const }
+    const published = one({ stageReason: 'reply_thread_locked', attempt: 1, change })
+    expect(nextStep(published, HERE, true)).toContain(beside)
+  })
+
+  it('knows held changes from a gateway that takes none', () => {
+    const change = (state: 'off' | 'blocked' | 'ready', reason: string | null) =>
+      changesWait(status({ change: { state, reason } }))
+    expect(change('blocked', 'cannot_confine')).toBe(true)
+    expect(change('blocked', 'not_available')).toBe(false)
+    expect(change('off', 'disabled')).toBe(false)
+    expect(change('ready', null)).toBe(false)
+    expect(changesWait(undefined)).toBe(false)
+  })
+})
+
+describe('a ticket whose approved change is published', () => {
+  const change = { attempt: 1, state: 'approved' } as const
+  const one = (extra = {}) => ticket(7, { stage: 'replying', change, ...extra })
+
+  it('says so, and until when it is tried, without any trouble', () => {
+    expect(stageOf(one())).toBe('Publishing the change')
+    expect(rowNote(one(), HERE)).toBeNull()
+    expect(nextStep(one(), HERE)).toContain('for up to 7 days after your approval')
+  })
+
+  it('says what to do about the last trouble, and which setting it is about', () => {
+    const said = rowNote(one({ stageReason: 'not_signed_in (HTTP 401)' }), HERE)!
+    expect(said.stage).toBe('Publishing the change')
+    expect(said.why).toBe('The last try failed: gh is not signed in. It is tried again')
+    expect(said.next).toMatch(/^Run gh auth login .* for up to 7 days after your approval/)
+    expect(said.setting).toBe('work.github.gh_config_dir')
+    expect(nextStep(one({ stageReason: 'publish_error' }), HERE)).toContain(
+      'under turn_outbox.delivery_failed',
+    )
+  })
+
+  it('waits for its repository, and is no saved answer there or in the stop', () => {
+    const said = rowNote(one(), 'acme/other')!
+    expect(said.stage).toBe('The approved change waits')
+    expect(said.next).toContain('more than 7 days from your approval, you decide again')
+    expect(said.setting).toBe('work.github.repo')
+    expect(stopEffect(one())).toContain('Nothing more of the change is published')
+    for (const text of [said.next, stopEffect(one())]) expect(text).not.toMatch(/answer|reply/i)
+  })
+
+  it('owes the reply like any other once it is published', () => {
+    const after = one({ change: { attempt: 1, state: 'published' } })
+    const answer = ticket(7, { stage: 'replying' })
+    expect(stageOf(after)).toBe(stageOf(answer))
+    expect(nextStep(after, HERE)).toBeNull()
+    expect(rowNote(after, 'acme/other')).toEqual(rowNote(answer, 'acme/other'))
+    expect(stopEffect(after)).toBe(stopEffect(answer))
+  })
+})
+
+describe('what a stop does', () => {
+  it('is said for every stage a ticket can be stopped in, and not made up for another', () => {
+    const stages = ['queued', 'running', 'replying', 'answered', 'needs_you']
+    const said = stages.map((stage) => stopEffect({ stage }))
+    expect(said.every(Boolean)).toBe(true)
+    expect(new Set(said).size).toBe(said.length)
+    expect(stopEffect({ stage: 'stopped' })).toBeNull()
+    expect(stopEffect({ stage: 'moon_phase' })).toBeNull()
+  })
+})
+
+describe('the lists of tickets', () => {
+  it('are one read for each stage the filter shows, and always what needs the owner', async () => {
+    const work = new FakeWork(new FakeRpc())
+    work.tickets = [
+      ticket(1, { stage: 'needs_you' }),
+      ...Array.from({ length: 21 }, (_, i) => ticket(i + 2)),
+    ]
+    const { wrapper } = providersFor(work.rpc)
+    const { result, rerender } = renderHook(({ all }) => useAllTickets('answered', all), {
+      wrapper,
+      initialProps: { all: false },
+    })
+    await waitFor(() => expect(rowsOf(Object.values(result.current))).toHaveLength(21))
+    const read = () => work.rpc.callsTo('work.tickets').map(({ stage }) => stage)
+    expect(read()).toEqual(['needs_you', 'answered'])
+    // Twenty of twenty-one: there are older ones, in that list alone.
+    expect(olderOf(Object.values(result.current))).toEqual([result.current.answered])
+    rerender({ all: true })
+    await waitFor(() => expect(new Set(read()).size).toBe(6))
+  })
+})

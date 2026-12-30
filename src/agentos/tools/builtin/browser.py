@@ -25,9 +25,12 @@ import contextvars
 import hashlib
 import json
 import re
+import shutil
 import time
+import uuid
 from collections.abc import Mapping
 from dataclasses import dataclass
+from pathlib import Path
 from typing import Any, NamedTuple
 from urllib.parse import urlparse
 
@@ -89,6 +92,10 @@ _BATCH_MAX_STEPS = 20
 _BATCH_TIME_BUDGET_S = 90.0
 
 _MAX_DEPTH = 100
+#: The furthest one scroll goes. Far past any viewport, so the largest amount
+#: is "to the end" of an ordinary page, and still a number the engine takes.
+_MAX_SCROLL_PX = 100_000
+_SCROLL_DIRECTIONS = ("up", "down", "left", "right")
 
 #: How long an action's answer waits for a navigation it started to finish
 #: (polled every ``_SETTLE_POLL_S``). A form submit returns before the next
@@ -101,7 +108,7 @@ _SETTLE_POLL_S = 0.05
 #: navigate are given this long for it to arrive before "nothing is loading"
 #: is believed.
 _SETTLE_GRACE_S = 0.15
-_NAVIGATING_ACTIONS = frozenset({"click", "press", "select", "back"})
+_NAVIGATING_ACTIONS = frozenset({"click", "press", "select", "back", "forward"})
 
 _ACTIONS = (
     "navigate",
@@ -110,10 +117,13 @@ _ACTIONS = (
     "type",
     "fill",
     "select",
+    "hover",
     "wait",
     "press",
     "scroll",
     "back",
+    "forward",
+    "reload",
     "screenshot",
     "tabs",
     "tab_new",
@@ -129,23 +139,29 @@ _ACTIONS = (
 )
 
 #: Actions that change the page: each answers with the page view after it.
-_PAGE_ACTIONS = frozenset({"click", "type", "fill", "select", "wait", "press", "scroll", "back"})
+_PAGE_ACTIONS = frozenset(
+    {"click", "type", "fill", "select", "hover", "wait", "press", "scroll", "back", "forward"}
+)
 
 #: Actions that check the page's address themselves before they read it (or,
-#: for navigate, leave it). eval is not one: it runs on the page first and
-#: checks after, so inside a batch it gets the guard before it too.
+#: for navigate, leave it; reload checks it as the address to open). eval is
+#: not one: it runs on the page first and checks after, so inside a batch it
+#: gets the guard before it too.
 #: The tab actions are here too: each is the way off a page, and checks the one
 #: it lands on before reading it.
 _TAB_ACTIONS = frozenset({"tabs", "tab_new", "tab_switch", "tab_close"})
 _SELF_GUARDED = (
-    frozenset({"navigate", "snapshot", "get_text", "title", "url", "screenshot"}) | _TAB_ACTIONS
+    frozenset({"navigate", "reload", "snapshot", "get_text", "title", "url", "screenshot"})
+    | _TAB_ACTIONS
 )
 
-#: Actions the control sign is not drawn before: navigate leaves the page (the
-#: one it opens is marked after), a dialog blocks the page's scripts, the
+#: Actions the control sign is not drawn before: navigate and reload leave the
+#: page (the one they open is marked after), a dialog blocks the page's scripts, the
 #: screenshot must not show the sign, a tab action marks the tab it ends up in,
 #: and the rest do not touch the page.
-_UNMARKED_ACTIONS = frozenset({"navigate", "dialog", "screenshot", "close"}) | _TAB_ACTIONS
+_UNMARKED_ACTIONS = (
+    frozenset({"navigate", "reload", "dialog", "screenshot", "close"}) | _TAB_ACTIONS
+)
 
 #: What a batch step may do: the tool's own actions, minus nesting and teardown.
 _BATCH_ACTIONS = frozenset(_ACTIONS) - {"batch", "close"}
@@ -173,6 +189,7 @@ class _ViewKey(NamedTuple):
     full: bool = False
     selector: str = ""
     depth: int = 0
+    urls: bool = False
 
 
 _DEFAULT_VIEW = _ViewKey()
@@ -394,7 +411,9 @@ _STR_FIELDS = (
 _OPTIONAL_STR_FIELDS = ("prompt_text", "dialog_id")
 #: The fields whose value becomes an element of the engine's argv.
 _ARGV_FIELDS = ("url", "ref", "text", "value", "key", "condition", "expression", "selector")
-_STEP_FIELDS = frozenset({"action", *_STR_FIELDS, *_OPTIONAL_STR_FIELDS, "full", "depth"})
+_STEP_FIELDS = frozenset(
+    {"action", *_STR_FIELDS, *_OPTIONAL_STR_FIELDS, "full", "depth", "amount", "urls"}
+)
 
 
 @dataclass(frozen=True)
@@ -417,10 +436,12 @@ class _Step:
     dialog_id: str | None = None
     full: bool = False
     depth: int = 0
+    amount: int = 0
+    urls: bool = False
 
     @property
     def view(self) -> _ViewKey:
-        return _ViewKey(self.full, self.selector, self.depth)
+        return _ViewKey(self.full, self.selector, self.depth, self.urls)
 
 
 def _check_operand(name: str, value: str) -> None:
@@ -456,6 +477,26 @@ def _as_depth(value: Any) -> int:
     return depth
 
 
+def _as_amount(value: Any) -> int:
+    """How many pixels a scroll goes; 0 is "not said" (the engine's own step).
+
+    The engine takes anything here and scrolls its default when it cannot read
+    it, so a value that is not a plain pixel count is refused instead.
+    """
+    if value is None or value == "":
+        return 0
+    amount: int
+    if isinstance(value, str) and value.strip().isdigit():
+        amount = int(value.strip())
+    elif isinstance(value, int) and not isinstance(value, bool):
+        amount = value
+    else:
+        raise ToolError("amount must be a whole number of pixels")
+    if not 0 <= amount <= _MAX_SCROLL_PX:
+        raise ToolError(f"amount must be between 1 and {_MAX_SCROLL_PX} pixels")
+    return amount
+
+
 def _parse_step(raw: Mapping[str, Any], allowed: frozenset[str]) -> _Step:
     """Validate one action's fields and return them typed.
 
@@ -485,8 +526,8 @@ def _parse_step(raw: Mapping[str, Any], allowed: frozenset[str]) -> _Step:
         optional[name] = value
     for name in _ARGV_FIELDS:
         _check_operand(name, values[name])
-    if values["direction"] not in ("", "up", "down"):
-        raise ToolError("direction must be up or down")
+    if values["direction"] not in ("", *_SCROLL_DIRECTIONS):
+        raise ToolError(f"direction must be one of: {', '.join(_SCROLL_DIRECTIONS)}")
     if values["dialog_action"] not in ("", "accept", "dismiss"):
         raise ToolError("dialog_action must be accept or dismiss")
     if values["tab"] and not _TAB_ID.fullmatch(values["tab"]):
@@ -508,7 +549,14 @@ def _parse_step(raw: Mapping[str, Any], allowed: frozenset[str]) -> _Step:
         dialog_id=optional["dialog_id"],
         full=_as_bool("full", raw.get("full")),
         depth=_as_depth(raw.get("depth")),
+        amount=_as_amount(raw.get("amount")),
+        urls=_as_bool("urls", raw.get("urls")),
     )
+
+
+def _wait_targets(step: _Step) -> list[str]:
+    """The fields of a wait step that name something to wait for."""
+    return [name for name in ("condition", "text", "url") if getattr(step, name).strip()]
 
 
 def _require_fields(step: _Step) -> None:
@@ -516,10 +564,13 @@ def _require_fields(step: _Step) -> None:
     action = step.action
     if action == "navigate" and not step.url:
         raise ToolError("navigate requires a url")
-    if action in {"click", "type", "fill", "select"} and not step.ref:
+    if action in {"click", "type", "fill", "select", "hover"} and not step.ref:
         raise ToolError(f"{action} requires a ref")
-    if action == "wait" and not step.condition:
-        raise ToolError("wait requires a condition")
+    if action == "wait" and len(_wait_targets(step)) != 1:
+        raise ToolError(
+            "wait requires one of: condition (a selector or ref to appear, or ms), "
+            "text (to appear on the page), url (for the address to match)"
+        )
     if action == "press" and not step.key:
         raise ToolError("press requires a key")
     if action == "eval" and not step.expression:
@@ -950,6 +1001,10 @@ def _view_args(key: _ViewKey) -> list[str]:
         args += ["-s", key.selector]
     if key.depth:
         args += ["-d", str(key.depth)]
+    if key.urls:
+        # Each link's line also says where it goes. Only when asked: an
+        # address is often longer than the rest of its line.
+        args.append("-u")
     return args
 
 
@@ -1260,6 +1315,34 @@ async def _do_navigate(session_key: str, url: str) -> dict[str, Any]:
     return payload
 
 
+async def _do_reload(session_key: str) -> dict[str, Any]:
+    """Load the page again by opening the address it is on.
+
+    Not the engine's ``reload``: that repeats the request that produced the
+    page, and for the answer to a submitted form it sends the form again, with
+    none of the confirmation a browser asks a person for. Opening the address
+    is a plain GET, and it is a navigation like any other, so the address goes
+    through the navigation policy first.
+    """
+    url = await _current_page_url_async(session_key)
+    if not url:
+        return _failure("Nothing to reload: no page is open. navigate opens one.")
+    _check_operand("url", url)
+    _check_navigable(url)
+    document, has_fragment, _ = url.partition("#")
+    if has_fragment:
+        # Opening an address that differs from the current one only in its
+        # fragment moves within the document it has. Loading the document
+        # first, without the fragment, makes the open below land in a new one.
+        result = await _run(session_key, "open", [document])
+        if not result.get("success", False):
+            return _failure(str(result.get("error", "reload failed")))
+    payload = await _do_navigate(session_key, url)
+    if payload.get("success", False):
+        payload["action"] = "reload"
+    return payload
+
+
 async def _do_snapshot(session_key: str, key: _ViewKey) -> dict[str, Any]:
     guard = await _private_page_guard(session_key)
     if guard is not None:
@@ -1299,6 +1382,44 @@ async def _do_page_action(
     return payload
 
 
+#: The engine's own words for a wait that ran out, and what each kind of wait
+#: says instead: the engine names neither what was missing nor what to do next.
+_WAIT_TIMED_OUT = re.compile(r"Wait timed out after (\d+)ms")
+_WAIT_ADVICE = {
+    "text": (
+        "that text did not appear on the page (the match is case-sensitive). "
+        "snapshot shows the page as it is."
+    ),
+    "url": "the address did not come to match. url gives the current one.",
+    "condition": "nothing matched that selector. snapshot shows the page as it is.",
+}
+
+
+async def _do_wait(session_key: str, step: _Step, *, view: bool) -> dict[str, Any]:
+    """Wait for a selector or a time, for text, or for the address to match."""
+    (target,) = _wait_targets(step)
+    if target == "text":
+        # Whether the page holds some text is its content, one answer at a
+        # time: the same question a read asks, so it gets a read's answer.
+        guard = await _private_page_guard(session_key)
+        if guard is not None:
+            return _failure(guard)
+        args = ["--text", step.text]
+    elif target == "url":
+        # A pattern the current address is compared with, never one to open:
+        # the navigation policy has nothing to check in it.
+        args = ["--url", step.url]
+    else:
+        args = [step.condition]
+    payload = await _do_page_action(session_key, "wait", "wait", args, view=view)
+    if not payload.get("success", False):
+        timed_out = _WAIT_TIMED_OUT.fullmatch(str(payload.get("error", "")).strip())
+        if timed_out is not None:
+            seconds = int(timed_out.group(1)) / 1000
+            return _failure(f"Timed out after {seconds:g}s: {_WAIT_ADVICE[target]}")
+    return payload
+
+
 async def _do_simple(
     session_key: str, action: str, command: str, args: list[str]
 ) -> dict[str, Any]:
@@ -1313,6 +1434,95 @@ async def _do_simple(
         # goes inside the envelope, so no browser output reaches the model as
         # trusted text.
         "data": _wrap_json(_engine_data(result)),
+    }
+
+
+# ---------------------------------------------------------------------------
+# Screenshot
+# ---------------------------------------------------------------------------
+
+#: Where screenshots go, under the session's workspace.
+_SCREENSHOT_DIR = "screenshots"
+_SCREENSHOT_SUFFIXES = frozenset({".png", ".jpg", ".jpeg"})
+_SCREENSHOT_NOTE = (
+    "Saved in the workspace: the image tool can read it and publish_artifact can "
+    "send it to the user."
+)
+
+
+def _screenshot_target(suffix: str = ".png", stem: str = "") -> Path | None:
+    """Where in the session's workspace a screenshot goes; ``None`` with no workspace.
+
+    The engine writes into a directory of its own, on the host: a path
+    ``publish_artifact`` cannot send and, in a strict workspace, the ``image``
+    tool cannot read. In the workspace the image is a file like any other the
+    agent made.
+
+    Raises ``ToolError`` when this context may not write there.
+    """
+    from agentos.tools.builtin.filesystem import gate_confined_write
+
+    ctx = current_tool_context.get()
+    if ctx is None or not ctx.workspace_dir:
+        return None
+    root = Path(ctx.workspace_dir).expanduser().resolve(strict=False)
+    if not stem:
+        stamp = time.strftime("%Y%m%d-%H%M%S", time.gmtime())
+        stem = f"browser-{stamp}-{uuid.uuid4().hex[:6]}"
+    target = root / _SCREENSHOT_DIR / f"{stem}{suffix}"
+    gate_confined_write("browser", target, f"{_SCREENSHOT_DIR}/{target.name}")
+    return target
+
+
+def _keep_screenshot(source: Path, target: Path) -> int:
+    """Move the engine's image to *target*; its size in bytes."""
+    target.parent.mkdir(parents=True, exist_ok=True)
+    shutil.move(str(source), str(target))
+    return target.stat().st_size
+
+
+async def _do_screenshot(session_key: str) -> dict[str, Any]:
+    guard = await _private_page_guard(session_key)
+    if guard is not None:
+        return _failure(guard)
+    try:
+        # Asked before the page is captured: a context that may not write to
+        # its workspace gets no image at all, rather than one left on the host.
+        target = _screenshot_target()
+    except ToolError as exc:
+        return _failure(str(exc))
+    if not _pending_dialog(session_key):
+        await agent_browser.hide_mark(session_key)
+    result = await _run(session_key, "screenshot", [])
+    await _mark_tab(session_key)
+    if not result.get("success", False):
+        return _failure(str(result.get("error", "screenshot failed")))
+    data = _engine_data(result)
+    if target is None:
+        # No workspace to keep it in: the engine's own answer, as before.
+        return {"success": True, "action": "screenshot", "data": _wrap_json(data)}
+    written = data.get("path") if isinstance(data, Mapping) else None
+    source = Path(written) if isinstance(written, str) and written else None
+    if source is None or not await asyncio.to_thread(source.is_file):
+        return _failure("screenshot failed: the engine wrote no image")
+    suffix = source.suffix.lower()
+    if suffix in _SCREENSHOT_SUFFIXES and suffix != target.suffix:
+        try:
+            kept = _screenshot_target(suffix, target.stem)
+        except ToolError as exc:
+            return _failure(str(exc))
+        if kept is not None:
+            target = kept
+    try:
+        size = await asyncio.to_thread(_keep_screenshot, source, target)
+    except OSError as exc:
+        return _failure(f"screenshot failed: could not save the image in the workspace: {exc}")
+    return {
+        "success": True,
+        "action": "screenshot",
+        "path": f"{_SCREENSHOT_DIR}/{target.name}",
+        "size_bytes": size,
+        "note": _SCREENSHOT_NOTE,
     }
 
 
@@ -1758,23 +1968,26 @@ async def _run_step(session_key: str, step: _Step, *, view: bool = True) -> dict
             args = [step.ref, step.value]
             return await _do_page_action(session_key, "select", "select", args, view=view)
         if action == "wait":
-            return await _do_page_action(session_key, "wait", "wait", [step.condition], view=view)
+            return await _do_wait(session_key, step, view=view)
         if action == "press":
             return await _do_page_action(session_key, "press", "press", [step.key], view=view)
         if action == "scroll":
             args = [step.direction or "down"]
+            if step.amount:
+                args.append(str(step.amount))
+            if step.selector:
+                # What to scroll instead of the page: a list or a pane that
+                # scrolls on its own.
+                args += ["-s", step.selector]
             return await _do_page_action(session_key, "scroll", "scroll", args, view=view)
-        if action == "back":
-            return await _do_page_action(session_key, "back", "back", [], view=view)
+        if action == "hover":
+            return await _do_page_action(session_key, "hover", "hover", [step.ref], view=view)
+        if action in ("back", "forward"):
+            return await _do_page_action(session_key, action, action, [], view=view)
+        if action == "reload":
+            return await _do_reload(session_key)
         if action == "screenshot":
-            guard = await _private_page_guard(session_key)
-            if guard is not None:
-                return _failure(guard)
-            if not _pending_dialog(session_key):
-                await agent_browser.hide_mark(session_key)
-            shot = await _do_simple(session_key, "screenshot", "screenshot", [])
-            await _mark_tab(session_key)
-            return shot
+            return await _do_screenshot(session_key)
         if action == "tabs":
             return await _do_tabs(session_key)
         if action == "tab_new":
@@ -1839,6 +2052,8 @@ _STEP_OUTPUT_KEYS = (
     "dialog",
     "tab",
     "closed",
+    "path",
+    "size_bytes",
 )
 
 
@@ -1909,7 +2124,7 @@ async def _do_batch(session_key: str, raw_steps: Any) -> dict[str, Any]:
                 view_needed = True
                 acted = True
                 last_action = step.action
-            elif step.action in _TAB_ACTIONS or step.action == "navigate":
+            elif step.action in _TAB_ACTIONS or step.action in ("navigate", "reload"):
                 # The step said which tab it is in, and read it.
                 view_needed = False
                 acted = False
@@ -1959,12 +2174,13 @@ async def _do_batch(session_key: str, raw_steps: Any) -> dict[str, Any]:
     name="browser",
     description=(
         "Drive a real browser. navigate opens a URL and lists its interactive elements "
-        "with refs (e1, e2, …); click/type/fill/select/press/scroll/back/wait act on refs "
-        "and return what changed (page: unchanged|changed|new, plus the delta or new "
-        "elements when short). snapshot re-reads (full: with text; selector/depth: "
-        "narrower); get_text reads text; title/url are cheap checks; batch runs steps in "
-        "one call. tabs lists the open tabs; tab_new/tab_switch/tab_close open, change and "
-        "close them (an action that lands in another tab says so). Use it whenever the "
+        "with refs (e1, e2, …); click/type/fill/select/hover/press/scroll/back/forward/wait "
+        "act on refs and return what changed (page: unchanged|changed|new, plus the delta or new "
+        "elements when short). snapshot re-reads (full: with text; urls: with link "
+        "addresses; selector/depth: narrower); get_text reads text; title/url are cheap "
+        "checks; batch runs steps in one call. tabs lists the open tabs; "
+        "tab_new/tab_switch/tab_close open, change and close them (an action that lands "
+        "in another tab says so). Use it whenever the "
         "user asks to open, browse, or look at a page; "
         'names a site or a search engine ("search Google for…", "check it on x.com"); '
         "wants to watch the browser work; or the task needs clicks, forms, or a signed-in "
@@ -1975,17 +2191,28 @@ async def _do_batch(session_key: str, raw_steps: Any) -> dict[str, Any]:
     ),
     params={
         "action": {"type": "string", "enum": list(_ACTIONS)},
-        "url": {"type": "string", "description": "navigate/tab_new: URL."},
+        "url": {
+            "type": "string",
+            "description": "navigate/tab_new: URL. wait: address part or glob (**/done).",
+        },
         "ref": {"type": "string", "description": "Element ref, e.g. e5."},
-        "text": {"type": "string", "description": "type/fill: text."},
+        "text": {
+            "type": "string",
+            "description": "type/fill: text. wait: text to appear (case-sensitive).",
+        },
         "value": {"type": "string", "description": "select: option value."},
         "key": {"type": "string", "description": "press: key, e.g. Enter."},
-        "direction": {"type": "string", "enum": ["up", "down"]},
+        "direction": {"type": "string", "enum": list(_SCROLL_DIRECTIONS)},
+        "amount": {"type": "integer", "description": "scroll: pixels (default 300)."},
         "condition": {"type": "string", "description": "wait: selector or ref to appear, or ms."},
         "expression": {"type": "string", "description": "eval: JavaScript expression."},
         "full": {"type": "boolean", "description": "snapshot: whole tree with text."},
-        "selector": {"type": "string", "description": "CSS selector or ref (get_text: body)."},
+        "selector": {
+            "type": "string",
+            "description": "CSS selector or ref (get_text: body; scroll: what scrolls).",
+        },
         "depth": {"type": "integer", "description": "snapshot: max tree depth."},
+        "urls": {"type": "boolean", "description": "snapshot: show where each link goes."},
         "steps": {
             "type": "array",
             "items": {"type": "object"},
@@ -2021,6 +2248,8 @@ async def browser(
     depth: int = 0,
     steps: list[Any] | None = None,
     tab: str = "",
+    amount: int = 0,
+    urls: bool = False,
 ) -> str:
     if action not in _ACTIONS:
         return _fail(f"unknown action {action!r}; valid: {', '.join(_ACTIONS)}")
@@ -2059,6 +2288,8 @@ async def browser(
                     "selector": selector,
                     "depth": depth,
                     "tab": tab,
+                    "amount": amount,
+                    "urls": urls,
                 },
                 frozenset(_ACTIONS) - {"batch"},
             )

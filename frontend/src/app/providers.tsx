@@ -7,6 +7,7 @@ import { connectWithOperatorProof } from '@/lib/operator-connect'
 import { initTheme } from '@/stores/theme'
 import { initLocale, t } from '@/i18n'
 import { approvalMonitor } from '@/services/approval-monitor'
+import { noteRead, onAttentionRefresh, type AttentionSource } from '@/lib/attention-reads'
 import { bindPendingQuestions, loadPendingQuestions } from '@/lib/pending-questions'
 import { bindRuntimeSignals } from '@/lib/runtime-signals'
 import { loadOnHello } from '@/lib/load-on-hello'
@@ -73,6 +74,13 @@ export function AppProviders({
     const unbindQuestions = bindPendingQuestions(rpc)
     // Questions asked before this connection (a reload, a reconnect).
     const offQuestionsLoad = rpc.on('_hello', () => void loadPendingQuestions(rpc))
+    const offQuestionsRefresh = onAttentionRefresh('questions', () => loadPendingQuestions(rpc))
+    // A sync module that did not load has read nothing, which is not the same
+    // as an empty list. Once loaded, it registers its own refresh.
+    const notLoaded = (source: AttentionSource) => (retry: () => void) => {
+      noteRead(source, Date.now(), true)
+      onAttentionRefresh(source, retry)
+    }
     // People asking to message a pairing channel (read on hello and on
     // `activity.changed` "pairing"), and MCP servers waiting for a sign-in
     // (read on hello and whenever the doctor is re-read). Loaded on the first
@@ -88,6 +96,7 @@ export function AppProviders({
         unbindPairing = m.bindPairingRequests(rpc)
         void m.loadPairingRequests(rpc)
       },
+      notLoaded('pairing'),
     )
     let unbindMcpSignIn: (() => void) | null = null
     const offMcpSignIn = loadOnHello(
@@ -98,6 +107,7 @@ export function AppProviders({
         unbindMcpSignIn = m.bindMcpSignIn(rpc)
         void m.loadMcpSignIn(rpc)
       },
+      notLoaded('mcp'),
     )
     // The gateway's inbox (ended children, failed runs), read on every hello
     // and again on `activity.changed`. Loaded on the first hello, which it
@@ -112,6 +122,7 @@ export function AppProviders({
         unbindActivity = m.bindActivityInbox(rpc)
         void m.loadActivityInbox(rpc)
       },
+      notLoaded('activity'),
     )
     // Setup proposals an agent filed, and whether this console is the operator
     // (the gateway says so in its hello). Loaded on the first hello: the
@@ -123,6 +134,19 @@ export function AppProviders({
       (m, hello) => {
         if (!cancelled) stopSetup = m.startSetupSync(rpc, hello)
       },
+      notLoaded('setup'),
+    )
+    // GitHub tickets that need the owner (read on hello and on `work.changed`).
+    let unbindTickets: (() => void) | null = null
+    const offTickets = loadOnHello(
+      rpc,
+      () => import('@/lib/waiting-tickets-sync'),
+      (m) => {
+        if (cancelled) return
+        unbindTickets = m.bindWaitingTickets(rpc)
+        void m.loadWaitingTickets(rpc)
+      },
+      notLoaded('github'),
     )
     fetchBootstrap()
       // Legacy served bootstrap inline (it could not fail): the shell always
@@ -156,6 +180,7 @@ export function AppProviders({
       unbindSignals()
       unbindQuestions()
       offQuestionsLoad()
+      offQuestionsRefresh()
       offPairing()
       unbindPairing?.()
       offMcpSignIn()
@@ -164,6 +189,8 @@ export function AppProviders({
       unbindActivity?.()
       offSetup()
       stopSetup?.()
+      offTickets()
+      unbindTickets?.()
       rpc.disconnect()
     }
   }, [rpc])

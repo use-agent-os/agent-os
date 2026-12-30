@@ -1,6 +1,7 @@
 import { QUICK_ASK_KEYCAPS } from '@shared/quick-ask'
 import { t, type MessageKey } from '~/i18n'
 import { useSettings } from '~/stores/settings'
+import { useGitHubOffered } from '~/views/github/use-github-sync'
 import { Card, Head } from '../parts'
 
 interface Shortcut {
@@ -26,6 +27,7 @@ const APP: readonly Shortcut[] = [
   { keys: ['⌘', '⇧', 'S'], label: 'settings.shortcuts.skills' },
   { keys: ['⌘', '⇧', 'J'], label: 'settings.shortcuts.jobs' },
   { keys: ['⌘', '⇧', 'T'], label: 'settings.shortcuts.trading' },
+  { keys: ['⌘', '⇧', 'G'], label: 'settings.shortcuts.github' },
   { keys: ['⌘', '+'], label: 'settings.shortcuts.zoomIn' },
   { keys: ['⌘', '−'], label: 'settings.shortcuts.zoomOut' },
   { keys: ['⌘', '0'], label: 'settings.shortcuts.zoomReset' },
@@ -47,9 +49,15 @@ export function ShortcutsPane() {
   const quickAsk = useSettings((s) => s.settings.quickAsk)
   // The Quick Ask key is the one chosen in Settings › Behaviour, listed first
   // since it is the one key that works from any app.
+  const github = useGitHubOffered()
+  // ⇧⌘G does nothing on a gateway without GitHub work, so it is not listed there.
+  const fixed = github ? APP : APP.filter((row) => row.label !== 'settings.shortcuts.github')
   const app: readonly Shortcut[] = quickAsk.enabled
-    ? [{ keys: QUICK_ASK_KEYCAPS[quickAsk.shortcut], label: 'settings.shortcuts.quickAsk' }, ...APP]
-    : APP
+    ? [
+        { keys: QUICK_ASK_KEYCAPS[quickAsk.shortcut], label: 'settings.shortcuts.quickAsk' },
+        ...fixed,
+      ]
+    : fixed
   const composer: readonly Shortcut[] = [
     enterToSend
       ? { keys: ['↩'], label: 'settings.shortcuts.send' }

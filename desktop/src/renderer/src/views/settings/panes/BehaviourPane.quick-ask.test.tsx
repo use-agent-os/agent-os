@@ -3,6 +3,8 @@ import { beforeEach, describe, expect, it, vi } from 'vitest'
 import type { DesktopApi } from '@shared/ipc'
 import type { QuickAskStatus } from '@shared/quick-ask'
 import { DEFAULT_SETTINGS } from '@shared/settings'
+import { FakeRpc } from '@/test/fake-rpc'
+import { providersFor } from '@/test/providers'
 import { desktopApi, resetDesktopApiForTests } from '~/lib/desktop-api'
 import { useSettings } from '~/stores/settings'
 import { BehaviourPane } from './BehaviourPane'
@@ -87,7 +89,7 @@ describe('Settings › Behaviour › Quick Ask', () => {
     await act(async () => {
       await useSettings.getState().update({ quickAsk: { shortcut: 'Control+Space' } })
     })
-    render(<ShortcutsPane />)
+    render(<ShortcutsPane />, { wrapper: providersFor(new FakeRpc()).wrapper })
     const app = screen.getByRole('region', { name: 'App' })
     expect(within(app).getByText('Quick Ask, from any app')).toBeInTheDocument()
     expect(within(app).getByLabelText('⌃ Space')).toBeInTheDocument()

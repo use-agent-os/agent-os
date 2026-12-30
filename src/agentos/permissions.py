@@ -235,7 +235,10 @@ def cron_missing_grants(tool_policy: Any, job_kind: str | None) -> list[dict[str
         missing.append(
             {
                 "grant": "elevated",
-                "lacks": "no shell and no file writes (exec_command, write_file, edit_file)",
+                "lacks": (
+                    "no shell and no file writes (exec_command, write_file, edit_file), and it"
+                    " reads files and git only in the agent's workspace"
+                ),
                 "fix": "--mode auto",
             }
         )
