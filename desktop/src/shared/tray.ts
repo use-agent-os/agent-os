@@ -26,6 +26,10 @@ export interface TraySummary {
    * prompt shows itself.
    */
   tradeApprovals: number
+  /** GitHub tickets that need the user. Not part of `approvalsPending`. */
+  tickets: number
+  /** The gateway has more of them than it lists: `tickets` is "at least". */
+  moreTickets: boolean
   nextMandate: TrayNextMandate | null
 }
 
@@ -33,6 +37,8 @@ export const EMPTY_TRAY_SUMMARY: TraySummary = {
   liveTurns: 0,
   approvalsPending: 0,
   tradeApprovals: 0,
+  tickets: 0,
+  moreTickets: false,
   nextMandate: null,
 }
 

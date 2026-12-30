@@ -1,7 +1,7 @@
 /**
  * Fills the store of waiting GitHub tickets (`waiting-tickets.ts`): read on
  * every hello and again when the gateway sends `work.changed` about tickets or
- * changes. No timer. Loaded on the first hello, so none of it sits in the
+ * changes. No timer. Both apps load it on a hello, so none of it sits in the
  * initial bundle.
  */
 import { noteRead, onAttentionRefresh } from '@/lib/attention-reads'
@@ -35,8 +35,12 @@ function notOffered(error: unknown): boolean {
 let loading: Promise<void> | null = null
 let again = false
 
-/** Read the list; a call while one runs is folded into one more read after it. */
-export function loadWaitingTickets(rpc: CallRpc): Promise<void> {
+/**
+ * Read the list; a call while one runs is folded into one more read after it.
+ * *listed*: the gateway said that it has the list, so whatever it answers instead
+ * of it is a failed read, a refusal too.
+ */
+export function loadWaitingTickets(rpc: CallRpc, listed = false): Promise<void> {
   if (loading) {
     again = true
     return loading
@@ -55,7 +59,7 @@ export function loadWaitingTickets(rpc: CallRpc): Promise<void> {
         useWaitingTickets.setState({ tickets: [...byId.values()], more: !!answer.nextCursor })
         noteRead('github', at)
       } catch (error) {
-        const none = notOffered(error)
+        const none = !listed && notOffered(error)
         // Any other failure keeps what is listed: Home says that a read failed.
         if (none) useWaitingTickets.setState(NO_TICKETS)
         noteRead('github', at, !none)
@@ -73,20 +77,27 @@ function mentionsTickets(payload: unknown): boolean {
   return !Array.isArray(reasons) || reasons.includes('tickets') || reasons.includes('changes')
 }
 
-/** Keep the store in step with one client's connection. Returns the disposer. */
-export function bindWaitingTickets(rpc: EventRpc): () => void {
+/**
+ * Keep the store in step with one client's connection. Returns the disposer.
+ * *offered*: whether the gateway that is connected lists the method. Without it the
+ * list is asked for either way, and the answer tells.
+ */
+export function bindWaitingTickets(rpc: EventRpc, offered?: () => boolean): () => void {
+  const load = async () => {
+    if (!offered || offered()) await loadWaitingTickets(rpc, !!offered)
+  }
   let url = rpc.currentUrl
   const offs = [
     rpc.on('_hello', () => {
       // Another gateway does not know the tickets of the one before.
       if (rpc.currentUrl !== url) useWaitingTickets.setState(NO_TICKETS)
       url = rpc.currentUrl
-      void loadWaitingTickets(rpc)
+      void load()
     }),
     rpc.on('work.changed', (payload) => {
-      if (mentionsTickets(payload)) void loadWaitingTickets(rpc)
+      if (mentionsTickets(payload)) void load()
     }),
-    onAttentionRefresh('github', () => loadWaitingTickets(rpc)),
+    onAttentionRefresh('github', load),
   ]
   return () => {
     for (const off of offs) off()

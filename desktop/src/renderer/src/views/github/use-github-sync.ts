@@ -9,6 +9,7 @@ import {
   GITHUB_CHANGES_KEY,
   GITHUB_STATUS_KEY,
   GITHUB_WORK_KEYS,
+  sameGateway,
 } from '~/app/gateway-cache'
 import { useGateway } from '~/stores/gateway'
 
@@ -56,19 +57,6 @@ export function useGitHubOffered(): boolean {
   const listed = useGatewayMethods()?.includes(NEEDED) ?? false
   const awaited = useGitHubGateway((s) => s.awaited)
   return listed && !awaited
-}
-
-/**
- * Whether *after* can be the answer of the gateway that gave *before*. An address does
- * not say so: behind an SSH tunnel it is the same for every machine, and the hello names
- * none. The repository and the account do. A gateway that knows its account keeps it.
- */
-function sameGateway(before: WorkStatusResult, after: WorkStatusResult): boolean {
-  const repo = (status: WorkStatusResult) => status.repo?.toLowerCase() ?? null
-  return (
-    repo(before) === repo(after) &&
-    (before.accountLogin == null || before.accountLogin === after.accountLogin)
-  )
 }
 
 /**

@@ -145,6 +145,14 @@ export function buildTrayMenu(
       click: () => actions.navigate(target),
     })
   }
+  if (summary.tickets > 0) {
+    const count = plural(summary.tickets, 'GitHub ticket needs you', 'GitHub tickets need you')
+    activity.push({
+      id: 'github-tickets',
+      label: summary.moreTickets ? `At least ${count}` : count,
+      click: () => actions.navigate({ type: 'github' }),
+    })
+  }
   if (summary.nextMandate) {
     const { label, at } = summary.nextMandate
     activity.push({

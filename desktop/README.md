@@ -34,7 +34,8 @@ when the app changes to another gateway. An address does not say which gateway i
 behind it (an SSH tunnel), so after a hello it compares the repository and the
 account of `work.status` before anything read earlier counts as current. While the
 page is closed nobody reads that, so everything is dropped then instead. The marks (`gr-mark`, `gr-row`) are
-styled in `github.css`, and what a change adds to them in `review.css`.
+styled in `github.css`, and what a change adds to them in `review.css`; `gr-mark` also in
+`attention-panel.css`, as **Needs you** is there without the page.
 
 What it does **not** take is the console's appearance. `frontend`'s
 stylesheets and the web console's own tree (`frontend/src/web`) are never
@@ -251,6 +252,7 @@ menu:
 ●  Gateway running · 127.0.0.1:18791
 ───────────────────────────────
 2 approvals waiting                 → opens the desk (or the window, for a tool approval)
+2 GitHub tickets need you           → opens the GitHub page (or the ticket, if only one waits)
 Next DCA buy · ETH → USDC in 14 min → opens the desk
 1 reply in progress                 → opens the window
 ───────────────────────────────
@@ -264,7 +266,8 @@ Quit AgentOS
 ```
 
 While approvals wait, their count sits beside the icon (`tray.setTitle`), so
-a trade waiting on you shows from any app. Settings › Behaviour › "Show in
+a trade waiting on you shows from any app. GitHub tickets are not part of that
+count: no agent waits for them. Settings › Behaviour › "Show in
 menu bar" (`general.showInMenuBar`, on by default) removes and restores it.
 
 - `main/tray/menu.ts`: `buildTrayMenu(summary, status, settings, actions)`,
@@ -280,12 +283,13 @@ menu bar" (`general.showInMenuBar`, on by default) removes and restores it.
   `resources/trayTemplate.png` + `@2x` (`scripts/make-tray-icon.py`), so
   macOS tints it for a light or dark bar; it ships through `extraResources`.
 - Main never talks to the gateway: the renderer pushes `tray:summary`
-  (`{ liveTurns, approvalsPending, tradeApprovals, nextMandate }`) from
+  (`{ liveTurns, approvalsPending, tradeApprovals, tickets, moreTickets, nextMandate }`) from
   `lib/use-tray-summary.ts`, bound once from `AppShell`, at most once a
   second. `main/tray/summary.ts` validates it (counts clamped to whole
   numbers, the label cut to one short line, the time a real instant). Its
   sources: `useLive` (live turns), the console's `useApprovals` (tool
-  approvals), and the desk's orders awaiting approval plus live DCA mandates
+  approvals), `useWaitingTickets` (GitHub tickets that need the owner: their
+  number, never their text), and the desk's orders awaiting approval plus live DCA mandates
   (`trading.orders.list` / `trading.dca.list`, the desk's own query keys).
   Asking for those starts the engine's trading loop, which an ordinary chat
   must not do, so they only run once trading is in use on this Mac (a desk
@@ -294,8 +298,9 @@ menu bar" (`general.showInMenuBar`, on by default) removes and restores it.
 - With no window there is no renderer to ask: closing the last window clears
   the summary, and the menu says only what main knows (the gateway).
 - Clicks: Open focuses, restores or creates the main window (as `activate`
-  does). New Chat, the approvals row and the DCA row push `tray:navigate`
-  with a `NotifyTarget` (`newChat`, `trading`, `approvals`) that the
+  does). New Chat, the approvals row, the GitHub row and the DCA row push
+  `tray:navigate` with a `NotifyTarget` (`newChat`, `trading`, `approvals`,
+  `github`) that the
   notifications' activation handler (`use-notifications.ts`) routes, so
   there is one navigation router. A window that was just created, or is
   reloading, gets the target once its first summary arrives. Settings… goes
@@ -329,10 +334,22 @@ The sources (`renderer/src/lib/use-notifications.ts`, bound once from
 | Gateway stopped       | The gateway store went from `running` to `error` without a stop being asked for.                                                                                                                                                                                                                    |
 | Trading               | Gateway broadcasts, nothing polled: `trading.approval.requested` (counts as an approval), `trading.order.finished` (a swap or send confirmed, failed, expired or rejected) and `trading.trigger.fired` (a price trigger fired); a click opens the desk.                                             |
 
+GitHub tickets that need the owner come from elsewhere, as their words load only
+with a gateway that lists `work.status`: `GatewayProviders` binds
+`lib/github-needs.ts`, which loads `lib/github-needs-watch.ts` and the row of the
+panel on the first hello of such a gateway. That reads the list with the shared
+`@/lib/waiting-tickets-sync` and, after each answer, compares it with the list
+before, by ticket, run, reason, version of the change and `updatedAt`. Every connection starts
+with an empty list and one `work.status`, whose repository and account say whether
+the same gateway answers; if not, or if it names no repository, its first list is only
+noted (`sameGateway` in `app/gateway-cache.ts`, the page's rule, plus the address). If
+`work.status` fails, it is asked once more with each list that is read, and nothing is
+told or forgotten until it answers. They use the kind `approval` and its switch, and the target `github`.
+
 Native notifications are posted by **main** (`main/notify/notifier.ts`,
 Electron's `Notification`), not the renderer's web API, so a click can focus
 the window and push `notify:activated` with a target (session, jobs,
-approvals, the desk, settings) that the renderer navigates to. They are always `silent`; the sound is the
+approvals, the desk, a GitHub ticket, settings) that the renderer navigates to. They are always `silent`; the sound is the
 renderer's job (`lib/notify.ts`): the synthesised chime, or a macOS alert
 sound that main plays with `afplay` so it works with or without a
 notification. Main also owns the Dock badge (unseen + approvals waiting) and

@@ -600,7 +600,7 @@ gateway sends `work.changed` about tickets or changes, so an entry leaves once i
 ticket no longer waits. There is no timer. The gateway answers with at most 100
 tickets at a time, the ones opened last; when it has more, every count they are
 part of says "at least" or ends in "+", and the GitHub page has the rest. The
-desktop app does not list them.
+desktop app lists the same tickets in [its own way](desktop-app.md#tickets-that-need-you).
 
 Each row carries one of five state glyphs that the session list uses too:
 **working** (a breathing dot), **needs you** (a raised hand), **done** (a
