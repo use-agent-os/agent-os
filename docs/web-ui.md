@@ -1039,7 +1039,7 @@ edited. Appearance and other browser-only preferences apply at once.
 | General | Notifications | The Web Push toggle for approval notifications. |
 | Connections | Gateway | Connection URL, auth mode, version and identity; change credentials, reconnect, disconnect, restart. |
 | Connections | Channels | Adapter status, pairing approve, deny and revoke (Telegram, and Discord, Slack or MS Teams with pairing on), and the channel setup dialog. |
-| Agents | Agents | Create, edit and delete agents. **Customize** starts an editable copy of a built-in agent with a new ID. Set a description, tools and enabled status. Leave Provider and Model blank for gateway defaults. Model alone uses the gateway provider. To change provider, fill in both fields. See [agent models](agents.md#choose-a-provider-and-model). Expand **Advanced** to set the workspace and agent directory. |
+| Agents | Agents | Create, edit and delete agents. **Customize** starts an editable copy of a built-in agent with a new ID. Set a description, tools and enabled status. Leave Provider and Model blank for gateway defaults. Model alone uses the gateway provider. To change provider, fill in both fields. See [agent models](agents.md#choose-a-provider-and-model). **Subagents at once** is the agent's `subagents.max_concurrent_children`, a whole number from 1; blank follows the gateway's default (see [subagent lanes](configuration.md#subagent-lanes)). Saving it keeps the agent's other `subagents` settings. Expand **Advanced** to set the workspace and agent directory. |
 | Agents | Approvals | The [permission mode](approvals-and-permissions.md#permission-modes) (Ask, Auto or Bypass permissions; writes `permissions.mode`), setup requests from chat, remembered browsers, pending requests (with **Refresh**). |
 | Capabilities | Providers & Routers | The language model (provider, current values, router support), Pilot Router mode, judge / safety-net / Jev settings, translation cap and the tier table including the image tier, subscription logins. Every model is picked from the provider's own list, with a search field. |
 | Capabilities | Web search | Web search and X search setup, X search sign-in. |
@@ -2002,8 +2002,6 @@ The rebuilt console leaves out a few things the previous one had, on purpose:
   status under each capability carries the same information.
 - **Model-id suggestions in the router form**, and the warning when a tier
   names a model id the provider does not list.
-- **A dedicated control for an agent's `subagents.max_concurrent_children`.**
-  Edit it in the `agents` value in Settings › Advanced.
 
 ## Safety
 
