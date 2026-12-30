@@ -60,6 +60,7 @@ from agentos.sandbox.types import (
     SandboxResult,
     SecurityLevel,
 )
+from agentos.work.process import start
 
 log = structlog.get_logger(__name__)
 
@@ -213,14 +214,13 @@ class BoundedBubblewrap(BubblewrapBackend):
         environment = {name: os.environ[name] for name in session if name in os.environ}
         environment["PATH"] = _PATH
         started = time.monotonic()
-        proc = await asyncio.create_subprocess_exec(
+        proc, cancelled = await start(
             *scope,
             stdin=asyncio.subprocess.PIPE,
             stdout=asyncio.subprocess.PIPE,
             stderr=asyncio.subprocess.PIPE,
             env=environment,
             cwd="/",
-            start_new_session=True,
         )
         full: list[bool] = []
 
@@ -236,7 +236,7 @@ class BoundedBubblewrap(BubblewrapBackend):
         try:
             collected = await collect(
                 proc,
-                timeout=limits.wall_timeout_s,
+                timeout=0 if cancelled else limits.wall_timeout_s,
                 terminate=terminate_process_group,
                 cap=_OUTPUT_BYTES,
                 stdin=script,
@@ -246,6 +246,8 @@ class BoundedBubblewrap(BubblewrapBackend):
             await asyncio.wait({watching})
             # Whatever the signal did not reach is in this scope.
             await asyncio.shield(_end_scope(unit, environment))
+        if cancelled:
+            raise asyncio.CancelledError
         code = proc.returncode if proc.returncode is not None else -1
         ended = code < 0 and not collected.timed_out
         note = _DISK_NOTE if full else _ENDED_NOTE if ended else None

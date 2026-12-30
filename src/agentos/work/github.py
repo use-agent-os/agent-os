@@ -18,6 +18,8 @@ from dataclasses import dataclass
 from datetime import UTC, datetime
 from typing import Any
 
+from agentos.work.process import kill_group, start
+
 HOST = "github.com"
 CALL_TIMEOUT_S = 30.0
 MAX_OUTPUT_BYTES = 16 * 1024 * 1024
@@ -239,7 +241,7 @@ class GhProcess:
 
     async def __call__(self, args: Sequence[str], stdin: bytes | None) -> GhResult:
         try:
-            proc = await asyncio.create_subprocess_exec(
+            proc, cancelled = await start(
                 *self._command,
                 *args,
                 stdin=asyncio.subprocess.PIPE if stdin is not None else asyncio.subprocess.DEVNULL,
@@ -255,6 +257,8 @@ class GhProcess:
             asyncio.ensure_future(self._read(proc.stderr, 64 * 1024, strict=False)),
         ]
         try:
+            if cancelled:
+                raise asyncio.CancelledError
             async with asyncio.timeout(self._timeout_s):
                 _sent, stdout, stderr = await asyncio.gather(*pipes)
                 code = await proc.wait()
@@ -267,14 +271,13 @@ class GhProcess:
 
     @staticmethod
     async def _end(proc: asyncio.subprocess.Process, pipes: Sequence[asyncio.Future[Any]]) -> None:
-        """Kill *proc* and wait for it, but never for ever.
+        """Kill *proc* with what it started and wait for it, but never for ever.
 
         Its pipes are read to the end first: while one still holds output that
         nobody reads, ``wait()`` does not return. Whoever of *pipes* still
         reads one is ended before that, as a stream has one reader at a time.
         """
-        with contextlib.suppress(ProcessLookupError):
-            proc.kill()
+        kill_group(proc)
         for pipe in pipes:
             pipe.cancel()
         with contextlib.suppress(TimeoutError):

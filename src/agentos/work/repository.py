@@ -23,7 +23,8 @@ whose caller is cancelled, is killed with its whole process group. Files are
 touched in worker threads. An error carries fixed words only, never git's own
 text or a path.
 
-Standard library only. One :class:`Repository` per repository and process: it
+Nothing but the standard library, and the part beside it that starts processes
+(``work.process``). One :class:`Repository` per repository and process: it
 clears away what a killed git left behind before it writes. A folder is refused
 when a link leads to the place it is in, so callers resolve the state folder
 first. A thread that deletes or looks at files goes on after its caller was
@@ -39,7 +40,6 @@ import os
 import re
 import shlex
 import shutil
-import signal
 import stat
 import tempfile
 import time
@@ -48,6 +48,8 @@ from dataclasses import dataclass
 from itertools import islice
 from pathlib import Path
 from typing import Any, Final
+
+from agentos.work.process import kill_group, start
 
 # Reason words of a ticket or a publishing step.
 FETCH_FAILED: Final = "fetch_failed"
@@ -1070,24 +1072,18 @@ async def _run(
 ) -> _Done:
     """Run *argv* in a process group of its own, which is killed if this ends early."""
     try:
-        proc = await asyncio.create_subprocess_exec(
+        proc, cancelled = await start(
             *argv,
             stdin=asyncio.subprocess.PIPE,
             stdout=asyncio.subprocess.PIPE,
             stderr=asyncio.subprocess.PIPE,
             cwd=cwd,
             env=dict(environment),
-            start_new_session=True,
         )
     except OSError:
         raise RepositoryError(GIT_FAILED) from None
-
-    def kill() -> None:
-        with contextlib.suppress(ProcessLookupError, PermissionError):
-            os.killpg(proc.pid, signal.SIGKILL)
-
     talk = asyncio.gather(
-        _keep(proc.stdout, limit, kill),
+        _keep(proc.stdout, limit, lambda: kill_group(proc)),
         _keep(proc.stderr, _MAX_STDERR_BYTES),
         _send(proc.stdin, stdin),
         proc.wait(),
@@ -1095,6 +1091,8 @@ async def _run(
     clock = asyncio.get_running_loop().time
     end = clock() + timeout_s
     try:
+        if cancelled:
+            raise asyncio.CancelledError
         while not talk.done() and (left := end - clock()) > 0:
             await asyncio.wait({talk}, timeout=min(left, WATCH_INTERVAL_S) if watch else left)
             if watch is not None and not talk.done():
@@ -1104,7 +1102,7 @@ async def _run(
         if not finished:
             # Out of time, cancelled, or grown too large. The readers go on until
             # the pipes are closed: an unread pipe keeps ``wait()`` from returning.
-            kill()
+            kill_group(proc)
             await asyncio.wait({talk}, timeout=END_TIMEOUT_S)
             talk.cancel()
             await asyncio.wait({talk})
