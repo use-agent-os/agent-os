@@ -46,6 +46,7 @@ from agentos.memory.source_paths import is_memory_source_path, is_searchable_sou
 from agentos.memory.types import (
     DEFAULT_MEMORY_SEARCH_MIN_SCORE,
     DEFAULT_MEMORY_SEARCH_RESULTS,
+    MemorySource,
     normalize_memory_search_min_score,
     normalize_memory_source_filter,
 )
@@ -273,6 +274,16 @@ def _is_memory_save_path(path: str) -> bool:
 
 _MEMORY_SEARCH_DEFAULT_RESULTS: Final[int] = DEFAULT_MEMORY_SEARCH_RESULTS
 _MEMORY_SEARCH_MAX_RESULTS: Final[int] = 20
+# A ``sessions``/``all`` search drops the transcript hits this caller may
+# not read after the retriever's cut, so stronger hidden hits can crowd
+# readable ones out of the requested count. Fetch a bounded multiple up
+# front, filter, then trim back to what was asked for. The cap is the
+# factor applied to the largest request, so the fetch stays bounded
+# however the request was clamped.
+_MEMORY_SEARCH_OVERFETCH_FACTOR: Final[int] = 4
+_MEMORY_SEARCH_OVERFETCH_MAX: Final[int] = (
+    _MEMORY_SEARCH_OVERFETCH_FACTOR * _MEMORY_SEARCH_MAX_RESULTS
+)
 _MEMORY_SEARCH_EVIDENCE_CHARS: Final[int] = 900
 _MEMORY_SOURCE_PATH_HINT: Final[str] = "Use MEMORY.md or memory/**/*.md."
 _MEMORY_SEARCH_STOP_WORDS: Final[frozenset[str]] = frozenset(
@@ -321,6 +332,20 @@ def _memory_search_limit(value: object) -> int:
         except (OverflowError, ValueError):
             parsed = _MEMORY_SEARCH_DEFAULT_RESULTS
     return max(1, min(_MEMORY_SEARCH_MAX_RESULTS, parsed))
+
+
+def _memory_search_fetch_limit(requested: int, source_filter: MemorySource | None) -> int:
+    """How many hits to ask the retriever for, before readability filtering.
+
+    Only a search that can return transcript hits over-fetches: ``sessions``
+    itself, or ``all`` (``None`` once normalized). Curated memory and the
+    knowledge base have no per-session gate to lose hits to, so they fetch
+    exactly the requested count. The caller trims the filtered hits back
+    to ``requested``; this only widens the pool the filter chooses from.
+    """
+    if source_filter is not None and source_filter is not MemorySource.sessions:
+        return requested
+    return min(requested * _MEMORY_SEARCH_OVERFETCH_FACTOR, _MEMORY_SEARCH_OVERFETCH_MAX)
 
 
 def _clean_memory_search_evidence(text: str) -> str:
@@ -519,8 +544,6 @@ async def _readable_session_hits(results: list[Any]) -> list[Any]:
     of the sessions it spawned, any other caller what the section leaves
     visible. Unchanged under the default section and for the operator.
     """
-    from agentos.memory.types import MemorySource
-
     session_paths = [str(r.path) for r in results if r.source == MemorySource.sessions]
     if not session_paths:
         return results
@@ -1048,8 +1071,9 @@ def create_memory_tools(
             source_filter = normalize_memory_source_filter(source or "memory")
         except ValueError as exc:
             raise ToolError(str(exc)) from exc
+        requested = _memory_search_limit(max_results)
         opts = MemorySearchOpts(
-            max_results=_memory_search_limit(max_results),
+            max_results=_memory_search_fetch_limit(requested, source_filter),
             min_score=normalize_memory_search_min_score(min_score),
             source=source_filter,
         )
@@ -1060,7 +1084,9 @@ def create_memory_tools(
             and is_searchable_source_path(result.source, str(result.path))
             and not _is_checkpoint_sidecar_path(str(result.path))
         ]
-        results = await _readable_session_hits(results)
+        # Filter first, trim second: trimming to ``requested`` before the
+        # readability gate is what let hidden hits crowd readable ones out.
+        results = (await _readable_session_hits(results))[:requested]
         if not results:
             return "No results found."
 
