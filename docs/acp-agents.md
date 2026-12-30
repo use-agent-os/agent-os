@@ -166,6 +166,13 @@ Web or CLI session runs elevated (`bypass`) by default and is not affected.
 A subagent's spawn follows [Subagents and teams](#subagents-and-teams).
 See [Delegated Work and Caller Authority](tools-and-sandbox.md#delegated-work-and-caller-authority).
 
+The files copied for a harness session under `<media>/acp-attachments/` are
+deleted whenever AgentOS removes that session: with `sessions.delete`, or when
+old sessions are pruned or reaped. A copy that cannot be deleted (a file still
+open on Windows) is logged and does not stop the removal. Resetting the session
+keeps its copies, because the harness goes on with the same conversation, which
+still links to them; they go when the session is removed.
+
 The child session key looks like `agent:main:acp:1a2b3c4d`. After spawning,
 the agent calls `sessions_yield`; the harness's final answer comes back to
 the parent as a completion message with a stats line such as

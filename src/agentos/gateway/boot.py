@@ -2867,6 +2867,11 @@ async def build_services(
 
     session_storage = get_session_storage(session_manager)
 
+    # The files copied out for a coding-harness session go when it does.
+    from agentos.gateway.acp_wiring import remove_copies_with_sessions
+
+    remove_copies_with_sessions(config, session_storage)
+
     # A retry claimed by the previous process, cut off before its spawn's
     # outcome, left the previous attempt marked superseded with no
     # successor: release those marks before anything can refuse the attempt

@@ -87,6 +87,11 @@ def _new_uuid() -> str:
     return str(uuid.uuid4())
 
 
+#: ``origin`` key of a harness session: every ``session_id`` it had before its
+#: resets, oldest first (``SessionManager`` writes it, the removal reads it).
+EARLIER_SESSION_IDS_ORIGIN_KEY = "earlier_session_ids"
+
+
 class SessionNode(SQLModel, table=True):
     """Persisted session entry keyed by session_key."""
 
