@@ -1173,6 +1173,28 @@ describe('a browser that has not proved it is the owner’s', () => {
     expect(dialog).not.toHaveTextContent('Nothing was decided')
   })
 
+  it('hears after an unsure try no more that nothing was decided or sent', async () => {
+    const work = new FakeChanges(change())
+    // It goes through, and the connection closes before the answer.
+    work.rpc.handle('work.change.approve', (params: Record<string, unknown>) => {
+      work.approve(params)
+      throw new Error('Connection closed')
+    })
+    // The page has not read the change again yet.
+    await open(work)
+    work.rpc.handle('work.change.get', () => new Promise(() => {}))
+    const dialog = await press(APPROVE)
+    await userEvent.click(within(dialog).getByRole('button', { name: 'Approve' }))
+    expect(await within(dialog).findByRole('alert')).toHaveTextContent('did not confirm it')
+    work.rpc.handle('work.change.approve', () => {
+      throw refused('work.operator_required', { via: 'unbound' })
+    })
+    await userEvent.click(within(dialog).getByRole('button', { name: 'Approve' }))
+    await waitFor(() => expect(dialog).toHaveTextContent('may have gone through'))
+    expect(within(dialog).getByRole('button', { name: 'Unlock this browser' })).toBeVisible()
+    expect(dialog).not.toHaveTextContent(/Nothing was (decided|sent)/)
+  })
+
   it('is told to wait when a command started since the page connected', async () => {
     const work = new FakeChanges(change())
     work.rpc.handle('work.change.discard', () => {

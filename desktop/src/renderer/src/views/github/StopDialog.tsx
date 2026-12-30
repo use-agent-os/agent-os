@@ -1,8 +1,7 @@
 import { useQueryClient } from '@tanstack/react-query'
-import { useEffect, useId, useRef, useState, type KeyboardEvent, type MouseEvent } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { toast } from 'sonner'
 import { useRpc } from '@/app/providers'
-import { ModalShell } from '@/components/ModalShell'
 import { t as tShared } from '@/i18n'
 import '@/i18n/en/webGithub'
 import { errorCode, isSecondClick } from '@/lib/github/logic'
@@ -14,6 +13,7 @@ import type { WorkStopResult, WorkTicket } from '@/lib/protocol/work.generated'
 import { useConnection } from '@/stores/connection'
 import { Button } from '~/components/ui/button'
 import { t } from '~/i18n'
+import { Alert } from './Alert'
 import { LockedHelp, ReconnectButton } from './owner'
 
 // Stopping a ticket: what it does is said first, by the stage the ticket is in
@@ -50,8 +50,6 @@ export function StopDialog({
   const locked = sending && !slow
   const [refused, setRefused] = useState(false)
   const [failure, setFailure] = useState<string | null>(null)
-  const titleId = useId()
-  const bodyId = useId()
 
   // The dialog can be closed and the page left while a stop is on its way: how it
   // ended is then told as a message, not lost.
@@ -62,13 +60,6 @@ export function StopDialog({
       gone.current = true
     }
   }, [])
-
-  // The button that was pressed can give its place to an explanation. The keyboard
-  // stays in the dialog, or Escape and Tab would no longer reach it.
-  const cancel = useRef<HTMLButtonElement>(null)
-  useEffect(() => {
-    if (document.activeElement === document.body) cancel.current?.focus()
-  })
 
   const ended = ticket.endedAt != null && !sending
   const canStop = !ended && !unproved
@@ -112,7 +103,7 @@ export function StopDialog({
     body = <p>{t('github.busy.body')}</p>
   } else if (unproved) {
     title = t('github.locked.title')
-    body = <LockedHelp onLeave={onClose} />
+    body = <LockedHelp to="stop" onLeave={onClose} />
   } else {
     title = tShared('webGithub.stopTitle', { thread })
     const effect = stopEffect(ticket)
@@ -126,54 +117,20 @@ export function StopDialog({
   }
 
   return (
-    // The second press of a double click on the page's button lands beside the dialog. It
-    // is not meant to close it, nor to take the keyboard out of it. A key that is held
-    // down presses nothing again.
-    <div
-      className="contents"
-      onMouseDownCapture={(event: MouseEvent) => {
-        if (!isSecondClick(event)) return
-        event.stopPropagation()
-        if (!(event.target as Element).closest('.ghv-alert')) event.preventDefault()
-      }}
-      onKeyDownCapture={(event: KeyboardEvent) => {
-        if (event.repeat && event.key === 'Enter') event.preventDefault()
-      }}
-    >
-      <ModalShell
-        role="alertdialog"
-        labelledBy={titleId}
-        describedBy={bodyId}
-        onClose={onClose}
-        dismissible={!locked}
-        overlayClassName="ghv-alert__overlay"
-        className="ghv-alert"
-      >
-        <h2 id={titleId} className="ghv-alert__title">
-          {title}
-        </h2>
-        <div id={bodyId} className="ghv-alert__body">
+    <Alert
+      title={title}
+      locked={locked}
+      onClose={onClose}
+      body={
+        <>
           {refused && !ended ? <p>{t('github.locked.nothing')}</p> : null}
           {body}
-        </div>
-        {failure && canStop ? (
-          <p role="alert" className="ghv-alert__failure">
-            {failure}
-          </p>
-        ) : null}
-        {slow ? (
-          <p role="status" className="ghv-alert__failure">
-            {tShared('webGithub.stopSlow')}
-          </p>
-        ) : canStop && !ready ? (
-          <p role="status" className="ghv-alert__failure">
-            {t(connected ? 'github.stop.checking' : 'github.stop.offline')}
-          </p>
-        ) : null}
-        <div className="ghv-alert__actions">
+        </>
+      }
+      actions={
+        <>
           {/* First, so the dialog opens on it: Return must not stop anything. */}
           <Button
-            ref={cancel}
             aria-disabled={locked || undefined}
             onClick={() => (locked ? undefined : onClose())}
           >
@@ -190,8 +147,23 @@ export function StopDialog({
           ) : !ended && commandRan ? (
             <ReconnectButton onPress={onClose} />
           ) : null}
-        </div>
-      </ModalShell>
-    </div>
+        </>
+      }
+    >
+      {failure && canStop ? (
+        <p role="alert" className="ghv-alert__failure">
+          {failure}
+        </p>
+      ) : null}
+      {slow ? (
+        <p role="status" className="ghv-alert__failure">
+          {tShared('webGithub.stopSlow')}
+        </p>
+      ) : canStop && !ready ? (
+        <p role="status" className="ghv-alert__failure">
+          {t(connected ? 'github.stop.checking' : 'github.stop.offline')}
+        </p>
+      ) : null}
+    </Alert>
   )
 }

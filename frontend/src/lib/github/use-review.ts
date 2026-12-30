@@ -16,7 +16,7 @@ import { MAX_PAGE } from './window'
 // `work.changed`. Its lines belong to two commits and do not change, so they are read
 // again only on a new connection, as everything is (see `use-work.ts`).
 
-const changeKey = (ticketId: string) => [...WORK_KEYS.changes, ticketId]
+export const changeKey = (ticketId: string) => [...WORK_KEYS.changes, ticketId]
 
 /**
  * The ticket's newest change, and the version that is on the page. They are two

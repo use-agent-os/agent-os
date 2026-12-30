@@ -8,7 +8,7 @@ import {
   OctagonPause,
   type LucideIcon,
 } from 'lucide-react'
-import { useContext, useEffect, useId, useRef, type ReactNode } from 'react'
+import { useContext, useEffect, useId, useRef, useState, type ReactNode } from 'react'
 import { Link, useSearchParams } from 'react-router'
 import { t as tShared } from '@/i18n'
 import '@/i18n/en/webGithub'
@@ -23,12 +23,14 @@ import {
   failedWhy,
   holdOf,
   noPullText,
+  offersOf,
   planText,
   publicNow,
   publicTexts,
+  type Offer,
 } from '@/lib/github/review-logic'
-import { useDeciding } from '@/lib/github/use-deciding'
-import { useReview } from '@/lib/github/use-review'
+import { useDeciding, type Decision } from '@/lib/github/use-deciding'
+import { changeKey, useReview } from '@/lib/github/use-review'
 import { useSlow } from '@/lib/github/use-slow'
 import { useWorkLive, useWorkStatus } from '@/lib/github/use-work'
 import { changeStateText, checkText, ticketWhy, type FixText } from '@/lib/github/words'
@@ -36,15 +38,19 @@ import type { WorkChange, WorkChangeChecks } from '@/lib/protocol/work_change.ge
 import { Button } from '~/components/ui/button'
 import { t } from '~/i18n'
 import { useNow } from '~/lib/use-now'
-import { CommandChip, StateScreen, Wait } from '~/views/workspace/parts'
+import { Banner, CommandChip, LinkButton, StateScreen, Wait } from '~/views/workspace/parts'
+import { DecideDialog } from './DecideDialog'
+import { Locked } from './owner'
 import { GitHubLink, ReadError, Setting, When } from './parts'
 import { Files } from './ReviewFiles'
 import { SourceTrouble, Title, unreadableState } from './states'
+import { useReadAgain } from './use-github-sync'
 import { HadKeyboard, useGoOn } from './use-hand-over'
 
-// One change of the code, in the order it is read: what approving does, the check, the
-// files, the texts that become public. While somebody reads, another version waits until it
-// is asked for. The rules are those of `@/lib/github`.
+// One change of the code, for the owner to read and decide on, in the order it is read:
+// what approving does, the check, the files, the texts that become public, the decision.
+// What was read is what is decided on: another version waits until it is asked for, and
+// the decisions are off till then. The rules are those of `@/lib/github`.
 //
 // Every text here but the app's own is untrusted: plain text, with a mark for each
 // character that would hide or turn something around, and drawn as a quote.
@@ -396,6 +402,66 @@ function Texts({ change, thread, ahead }: { change: WorkChange; thread: string; 
   )
 }
 
+/** What the owner does now. Off, it says why; only what is possible can be pressed. */
+function Decide({
+  change,
+  held,
+  connected,
+  checking,
+  ready,
+  onDecide,
+}: {
+  change: WorkChange
+  held: FixText | null
+  /** To the gateway this is about. */
+  connected: boolean
+  /** To a gateway, and it is not known yet what it says about this. */
+  checking: boolean
+  /** It waits for a decision; else it can only be asked for again. */
+  ready: boolean
+  onDecide: (decision: Decision) => void
+}) {
+  const { unproved } = useOwnerProof()
+  const id = useId()
+  if (unproved) {
+    // Whether anybody could decide now: where not, no other place helps either.
+    const { revise, discard, why } = offersOf(change, { ready, held, connected: true })
+    return revise === 'on' || discard === 'on' ? <Locked to="decide" /> : <p>{why}</p>
+  }
+  const { approve, revise, discard, why } = offersOf(change, { ready, held, connected })
+  /** *off*: it can still be reached, and says why nothing happens. */
+  const button = (what: Decision, label: string, offer: Offer) => {
+    if (!offer) return null
+    const off = offer === 'off'
+    return (
+      <Button
+        variant={what === 'approve' ? 'primary' : 'secondary'}
+        data-decide={what}
+        aria-disabled={off || undefined}
+        aria-describedby={off ? id : undefined}
+        onClick={() => (off ? undefined : onDecide(what))}
+      >
+        {label}
+      </Button>
+    )
+  }
+  return (
+    <>
+      {why ? <p id={id}>{checking ? t('github.decide.checking') : why}</p> : null}
+      {ready && change.note ? <p className="ghr-prose">{tShared('webGithub.decideNote')}</p> : null}
+      <div className="ghr-actions">
+        {button(
+          'approve',
+          tShared(change.pull ? 'webGithub.approveUpdate' : 'webGithub.approveNew'),
+          approve,
+        )}
+        {button('revise', tShared('webGithub.ask'), revise)}
+        {button('discard', tShared('webGithub.discard'), discard)}
+      </div>
+    </>
+  )
+}
+
 // ── the page ────────────────────────────────────────────────────────────────
 
 /** Back to the ticket on the GitHub page, with the filter it was opened from. */
@@ -422,8 +488,10 @@ export function Review({
   /** Connected again, and it is not known yet whether to the change's gateway. */
   checking: boolean
 }) {
-  // What is on the page may be another gateway's while that is being checked.
-  const current = connected && !checking
+  // What is on the page may be another gateway's while that is being checked, and is old
+  // until the change was read again over this connection.
+  const readAgain = useReadAgain(changeKey(ticketId))
+  const current = connected && !checking && readAgain
   const late = useSlow(connected && checking)
   const visible = usePageVisible()
   const now = useNow(visible ? TICK_MS : 0)
@@ -432,7 +500,13 @@ export function Review({
   useWorkLive(visible)
   const status = useWorkStatus()
   const { query, shown: change, newer, showNewest } = useReview(ticketId)
-  const { ready, waits, version } = useDeciding(ticketId, change, newer)
+  const unanswered = useSlow(connected && !checking && !!change && !readAgain)
+  const { ready, waits, version, onSeen, deciding, openDialog, closeDialog } = useDeciding(
+    ticketId,
+    change,
+    newer,
+  )
+  const [note, setNote] = useState('')
 
   // ── the keyboard's place ──
   const root = useRef<HTMLDivElement>(null)
@@ -447,7 +521,25 @@ export function Review({
   })
   const find = (selector: string) => root.current?.querySelector<HTMLElement>(selector)
   useGoOn(!!newer && newer.state !== 'writing', () => find('[data-standing]') ?? find('h1'))
-  useGoOn(query.isError, () => find('h1'))
+  useGoOn(query.isError || unanswered, () => find('h1'))
+  /** To *selector*, with what stands around it in view as well. */
+  const goTo = (selector: string) => {
+    const target = find(selector)
+    target?.focus({ preventScroll: true })
+    target?.scrollIntoView?.({ block: 'center' })
+    return !!target
+  }
+  // To its name: the buttons are the next things after it.
+  const focusDecide = () => goTo('[data-area="decide"] h2')
+  // The buttons, and the dialog that one of them opened, can go with what the gateway says
+  // next. The keyboard goes on at what the page says about it.
+  const inDecision = useRef(false)
+  useEffect(() => {
+    if (deciding || !inDecision.current || !had.current) return
+    if (document.activeElement !== document.body) return
+    inDecision.current = false
+    if (!goTo('[data-newer]') && !goTo('[data-standing]')) focusDecide()
+  })
 
   const unreadable = unreadableState(status, proof.busy, connected)
   if (unreadable) return unreadable
@@ -475,6 +567,17 @@ export function Review({
       <>
         {query.isError ? (
           <ReadError title={tShared('webGithub.reviewError')} query={query} />
+        ) : unanswered ? (
+          <Banner
+            tone="warn"
+            text={t('github.check.late')}
+            rest={t('github.check.late.rest.change')}
+            action={{
+              label: t('github.tryAgain'),
+              // In place of the request that nobody answers.
+              onClick: () => void query.refetch(),
+            }}
+          />
         ) : null}
         <div role="status" className="ghr-standing" data-newer-there={newer ? true : undefined}>
           {newer ? (
@@ -506,6 +609,7 @@ export function Review({
             <Files
               key={version}
               change={change}
+              onSeen={onSeen}
               onSkip={() => {
                 const texts = find('[data-area="texts"] h2')
                 texts?.focus({ preventScroll: true })
@@ -515,9 +619,20 @@ export function Review({
             <Texts change={change} thread={thread} ahead={ready && !!status.data && !hold} />
           </>
         ) : null}
-        {!newer && (ready || waits) ? (
+        {newer || ready || waits ? (
           <Section area="decide" title={tShared('webGithub.decideTitle')}>
-            <p>{t('github.decide.console')}</p>
+            {newer ? (
+              <p>{tShared('webGithub.decideOff')}</p>
+            ) : (
+              <Decide
+                change={change}
+                held={hold}
+                connected={current}
+                checking={connected && !current}
+                ready={ready}
+                onDecide={openDialog}
+              />
+            )}
           </Section>
         ) : null}
       </>
@@ -538,7 +653,15 @@ export function Review({
   }
 
   return (
-    <div ref={root} className="ghv ghr" data-review={change?.state} data-selectable>
+    <div
+      ref={root}
+      className="ghv ghr"
+      data-review={change?.state}
+      data-selectable
+      onFocus={({ target }) => {
+        inDecision.current = !!target.closest('[data-area="decide"], .ghv-alert')
+      }}
+    >
       <BackLink ticketId={ticketId} />
       <header className="ghv-head">
         <div className="ghv-head__text">
@@ -552,8 +675,16 @@ export function Review({
               {changeStateText('ready')}
             </span>
           ) : null}
-          {connected ? null : <span className="mac-chip">{t('github.notConnected')}</span>}
+          {connected && (current || !change) ? null : (
+            <span className="mac-chip">
+              {t(connected ? 'github.lastKnown' : 'github.notConnected')}
+            </span>
+          )}
         </div>
+        {/* Leads there; the decision itself is made after what it is about. */}
+        {ready ? (
+          <LinkButton onClick={focusDecide}>{tShared('webGithub.decideJump')}</LinkButton>
+        ) : null}
       </header>
       {change?.title ? (
         <blockquote className="ghr-quote ghr-title">
@@ -569,6 +700,17 @@ export function Review({
         rest={t('github.check.late.rest.change')}
       />
       {content}
+      {deciding ? (
+        <DecideDialog
+          deciding={deciding}
+          thread={thread}
+          held={hold}
+          checking={!current}
+          note={note}
+          onNote={setNote}
+          onClose={closeDialog}
+        />
+      ) : null}
     </div>
   )
 }
