@@ -34,6 +34,7 @@ from agentos.acp.manager import (
     origin_is_closed,
     spec_from_origin,
 )
+from agentos.acp.policy import bound_origin
 from agentos.acp.projector import (
     COST_READING_KEY,
     HARNESS_COST_SOURCE,
@@ -575,6 +576,7 @@ async def acp_turn_stream(
     owner_rooted: bool = False,
     turn_mode: str | None = None,
     mode_cap: str | None = None,
+    binding: Mapping[str, Any] | None = None,
 ) -> AsyncIterator[Any]:
     """Run one harness turn for ``run`` and yield engine events.
 
@@ -583,6 +585,8 @@ async def acp_turn_stream(
     row alone never says so (``AcpSessionManager.turn_permission_mode``).
     *turn_mode*: that turn's ``permissions.mode`` name, read the same way.
     *mode_cap*: the loosest mode that turn allows (``acp_spawn.harness_mode_cap``).
+    *binding*: who sent that turn (``acp_spawn.turn_binding``); without one the
+    row's sender, the spawn's, stands in.
     """
     stream = _projected_turn_stream(
         run,
@@ -593,6 +597,7 @@ async def acp_turn_stream(
         owner_rooted=owner_rooted,
         turn_mode=turn_mode,
         mode_cap=mode_cap,
+        binding=binding,
     )
     try:
         async for event in stream:
@@ -630,6 +635,7 @@ async def _projected_turn_stream(
     owner_rooted: bool = False,
     turn_mode: str | None = None,
     mode_cap: str | None = None,
+    binding: Mapping[str, Any] | None = None,
 ) -> AsyncGenerator[_projected.EngineEvent, None]:
     session_key = run.session_key
     acp_config = getattr(config, "acp", None)
@@ -664,9 +670,10 @@ async def _projected_turn_stream(
         return
     spec = admitted
     assert manager is not None  # _admit_turn refuses without a usable manager
+    turn_origin = bound_origin(origin, binding)
     refused = manager.harness_mode_refusal(
         session_key,
-        origin,
+        turn_origin,
         acp_config,
         owner_rooted=owner_rooted,
         turn_mode=turn_mode,
@@ -682,13 +689,13 @@ async def _projected_turn_stream(
             manager=manager,
         )
         return
-    # Who answers this turn's permission prompts, and in which mode: from the row
-    # and the live config (never looser than the owner allows now), since the
-    # bridge's own binding ends with every turn and with a restart. Whether the
-    # turn is yours comes from its own route, whoever wrote the row last.
+    # Who answers this turn's permission prompts, and in which mode: from the
+    # sender the turn carries, the row and the live config (never looser than the
+    # owner allows now), since the bridge's own binding ends with every turn and
+    # with a restart. Whether the turn is yours comes from its own route.
     manager.bind_permissions_from_origin(
         session_key,
-        origin,
+        turn_origin,
         acp_config=acp_config,
         owner_rooted=owner_rooted,
         turn_mode=turn_mode,

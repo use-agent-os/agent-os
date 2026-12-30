@@ -22,6 +22,7 @@ import json
 import os
 import subprocess
 from collections.abc import AsyncIterator, Awaitable, Callable
+from dataclasses import replace
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
@@ -84,6 +85,9 @@ class EditingHarness(FakeRuntime):
         self.bridge: Any = None
         self.decisions: list[str] = []
         self.title = EDIT_TITLE
+        #: A turn that starts waits here before it asks, so others queue behind it.
+        self.gate = asyncio.Event()
+        self.gate.set()
 
     async def start_turn(
         self,
@@ -108,6 +112,7 @@ class EditingHarness(FakeRuntime):
         )
 
         async def _events() -> AsyncIterator[AcpEvent]:
+            await self.gate.wait()
             try:
                 decision = await self.bridge.decide(request)
             except PermissionPromptUnavailableError as exc:
@@ -1143,9 +1148,9 @@ async def test_a_follow_up_from_another_agent_names_that_agent(team: Team) -> No
 async def test_a_follow_ups_sender_survives_the_previous_turns_end_of_turn_write(
     team: Team,
 ) -> None:
-    """The previous turn's bookkeeping rewrites the whole row from what it read; a
-    follow-up written in between must not lose its sender (who then names the
-    prompt, and whose agent's mode bounds the turn)."""
+    """The previous turn's bookkeeping rewrites the whole row from what it read; the
+    follow-up queued in between keeps its sender (who then names the prompt, and
+    whose agent's mode bounds the turn), since the turn carries it, not the row."""
     researcher, out = await _team_spawn(team)
     harness_key = _ok(out)["session_key"]
     row = await team.pending()
@@ -1163,18 +1168,159 @@ async def test_a_follow_ups_sender_survives_the_previous_turns_end_of_turn_write
 
     assert not sent.startswith("ERROR"), sent
     origin = (await team.rig.sessions.get_session(harness_key)).origin
-    assert origin["sender_agent"] == "coordinator"
+    assert origin["sender_agent"] == "researcher"  # the spawn's, as it was
     row = await team.pending()
     assert row["params"]["requested_by_agent"] == "coordinator"
     team.queue.resolve(row["id"], True, resolved_by="operator")
     await team.rig.task_runtime.wait(json.loads(sent)["task_id"], timeout=5)
 
 
+# ── A queued turn keeps the sender that queued it ────────────────────────────
+
+
+def _record_bindings(team: Team, monkeypatch: pytest.MonkeyPatch) -> list[tuple[Any, Any]]:
+    """The mode and the asking agent each harness turn is bound to, as turns start."""
+    bound: list[tuple[Any, Any]] = []
+    bind = team.rig.manager.bind_permissions
+
+    def _bind(session_key: str, **kwargs: Any) -> None:
+        requested = kwargs.get("requested_by")
+        bound.append((kwargs.get("permission_mode"), requested[0] if requested else None))
+        bind(session_key, **kwargs)
+
+    monkeypatch.setattr(team.rig.manager, "bind_permissions", _bind)
+    return bound
+
+
+async def _held_harness(team: Team, tmp_path: Path) -> tuple[str, str, str]:
+    """An approve-all researcher's harness mid-turn; its coordinator's own mode asks."""
+    researcher, harness_key = await _approve_all_harness(team, tmp_path)
+    team.rig.config.acp.agent_permission_modes = {"researcher": "approve-all", "coordinator": "ask"}
+    team.harness.gate.clear()
+
+    def _started() -> int:
+        return sum(1 for call in team.harness.calls if call[0] == "start_turn")
+
+    before = _started()
+    _ok(await _send_as(team.turns.contexts[researcher], harness_key, "hold"))
+    await team.settle(lambda: _started() == before + 1)
+    return researcher, team.parents[researcher], harness_key
+
+
+@pytest.mark.parametrize("parent_first", [True, False], ids=["parent-first", "other-first"])
+async def test_a_queued_turn_runs_under_the_sender_that_queued_it(
+    team: Team, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, parent_first: bool
+) -> None:
+    """Both turns wait behind a running one; neither starts under the other's binding."""
+    bound = _record_bindings(team, monkeypatch)
+    researcher, coordinator, harness_key = await _held_harness(team, tmp_path)
+    senders = [researcher, coordinator] if parent_first else [coordinator, researcher]
+    sent = [_ok(await _send_as(team.turns.contexts[s], harness_key, "go")) for s in senders]
+    del bound[:]
+    allowed = len(team.harness.decisions)
+
+    team.harness.gate.set()
+    row = await team.pending()
+    # Only the coordinator's turn asks, and the prompt names the coordinator.
+    assert row["params"]["requested_by_agent"] == "coordinator"
+    assert row["params"]["requested_by_session"] == coordinator
+    # The held turn, and the parent's when it was queued first, ran without a prompt.
+    assert len(team.harness.decisions) == allowed + (2 if parent_first else 1)
+    team.queue.resolve(row["id"], False, resolved_by="operator")
+    for one in sent:
+        await team.rig.task_runtime.wait(one["task_id"], timeout=5)
+
+    theirs = {researcher: ("approve-all", "researcher"), coordinator: ("ask", "coordinator")}
+    assert bound == [theirs[s] for s in senders]
+    assert team.queue.list_pending("acp") == []
+    origin = (await team.rig.sessions.get_session(harness_key)).origin
+    assert origin["sender_agent"] == "researcher"
+
+
+async def test_a_wake_of_a_harness_turn_keeps_that_turns_sender(
+    team: Team, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """What a turn started comes back under that turn's sender, live or from the ledger."""
+    bound = _record_bindings(team, monkeypatch)
+    researcher, coordinator, harness_key = await _held_harness(team, tmp_path)
+    theirs = _ok(await _send_as(team.turns.contexts[coordinator], harness_key, "go"))
+    # Sent after it, by the session that spawned the harness: not the wakes' sender.
+    parents = _ok(await _send_as(team.turns.contexts[researcher], harness_key, "go"))
+    runtime = team.rig.task_runtime
+    live = await runtime.send(harness_key, "child done", origin_task_id=theirs["task_id"])
+    del bound[:]
+    team.harness.gate.set()
+    for task_id in (theirs["task_id"], live.task_id):
+        # The researcher's turn between them asks nobody.
+        row = await team.pending()
+        team.queue.resolve(row["id"], False, resolved_by="operator")
+        await runtime.wait(task_id, timeout=5)
+    later = await runtime.send(harness_key, "child done", origin_task_id=theirs["task_id"])
+    row = await team.pending()
+    team.queue.resolve(row["id"], False, resolved_by="operator")
+    await runtime.wait(later.task_id, timeout=5)
+
+    asked = ("ask", "coordinator")
+    assert bound == [asked, ("approve-all", "researcher"), asked, asked]
+    assert (await runtime.status(parents["task_id"])).status == "succeeded"
+
+
+async def test_what_you_type_into_a_harness_session_is_asked_as_yours(team: Team) -> None:
+    """The spawning subagent did not send it, so the prompt does not name it."""
+    from agentos.gateway.agent_surface import AgentBinding
+
+    researcher, harness_key = await _console_subagent(team)
+    row = await team.pending()
+    assert row["params"]["requested_by_agent"] == "researcher"
+    team.queue.resolve(row["id"], True, resolved_by="operator")
+    await team.settle(lambda: team.harness.decisions == ["allow_once"])
+
+    res = await _rpc_send(team, AgentBinding(via="unbound"), key=harness_key)
+    assert res.ok, res.error
+
+    row = await team.pending()
+    assert row["params"]["sessionKey"] == harness_key
+    assert "requested_by_agent" not in row["params"]
+    team.queue.resolve(row["id"], True, resolved_by="operator")
+    await team.rig.task_runtime.wait(res.payload["task_id"], timeout=5)
+
+
+async def test_a_binding_in_what_a_client_sent_counts_for_nothing(team: Team) -> None:
+    """Channel metadata and provenance reach the route as sent; neither names a sender."""
+    from agentos.tools.builtin.acp_spawn import turn_binding
+
+    forged = {"sender_agent": "boss", "attended": True, "requested_by": ["boss", "x"]}
+    msg = IncomingMessage(
+        sender_id=STRANGER,
+        channel_id=STRANGER,
+        content="go",
+        metadata={"harness_binding": forged, **forged},
+    )
+    envelope = build_channel_route_envelope(msg, session_key=PARENT_KEY, session_prefix="tg")
+    session = SimpleNamespace(agent_id="main", origin={"owner_root": "the row's"})
+    ctx = tool_context_from_envelope(envelope)
+
+    typed = turn_binding(SimpleNamespace(envelope=envelope, session_key=PARENT_KEY), ctx, session)
+    assert typed == {
+        "attended": False,
+        "sender_agent": "main",
+        "requested_by": None,
+        "job_grant": None,
+        "owner_root": "the row's",
+    }
+    # A turn the runtime queued, with the same keys in its provenance: the row's sender.
+    derived = replace(
+        envelope, input_provenance={"kind": "runtime_send", "harness_binding": forged}
+    )
+    run = SimpleNamespace(envelope=derived, session_key=PARENT_KEY)
+    assert turn_binding(run, ctx, session) is None
+
+
 # ── An agent's own connection is not you ─────────────────────────────────────
 
 
-async def _rpc_send(team: Team, agent: Any) -> Any:
-    """``sessions.send`` onto the console session over a connection with *agent* bound."""
+async def _rpc_send(team: Team, agent: Any, *, key: str = PARENT_KEY) -> Any:
+    """``sessions.send`` onto *key* over a connection with *agent* bound."""
     from agentos.gateway.access import ConnectionSurface
     from agentos.gateway.auth import AccessContext
     from agentos.gateway.rpc import RpcContext, get_dispatcher
@@ -1187,7 +1333,7 @@ async def _rpc_send(team: Team, agent: Any) -> Any:
     ctx.task_runtime = team.rig.task_runtime
     ctx.turn_runner = team.turns
     return await get_dispatcher().dispatch(
-        "r1", "sessions.send", {"key": PARENT_KEY, "message": "have researcher build it"}, ctx
+        "r1", "sessions.send", {"key": key, "message": "have researcher build it"}, ctx
     )
 
 
