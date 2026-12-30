@@ -49,6 +49,9 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
   `gateway start --config PATH` also keeps that config over a `restart`
   without `--config`. If a gateway runs but does not answer where `restart`
   looks, it says so at once.
+- **A gateway started on a taken port ends.** `agentos gateway run` logged the
+  error and stayed alive without serving anything. It now closes what it had
+  opened, says which address it could not listen on and exits with code 1.
 
 ## [2026.12.30.post1] - 2026-12-30
 
