@@ -473,7 +473,7 @@ class WalletSyncer:
             tokens.update(t.lower() for t in await self._watch_tokens(chain) if t)
         tokens.update(await self._discovered(chain, wallet))
         tokens.discard(NATIVE_ADDRESS)
-        read_now = await evm.erc20_balances(wallet.address, sorted(tokens)) if tokens else {}
+        read_now = await evm.erc20_balances(wallet.address, sorted(tokens))
         # A token the node did not answer for gets no opening and keeps the
         # balance row it had: unknown is not zero.
         unread = sorted(t for t, raw in read_now.items() if raw is None)
@@ -664,6 +664,7 @@ class WalletSyncer:
                 chain.chain_id, address, last_block=latest, oldest_block=oldest, full=True
             )
             self.ledger.clear_rebuild(chain.chain_id, address)
+        unread = await self._judge_unanswered(wallet, chain, unread, read_now.reverted)
         self._record_read(chain, address, BalanceRead(changed=True, failed=unread))
         await self._snapshot_prices(wallet, chain)
 
@@ -1371,13 +1372,14 @@ class WalletSyncer:
 
         ``failed`` is every token of interest whose balance is unknown after the
         pass: what failed now, and what is known to be unreadable and was left
-        out. Reporting only the first would turn the read ``ok`` on every pass
-        that skips the token and ``partial`` again on each one that retries it.
+        out, less the junk :meth:`_judge_unanswered` finds hidden. Reporting only
+        the first would turn the read ``ok`` on every pass that skips the token
+        and ``partial`` again on each one that retries it.
         """
         read = BalanceRead()
         wanted = await self.tokens_of_interest(wallet.key, chain)
         unknown = self._unreadable.get((chain.chain_id, wallet.key), set()) & set(wanted)
-        failed_now = 0
+        failed_now: list[str] = []
         # Live and hourly tokens are read apart: an hourly read the node
         # refuses wholesale (a 429 on the oversized batch) must not take the
         # visible balances and the sync cursor down with it. The stamp stays
@@ -1388,10 +1390,13 @@ class WalletSyncer:
         live_set = set(live)
         hourly = [t for t in wanted if t not in live_set] if read_every_token else []
         tokens = live + hourly
-        balances = await evm.erc20_balances(wallet.address, live) if live else {}
+        balances = await evm.erc20_balances(wallet.address, live)
+        reverted = set(balances.reverted)
         if hourly:
             try:
-                balances.update(await evm.erc20_balances(wallet.address, hourly))
+                answers = await evm.erc20_balances(wallet.address, hourly)
+                balances.update(answers)
+                reverted |= answers.reverted
             except (EvmRpcError, EvmTransportError) as exc:
                 read.hourly_failed = True
                 log.warning(
@@ -1404,23 +1409,60 @@ class WalletSyncer:
         for token, raw in balances.items():
             if raw is None:
                 unknown.add(token)
-                failed_now += 1
+                failed_now.append(token)
                 continue
             unknown.discard(token)
             before = self.ledger.get_balance(chain.chain_id, wallet.key, token)
             if before != raw:
                 read.changed = True
             self.ledger.set_balance(chain.chain_id, wallet.key, token, raw)
-        read.failed = sorted(unknown)
+        still_unknown = await self._judge_unanswered(wallet, chain, failed_now, reverted)
+        read.failed = sorted((unknown - set(failed_now)) | set(still_unknown))
         if failed_now:
             log.warning(
                 "trading.balance_read_incomplete",
                 chain=chain.key,
                 wallet=wallet.address,
-                failed=failed_now,
+                failed=len(failed_now),
                 scanned=len(tokens),
             )
         return read
+
+    async def _judge_unanswered(
+        self, wallet: WalletRecord, chain: ChainSpec, failed: list[str], reverted: set[str]
+    ) -> list[str]:
+        """Put failed tokens that never answered to the junk classifier; what still counts.
+
+        Junk is otherwise judged when it is booked or held, and a token whose
+        ``balanceOf`` always reverts (met in a search, named by the indexer) is
+        neither: it stayed in the scan set, and the read ``partial``, for good.
+        ``token_meta`` judges it here by the classifier's own rule (``spam.py``:
+        unlisted, no pool, never acted on), which stays the only thing that
+        hides a token.
+
+        A visible token is judged only when its own contract ``reverted``: a
+        node having a bad moment proves nothing about the token. A hidden one is
+        only re-judged, at most daily, so it resurfaces when it gains a pool. A
+        token with a balance row answered before, so its failure still counts,
+        hidden or not.
+        """
+        unknown: list[str] = []
+        for token in failed:
+            if self.ledger.get_balance(chain.chain_id, wallet.key, token) is not None:
+                unknown.append(token)
+                continue
+            row = self.ledger.get_token(chain.chain_id, token)
+            hidden = bool(row and row["hidden"])
+            if hidden or token in reverted:
+                try:
+                    await self._token_meta(chain, token)
+                except Exception as exc:  # judging is advisory; the pass must not fail on it
+                    log.debug("trading.judge_error", chain=chain.key, token=token, error=str(exc))
+                row = self.ledger.get_token(chain.chain_id, token)
+                hidden = bool(row and row["hidden"])
+            if not hidden:
+                unknown.append(token)
+        return unknown
 
     async def _snapshot_prices(self, wallet: WalletRecord, chain: ChainSpec) -> None:
         tokens = [

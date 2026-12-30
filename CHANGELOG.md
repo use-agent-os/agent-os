@@ -6,6 +6,13 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
 ## [Unreleased]
 
+### Fixed
+- **Trading: a junk token that cannot be read is now hidden.** A token whose
+  contract refuses to say what a wallet holds was never judged as junk, so the
+  wallet's balances stayed marked `partial` for good. It is now hidden by the
+  usual rule: unlisted, no real pool, never used by the wallet. A node or price
+  source that fails does not get a token hidden.
+
 ## [2026.12.30] - 2026-12-30
 
 ### Added

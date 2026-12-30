@@ -141,6 +141,8 @@ class FakeChain:
     revert_calls: bool = False
     # Tokens whose ``balanceOf`` the node refuses (per-item batch failure).
     fail_balance_of: set[str] = field(default_factory=set)
+    #: Tokens whose own contract reverts ``balanceOf``, on a node that is fine.
+    revert_balance_of: set[str] = field(default_factory=set)
     #: Whether Multicall3 is deployed; without it a call to its address answers ``0x``.
     multicall_deployed: bool = True
     #: Tokens whose ``balanceOf`` answers no data at all, as a call to no contract does.
@@ -319,6 +321,8 @@ class FakeChain:
         if selector == SEL_BALANCE_OF:
             if to in {t.lower() for t in self.fail_balance_of}:
                 raise _RpcFailError("execution timeout", -32000)
+            if to in {t.lower() for t in self.revert_balance_of}:
+                raise _RpcFailError("execution reverted", 3)
             if to in {t.lower() for t in self.answers_empty}:
                 return "0x"
             owner = "0x" + data[10:74][-40:]

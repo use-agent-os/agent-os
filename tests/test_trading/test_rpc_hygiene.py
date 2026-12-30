@@ -23,10 +23,11 @@ from structlog.testing import capture_logs
 
 from agentos.gateway.config import GatewayConfig, TradingConfig
 from agentos.trading.chains import BASE, MULTICALL3, NATIVE_ADDRESS, ROBINHOOD
-from agentos.trading.evm import EvmClient, EvmRpcError, EvmTransportError
+from agentos.trading.evm import EvmClient, EvmRpcError, EvmTransportError, is_contract_revert
 from agentos.trading.ledger import Ledger
 from agentos.trading.prices import PriceService, TokenMeta, native_token
-from agentos.trading.service import SYNC_REQUESTED, TradingService
+from agentos.trading.service import HIDDEN_RESCAN_S, SYNC_REQUESTED, TradingService
+from agentos.trading.spam import RECLASSIFY_S
 from agentos.trading.sync import SYNC_OVERLAP_BLOCKS, WalletSyncer
 from agentos.trading.vault import Vault, WalletRecord
 from tests.test_trading.fakes import (
@@ -272,6 +273,143 @@ class TestUnanswerableToken:
         assert _read_status(ledger) == ("ok", None)
         await syncer.sync(_wallet(), BASE)
         assert _read_status(ledger) == ("ok", None)
+
+
+class TestUnanswerableJunkIsHidden:
+    """An unlisted token whose own contract reverts ``balanceOf`` (issue #3978).
+
+    It is met in a search or named by the indexer, so it is never booked or held,
+    and nothing put it to the junk classifier: the read stayed ``partial`` for good.
+    """
+
+    @pytest.fixture
+    def met(self, funded_service: TradingService, base_chain: FakeChain) -> TradingService:
+        base_chain.tokens[JUNK] = ("ETH", "Ethereum", 18)
+        funded_service.ledger.upsert_token(8453, JUNK, symbol="ETH", name="Ethereum", decimals=18)
+        return funded_service
+
+    @pytest.fixture
+    def clock(self, met: TradingService, monkeypatch: pytest.MonkeyPatch) -> list[float]:
+        now = [time.time()]
+        for clocked in (met, met.syncer, met.curator, met.discovery):
+            monkeypatch.setattr(clocked, "_now", lambda: now[0])
+        return now
+
+    @staticmethod
+    def _hidden(service: TradingService) -> bool:
+        return JUNK in service.ledger.hidden_tokens(8453)
+
+    @pytest.mark.parametrize("full", [False, True])
+    async def test_it_is_hidden_and_the_read_turns_ok(
+        self, met: TradingService, base_chain: FakeChain, clock: list[float], full: bool
+    ) -> None:
+        base_chain.revert_balance_of.add(JUNK)
+        await met.sync_all(full=full)
+        row = met.ledger.get_token(8453, JUNK)
+        assert row and row["hidden"] == 1 and row["hidden_by"] == "auto"
+        assert _read(met, 8453)["status"] == "ok"
+        base_chain.calls.clear()
+        await met.sync_all()
+        assert _reads(base_chain, JUNK) == 0
+        # The hourly pass still asks it, and does not turn partial over it.
+        clock[0] += HIDDEN_RESCAN_S
+        await met.sync_all()
+        assert _reads(base_chain, JUNK) == 2
+        assert self._hidden(met)
+        assert _read(met, 8453)["status"] == "ok"
+
+    async def test_a_node_failure_never_gets_it_judged(
+        self, met: TradingService, base_chain: FakeChain
+    ) -> None:
+        """The same token, unlisted and without a pool: only the kind of failure differs."""
+        base_chain.fail_balance_of.add(JUNK)
+        for _ in range(2):
+            await met.sync_all(read_all=True)
+            assert not self._hidden(met)
+            assert _read(met, 8453)["status"] == "partial"
+
+    @pytest.mark.parametrize("reason", ["pool", "listed", "touched", "shown_by_user"])
+    async def test_a_revert_alone_hides_nothing(
+        self,
+        met: TradingService,
+        base_chain: FakeChain,
+        fake_prices: FakePrices,
+        reason: str,
+    ) -> None:
+        base_chain.revert_balance_of.add(JUNK)
+        if reason == "pool":
+            fake_prices.spot[("base", JUNK)] = 1.0
+        elif reason == "listed":
+            fake_prices.lists["base"].append(
+                {"chainId": 8453, "address": JUNK, "symbol": "J", "name": "J", "decimals": 18}
+            )
+            met.ledger.upsert_token(8453, JUNK, symbol="J", name="J", decimals=18, verified=True)
+        elif reason == "touched":
+            met.ledger.touch_token(8453, JUNK)
+        else:
+            await met.set_token_hidden(BASE, JUNK, False)
+        await met.sync_all()
+        assert not self._hidden(met)
+        assert _read(met, 8453)["status"] == "partial"
+
+    async def test_an_unreachable_price_source_is_no_verdict_and_is_asked_again(
+        self, met: TradingService, base_chain: FakeChain, gate: Gate
+    ) -> None:
+        base_chain.revert_balance_of.add(JUNK)
+        gate.refuse["api.dexscreener.com"] = 503
+        await met.sync_all()
+        assert not self._hidden(met)
+        assert _read(met, 8453)["status"] == "partial"
+        gate.refuse.clear()
+        await met.sync_all(read_all=True)
+        assert self._hidden(met)
+        assert _read(met, 8453)["status"] == "ok"
+
+    async def test_a_token_that_answered_before_is_not_judged_for_a_revert(
+        self, met: TradingService, base_chain: FakeChain
+    ) -> None:
+        """Its last balance stands, and the read says it could not be refreshed."""
+        met.ledger.set_balance(8453, met.test_wallet.lower(), JUNK, 0)  # type: ignore[attr-defined]
+        base_chain.revert_balance_of.add(JUNK)
+        await met.sync_all()
+        assert not self._hidden(met)
+        assert _read(met, 8453)["status"] == "partial"
+
+    async def test_it_resurfaces_when_it_gains_a_pool(
+        self,
+        met: TradingService,
+        base_chain: FakeChain,
+        fake_prices: FakePrices,
+        clock: list[float],
+    ) -> None:
+        base_chain.revert_balance_of.add(JUNK)
+        await met.sync_all()
+        assert self._hidden(met)
+        fake_prices.spot[("base", JUNK)] = 1.0
+        clock[0] += RECLASSIFY_S
+        await met.sync_all()
+        assert not self._hidden(met)
+        assert _read(met, 8453)["status"] == "partial"
+
+
+@pytest.mark.parametrize(
+    ("message", "code", "reverted"),
+    [
+        ("execution reverted", 3, True),
+        ("execution reverted", -32000, True),
+        ("VM Exception: revert", -32015, True),
+        ("invalid opcode: INVALID", -32000, True),
+        ("execution timeout", -32000, False),
+        ("rate limit exceeded", -32005, False),
+        ("missing trie node", -32000, False),
+        ("internal error", -32603, False),
+        ("rpc error", None, False),
+    ],
+)
+def test_what_counts_as_the_contracts_own_refusal(
+    message: str, code: int | None, reverted: bool
+) -> None:
+    assert is_contract_revert(EvmRpcError(message, code=code)) is reverted
 
 
 # ── B: the usage counter ───────────────────────────────────────────────────

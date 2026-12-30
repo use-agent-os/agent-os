@@ -22,6 +22,10 @@ pool for a day and then pulled it would otherwise stay visible forever, at
 whatever price the empty pool still quotes. A user's hide/show is final: the
 classifier never overrides ``hidden_by = 'user'``, and any deliberate act on
 a token (a quote, a swap) shows it again.
+
+A token whose ``balanceOf`` always reverts is never booked or held, so the sync
+hands it over itself (``WalletSyncer._judge_unanswered``). It is hidden by the
+same three rules: reverting is a reason to judge it, not to hide it.
 """
 
 from __future__ import annotations

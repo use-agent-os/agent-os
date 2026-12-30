@@ -63,7 +63,7 @@ reads (with `unlock_mode = "auto"` a read can unlock the vault).
   `wallet.balances` reports per chain and the CLI prints under the table.
   A token that has never answered is not asked again on every pass, only on
   the hourly full read, a resync, or when it moves; the read stays `partial`
-  until it answers.
+  until it answers or is hidden as junk (below).
   `trading.status` and `trading.portfolio` carry `syncing` and `syncKind`,
   why the pass in flight runs: `background` (the loop's own clock),
   `requested` (a resync, a wallet import, a `--refresh`) or `initial` (a
@@ -74,7 +74,10 @@ reads (with `unlock_mode = "auto"` a read can unlock the vault).
   A token is hidden automatically when nobody lists it (not in the chain's
   token lists), nobody trades it (no DexScreener pool with at least
   $1,000 behind it; an unreachable price source is not a verdict) and the
-  wallet never acted on it (never sold, sent, swapped or quoted it). Hidden
+  wallet never acted on it (never sold, sent, swapped or quoted it). A token
+  whose contract reverts `balanceOf` is judged by the same rule, and once
+  hidden no longer keeps the read `partial`; a timeout, a rate limit or any
+  other failure of the node never gets a token judged. Hidden
   tokens keep their ledger rows — the balance is real — but are left out of
   balances, portfolio, history, the totals, the agent's view and the sync's
   every-60-seconds scan (they are re-read hourly and re-judged daily, so a
