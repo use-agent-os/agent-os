@@ -87,6 +87,34 @@ def test_scrub_leaves_unrelated_text_alone() -> None:
     assert scrub_rpc_urls("", urls) == ""
 
 
+@pytest.mark.parametrize(
+    ("url", "echoed"),
+    [
+        (f"https://base.example/v2?apikey={RPC_KEY}", RPC_KEY),
+        (f"https://lb.example/ogrpc?network=base&dkey={RPC_KEY}", RPC_KEY),
+        # A provider may quote the key as configured or percent-decoded.
+        ("https://base.example/?apikey=dummy%2Fkey%2B0123", "dummy%2Fkey%2B0123"),
+        ("https://base.example/?apikey=dummy%2Fkey%2B0123", "dummy/key+0123"),
+        ("https://base.example/v2/dummy%2Bkey%3D0123", "dummy+key=0123"),
+        (f"https://{RPC_KEY}@base.example/", RPC_KEY),
+        (f"https://user:{RPC_KEY}@base.example/", RPC_KEY),
+    ],
+)
+def test_scrub_hides_a_key_quoted_without_its_url(url: str, echoed: str) -> None:
+    from agentos.trading.chains import scrub_rpc_urls
+
+    assert scrub_rpc_urls(f"invalid key {echoed}: denied", [url]) == "invalid key …: denied"
+
+
+def test_scrub_hides_a_key_that_starts_with_another_urls_key() -> None:
+    from agentos.trading.chains import scrub_rpc_urls
+
+    urls = [f"https://a.example/a-much-longer-path?apikey={RPC_KEY}", "https://b.example/v2/"]
+    urls.append(f"https://b.example/?k={RPC_KEY}-second")
+    for ordered in (urls, urls[::-1]):
+        assert scrub_rpc_urls(f"bad {RPC_KEY}-second", ordered) == "bad …"
+
+
 def _load(path: Path, name: str) -> Any:
     spec = importlib.util.spec_from_file_location(name, path)
     assert spec is not None and spec.loader is not None

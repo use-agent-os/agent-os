@@ -23,7 +23,7 @@ from structlog.testing import capture_logs
 
 from agentos.gateway.config import GatewayConfig, TradingConfig
 from agentos.trading.chains import BASE, MULTICALL3, NATIVE_ADDRESS, ROBINHOOD
-from agentos.trading.evm import EvmClient, EvmTransportError
+from agentos.trading.evm import EvmClient, EvmRpcError, EvmTransportError
 from agentos.trading.ledger import Ledger
 from agentos.trading.prices import PriceService, TokenMeta, native_token
 from agentos.trading.service import SYNC_REQUESTED, TradingService
@@ -50,7 +50,9 @@ PUBLIC = "https://public.rpc.test/"
 BASE_HOST = "mainnet.base.org"
 RH_HOST = "rpc.mainnet.chain.robinhood.com"
 CUSTOM_HOST = "custom.rpc.test"
-CUSTOM_BASE = f"https://{CUSTOM_HOST}/v2/dummy-key-0123456789"
+CUSTOM_KEY = "dummy-key-0123456789"
+CUSTOM_BASE = f"https://{CUSTOM_HOST}/v2/{CUSTOM_KEY}"
+CUSTOM_QUERY = f"https://{CUSTOM_HOST}/v2?apikey={CUSTOM_KEY}"
 
 
 # ── A: a token that never answers ──────────────────────────────────────────
@@ -589,6 +591,55 @@ class TestRpcUrlChange:
             await service.stop()
 
 
+class TestClientErrorsHideTheKey:
+    """The node's own words are scrubbed where they enter the engine."""
+
+    @staticmethod
+    async def _error(url: str, answer: Any, *, batch: bool = False) -> str:
+        async with httpx.AsyncClient(transport=httpx.MockTransport(answer)) as http:
+            client = EvmClient(url, http=http)
+            with pytest.raises((EvmRpcError, EvmTransportError)) as caught:
+                if batch:
+                    await client.batch([("eth_blockNumber", [])])
+                else:
+                    await client.block_number()
+        return str(caught.value)
+
+    @pytest.mark.parametrize("url", [CUSTOM_BASE, CUSTOM_QUERY])
+    async def test_every_kind_of_error(self, url: str) -> None:
+        words = f"key {CUSTOM_KEY} is not allowed"
+
+        def refused(request: httpx.Request) -> httpx.Response:
+            return httpx.Response(403, json={"error": {"message": words}})
+
+        def answered(request: httpx.Request) -> httpx.Response:
+            return httpx.Response(200, json={"error": {"code": -32000, "message": words}})
+
+        def bare(request: httpx.Request) -> httpx.Response:
+            return httpx.Response(200, json={"error": words})
+
+        def item(request: httpx.Request) -> httpx.Response:
+            sent = json.loads(request.content)[0]
+            return httpx.Response(200, json=[{"id": sent["id"], "error": {"message": words}}])
+
+        def broken(request: httpx.Request) -> httpx.Response:
+            raise httpx.ConnectError(words, request=request)
+
+        hidden = "key … is not allowed"
+        assert await self._error(url, refused) == f"https://{CUSTOM_HOST}/…: HTTP 403 ({hidden})"
+        assert await self._error(url, answered) == hidden
+        assert await self._error(url, bare) == hidden
+        assert await self._error(url, item, batch=True) == hidden
+        assert await self._error(url, broken) == f"https://{CUSTOM_HOST}/…: {hidden}"
+
+    @pytest.mark.parametrize("url", [CUSTOM_BASE, CUSTOM_QUERY])
+    async def test_a_key_at_the_length_limit_is_not_cut_in_half(self, url: str) -> None:
+        def refused(request: httpx.Request) -> httpx.Response:
+            return httpx.Response(403, json={"error": {"message": "x" * 145 + CUSTOM_KEY}})
+
+        assert "dummy" not in await self._error(url, refused)
+
+
 # ── D: refused credentials ─────────────────────────────────────────────────
 
 
@@ -672,6 +723,28 @@ class TestRefusedKey:
         await service.sync_all()
         assert _read(service, 8453)["reason"].startswith("paused, key refused")
         assert "dummy-key" not in _read(service, 8453)["reason"]
+
+    @pytest.mark.parametrize("url", [CUSTOM_BASE, CUSTOM_QUERY])
+    async def test_no_reason_or_log_shows_a_key_the_provider_repeats_alone(
+        self, funded_service: TradingService, gate: Gate, url: str
+    ) -> None:
+        service = funded_service
+        service.config.rpc_urls = {"8453": url}
+        await service.sync_all()
+        gate.refuse[CUSTOM_HOST] = 403
+        gate.messages[CUSTOM_HOST] = f"invalid key {CUSTOM_KEY}"
+        with capture_logs() as logs:
+            await service.sync_all()  # one refusal: the read fails, nothing is paused yet
+            reason = _read(service, 8453)["reason"]
+            assert "HTTP 403 (invalid key …)" in reason
+            assert not reason.startswith("paused")
+            await service.sync_all()  # the second refusal pauses
+            row = _chain_row(await service.status(), 8453)
+            assert "HTTP 403 (invalid key …)" in row["authPauseReason"]
+            await service.sync_all()
+        assert _read(service, 8453)["reason"].startswith("paused, key refused")
+        assert "dummy-key" not in json.dumps([row, _read(service, 8453)])
+        assert "dummy-key" not in repr(logs)
 
     async def test_a_requested_sync_still_tries_and_a_success_ends_the_pause(
         self, funded_service: TradingService, gate: Gate
