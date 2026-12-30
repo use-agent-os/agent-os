@@ -485,18 +485,24 @@ SigningAuthority = Literal["order_approval", "mandate_approval", "agent_policy",
 class _PlacementAuthority:
     """The authority an order was placed under, as the engine placed it (#4266).
 
-    Held in memory only, beside the signer: the guardrails' verdict for an
-    agent order, the operator connection for a manual one. The signer reads an
-    order's ``agent_policy`` / ``operator_session`` from here, never from the
-    row, and a row that no longer names who placed it is not signed. A gateway
-    restart loses the record, and with it the order's authority: an order in
-    flight then has no one's word to sign on.
+    Held in memory only, beside the signer: who placed the order, and the
+    guardrails' verdict for an agent's. The signer reads an order's
+    ``agent_policy`` / ``operator_session`` from here, never from the row, and
+    a row that no longer names who placed it is not signed. A gateway restart
+    loses the record, and with it the order's authority: an order in flight
+    then has no one's word to sign on.
+
+    The order's ``session_key`` is not part of it, on purpose (#4275). The
+    operator is proven once, by the gateway, when the order is placed
+    (``rpc_trading._initiator``); the key only files the order under a chat,
+    and for a manual order it is whatever the client sent, so comparing it at
+    the signature would prove nothing. Nor does a closed or different
+    connection withdraw the operator's word: an order they placed outlives the
+    window it was placed from.
     """
 
     #: Who the engine placed the order for: ``agent`` or ``manual``.
     initiator: str
-    #: The operator connection (session) a manual order was placed on.
-    session_key: str | None = None
     #: The guardrails' verdict for an agent order, once it has been judged.
     verdict: guardrails.GuardVerdict | None = None
 
@@ -5385,8 +5391,7 @@ class TradingService:
         (#4266).
         """
         self._placement_authorities[str(row["order_id"])] = _PlacementAuthority(
-            initiator=str(row.get("initiator") or ""),
-            session_key=row.get("session_key"),
+            initiator=str(row.get("initiator") or "")
         )
         try:
             self.ledger.insert_order(row)
@@ -5587,7 +5592,8 @@ class TradingService:
           without parking (under the threshold, inside the cap), as this
           engine placed it.
         * ``operator_session``: the operator's own order, placed by this
-          engine on a connection that proved the operator.
+          engine on a connection that proved the operator. Proven at the
+          placement only: the connection may be gone by the signature.
 
         ``agent_policy`` and ``operator_session`` are read from the engine's
         own memory of the placement (``_placement_authorities``), never from
