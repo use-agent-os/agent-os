@@ -126,13 +126,10 @@ def _row(**fields: Any) -> dict[str, Any]:
     }
 
 
-def _placed(
-    initiator: str, *, session_key: str | None = None, decision: str = "allow"
-) -> _PlacementAuthority:
+def _placed(initiator: str, *, decision: str = "allow") -> _PlacementAuthority:
     """What the engine remembers of an order it placed: who placed it, on what word."""
     return _PlacementAuthority(
         initiator=initiator,
-        session_key=session_key,
         verdict=guardrails.GuardVerdict(
             decision=decision,  # type: ignore[arg-type]
             value_usd=10.0,
@@ -263,8 +260,8 @@ def test_an_agent_order_the_guardrails_let_through() -> None:
 
 
 def test_the_operators_own_order() -> None:
-    """The session the row carries is the one the engine holds in memory of it."""
-    service = _service(placements={"ord_1": _placed("manual", session_key="sess_1")})
+    """A manual order signs on the operator's word; no session is recorded (#4275)."""
+    service = _service(placements={"ord_1": _placed("manual")})
     assert service._signing_authority(_row(initiator="manual")) == "operator_session"
 
 
@@ -399,7 +396,7 @@ def test_a_finished_order_is_not_signed_again(status: str) -> None:
     service = _service(
         bindings={"ord_1": bound},
         mandates={"dca_1": STANDING},
-        placements={"ord_1": _placed("manual", session_key="sess_1")},
+        placements={"ord_1": _placed("manual")},
     )
     for fields in ({}, {"mandate_id": "dca_1"}):
         with pytest.raises(TradingError) as err:

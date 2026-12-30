@@ -484,8 +484,9 @@ class _PlacementAuthority:
     """The authority an order was placed under, as the engine placed it (#4266).
 
     Held in memory only, beside the signer: the guardrails' verdict for an
-    agent order, the operator connection for a manual one. The signer reads an
-    order's ``agent_policy`` / ``operator_session`` from here, never from the
+    agent order, the operator's own placing for a manual one (the connection
+    it was placed on is deliberately not recorded or checked, #4275). The
+    signer reads an order's ``agent_policy`` / ``operator_session`` from here, never from the
     row, and a row that no longer names who placed it is not signed. A gateway
     restart loses the record, and with it the order's authority: an order in
     flight then has no one's word to sign on.
@@ -493,8 +494,6 @@ class _PlacementAuthority:
 
     #: Who the engine placed the order for: ``agent`` or ``manual``.
     initiator: str
-    #: The operator connection (session) a manual order was placed on.
-    session_key: str | None = None
     #: The guardrails' verdict for an agent order, once it has been judged.
     verdict: guardrails.GuardVerdict | None = None
 
@@ -5351,7 +5350,6 @@ class TradingService:
         """
         self._placement_authorities[str(row["order_id"])] = _PlacementAuthority(
             initiator=str(row.get("initiator") or ""),
-            session_key=row.get("session_key"),
         )
         try:
             self.ledger.insert_order(row)
