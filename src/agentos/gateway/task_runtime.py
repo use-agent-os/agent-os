@@ -38,6 +38,7 @@ from agentos.acp.attachments import discard_snapshots, names_snapshots
 from agentos.engine.outcome import completed_outcome, outcome_from_error
 from agentos.engine.steering import SteeringMessage, bind_steering
 from agentos.engine.turn_progress import TurnStopSignal, bind_turn_stop_signal
+from agentos.gateway.background_completion import TurnAnswerWatch
 from agentos.gateway.routing import (
     PARENT_COLLECTS_METADATA_KEY,
     RouteEnvelope,
@@ -188,6 +189,9 @@ _IDEMPOTENCY_SCAN_LIMIT = 50
 _OWNER_SPAWNS_MAX = 4096
 #: Turns remembered for the unlock their wakes follow (``TaskRuntime._note_wake_unlock``).
 _WAKE_UNLOCKS_MAX = 4096
+
+#: How many ended turns' answered chats are remembered.
+_ANSWERED_CHATS_MAX = 4096
 
 
 @dataclass(frozen=True)
@@ -546,6 +550,8 @@ class _RuntimeTask:
     tool_started_ms: int | None = None
     #: Tool calls started and not yet answered: tool use id -> (name, start ms).
     open_tools: dict[str, tuple[str | None, int]] = field(default_factory=dict)
+    #: What the turn has told its chat (:meth:`TaskRuntime.answered_chat`).
+    answer: TurnAnswerWatch = field(default_factory=TurnAnswerWatch)
 
     def note_stream_event(self, event: Any) -> bool:
         """Follow the turn's tool calls from its stream; True when the current tool changed.
@@ -899,6 +905,9 @@ class TaskRuntime:
         #: wake its children send back follows (:meth:`_note_wake_unlock`). In
         #: memory only: after a restart every wake runs locked.
         self._wake_unlocks: OrderedDict[str, UnlockRef] = OrderedDict()
+        #: task id of a turn that succeeded -> the chat it answered
+        #: (:meth:`answered_chat`). In memory only.
+        self._answered_chats: OrderedDict[str, tuple[str, str | None, str | None]] = OrderedDict()
         self._owner_standing: OwnerStanding | None = None
         self._state_lock = asyncio.Lock()
         # In-flight counters track tasks that have actually acquired a slot.
@@ -1028,12 +1037,35 @@ class TaskRuntime:
         if task.terminal_emitted:
             return
         try:
+            task.answer.note(event)
             changed = task.note_stream_event(event)
         except Exception:  # noqa: BLE001 - bookkeeping never fails a turn
             log.debug("task_runtime.tool_tracking_failed", exc_info=True)
             return
         if changed:
             self._notify_changed("tool")
+
+    def _note_answered_chat(self, task: _RuntimeTask) -> None:
+        try:
+            chat = task.answer.answered_chat(task.envelope, task.stream_event_sink)
+        except Exception:  # noqa: BLE001 - unknown is "not answered"; a turn still ends
+            log.debug("task_runtime.answered_chat_failed", exc_info=True)
+            return
+        if chat is None:
+            return
+        self._answered_chats[task.task_id] = chat
+        while len(self._answered_chats) > _ANSWERED_CHATS_MAX:
+            self._answered_chats.popitem(last=False)
+
+    def answered_chat(self, task_id: str) -> tuple[str, str | None, str | None] | None:
+        """The chat ``(channel, to, thread)`` the ended turn *task_id* answered.
+
+        Known from the moment the turn is no longer active. ``None`` unless it
+        succeeded and surely gave that chat an answer, after it last took a
+        subagent's result in; also for a turn that still runs, and after a
+        restart.
+        """
+        return self._answered_chats.get(task_id)
 
     @property
     def terminal_publications(self) -> TerminalPublications:
@@ -4005,6 +4037,8 @@ class TaskRuntime:
                 self._running_by_session.pop(task.envelope.session_key, None)
             self._tasks.pop(task.task_id, None)
             self._note_owner_turn_end(task)
+            if status == AgentTaskStatus.SUCCEEDED:
+                self._note_answered_chat(task)
             self._reporting[task.task_id] = task.reported
             # Keep the short write lock stable for this session. Popping it can
             # split callers across old/new lock objects while callbacks or

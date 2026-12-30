@@ -2553,6 +2553,8 @@ report (`usage.operator_required`): run it again once the command ends.
 
 ```sh
 agentos cost [--by-model] [--json] [--csv]
+agentos cost --daily [--start-date YYYY-MM-DD] [--end-date YYYY-MM-DD] [--tz <zone>]
+agentos cost --by-agent [--start-date YYYY-MM-DD] [--end-date YYYY-MM-DD] [--tz <zone>]
 agentos cost --start-date YYYY-MM-DD --end-date YYYY-MM-DD
 agentos cost --agent-id <agent-id> --channel-type <channel-type>
 agentos cost --tool-name <tool-name> --skill <skill-name>
@@ -2563,6 +2565,9 @@ agentos cost --export /path/to/export.csv
 | Option | Purpose |
 | --- | --- |
 | `--by-model` | Group aggregate rows by model. |
+| `--daily` | One row per day of the date range (below). |
+| `--by-agent` | One row per agent for the date range (below). |
+| `--tz` | With `--daily` or `--by-agent`: where a day starts, as an IANA name (`Europe/Berlin`) or a UTC offset (`+07:00`). Default: this machine's time zone. |
 | `--json` | Emit machine-readable JSON. |
 | `--csv` | Emit machine-readable CSV. |
 | `--start-date` | Filter by start date (YYYY-MM-DD). |
@@ -2573,6 +2578,24 @@ agentos cost --export /path/to/export.csv
 | `--skill` | Filter by skill name. |
 | `--limit` | Max breakdown rows, most recent first (default 500, max 5000); `truncated` says whether more matched. |
 | `--export` | Path to export results (JSON/CSV). |
+
+`--daily` and `--by-agent` print the sums of the `usage.daily` RPC, the ones the
+Usage page shows. They differ from the other views:
+
+- They cover a date range: the last 7 days ending today by default, at most 400
+  days. With only `--end-date`, the 7 days up to it; with only `--start-date`,
+  from it to today. The dates are days in `--tz`, not UTC days.
+- The gateway sums every recorded call in the range, so no row limit applies
+  and the total is complete. They take no agent, channel, tool or skill filter
+  and no `--limit`; combining them is an error, as is using more than one of
+  `--by-model`, `--daily` and `--by-agent`.
+- A day before the first recorded call is shown as "not recorded", not as $0.
+  In `--json` that day has `recorded: false` and `null` figures (empty cells in
+  CSV), and `totals` is `null` when nothing in the range was recorded. A day
+  after the first record on which nothing was written shows $0.
+- Usage with no agent id is listed as "Unattributed" (`agentId: ""`).
+- Usage across all agents is yours: from an agent's shell they are refused
+  (`usage.operator_required`), even with the agent's token.
 
 ### `agentos usage quota`
 

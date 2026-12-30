@@ -64,11 +64,27 @@ agentos cost --by-model
 Use this when Pilot Router is enabled and you want to see which models carried
 the recent workload.
 
+## Group by Day or Agent
+
+```sh
+agentos cost --daily
+agentos cost --by-agent --start-date 2026-12-01 --end-date 2026-12-31
+agentos cost --daily --tz Europe/Berlin
+```
+
+Both cover a date range (the last 7 days by default) with days cut in this
+machine's time zone, and print the sums described in
+[Usage per Day](#usage-per-day). The total covers every recorded call in the
+range, whatever the number of sessions. Days before the first record are shown
+as "not recorded". See [`cli.md`](cli.md#cost-diagnostics-and-replay) for the
+options.
+
 ## Use JSON Output
 
 ```sh
 agentos cost --json
 agentos cost --by-model --json
+agentos cost --daily --json
 ```
 
 JSON output is useful for local dashboards, regression checks, and automated

@@ -341,6 +341,19 @@ started it once:
   runs (spawning and yielding are separate steps) has its line held until the
   turn ends: if the turn yielded meanwhile, the wake turn's answer replaces
   it; if you stopped the turn (`/abort`) or reset the chat, it is not sent.
+  Nor is it sent when that turn took the subagent's end in itself and then
+  answered this chat, with text or a `message` send to it: it waited with
+  `sessions_yield(session_key=...)` until the subagent's run ended, or read
+  the finished answer with `sessions_history` (the last `answer_offset` page,
+  or a listing of up to 3,900 characters that ends with it; a longer listing
+  may reach the model cut, so the line is still sent). The line is still sent
+  after a wait that timed out, a status look with `timeout_seconds=0`, a turn
+  that failed or was replaced by your next message, and for a later run of the
+  same subagent. It is also sent when the turn said nothing after it took the
+  result in, answered `NO_REPLY`, or answered only at the console, in another
+  chat, or in one that cannot be told to be this one. A wake turn that waited
+  for a subagent this way and then said nothing sends that line, not the fixed
+  words described below.
   Held lines live in the gateway's memory; a restart in that window drops
   them (the completion is still recorded on the parent session).
 - A scheduled run sends neither: it collects its subagents inside its turn and
@@ -430,6 +443,12 @@ session:
   the group of the turn that spawned it, and the replaced attempt leaves its
   own group. When a later turn retried it, its first group wakes the parent
   (once) as soon as the rest of that group is done, without waiting for it.
+  While the retry is still starting, the attempt it retries counts as not
+  finished in its group: a sibling that ends meanwhile does not wake the
+  parent without it. Once the retry has started, or its spawn failed and the
+  attempt is current again, the group is looked at again, and a complete one
+  wakes the parent when the turn that asked for the retry has ended. If you
+  stopped that turn (`/abort`), that wake is not sent.
   A completion of the previous attempt that arrives while the retry is
   still starting is held: dropped once the retry has started, and reported
   to the parent once (like any report) when the retry's spawn fails and the

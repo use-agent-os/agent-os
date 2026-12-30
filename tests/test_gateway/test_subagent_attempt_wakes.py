@@ -367,3 +367,232 @@ async def test_the_inbox_lists_each_current_attempt_once_beside_the_outbox_wake(
     await _restart_and_replay(rig, monkeypatch)
     assert len(rig.workers.wakes) == 1
     assert await children() == []
+
+
+async def _recheck_done() -> None:
+    while spawn_retry._releases or spawn_retry._finishes:
+        await asyncio.gather(*spawn_retry._releases, *spawn_retry._finishes)
+    await _settled()
+
+
+@pytest.mark.parametrize("outcome", ["started", "failed", "failed-write"])
+@pytest.mark.parametrize("first_ended", [True, False], ids=["a-ended", "a-running"])
+async def test_a_sibling_ending_while_a_retry_starts_does_not_wake_the_group(
+    rig: _Rig, monkeypatch: pytest.MonkeyPatch, first_ended: bool, outcome: str
+) -> None:
+    """Item 4 of #4293: the group waits for the retry's outcome, then wakes once.
+
+    With a failed spawn the retried attempt is the group's again, also when
+    the write that takes its mark back fails.
+    """
+    first = await rig.spawn(task="a")
+    sibling = await rig.spawn(task="b")
+    await _until(lambda: {first, sibling} <= set(rig.workers.started), "both to start")
+    await rig.yield_turn()
+    if first_ended:
+        rig.workers.gate(first).set()
+        await _until(lambda: rig.ended(first), "A's end")
+    enqueue, write_attempt = rig.runtime.enqueue, spawn_retry.write_attempt
+
+    async def _write(mgr: Any, key: str, record: dict[str, Any]) -> None:
+        if key == first and "superseded_by" not in record:
+            raise RuntimeError("row write failed")
+        await write_attempt(mgr, key, record)
+
+    async def _sibling_ends_then_outcome(*args: Any, **kwargs: Any) -> Any:
+        rig.workers.gate(sibling).set()
+        await _until(lambda: rig.ended(sibling), "the sibling's end")
+        assert (await rig.wake_row())["state"] == "awaiting"
+        assert rig.workers.wakes == []
+        assert (
+            await subagent_announce.spawn_group_pending(MAIN, rig.turn, session_manager=rig.manager)
+        ) == [first]
+        if outcome == "started":
+            return await enqueue(*args, **kwargs)
+        if outcome == "failed-write":
+            monkeypatch.setattr(spawn_retry, "write_attempt", _write)
+        raise ToolError("harness unavailable")
+
+    monkeypatch.setattr(rig.runtime, "enqueue", _sibling_ends_then_outcome)
+    later = f"{rig.turn}-later"
+    if outcome == "started":
+        await rig.spawn(turn=later, retry_of=first)
+    else:
+        with pytest.raises(ToolError, match="harness unavailable"):
+            await rig.spawn(turn=later, retry_of=first)
+    monkeypatch.setattr(rig.runtime, "enqueue", enqueue)
+    monkeypatch.setattr(spawn_retry, "write_attempt", write_attempt)
+    await _recheck_done()
+
+    if outcome != "started" and not first_ended:
+        # Current again and still running: the group goes on waiting for it.
+        assert (await rig.wake_row())["state"] == "awaiting"
+        rig.workers.gate(first).set()
+    await _until(lambda: len(rig.workers.wakes) == 1, "the group's wake")
+    expected = [sibling] if outcome == "started" else [first, sibling]
+    assert sorted(await rig.woken_with()) == sorted(expected)
+
+    if outcome != "failed-write":
+        await _restart_and_replay(rig, monkeypatch)
+    assert len(rig.workers.wakes) == 1
+
+
+async def test_a_retry_that_ends_before_its_spawn_returns_still_wakes_the_group(
+    rig: _Rig, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The new attempt's own end finds the old one still counted: the recheck wakes."""
+    first = await rig.spawn(task="a")
+    await _until(lambda: first in rig.workers.started, "A to start")
+    rig.workers.gate(first).set()
+    await rig.yield_turn(f"{rig.turn}-other")
+    await _until(lambda: rig.ended(first), "A's end")
+    # The same turn's group, closed while the retry's spawn is still under way.
+    enqueue = rig.runtime.enqueue
+
+    async def _ends_at_once(*args: Any, **kwargs: Any) -> Any:
+        handle = await enqueue(*args, **kwargs)
+        await _until(lambda: len(rig.workers.started) == 2, "the retry to start")
+        rig.workers.gate(rig.workers.started[-1]).set()
+        await rig.yield_turn()
+        await _until(lambda: rig.ended(rig.workers.started[-1]), "the retry's end")
+        assert rig.workers.wakes == []
+        return handle
+
+    monkeypatch.setattr(rig.runtime, "enqueue", _ends_at_once)
+    retry = await rig.spawn(retry_of=first)
+    monkeypatch.setattr(rig.runtime, "enqueue", enqueue)
+    await _recheck_done()
+    await _until(lambda: len(rig.workers.wakes) == 1, "the wake")
+    assert await rig.woken_with() == [retry]
+
+
+async def test_a_claim_cancelled_while_a_sibling_ended_still_wakes_the_group(
+    rig: _Rig, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    first = await rig.spawn(task="a")
+    sibling = await rig.spawn(task="b")
+    await _until(lambda: {first, sibling} <= set(rig.workers.started), "both to start")
+    await rig.yield_turn()
+    rig.workers.gate(first).set()
+    await _until(lambda: rig.ended(first), "A's end")
+    write_attempt = spawn_retry.write_attempt
+    marked = asyncio.Event()
+
+    async def _write(mgr: Any, key: str, record: dict[str, Any]) -> None:
+        await write_attempt(mgr, key, record)
+        if record.get("superseded_by"):
+            marked.set()
+            await asyncio.Event().wait()  # until the cancel
+
+    monkeypatch.setattr(spawn_retry, "write_attempt", _write)
+    call = asyncio.ensure_future(rig.spawn(turn=f"{rig.turn}-later", retry_of=first))
+    await marked.wait()
+    rig.workers.gate(sibling).set()
+    await _until(lambda: rig.ended(sibling), "the sibling's end")
+    assert (await rig.wake_row())["state"] == "awaiting"
+    call.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await call
+    await _recheck_done()
+    await _until(lambda: len(rig.workers.wakes) == 1, "the wake")
+    assert sorted(await rig.woken_with()) == sorted([first, sibling])
+
+
+@pytest.mark.parametrize(
+    "source,woken", [("channel_abort", False), ("queue_interrupt", True), ("preempt", True)]
+)
+async def test_stopping_the_turn_that_retries_drops_the_wake_that_waited_for_it(
+    rig: _Rig, monkeypatch: pytest.MonkeyPatch, source: str, woken: bool
+) -> None:
+    """After ``/abort`` nothing more arrives; a turn merely replaced loses no wake."""
+    first = await rig.spawn(task="a")
+    sibling = await rig.spawn(task="b")
+    await _until(lambda: {first, sibling} <= set(rig.workers.started), "both to start")
+    await rig.yield_turn()
+    rig.workers.gate(first).set()
+    await _until(lambda: rig.ended(first), "A's end")
+    spawning = asyncio.Event()
+
+    async def _starting(*_args: Any, **_kwargs: Any) -> Any:
+        spawning.set()
+        await asyncio.Event().wait()  # until the stop
+
+    turns: list[str] = []
+    workers_call = _Workers.__call__
+
+    async def _turn(workers: _Workers, run: Any) -> None:
+        if run.session_key == MAIN and run.message == "retry it":
+            turns.append(run.task_id)
+            monkeypatch.setattr(rig.runtime, "enqueue", _starting)
+            await rig.spawn(turn=run.task_id, retry_of=first)
+        await workers_call(workers, run)
+
+    monkeypatch.setattr(_Workers, "__call__", _turn)
+    enqueue = rig.runtime.enqueue
+    await rig.runtime.send(MAIN, "retry it")
+    await _until(spawning.is_set, "the retry to be starting")
+    monkeypatch.setattr(rig.runtime, "enqueue", enqueue)
+    rig.workers.gate(sibling).set()
+    await _until(lambda: rig.ended(sibling), "the sibling's end")
+    await rig.runtime.cancel(task_id=turns[0], source=source, reason=source)
+    await rig.runtime.wait(turns[0])
+    await _recheck_done()
+
+    row = await rig.wake_row()
+    if woken:
+        await _until(lambda: len(rig.workers.wakes) == 1, "the wake")
+        assert sorted(await rig.woken_with()) == sorted([first, sibling])
+    else:
+        assert (row["state"], row["reason"]) == ("dropped", "parent_aborted")
+        assert rig.workers.wakes == []
+
+
+async def test_a_restart_while_a_retry_starts_still_wakes_the_group_once(
+    rig: _Rig, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The next boot releases the stranded mark and finds the group complete."""
+    first = await rig.spawn(task="a")
+    sibling = await rig.spawn(task="b")
+    await _until(lambda: {first, sibling} <= set(rig.workers.started), "both to start")
+    await rig.yield_turn()
+    rig.workers.gate(first).set()
+    await _until(lambda: rig.ended(first), "A's end")
+    await spawn_retry.claim_retry(
+        rig.manager,
+        None,
+        first,
+        parent_session_key=MAIN,
+        runtime=None,
+        gateway_config=GatewayConfig(),
+    )
+    rig.workers.gate(sibling).set()
+    await _until(lambda: rig.ended(sibling), "the sibling's end")
+    assert (await rig.wake_row())["state"] == "awaiting"
+
+    monkeypatch.setattr(attempts, "_SUPERSEDED", set())
+    monkeypatch.setattr(attempts, "_RETRY_OUTCOMES", {})
+    monkeypatch.setattr(attempts, "_PENDING_RETRIES", {})
+    monkeypatch.setattr(subagent_announce, "_tracker", subagent_announce.SpawnGroupTracker())
+    assert await spawn_retry.release_stranded_superseded_marks(rig.manager) == 1
+    for _boot in range(2):
+        await subagent_announce.reconcile_awaiting_wakes(
+            session_manager=rig.manager, task_runtime=rig.runtime
+        )
+    await _until(lambda: len(rig.workers.wakes) == 1, "the wake")
+    assert sorted(await rig.woken_with()) == sorted([first, sibling])
+
+
+async def test_an_inline_wait_does_not_give_up_on_a_child_whose_retry_starts(rig: _Rig) -> None:
+    """No run stands behind it, but it is not lost: its row keeps how it ended."""
+    first = await rig.spawn(task="a")
+    rig.workers.gate(first).set()
+    await _until(lambda: rig.ended(first), "A's end")
+    before = (await rig.manager.get_session(first)).status
+    record = attempts.attempt_of((await rig.manager.get_session(first)).origin)
+    assert record is not None
+    attempts.retry_pending(record["id"])
+    try:
+        await subagent_announce._finish_lost_child(first, session_manager=rig.manager)
+        assert (await rig.manager.get_session(first)).status == before
+    finally:
+        attempts.retry_released(record["id"])

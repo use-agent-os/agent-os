@@ -370,7 +370,9 @@ revoked devices is outside the seal: someone who can write the file on the
 gateway's machine can put back an older copy, as they could do anything else
 there.
 
-Revoking a device ends its connections and sessions at once. If the file
+Revoking a device ends its connections and sessions at once. The download
+links it was given stop working with it, and so they do when the file fails
+its integrity check or the device's token is rotated. If the file
 cannot be written, the device is out only until the gateway restarts, and the
 gateway says so instead of reporting a revocation that will not last.
 

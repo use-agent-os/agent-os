@@ -54,8 +54,10 @@ import { Input } from '@/web/components/ui/input'
 import { EmptyState, ErrorState, LoadingRegion, Skeleton } from '@/web/components/ui/states'
 import { Switch } from '@/web/components/ui/switch'
 import { useUnlock } from '@/web/features/setup/UnlockApprovals'
+import { afterConfigWrite } from '../config-editor'
 import { useRegisterFields } from '../fields'
 import { Disclosure, Notice, SectionActions } from '../ui'
+import { maxChildrenText, parseMaxChildren, withMaxChildren } from './agent-children'
 import { useWriteGate } from './agents-gate'
 
 // Settings › Agents (overhaul-control-ui 7.5, Appendix A "Agents"): cards,
@@ -85,6 +87,8 @@ function TextField({
   placeholder,
   disabled,
   error,
+  hint,
+  inputMode,
 }: {
   label: string
   value: string
@@ -92,8 +96,11 @@ function TextField({
   placeholder?: string
   disabled?: boolean
   error?: string | null
+  hint?: string
+  inputMode?: 'numeric'
 }) {
   const id = useId()
+  const described = [hint ? `${id}-hint` : '', error ? `${id}-error` : ''].filter(Boolean).join(' ')
   return (
     <div className="flex flex-col gap-1.5">
       <label htmlFor={id} className="font-medium">
@@ -107,9 +114,15 @@ function TextField({
         placeholder={placeholder}
         disabled={disabled}
         aria-invalid={error ? true : undefined}
-        aria-describedby={error ? `${id}-error` : undefined}
+        aria-describedby={described || undefined}
+        inputMode={inputMode}
         onChange={(e) => onChange(e.target.value)}
       />
+      {hint ? (
+        <p id={`${id}-hint`} className="text-small text-text-muted">
+          {hint}
+        </p>
+      ) : null}
       {error ? (
         <p
           id={`${id}-error`}
@@ -150,12 +163,19 @@ function AgentDialog({
   const [form, setForm] = useState<AgentForm>(seed)
   const [toolsText, setToolsText] = useState(seed.tools.join(', '))
   const [idError, setIdError] = useState<string | null>(null)
+  // Kept from when the form opened, as `seed` is: the list may refetch under it.
+  const [maxChildrenSeed] = useState(() =>
+    maxChildrenText(mode === 'edit' ? agents.find((a) => a.id === seed.id) : undefined),
+  )
+  const [maxChildren, setMaxChildren] = useState(maxChildrenSeed)
+  const [maxChildrenError, setMaxChildrenError] = useState<string | null>(null)
   const [error, setError] = useState<string | null>(null)
   const [notice, setNotice] = useState<string | null>(null)
   const [confirmDiscard, setConfirmDiscard] = useState(false)
   const isCreate = mode === 'create'
   const current = withTools(form, toolsText)
-  const dirty = isFormDirty(seed, current)
+  const maxChildrenChanged = maxChildren.trim() !== maxChildrenSeed
+  const dirty = isFormDirty(seed, current) || maxChildrenChanged
 
   const set = <K extends keyof AgentForm>(key: K, value: AgentForm[K]) => {
     setForm((f) => ({ ...f, [key]: value }))
@@ -164,6 +184,8 @@ function AgentDialog({
 
   const done = () => {
     void queryClient.invalidateQueries({ queryKey: ['agents'] })
+    // Agents are configuration too: Settings › Advanced shows them as JSON.
+    void afterConfigWrite(queryClient, null)
     // The request is answered by the operator's own change: close it in the record.
     if (proposal) {
       // A failed deny leaves a request open for an agent that now exists: say so
@@ -176,7 +198,11 @@ function AgentDialog({
   }
 
   const create = useMutation({
-    mutationFn: () => rpc.call('agents.create', buildCreatePayload(current)),
+    mutationFn: (limit: number | null) =>
+      rpc.call('agents.create', {
+        ...buildCreatePayload(current),
+        ...(limit === null ? {} : { subagents: withMaxChildren(undefined, limit) }),
+      }),
     onMutate: () => setError(null),
     onSuccess: () => {
       toast.success(t('webSetAccess.agCreated', { id: form.id.trim() }))
@@ -193,7 +219,21 @@ function AgentDialog({
   })
 
   const update = useMutation({
-    mutationFn: (payload: Record<string, unknown>) => rpc.call('agents.update', payload),
+    mutationFn: async ({
+      payload,
+      limit,
+    }: {
+      payload: Record<string, unknown>
+      /** The new limit; `undefined` when it was left alone. */
+      limit: number | null | undefined
+    }) => {
+      if (limit === undefined) return rpc.call('agents.update', payload)
+      // `subagents` is replaced as a whole. Read it again, so a delegate added
+      // to it since this form opened is not put back to what it was.
+      const data = await rpc.call<{ agents?: RawAgent[] }>('agents.list', {})
+      const now = data?.agents?.find((a) => a.id === seed.id)
+      return rpc.call('agents.update', { ...payload, subagents: withMaxChildren(now, limit) })
+    },
     onMutate: () => setError(null),
     onSuccess: () => {
       toast.success(t('webSetAccess.agUpdated', { id: seed.id }))
@@ -215,6 +255,11 @@ function AgentDialog({
   const submit = (e: React.FormEvent) => {
     e.preventDefault()
     if (saving || write.disabled) return
+    const limit = parseMaxChildren(maxChildren)
+    if (limit === undefined && maxChildrenChanged) {
+      setMaxChildrenError(t('webSetAccess.agFieldMaxChildrenInvalid'))
+      return
+    }
     if (isCreate) {
       const errors = validateCreate(current)
       if (errors.id) {
@@ -225,12 +270,12 @@ function AgentDialog({
         setIdError(t('webSetAccess.agExists', { id: current.id.trim() }))
         return
       }
-      create.mutate()
+      create.mutate(limit ?? null)
       return
     }
     const payload = buildUpdatePayload(seed, current)
-    if (isNoOpUpdate(payload)) setNotice(t('webSetAccess.agNothingToSave'))
-    else update.mutate(payload)
+    if (isNoOpUpdate(payload) && !maxChildrenChanged) setNotice(t('webSetAccess.agNothingToSave'))
+    else update.mutate({ payload, limit: maxChildrenChanged ? limit : undefined })
   }
 
   const requestClose = () => {
@@ -314,6 +359,20 @@ function AgentDialog({
               placeholder={t('webSetAccess.agFieldToolsPlaceholder')}
               onChange={(v) => {
                 setToolsText(v)
+                setNotice(null)
+              }}
+            />
+            <TextField
+              label={t('webSetAccess.agFieldMaxChildren')}
+              value={maxChildren}
+              disabled={saving}
+              inputMode="numeric"
+              placeholder={t('webSetAccess.agGatewayDefault')}
+              hint={t('webSetAccess.agFieldMaxChildrenHint')}
+              error={maxChildrenError}
+              onChange={(v) => {
+                setMaxChildren(v)
+                setMaxChildrenError(null)
                 setNotice(null)
               }}
             />

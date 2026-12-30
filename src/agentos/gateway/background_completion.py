@@ -62,7 +62,9 @@ class _DeliveryTarget:
 class _SynthesisStreamCollector:
     """Collect the final assistant text emitted by one synthesis task."""
 
-    def __init__(self) -> None:
+    def __init__(self, delivery_target: _DeliveryTarget | None = None) -> None:
+        #: The chat the turn's text is delivered to, if any.
+        self.delivery_target = delivery_target
         self._text_deltas: list[str] = []
         self._done_text = ""
         #: ``sessions_spawn`` started children whose results come later.
@@ -71,6 +73,9 @@ class _SynthesisStreamCollector:
         self._message_sends: list[tuple[str | None, str | None]] = []
 
     async def __call__(self, event: Any) -> None:
+        self.note(event)
+
+    def note(self, event: Any) -> None:
         event_kind = _event_kind(event)
         if event_kind == "text_delta":
             text = _optional_str(_event_value(event, "text"))
@@ -117,6 +122,67 @@ class _SynthesisStreamCollector:
 
         text = self.text()
         return bool(text) and _unwrap_sentinel(text) in _SENTINELS
+
+    def answered(self, delivery_target: _DeliveryTarget) -> bool:
+        """Whether the turn surely gave *delivery_target* an answer of its own.
+
+        Text, or a ``message`` send to that chat. Stricter than
+        :meth:`handed_on`, which gives a send whose chat cannot be told the
+        benefit of the doubt: here the doubt means "not answered".
+        """
+        if self.text().strip() and not self.silent():
+            return True
+        chat = (delivery_target.channel_id, delivery_target.thread_id)
+        return any(
+            any(_same_chat_id(sent, asked) for sent in (target, thread_id) for asked in chat)
+            and _message_send_reaches(target, thread_id, delivery_target)
+            for target, thread_id in self._message_sends
+        )
+
+
+#: Tools that give a turn a subagent's result inside itself.
+_RESULT_TOOLS = frozenset({"sessions_yield", "sessions_history"})
+
+
+class TurnAnswerWatch:
+    """What a turn told its chat after it last took a subagent's result in.
+
+    "Let me ask a helper", said before the wait, is not an answer with the
+    helper's result.
+    """
+
+    def __init__(self) -> None:
+        self._since = _SynthesisStreamCollector()
+        self._streamed = False
+
+    def note(self, event: Any) -> None:
+        kind = _event_kind(event)
+        if kind == "tool_result" and _event_value(event, "tool_name") in _RESULT_TOOLS:
+            self._since = _SynthesisStreamCollector()
+            return
+        if kind == "text_delta":
+            self._streamed = True
+        elif kind == "done" and self._streamed:
+            return  # the whole turn's text again, what came before the wait included
+        self._since.note(event)
+
+    def answered_chat(
+        self, envelope: Any, stream_event_sink: Any
+    ) -> tuple[str, str | None, str | None] | None:
+        """The chat ``(channel, to, thread)`` the turn answered, if it surely did.
+
+        A wake turn's text goes where its collector delivers it; any other
+        turn's goes to its route's reply target.
+        """
+        if isinstance(stream_event_sink, _SynthesisStreamCollector):
+            chat = stream_event_sink.delivery_target
+        elif getattr(getattr(envelope, "reply_target", None), "kind", None) == "channel":
+            chat = _delivery_target_from_envelope(envelope)
+        else:
+            chat = None
+        if chat is None or not self._since.answered(chat):
+            return None
+        return (chat.channel_name, chat.channel_id, chat.thread_id)
 
 
 def _id_str(value: Any) -> str | None:
@@ -626,7 +692,7 @@ class BackgroundCompletionManager:
         dispatch_guard: DispatchGuard | None = None,
     ) -> None:
         group_id = self.group_id(parent_session_key, parent_task_id)
-        stream_collector = _SynthesisStreamCollector()
+        stream_collector = _SynthesisStreamCollector(delivery_target)
         handle: Any = None
         try:
             await self._wait_for_parent_task_to_release(task_runtime, parent_task_id)

@@ -112,6 +112,10 @@ export const webSetAccess = defineNamespace('webSetAccess', {
   agFieldDescription: 'Description',
   agFieldTools: 'Tools',
   agFieldToolsPlaceholder: 'Comma-separated, e.g. web_search, bash',
+  agFieldMaxChildren: 'Subagents at once',
+  agFieldMaxChildrenHint:
+    'The most children one session of this agent runs at the same time; more wait their turn. Leave blank for the gateway default.',
+  agFieldMaxChildrenInvalid: 'Enter a whole number from 1, or leave it blank.',
   agFieldWorkspace: 'Workspace',
   agFieldAgentDir: 'Agent directory',
   agFieldEnabled: 'Enabled',
