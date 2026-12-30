@@ -914,6 +914,9 @@ async def _reboot(
     await rig.crash()
     await storage.mark_abandoned_agent_tasks()
     _forget_spawn_groups()
+    # Held completion notices live in the dead process's memory only: the
+    # new process must not send a line the old one was still holding.
+    subagent_announce.reset_held_notices()
     team = rig.team
     team.manager = SessionManager(storage, inject_time_prefix=False)
     rebooted = rigs(team, rig.chat)
@@ -2398,7 +2401,9 @@ class _SlowParent:
     between. With *yields* main closes the group, and its wake turn answers
     with *wake_answer* (nothing at all when empty), unless *wake_does*
     ``delegates`` (spawns one more helper and yields, with no text; the next
-    wake answers), ``messages`` (answers with the message tool, no text), is
+    wake answers), ``messages`` (answers with the message tool to this chat,
+    no text), ``messages_elsewhere`` (the same, to another chat),
+    ``messages_alias`` (the same, under the channel's other name), is
     ``silent`` (``NO_REPLY``), ``yields_empty`` (yields with nothing spawned,
     no text) or ``spawns`` (one more helper it does not yield to, no text;
     its notice is the answer). A helper answers at once,
@@ -2484,15 +2489,20 @@ class _SlowParent:
                     )
                 )
                 reply = ""
-            elif self.turns.count(MAIN) == 2 and self.wake_does == "messages":
+            elif self.turns.count(MAIN) == 2 and self.wake_does.startswith("messages"):
                 # The answer goes out through the message tool; the turn's text is empty.
+                channel, target = {
+                    "messages": ("tg", CHAT),
+                    "messages_elsewhere": ("tg", "9999"),
+                    "messages_alias": ("telegram", CHAT),
+                }[self.wake_does]
                 assert run.stream_event_sink is not None
                 await run.stream_event_sink(
                     ToolResultEvent(
                         tool_use_id="m1",
                         tool_name="message",
                         result='{"ok": true}',
-                        arguments={"channel": "tg", "target": CHAT, "text": self.wake_answer},
+                        arguments={"channel": channel, "target": target, "text": self.wake_answer},
                     )
                 )
                 reply = ""
@@ -2611,6 +2621,34 @@ async def test_settled_waits_for_a_held_notice_that_is_still_on_its_way(
 
     assert len(chat.sent) == 1
     assert chat.texts()[0].endswith("completed with status succeeded.\nHELPER-DONE: 42")
+
+
+async def test_a_held_notice_does_not_survive_a_reboot(
+    rigs: Callable[[Any, _Chat], _Rig], storage: SessionStorage
+) -> None:
+    """#4162 item 9: a notice held by the dead process is not sent by the new one.
+
+    The helper ends while main's turn still runs, so its line is held. The
+    process then dies and boots again on the same store: ``_reboot`` forgets
+    the held notice and its watcher, so nothing the old process was holding
+    can reach the chat afterwards.
+    """
+    team = _SlowParent(SessionManager(storage, inject_time_prefix=False), yields=False)
+    chat = _Chat()
+    rig = rigs(team, chat)
+    await rig.ask("look into the numbers")
+    await _helpers_reported(rig)
+    assert chat.sent == []
+    assert subagent_announce._held_notices
+    assert subagent_announce._notice_watchers
+
+    rebooted = await _reboot(rig, rigs, storage)
+
+    assert subagent_announce._held_notices == {}
+    assert not subagent_announce._notice_watchers
+    team.go_on.set()
+    await _settled(rebooted)
+    assert chat.sent == []
 
 
 async def test_aborting_a_turn_that_did_not_yield_sends_no_notice_for_its_helper(
@@ -2784,7 +2822,7 @@ async def test_a_wake_turn_that_delegates_again_sends_only_the_later_answer(
     assert rig.announce_errors == []
 
 
-@pytest.mark.parametrize("wake_does", ["messages", "silent"])
+@pytest.mark.parametrize("wake_does", ["messages", "messages_alias", "silent"])
 async def test_a_wake_turn_that_answered_another_way_gets_no_notice(
     rigs: Callable[[Any, _Chat], _Rig], storage: SessionStorage, wake_does: str
 ) -> None:
@@ -2804,6 +2842,29 @@ async def test_a_wake_turn_that_answered_another_way_gets_no_notice(
     assert chat.sent == []
     (wake,) = [t for t in await rig.runtime.list(session_key=MAIN) if t.task_id != main_task]
     assert wake.status == "succeeded"
+
+
+async def test_a_wake_turn_that_messages_another_chat_tells_your_chat_in_fixed_words(
+    rigs: Callable[[Any, _Chat], _Rig], storage: SessionStorage
+) -> None:
+    """#4162 item 8: a message-tool answer to another chat is not this chat's answer."""
+    team = _SlowParent(
+        SessionManager(storage, inject_time_prefix=False),
+        yields=True,
+        wake_does="messages_elsewhere",
+    )
+    team.go_on.set()
+    chat = _Chat()
+    rig = rigs(team, chat)
+    main_task = await rig.ask("look into the numbers")
+    await rig.runtime.wait(main_task, timeout=_PATIENCE)
+    await _until(lambda: team.turns.count(MAIN) == 2, "the wake turn")
+    await _settled(rig)
+
+    assert chat.texts() == [WAKE_FAILED_NOTICE]
+    assert chat.sent[0].reply_to == CHAT
+    assert team.turns.count(MAIN) == 2
+    assert rig.announce_errors == []
 
 
 async def test_a_wake_turn_that_yields_to_nothing_tells_your_chat_in_fixed_words(
