@@ -989,7 +989,14 @@ command left open across lines by a quote, heredoc, `$(` or backslash
 continuation), at an elevation no lower than the one the process started at;
 otherwise it asks. In a shell that may expand history (bash, csh or another
 shell started with `-i`, or after `set -H` / `set -o history`), input with a
-history designator (`!…`, a leading `^`) asks. Interactive zsh reads a `#` at
+history designator (`!…`, a leading `^`) asks. Input with a control character
+other than tab and newline (backspace, Ctrl-U, escape, a carriage return in a
+line) asks in every session: a terminal, or the shell's line editor, acts on
+those before the shell reads the line, so the line that runs may not be the line
+sent. A Ctrl-C written alone and a `\r\n` line end do not ask by themselves. The
+input is then read in each way a pipe or a terminal may take it, and asks if one
+of them would. To stop a process, `process` kill works too and does not ask.
+Interactive zsh reads a `#` at
 the start of a word as text, not a comment, unless `interactive_comments` is
 set: in a zsh that may read its input interactively (`zsh -i`, zsh given `-o`
 or a long option, `$SHELL -i` or another program filled in at run time, or a
@@ -1034,10 +1041,17 @@ their arguments counts. Input the reader
 cannot follow (it asks) may have started any shell, so input after it is read as
 for an interactive zsh. Plain `sh` and bash read comments as before, unless input
 to them started one of these or a one-shot terminal command (`ssh host uptime`,
-`tmux ls`). A
+`tmux ls`), or the shell may be interactive (`bash -i`, or one that may expand
+history, as above): bash there takes a `#` as text once `interactive_comments` is
+off, so input is read both ways and asks if either reading does. A comment whose
+text opens a quote or heredoc (`# don't`) keeps the input pending until it
+closes, and asks when a line after it has a `#` too. A
 heredoc whose delimiter is not
 a plain word (`<<$(…)`, `<< <(…)`) asks, and so does one a command never closes,
-or input still holding one at end of input. A complete line that cannot be
+or input still holding one at end of input. In a shell that may expand history,
+a command that runs a line of it or stores one without a designator asks too:
+zsh's and ksh's `r`, `print -s` or `-S`, `fc` and ksh's `hist` unless they list
+(`-l`). A program of your own named `r` asks there as well (`./r` does not). A complete line that cannot be
 classed asks once, and the lines after it are decided on their own. Input not yet run is limited to 64 KiB;
 killing and restarting the process resets it. A foreground
 `exec_command` starts with its input closed. The prompt names the process (its id

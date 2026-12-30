@@ -72,7 +72,9 @@ drops a program's directory (`/bin/rm`), decodes `$'…'`, expands `{a,b}` and
 `{1..3}` (up to 64 words from one word), and looks past what comes before the
 program: `VAR=x`, `env` (its `-S` text split by GNU `env`'s own rules),
 `command`, `exec`, `nohup`, `time`, `nice`, `ionice`, `timeout`, `setsid`,
-`stdbuf`, `chrt`, `taskset`, `xargs`, `busybox`, `sudo` and `doas` (the last
+`stdbuf`, `chrt`, `taskset`, `flock` (its `-c` text too), `strace`, `watch`
+(whose words are text for `sh -c`, unless `-x`), `setarch`, `prlimit`,
+`unshare`, `systemd-run`, `xargs`, `busybox`, `sudo` and `doas` (the last
 two still count as running as root), `function NAME` and `coproc`. It reads
 the commands inside `$(…)`, backticks and `<(…)`, after a `case` pattern's
 `)` (the patterns themselves are matched, never run, so
@@ -87,7 +89,10 @@ that reads its program from stdin (`bash <<EOF`, `sh -s`, `python3 -`,
 `/dev/stdin` as the script, an interpreter given only options), and the
 code a variable hands to a program (`PS4`, `PROMPT_COMMAND`, `EDITOR`,
 `PAGER`, `GIT_EXTERNAL_DIFF`, `GIT_SSH_COMMAND`, `LESSOPEN` and the like are
-read as commands; `BASH_ENV` and `ENV` as the script a shell sources). The
+read as commands; `BASH_ENV` and `ENV` as the script a shell sources), and the
+helper an option of a text program names (`sort --compress-program`, `man -P`
+or `--pager`, `rg --pre` or `--hostname-bin`, `ag`/`ack --pager`; `man -P cat ls`
+runs unasked, `man -P "$P" ls` asks). The
 program `find -exec`, `-execdir`, `-ok` or `-okdir` runs (the words up to `;`
 or `{} +`, for every such action in the `find`, also `gfind` and `bfs`) and
 the one `fd -x`/`--exec` or `-X`/`--exec-batch` runs (up to `;` or the end,
@@ -103,8 +108,9 @@ the command line:
 - **Deleting files:** `rm` with `-r`, `-f`, `--recursive` or `--force`;
   `rm`, `unlink` or `srm` as a command of its own (at the start, or after
   `;`, `&&`, `|`, `(`, a newline, `then`, `do` or one of the wrappers above);
-  `find -delete`, `xargs rm`, `-exec rm`, a deleting program `find -exec` or
-  `fd -x` runs (`find … -exec unlink {} \;`, `fd -x rm`), `shred`,
+  `find -delete`, `xargs rm`, `-exec rm`, a deleting program `find -exec`,
+  `fd -x` or `xargs` runs (`find … -exec unlink {} \;`, `fd -x rm`,
+  `xargs unlink`), `shred`,
   `rsync --delete`. One exception: an `rm` whose every target is a
   literal path naming an entry directly in `/tmp` (`/tmp/out.json`,
   `/tmp/build-123`, `/tmp/out_*.json`; not `/tmp` itself, not `/tmp/sub/x` or
@@ -192,7 +198,9 @@ the command line:
     braces, quoted special characters, `$`), even beside `-l`, and a
     `compgen`/`complete -W` word
     list holding `$`, a backtick, `<(` or `>(`; options to
-    these that cannot be read in full (`mapfile $OPTS a`) ask too;
+    these that cannot be read in full (`mapfile $OPTS a`) ask too. In a zsh
+    program, and in input to a shell that may expand history, so do `r`, which
+    runs a history line again, and `print -s` or `-S`, which stores one;
   - a shell, `source` or interpreter reads its program from stdin that is not
     its own heredoc: a pipe (`… | sh`, also behind a wrapper the reading does
     not know), a `<`, `<&` or `<>` redirect (`bash < x.sh`), another
@@ -205,7 +213,9 @@ the command line:
     it: a command left open across lines (a quote, a heredoc, `$(`, a
     backslash continuation) is decided whole once its input closes it, and in
     a shell that may expand history (`-i`, or after `set -H` / `set -o
-    history`) input with a history designator (`!…`, a leading `^`) asks, and
+    history`) input with a history designator (`!…`, a leading `^`) asks,
+    input with a control character asks (but for a tab, a newline, a `\r\n`
+    line end and a Ctrl-C written alone), and
     in a zsh that may read its input interactively, input with a comment in it
     asks (see [Remote Access](remote-access.md));
   - a shell with a language of its own (`csh`, `tcsh`, `fish`, `nu`,
@@ -224,6 +234,22 @@ the command line:
     argument instead: `-exec sh -c 'wc -l "$1"' _ {} \;`); a `find` action has
     no `;` after it (or `{} +`, for `-exec` and `-execdir`); `fd --exec=…` or
     a program joined to `-x`; or a line holds more than 16 such clauses;
+  - a word filled in at run time may itself be an action of `find` or `fd`
+    (`-delete`, `-exec`, `-x`): any in `find`'s expression that is not the value
+    of a test (`find . -type f $X`; `-name "$PAT"` is a value), a path after
+    the first that is outside quotes and has no `/` of its own (`find . $X`; for
+    `fd`, after the pattern and first path; `find "$A" "$B"` runs), `fd -$X`, and
+    `"$@"` or `"${a[@]}"` anywhere among them;
+  - a variable stands where the program does in the text of `watch` or `flock
+    -c` (`watch "$CMD"`, `watch "$DIR/run.sh"`), or that text holds a command's
+    output or mixes quotes with a variable. `watch "ls $DIR"` and `flock f -c
+    "cd $D && make"` run;
+  - the program `xargs` runs is its input (`xargs -I {} {}`);
+  - a shell's first operand is filled in at run time, so it may be an option,
+    and a later `-c` has no text the line spells (`bash $X -c "$Y"`). Any later
+    text that could be a command line, or a heredoc, is read as its program
+    (`sh "$X" 'rm notes.txt'` asks as `rm` does). `bash "$SCRIPT" arg` and
+    `bash "$DIR/run.sh" 'any text'` run;
   - an interactive zsh (`zsh -i`, `-o …`, a long option) is handed a program
     with a comment in it, or an alias value with one is defined or used where
     the line itself is read so: interactive zsh may read a `#` at the start of
@@ -234,10 +260,19 @@ the command line:
     line from a word starting with it, so in any zsh program a line left
     open at its end (a quote or `$'…'` across lines, a backslash before the
     newline, a heredoc), whether `#` is read as a comment or as text, cannot
-    be read;
+    be read. The program of a bash given `-i` (`bash -ic` text, a heredoc),
+    where `interactive_comments` may be off, is read both ways too: it asks if
+    either reading does, or if a comment with an open quote in it (`# don't`)
+    is followed by a line with another `#`;
   - `env` sets a name the shell cannot (an exported function,
     `BASH_FUNC_name%%`), an `alias` value ends in a blank, or a variable is
     set to text holding `$(` or a backtick that a later expansion may run;
+  - a name or expression the shell evaluates holds a `$(` or backtick as text,
+    which an array subscript there runs (`read 'a[$(…)]'`): the name `read`,
+    `printf -v` or `test -v` (`[ -v`, `[[ -v`) takes, `unset`, `let`, an operand
+    of `-eq` and its kind, `a['$(…)']=x`, and any word inside `((…))` or
+    `$((…))`. One only filled in at run time (`read "$V"`, `printf -v "$name" …`,
+    `[[ -v map[$key] ]]`) runs;
   - a command named by an alias the same line defines is given an argument
     filled in at run time (a variable, `$(…)`, a glob, a `~`): the alias
     text with it may run a program the line does not spell;
@@ -303,11 +338,18 @@ no pattern for or does not read into:
 - a script file: `sh x.sh` and `python3 x.py` run what is in the file, which
   is not read, even when the same line has just written it;
 - a program that runs another and is not one of the wrappers above: `make`,
-  `npx`, `parallel`, `systemd-run`, `watch '…'`, `flock -c`, `script -c`,
-  `su -c`, `ssh host '…'`, `git -c alias.x='!…'`, `git rebase -x`;
-- a word filled in at run time among `find`'s or `fd`'s own arguments, or a
-  clause's arguments, which the shell may split into an action of its own
-  (`find . $X`, or `"$X"` holding `-delete`);
+  `npx`, `parallel`, `script -c`, `su -c`, `ssh host '…'`,
+  `git -c alias.x='!…'`, `git rebase -x`, or an option of one that names a
+  second program (`strace -o '|…'`, `systemd-run -p ExecStopPost=…`);
+- a dangerous value already in a variable, where the variable stands as an
+  argument. In the text of `watch` or `flock -c` the value is put in before `sh`
+  reads the text, so `watch "ls $DIR"` runs a second command if `DIR` holds
+  `; …`. In `find "$A" "$B"` a value `-delete` is an action. The same goes for
+  `find`'s first path (`find $X`), `fd`'s pattern or first path, the value of a
+  test, or an argument of an `-exec` clause, where an unquoted one may be split
+  into an action of its own;
+- `find -fprint`, `-fprintf` and `-fls`, which overwrite their file as `>` does
+  (under workspace lockdown both are held to the workspace);
 - a deleting tool under another name (a copy or link of `rm`);
 - an alias defined by an earlier command or an earlier write to a running
   shell: only aliases the same command or write defines are read;
@@ -321,9 +363,11 @@ no pattern for or does not read into:
 - bash arithmetic run again on a value: `$((x))`, `((x))`, `let`, `[[ x -eq
   … ]]`, `declare -i` and an array subscript evaluate a variable's value, and
   a `a[$(…)]` in it runs. Only a value set with a literal `$(` or backtick on
-  the same line asks; one built when the command runs (`y='$'`, `read`,
-  `printf -v`, `for`/`select`) or a subscript in a quoted operand
-  (`test -v 'a[$(…)]'`, `printf -v 'a[$(…)]'`, `read 'a[$(…)]'`) is not read;
+  the same line asks, or one written in the expression itself (above); one
+  built when the command runs (`y='$'`, `read`, `printf -v`, `for`/`select`)
+  is not read. The same goes for a dangerous value already in a variable that
+  names what to set or test: `read "$V"`, `printf -v "$V"` and `test -v "$V"`
+  run the command if `V` holds `a[$(…)]`;
 - deletions with no pattern: `rmdir`, `truncate`, `tar --remove-files`,
   `sed -i`, `mv` or `cp` over an existing file, `git checkout -f`,
   abbreviated long options (`git reset --ha`), and a redirect that

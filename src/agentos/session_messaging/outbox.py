@@ -596,6 +596,28 @@ class DurableOutbox:
             updated_at=self._clock(),
         )
 
+    async def hasten(self, delivery_id: str) -> bool:
+        """Make a delivery that waits for its next try due now; whether it was one.
+
+        For when what the last try failed on is gone. One that is being sent, or that
+        somebody took since it was read, is left alone, or it would be sent twice.
+        """
+
+        row = await self.get(delivery_id)
+        if row is None or row.get("state") != PENDING or row.get("lease_owner") is not None:
+            return False
+        now, due = self._clock(), int(row.get("next_attempt_at") or 0)
+        if due <= now:
+            return False
+        return await self._storage.update_turn_delivery(
+            delivery_id,
+            kind=self._kind,
+            expected_state=PENDING,
+            expected_next_attempt_at=due,
+            next_attempt_at=now,
+            updated_at=now,
+        )
+
     async def delivered(self, delivery_id: str, *, attempt: int | None = None) -> None:
         # A row dropped meanwhile stays dropped. Whichever attempt the
         # destination accepted, the delivery is done.

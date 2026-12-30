@@ -456,7 +456,7 @@ export function ApprovalTray() {
         'approval-tray fixed z-[calc(var(--z-drawer)-1)] flex flex-col overflow-hidden border border-transparent bg-surface-overlay [view-transition-name:agentos-tray]',
         collapsed
           ? 'w-auto max-w-[calc(100vw-1rem)] rounded-full'
-          : 'w-[min(calc(100vw-1rem),400px)] rounded-overlay max-sm:w-auto',
+          : 'w-[min(calc(100vw-1rem),var(--tray-width))] rounded-overlay max-sm:w-auto',
       )}
     >
       <span role="status" aria-live="polite" className="sr-only">

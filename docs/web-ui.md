@@ -225,7 +225,9 @@ approval tray at the bottom right of every page. It can collapse to a count but
 stays until every request is resolved. It starts collapsed on phones and on
 chat pages (the open session has its own approval card above the composer, and
 the expanded tray would cover the newest lines); once you expand or collapse
-it, that choice holds as you move between pages.
+it, that choice holds as you move between pages. In a window at least 1440 px
+wide the expanded tray stands beside the page, which gets narrower to make
+room; in a smaller window it floats over the page's lower right corner.
 
 A coding agent's question (a harness asking in the middle of its turn, see
 [ACP harnesses](acp-agents.md#permission-modes)) comes through the same card,
@@ -850,9 +852,9 @@ the steps and an example. The page cannot save the setup.
 
 - **The source**: one line with the repository, the agent's account, the agent,
   the mode, the last read and the next one. It says "Reading" only when the
-  gateway answered, read GitHub within the last 10 minutes and reads it again
-  within 10; else "Waiting to read" (GitHub asked for a pause, or
-  `poll_seconds` is long), "Starting to read" or "Last known:". When it is
+  gateway answered and reads GitHub about every 10 minutes or more often; else
+  "Waiting to read" (GitHub asked for a pause, `poll_seconds` is over 10
+  minutes, or a read is overdue), "Starting to read" or "Last known:". When it is
   held back or the last read failed, the page gives the reason in plain words,
   what to do about it and the setting, with the commands that approve and apply
   an edit of it.
@@ -863,7 +865,10 @@ the steps and an example. The page cannot save the setup.
   a filter (`?show=`). Each has its thread, who asked, its stage and its age, with
   links to the thread, the reply and the session of the latest run. Opening one
   (`?ticket=<id>`) lists its comments with what was decided and why; the page
-  says so when the linked ticket is not in the lists shown.
+  says so when the linked ticket is not in the lists shown. That, and that there
+  are no tickets yet, is said only once every list was read. The keyboard follows
+  a ticket that moves to another list, also while the command palette or another
+  dialog is open: it is at the ticket when that closes.
 - **Decisions**: every comment that was decided, the latest first. **Would
   accept** is marked "not run": nothing happened for that comment.
 - **Stop ticket** says what it does to a ticket in its present stage and asks

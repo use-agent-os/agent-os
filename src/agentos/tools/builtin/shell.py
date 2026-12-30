@@ -588,6 +588,13 @@ _TEE_PATTERN = re.compile(
     r"""(?:"([^"]+)"|'([^']+)'|([^'"\s|&;]+))"""
 )
 
+# ``find … -fprint FILE`` (``-fprint0``, ``-fprintf``, ``-fls``) truncates and writes
+# FILE as ``>`` does, so it is a write target like one. Only on a line that runs find.
+_FIND_OUTPUT_PATTERN = re.compile(
+    r"""(?<=\s)-(?:fprint[0f]?|fls)\s+(?:"([^"]+)"|'([^']+)'|([^'"\s|&;<>()]+))"""
+)
+_RUNS_FIND = re.compile(r"\b(?:g?find|bfs)\s")
+
 
 def _shell_write_targets(command: str) -> list[str]:
     # Discarding output is not a write, so a null sink or a standard stream
@@ -596,7 +603,10 @@ def _shell_write_targets(command: str) -> list[str]:
     # Which device nodes count is the protected-path scan's own list.
     scanned = _FD_DUP_PATTERN.sub(" ", command)
     targets: list[str] = []
-    for pattern in (_REDIRECTION_PATTERN, _TEE_PATTERN):
+    patterns = [_REDIRECTION_PATTERN, _TEE_PATTERN]
+    if _RUNS_FIND.search(command):
+        patterns.append(_FIND_OUTPUT_PATTERN)
+    for pattern in patterns:
         for match in pattern.finditer(scanned):
             # Exactly one of the double-quoted / single-quoted / bare groups
             # took part in the match; the other two are None.
@@ -895,6 +905,12 @@ _HISTORY_ON = re.compile(
 #: line, any ``!`` but one before a blank, ``=`` or ``(`` or ending the line
 #: (``$!`` is a variable), and a change of the characters that do it.
 _HISTORY_DESIGNATOR = re.compile(r"(?m)^\^|(?<!\$)!(?![\s=(]|$)|histchars", re.IGNORECASE)
+#: Characters a terminal, or the shell's line editor, acts on instead of passing
+#: on: erase, kill line, word erase, cursor movement, a carriage return taken
+#: for Enter, an interrupt. Every C0 control character but tab and newline, and
+#: DEL. The line that runs is then not the line written.
+_CONTROL_CHARACTER = re.compile(r"[\x00-\x08\x0b-\x1f\x7f]")
+_CTRL_C = "\x03"
 
 
 #: Text that can start a zsh that reads its input interactively, where a ``#``
@@ -959,15 +975,50 @@ def _comment_rule(session: _BgSession, text: str) -> CommentRule:
     both ways (``"either"``): that input may have gone to a program other than
     zsh. Any other zsh (``session.any_zsh``, or *text* or its command starting
     one) reads it both ways too: ``histchars`` may have made another character
-    its comment character, and ``#`` text. Any other shell reads comments as
-    ``sh`` does (``"always"``).
+    its comment character, and ``#`` text. Any other shell that may be
+    interactive (:func:`_expands_history` covers those) reads it both ways as a
+    bash (``"bash"``), where ``shopt -u interactive_comments`` or its startup
+    file makes ``#`` text. The rest read comments as ``sh`` does (``"always"``).
     """
     zsh, interactive = _zsh_in(session, text)
     if not zsh:
-        return "always"
+        return "bash" if _expands_history(session, text) else "always"
     if interactive and not (session.zsh_comments or _ZSH_COMMENTS_ON.search(session.command)):
         return "never"
     return "either"
+
+
+def _input_readings(text: str) -> list[str]:
+    """*text*, input to a process, as each line the process may take it for.
+
+    Claim: a pipe hands over ``\\r\\n`` as it is, a terminal makes two newlines
+    of it, and some shells drop the ``\\r``. A pipe hands over a Ctrl-C too, a
+    terminal drops the line before it, and one that ignores it may drop only
+    the character. Without either there is one reading, *text* itself.
+    """
+    readings = [text]
+    if "\r\n" in text:
+        readings += [text.replace("\r\n", "\n\n"), text.replace("\r\n", "\n")]
+    if _CTRL_C in text:
+        readings += [
+            other
+            for reading in readings
+            for other in (reading.replace(_CTRL_C, ""), reading.rpartition(_CTRL_C)[2])
+        ]
+    return list(dict.fromkeys(readings))
+
+
+def _rewrites_the_line(pending: str, data: str) -> bool:
+    """Whether a control character in *data*, which starts with *pending*, hides the line.
+
+    Claim: all do (``_CONTROL_CHARACTER``) but the ``\\r`` of a ``\\r\\n`` and a
+    Ctrl-C written alone, whose effects ``_input_readings`` spells out.
+    """
+    written = data.removeprefix(pending)
+    if _CTRL_C in written and written.rstrip("\r\n") != _CTRL_C:
+        return True
+    rest = data.replace("\r\n", "\n").replace(_CTRL_C, "")
+    return _CONTROL_CHARACTER.search(rest) is not None
 
 
 def _unrun_input(text: str, comments: CommentRule = "always") -> str:
@@ -977,10 +1028,14 @@ def _unrun_input(text: str, comments: CommentRule = "always") -> str:
     (:func:`~agentos.permission_modes.leaves_shell_waiting`: a quote, a heredoc,
     ``$(``, a backslash continuation): then it waits, and all of it is decided
     again with the input that closes it. *comments*: how the shell reads a
-    word-initial ``#`` (``_comment_rule``).
+    word-initial ``#`` (``_comment_rule``). It is open if any reading of it
+    (``_input_readings``) is.
     """
     head, newline, tail = text.rpartition("\n")
-    if not newline or leaves_shell_waiting(head + newline, comments=comments):
+    if not newline or any(
+        leaves_shell_waiting(reading, comments=comments)
+        for reading in _input_readings(head + newline)
+    ):
         return text
     return tail
 
@@ -1010,8 +1065,12 @@ async def _input_refusal(
     yet is part of it, ``_unrun_input``), so a shell does not run unasked what
     ``exec_command`` would ask about. In a shell that may expand history
     (``_expands_history``) input with a history designator cannot be read, so
-    it asks. In a zsh that may be interactive, a ``#`` may not start a comment
-    (``_comment_rule``). Otherwise it asks like a
+    it asks. So does input with a control character that may change the line
+    (``_rewrites_the_line``), in any session: whether the process has a terminal
+    is not known here. A ``\\r\\n`` and a lone Ctrl-C do not ask by themselves;
+    the input is then classed in each way it may be read (``_input_readings``).
+    In a zsh that may be interactive, a ``#`` may not start a
+    comment (``_comment_rule``). Otherwise it asks like a
     command, showing *shown* and the process; with nobody to answer it is
     refused (``_check_exec_approval``). The approval is bound to the process and
     to *kind* (``write``, ``submit`` or ``eof``, with the pending line for
@@ -1019,17 +1078,24 @@ async def _input_refusal(
     """
     mode = _permission_mode()
     action = session.action
-    if data and decide(action, mode) is Verdict.ALLOW:
+    if data and decide(action, mode) is Verdict.ALLOW and _rewrites_the_line(session.pending, data):
+        action = ActionClass.IRREVERSIBLE
+    for reading in _input_readings(data) if data else ():
+        if decide(action, mode) is not Verdict.ALLOW:
+            break
         # Until end of input, a heredoc left open waits for its delimiter.
         unfinished = kind != "eof"
         action = classify_command(
-            data,
+            reading,
             warned=False,
             mode=mode,
             unfinished=unfinished,
-            comments=_comment_rule(session, data),
+            comments=_comment_rule(session, reading),
         )
-        if _expands_history(session, data) and _HISTORY_DESIGNATOR.search(data):
+        # A designator, or ``r`` and ``print -s``, which run and store history without one.
+        if _expands_history(session, reading) and (
+            _HISTORY_DESIGNATOR.search(reading) or shells_started(reading).replays_history
+        ):
             action = ActionClass.IRREVERSIBLE
     started_higher = elevation_rank(_context_elevated_mode()) < elevation_rank(session.elevated)
     if decide(action, mode) is Verdict.ALLOW and not started_higher:
@@ -1047,6 +1113,12 @@ async def _input_refusal(
                     ", with input written before it that the process has not run yet "
                     "(killing and restarting the process resets it)"
                     if session.pending
+                    else ""
+                )
+                + (
+                    ", with control characters, which a terminal may act on before the "
+                    "process reads the line"
+                    if _CONTROL_CHARACTER.search(shown)
                     else ""
                 )
             ),
@@ -2322,7 +2394,9 @@ async def process(
                 "without a newline, or a quote or heredoc left open): end it first, "
                 "or write the data to a file; killing and restarting the process resets it"
             )
-        refusal = await _input_refusal(session, line, approval_id, data=line, kind=action)
+        # ``submit`` adds the newline that makes a last ``\r`` a line end.
+        sent = f"{line}\n" if action == "submit" and data.endswith("\r") else line
+        refusal = await _input_refusal(session, line, approval_id, data=sent, kind=action)
         if refusal is not None:
             return json.dumps(refusal)
         write_data = data if action == "write" else f"{data}\n"
@@ -2335,9 +2409,14 @@ async def process(
         # What is not run yet and this input are one line to the shell: a
         # switch split over writes (``bash -`` then ``i``) turns history on too.
         written = session.pending + write_data
-        session.history = _expands_history(session, written)
-        session.any_zsh, session.zsh = _zsh_in(session, written)
-        session.zsh_comments = session.zsh_comments or bool(_ZSH_COMMENTS_ON.search(written))
+        readings = _input_readings(written)
+        session.history = any(_expands_history(session, reading) for reading in readings)
+        for reading in readings:
+            session.any_zsh, session.zsh = _zsh_in(session, reading)
+        # Not from a line the shell may have read otherwise.
+        session.zsh_comments = session.zsh_comments or (
+            len(readings) == 1 and bool(_ZSH_COMMENTS_ON.search(written))
+        )
         session.pending = _unrun_input(written, _comment_rule(session, ""))
         return json.dumps(
             {

@@ -101,9 +101,9 @@ class TurnWriteToken:
     def in_store(self) -> bool:
         """A write under this token is inside the store's transaction.
 
-        Such a write must not be cancelled: the statement in flight would
-        complete on the database thread without the rollback that belongs to
-        it. Revoking is enough, the store then rolls it back itself.
+        Such a write need not be cancelled: the cancellation would only wait
+        for the statement in flight and its rollback. Revoking is enough, the
+        store then rolls it back itself.
         """
         return self._in_store
 

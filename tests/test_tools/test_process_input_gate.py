@@ -497,9 +497,9 @@ ZSH_ASKS = {
         ["Z=bin/zsh\n", 'bin/w script -qc "$Z -f" /dev/null\n', "echo # ; " + RM + "\n"],
     ),
     # A text program whose option names a program to run.
-    "a run-time program behind sort's compress option": (
+    "a terminal program behind sort's compress option": (
         "sh",
-        ["Z=bin/zsh\n", 'sort --compress-program="$Z" /dev/null\n', "echo # ; " + RM + "\n"],
+        ["sort --compress-program=tmux /dev/null\n", "echo # ; " + RM + "\n"],
     ),
     "a terminal program behind man's pager option": (
         "sh",

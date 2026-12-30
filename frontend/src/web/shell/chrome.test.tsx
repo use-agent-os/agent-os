@@ -1,4 +1,5 @@
 import '@/test/web'
+import { readFileSync } from 'node:fs'
 import { act, fireEvent, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
@@ -289,6 +290,25 @@ describe('approval tray', () => {
     expect(
       within(tray).queryByRole('button', { name: 'Allow and switch to Auto' }),
     ).not.toBeInTheDocument()
+  })
+
+  // jsdom lays nothing out: this holds the rule to the elements it is about.
+  it('makes room beside the page on a wide window, only while it is expanded', async () => {
+    const css = readFileSync('src/web/styles/shell.css', 'utf8')
+    const rule =
+      /@media \(min-width: 90rem\) \{\s*([^{]+?)\s*\{\s*margin-right: calc\(var\(--tray-width\)/.exec(
+        css,
+      )
+    const makesRoom = () => document.querySelector(rule![1]!)
+    const user = userEvent.setup()
+    renderShell('/usage')
+    expect(makesRoom()).toBeNull()
+    act(() => useApprovals.getState().upsert(approval()))
+    const tray = await screen.findByRole('complementary', { name: 'Pending approvals' })
+    expect(tray.className).toContain('var(--tray-width)')
+    expect(makesRoom()).toBe(screen.getByRole('main'))
+    await user.click(within(tray).getByRole('button', { expanded: true }))
+    expect(makesRoom()).toBeNull()
   })
 
   it('leaves the open session’s request to the chat dock', async () => {

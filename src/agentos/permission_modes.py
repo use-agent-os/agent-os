@@ -800,8 +800,11 @@ _CANNOT_READ = "cannot read what runs"
 #: ``histchars`` may have changed: the line is read both ways, and asks if
 #: either reading does. Text that the shell reads as a string (``eval``, a
 #: ``trap`` action, ``zsh -c``) in a zsh is read both ways too, and alias text
-#: is read as the line that uses it is (:func:`_read_line`).
-CommentRule = Literal["always", "never", "either"]
+#: is read as the line that uses it is (:func:`_read_line`). ``"bash"``: a bash
+#: that may be interactive, where ``shopt -u interactive_comments`` (or its
+#: startup file) makes ``#`` text: read both ways too, but bash has no other
+#: comment character, so a line left open at its end is still read.
+CommentRule = Literal["always", "never", "either", "bash"]
 #: The rule for ``python3 -c``, ``node -e`` and the like calling a file API that
 #: deletes (:data:`_INLINE_DELETES`).
 _INLINE_PROGRAM_DELETES = "inline program deletes files"
@@ -847,8 +850,12 @@ _TEXT_FILTERS: frozenset[str] = frozenset(
 )  # fmt: skip
 _XARGS_OPTIONS_WITH_VALUE: frozenset[str] = frozenset(
     {"-a", "-d", "-E", "-I", "-L", "-n", "-P", "-s", "--arg-file", "--delimiter",
-     "--max-args", "--max-procs", "--max-lines", "--max-chars"}
+     "--max-args", "--max-procs", "--max-lines", "--max-chars", "--process-slot-var",
+     "-J", "-R", "-S"}
 )  # fmt: skip
+#: ``xargs``'s options that name what it replaces with its input (``-I R``, ``-iR``).
+_XARGS_REPLACES = re.compile(r"-[0oprtx]*([Ii])(.*)|--replace(?:=(.*))?", re.DOTALL)
+_SETARCH_NAMES: tuple[str, ...] = ("setarch", "linux32", "linux64", "i386", "x86_64", "uname26")
 #: Programs that run the command named after them, and those of their options
 #: that take the next word as a value (``sudo -u root rm``, ``timeout -s KILL 5
 #: rm``, ``xargs -I {} rm``).
@@ -870,10 +877,34 @@ _WRAPPERS: dict[str, frozenset[str]] = {
     "stdbuf": frozenset({"-i", "-o", "-e", "--input", "--output", "--error"}),
     "chrt": frozenset({"-T", "-P", "-D", "--sched-runtime", "--sched-period", "--sched-deadline"}),
     "taskset": frozenset(),
-}
+    "flock": frozenset({"-w", "-E", "--timeout", "--wait", "--conflict-exit-code"}),
+    "strace": frozenset(
+        {"-a", "-b", "-e", "-E", "-I", "-o", "-O", "-p", "-P", "-s", "-S", "-u", "-U", "-X",
+         "--abbrev", "--argv0", "--attach", "--columns", "--const-print-style", "--detach-on",
+         "--env", "--fault", "--inject", "--interruptible", "--output", "--raw", "--read",
+         "--signal", "--status", "--string-limit", "--trace", "--trace-path", "--user",
+         "--verbose", "--write"}
+    ),
+    "watch": frozenset({"-n", "-q", "-s", "--equexit", "--interval", "--shotsdir"}),
+    **dict.fromkeys(_SETARCH_NAMES, frozenset()),
+    "prlimit": frozenset({"-p", "-o", "--pid", "--output"}),
+    "unshare": frozenset(
+        {"-S", "-G", "-R", "-w", "-l", "--boottime", "--load-interp", "--map-group",
+         "--map-groups", "--map-user", "--map-users", "--monotonic", "--propagation", "--root",
+         "--setgid", "--setgroups", "--setuid", "--wd"}
+    ),
+    "systemd-run": frozenset(
+        {"-C", "-E", "-H", "-M", "-p", "-u", "--background", "--capsule", "--description",
+         "--expand-environment", "--gid", "--host", "--job-mode", "--json", "--machine",
+         "--nice", "--on-active", "--on-boot", "--on-calendar", "--on-startup",
+         "--on-unit-active", "--on-unit-inactive", "--path-property", "--property",
+         "--service-type", "--setenv", "--slice", "--socket-property", "--timer-property",
+         "--uid", "--unit", "--working-directory"}
+    ),
+}  # fmt: skip
 #: Wrappers that take words of their own between their options and the
 #: command (``timeout 5 rm``, ``chrt -o 0 rm``, ``taskset 0x1 rm``).
-_WRAPPER_OPERANDS: dict[str, int] = {"timeout": 1, "chrt": 1, "taskset": 1}
+_WRAPPER_OPERANDS: dict[str, int] = {"timeout": 1, "chrt": 1, "taskset": 1, "flock": 1}
 #: Wrappers the patterns name, kept in front of the command they run, as the
 #: name the patterns know: running as root is ``sudo`` (``doas`` too), and
 #: ``xargs`` hands the command arguments the line does not show.
@@ -1101,6 +1132,8 @@ class _Word:
     unknown: bool = False
     #: Part of it is another command's output (``$(…)``, backticks, ``<(…)``).
     runs: bool = False
+    #: A ``$VAR``, ``$(…)`` or backtick outside quotes: the shell may split it into several words.
+    splits: bool = False
     #: An unquoted ``*``, ``?``, ``[`` or ``{``: the shell may expand it.
     globs: bool = False
     #: An unquoted ``~`` the shell may replace with a directory (``$HOME``,
@@ -1133,6 +1166,8 @@ class _Command:
     inputs: list[_Word] = field(default_factory=list)
     #: How many ``$(…)``, backticks or ``<(…)`` it is inside; 0 on the line itself.
     nesting: int = 0
+    #: It stands inside ``((…))`` or ``$((…))``: its words are an expression.
+    arithmetic: bool = False
 
     @property
     def stdin_unknown(self) -> bool:
@@ -1172,6 +1207,9 @@ class _Lexer:
         self.hash_is_text = hash_is_text
         #: A ``#`` at the start of a word was skipped as a comment.
         self.comments = False
+        #: Where each such comment starts and its line ends, and whether it
+        #: stands inside a substitution (:func:`_hash_moves_lines`).
+        self.comment_spans: list[tuple[int, int, bool]] = []
         self._brace_budget = [_BRACE_BUDGET]
         self.i = 0
         self.commands: list[_Command] = []
@@ -1185,6 +1223,8 @@ class _Lexer:
         self.heredoc_spans: list[tuple[int, int]] = []
         self._backticks = 0
         self._nesting = 0
+        #: How many parentheses of a ``((`` or ``$((`` are open here.
+        self._arithmetic = 0
         #: A quote left open or a ``\\`` at the very end: text the shell refuses.
         self.unterminated = False
         #: The text ends in a backslash-newline the shell joins to the next line.
@@ -1227,10 +1267,11 @@ class _Lexer:
         if not self.structure_only:
             self._unmodelled()
 
-    def read(self, nesting: int = 0, closer: str = "") -> None:
+    def read(self, nesting: int = 0, closer: str = "", *, arithmetic: bool = False) -> None:
         if nesting > _MAX_SUBSTITUTION_NESTING:
             self._unmodelled()
         outer_nesting, self._nesting = self._nesting, nesting
+        outer_arithmetic, self._arithmetic = self._arithmetic, int(arithmetic)
         # A substitution is a command line of its own: a redirection waiting
         # for its target outside it does not take a word from inside it.
         target, target_fd = self._target, self._target_fd
@@ -1242,10 +1283,11 @@ class _Lexer:
             self._unmodelled()
         self._target, self._target_fd = target, target_fd
         self._nesting = outer_nesting
+        self._arithmetic = outer_arithmetic
 
     def _read(self, nesting: int, closer: str) -> None:
         text, n = self.text, len(self.text)
-        cmd = _Command(nesting=nesting)
+        cmd = _Command(nesting=nesting, arithmetic=self._arithmetic > 0)
         word: _Word | None = None
         parens = 0
         closed = not closer
@@ -1258,7 +1300,9 @@ class _Lexer:
             if word is None and ch == "#" and not self.hash_is_text:
                 self.comments = True
                 newline = text.find("\n", self.i)
-                self.i = n if newline < 0 else newline
+                end = n if newline < 0 else newline
+                self.comment_spans.append((self.i, end, nesting > 0))
+                self.i = end
             elif ch in "<>" or (ch == "&" and text.startswith(">", self.i + 1)):
                 self._redirect(cmd, word, nesting)
                 word = None
@@ -1300,6 +1344,10 @@ class _Lexer:
             self._read_heredoc_bodies(nesting)
             return cmd
         if ch in "()":
+            if ch == "(" and (self._arithmetic or text.startswith("((", self.i)):
+                self._arithmetic += 1
+            elif ch == ")" and self._arithmetic:
+                self._arithmetic -= 1
             self.i += 1
             return self._next(cmd, ch)
         match = _CONTROL_OPERATOR.match(text, self.i)
@@ -1310,7 +1358,7 @@ class _Lexer:
         return following
 
     def _next(self, cmd: _Command, sep: str) -> _Command:
-        following = _Command(nesting=self._nesting)
+        following = _Command(nesting=self._nesting, arithmetic=self._arithmetic > 0)
         if cmd.words or cmd.inputs:
             cmd.sep = sep
             self.commands.append(cmd)
@@ -1398,8 +1446,10 @@ class _Lexer:
             self.i += 1
             self._double_quoted(word, nesting, '"')
         elif ch == "$":
+            word.splits = word.splits or text[self.i + 1 : self.i + 2] not in ("'", '"')
             self._dollar(word, nesting, in_quotes=False)
         elif ch == "`":
+            word.splits = True
             self._backtick(word, nesting)
         else:
             match = _PLAIN_RUN.match(text, self.i)
@@ -1480,7 +1530,7 @@ class _Lexer:
             word.unknown = word.runs = True
             word.parts.append("$(…)")
             self.i = i + 2
-            self.read(nesting + 1, ")")
+            self.read(nesting + 1, ")", arithmetic=text.startswith("(", i + 2))
         elif after == "{":
             match = _PARAMETER_EXPANSION.match(text, i)
             if match is None:
@@ -1653,6 +1703,10 @@ class _Lexer:
                 )
                 inner._double_quoted(body, nesting, "")
                 self.comments = self.comments or inner.comments
+                self.comment_spans.extend(
+                    (start + body_start, end + body_start, True)
+                    for start, end, _ in inner.comment_spans
+                )
                 body.text = "".join(body.parts)
                 body.parts = []
                 for command in inner.commands:
@@ -1815,6 +1869,71 @@ def _skip_env_options(words: list[_Word], i: int) -> tuple[int, bool]:
     return i, split
 
 
+def _value_follows(option: str, with_value: frozenset[str]) -> bool:
+    """Whether a wrapper's *option* word takes the next word as its value.
+
+    Claim: in a ``-`` cluster the first letter that takes a value takes the
+    rest of the word, or the next one when it is the last (``-0n 1``); a long
+    option may be cut short (``--max-a 1``) and may hold its value (``=``).
+    """
+    if option.startswith("--"):
+        return "=" not in option and any(name.startswith(option) for name in with_value)
+    for at, letter in enumerate(option[1:], start=2):
+        if "-" + letter in with_value:
+            return at == len(option)
+    return False
+
+
+def _as_sh_reads(words: list[_Word]) -> list[_Word]:
+    """*words*, joined into text for ``sh -c``, with the variables in it to be read there.
+
+    Claim: read as ``sh`` reads it, the text shows where a variable of the line
+    (``watch "ls $DIR"``) stands: as an argument it is one filled in at run
+    time, as the program it cannot be read. Its quotes are not around the
+    variable (``watch "'$X' y"``: the value is put in first), so a single quote
+    is read as a double one, in which a variable counts as filled in. Text that
+    mixes quotes or holds a backslash, or a command's output, stays unknown.
+    A value that ends the command and starts another is not noticed.
+    """
+    text = " ".join(word.text for word in words)
+    if (
+        not any(word.unknown or word.tilde for word in words)
+        or any(word.runs or word.process for word in words)
+        or "\\" in text
+        or ("'" in text and '"' in text)
+    ):
+        return words
+    return [_Word(text=text.replace("'", '"'), quoted=True)]
+
+
+def _wrapped_command(name: str, options: list[_Word], words: list[_Word]) -> list[_Word]:
+    """*words*, what wrapper *name* is given after its *options*, as the command it runs.
+
+    Claim: ``watch`` joins them into text for ``sh -c``, as ``eval`` does,
+    unless ``-x`` is among its options; ``flock FILE -c TEXT`` runs ``sh -c
+    TEXT`` (both read by :func:`_as_sh_reads`); and a program ``xargs`` puts
+    its input into (``-I {} {}``) is filled in when it runs.
+    """
+    if not words:
+        return words
+    if name == "watch":
+        executes = any(re.fullmatch(r"-[^nqs-]*x.*|--exec", word.text) for word in options)
+        return words if executes else [_Word(text="eval"), *_as_sh_reads(words)]
+    if name == "flock" and words[0].text in ("-c", "--command"):
+        return [_Word(text="sh"), _Word(text="-c"), *_as_sh_reads(words[1:2]), *words[2:]]
+    if name == "xargs":
+        for at, word in enumerate(options):
+            match = _XARGS_REPLACES.fullmatch(word.text)
+            if match is None:
+                continue
+            replaced = match.group(2) or match.group(3)
+            if not replaced:
+                replaced = options[at + 1].text if match.group(1) == "I" else "{}"
+            if replaced in words[0].text:
+                return [replace(words[0], unknown=True), *words[1:]]
+    return words
+
+
 def _skip_wrappers(
     words: list[_Word],
 ) -> tuple[list[_Word], list[str], bool, list[_Word]]:
@@ -1865,14 +1984,19 @@ def _skip_wrappers(
             split = split or env_split
             after_env = True
             continue
+        if name == "setarch" and i < len(words) and not words[i].text.startswith("-"):
+            i += 1  # the architecture comes first
+        first = i
         while i < len(words) and words[i].text.startswith("-") and words[i].text != "-":
             option = words[i].text
             i += 1
             if option == "--":
                 break
-            if option in options and i < len(words):
+            if _value_follows(option, options) and i < len(words):
                 i += 1
-        i += _WRAPPER_OPERANDS.get(name, 0)  # ``timeout``'s duration, ``chrt``'s priority
+        given = words[first:i]
+        i += _WRAPPER_OPERANDS.get(name, 0)  # ``timeout``'s duration, ``flock``'s file
+        words[i:] = _wrapped_command(name, given, words[i:])
     return [], shown, split, assignments
 
 
@@ -1947,6 +2071,11 @@ def _shell_options(words: list[_Word]) -> tuple[int, bool, bool, _Word | None]:
     return i, inline, stdin, None
 
 
+def _is_a_path(word: _Word) -> bool:
+    """Whether *word*, partly filled in at run time, spells a ``/``: a file, not an option."""
+    return "/" in re.sub(r"\$\{[^}]*\}", "", word.text)
+
+
 def _shell_program(
     words: list[_Word], cmd: _Command, *, alone: bool = False
 ) -> tuple[list[_Word], bool]:
@@ -1957,7 +2086,11 @@ def _shell_program(
     the script file its first operand names, or, with ``-s`` or no operand, its
     standard input (:func:`_stdin_program`). ``/dev/stdin``, another
     descriptor and ``<(…)`` as the script are read as :func:`_program_from_operand` says.
-    Its options are read by :func:`_shell_options`.
+    Its options are read by :func:`_shell_options`. A first operand filled in
+    at run time may be an option instead (``sh "$X" TEXT`` with ``-c`` in X),
+    unless it is a path (:func:`_is_a_path`): then any later word that could
+    be a command line, and its heredoc, is read as its program too, and a
+    ``-c`` whose text is not there cannot be read.
 
     *alone*: the shell is the whole command line, with nothing on it feeding
     its standard input (``sh``, ``bash -i``). It then reads only what is
@@ -1976,6 +2109,19 @@ def _shell_program(
         if alone and not cmd.inputs and not cmd.stdin_unknown:
             return [], False
         return _stdin_program(cmd)
+    if operand.unknown and not operand.process and not _is_a_path(operand):
+        rest = words[i + 1 :]
+        known = [not (word.unknown or word.tilde) for word in rest]
+        texts = [
+            word
+            for word, spelled in zip(rest, known, strict=True)
+            if spelled and not _PLAIN_EDITOR.fullmatch(word.text)
+        ]
+        hidden = any(
+            _SHELL_C_CLUSTER.fullmatch(word.text) and not all(known[at + 1 : at + 2])
+            for at, word in enumerate(rest)
+        )
+        return [*texts, *cmd.inputs], hidden
     return _program_from_operand(operand, cmd)
 
 
@@ -2101,7 +2247,7 @@ class _Reading:
     exec_clauses: int = 0
     #: How the top-level line reads a word-initial ``#``: ``"always"`` and
     #: ``"never"`` as :data:`CommentRule` says, ``"text"`` as ordinary text,
-    #: ``"zsh"`` as a comment, in a zsh (:func:`_read_line`).
+    #: ``"zsh"`` as a comment, in a zsh, ``"bash"`` both ways (:func:`_read_line`).
     comments: str = "always"
     #: How the command line being read reads one: the same values and
     #: ``"either"`` (:func:`_read_line`).
@@ -2505,15 +2651,16 @@ def _read_payload(
     a ``trap`` action is pasted into other text, where an open quote would
     join it to what follows. *comments* says how the text reads a
     word-initial ``#`` (:func:`_read_line`); by default, as a string the same
-    shell runs: in a zsh (any line not read ``"always"``), whose comment
-    character ``histchars`` may have changed, both ways (``"either"``).
+    shell runs: in a zsh, whose comment character ``histchars`` may have
+    changed, both ways (``"either"``), and so in a bash read ``"bash"``.
     """
     reading.runs_inline_shell = True
     if word.unknown or word.tilde or depth >= _MAX_PAYLOAD_DEPTH:
         reading.ask(_CANNOT_READ)
         return
     if comments is None:
-        comments = "always" if reading.line_comments == "always" else "either"
+        same = reading.line_comments in ("always", "bash")
+        comments = reading.line_comments if same else "either"
     # The same text read the same way again (each reading of a line read both
     # ways holds it) adds nothing: what it runs is in the reading already.
     key = (word.text, depth, whole, comments, tuple(reading.aliases.items()))
@@ -2753,6 +2900,50 @@ _RUNS_GIVEN_TEXT: dict[str, Callable[[list[_Word], int, _Reading], None]] = {
 }
 
 
+#: Words zsh takes before a command, and how many of their own follow each.
+_ZSH_BEFORE_COMMAND: dict[str, int] = {"-": 0, "noglob": 0, "nocorrect": 0, "repeat": 1}
+
+
+def _replays_history(core: list[_Word]) -> bool:
+    """Whether *core*, in a shell that keeps history, runs a line of it or stores one to run.
+
+    Claim: zsh's builtin ``r`` (ksh's alias) is ``fc -e -``: it runs the last
+    line, or one its operands name and edit. ``print -s`` and ``-S`` put text
+    the reader does not read on the history. ``fc`` itself is read by
+    :func:`_read_fc`, but not behind a word of :data:`_ZSH_BEFORE_COMMAND`;
+    ksh calls it ``hist``. Listing (``-l``) runs nothing.
+    """
+    i = 0
+    while i < len(core) and core[i].text in _ZSH_BEFORE_COMMAND:
+        i += 1 + _ZSH_BEFORE_COMMAND[core[i].text]
+    if i >= len(core):
+        return False
+    name, args = core[i].text, core[i + 1 :]
+    if name == "r":
+        return True
+    if name in ("fc", "hist"):
+        listing = _Reading()
+        _read_fc(args, 0, listing)
+        return listing.cannot_read
+    if name != "print":
+        return False
+    value_next = False
+    for word in args:
+        if value_next:
+            value_next = False
+            continue
+        text = word.text
+        if len(text) < 2 or text[0] != "-" or text == "--":
+            return False
+        for at, letter in enumerate(text[1:], start=2):
+            if letter in "sS":
+                return True
+            if letter in "CfuvxX":  # takes a value: the rest of the word, or the next
+                value_next = at == len(text)
+                break
+    return False
+
+
 def _check_shell(words: list[_Word], cmd: _Command, depth: int, reading: _Reading) -> None:
     """Read the program text the shell *words* start with runs (:func:`_shell_program`).
 
@@ -2764,6 +2955,8 @@ def _check_shell(words: list[_Word], cmd: _Command, depth: int, reading: _Readin
     ``#`` at the start of a word as text: its program with a comment in it
     cannot be read. Any other zsh's program is read both ways
     (:data:`CommentRule`): ``histchars`` may have changed its comment character.
+    So is that of another shell given ``-i``, or an option filled in at run
+    time: an interactive bash may have ``interactive_comments`` off.
     """
     shell = _shell_name(words[0])
     if shell in _OTHER_SHELLS:
@@ -2783,6 +2976,11 @@ def _check_shell(words: list[_Word], cmd: _Command, depth: int, reading: _Readin
     comments = "always"
     if shell == "zsh":
         comments = "never" if _zsh_is_interactive(words) else "either"
+    elif any(
+        word.unknown or (_cluster_has(word, "i") and not word.text.startswith("--"))
+        for word in words[1 : _shell_options(words)[0]]
+    ):
+        comments = "bash"
     for payload in programs:
         if shell == "zsh" and _ZSH_EQUALS.search(payload.text):
             reading.ask(_CANNOT_READ)
@@ -2857,11 +3055,11 @@ def _check_assignment(word: _Word, cmd: _Command, depth: int, reading: _Reading)
     arithmetic expansion runs (``$((x))`` evaluates ``a[$(…)]`` in x's value),
     so it cannot be read. This covers literal assignment values only: a value
     built when the command runs, or set by ``read``, ``printf -v``, ``for`` or
-    ``select``, and a subscript in a quoted operand are not read.
+    ``select``, is not read. A subscript in an operand is
+    :func:`_evaluates_a_subscript`'s.
     """
     name, _, value = word.text.partition("=")
     name = name.removesuffix("+")
-    literal = value.replace("$(…)", "").replace("`…`", "")
     if name.startswith("BASH_FUNC_") or not _ASSIGNMENT.match(word.text):
         reading.ask(_CANNOT_READ)
     elif name in _COMMAND_VARIABLES:
@@ -2875,8 +3073,80 @@ def _check_assignment(word: _Word, cmd: _Command, depth: int, reading: _Reading)
             reading.ask(_CANNOT_READ)
         for payload in programs:
             _read_payload(payload, depth, reading)
-    elif "$(" in literal or "`" in literal:
+    elif _holds_substitution(value):
         reading.ask(_CANNOT_READ)
+
+
+def _holds_substitution(text: str) -> bool:
+    """Whether *text*, a word's, has a ``$(`` or backtick in it that is not run where it stands."""
+    literal = text.replace("$(…)", "").replace("`…`", "")
+    return "$(" in literal or "`" in literal
+
+
+#: ``a[SUBSCRIPT]=…``, or ``[SUBSCRIPT]=…`` in ``a=(…)``.
+_SUBSCRIPT_ASSIGNMENT = re.compile(r"[A-Za-z0-9_]*\[(.*)\]\+?=", re.DOTALL)
+#: The operators whose operands ``[[`` (and ksh's ``[``) evaluates as arithmetic.
+_ARITHMETIC_TESTS: frozenset[str] = frozenset({"-eq", "-ne", "-lt", "-le", "-gt", "-ge"})
+
+
+def _read_names(args: list[_Word]) -> list[_Word]:
+    """The names ``read`` sets: its *args* but options and the values of those that take one."""
+    names: list[_Word] = []
+    value_next = False
+    for word in args:
+        text = word.text
+        if not value_next and (not text.startswith("-") or word.unknown):
+            names.append(word)
+        value_next = (
+            not value_next and text.startswith("-") and len(text) > 1 and text[-1] in "dinNptu"
+        )
+    return names
+
+
+def _evaluates_a_subscript(core: list[_Word], cmd: _Command) -> bool:
+    """Whether the shell may run a substitution written as text in a word of *core*.
+
+    Claim: a subscript is expanded when the name or expression it is in is
+    evaluated, so ``read 'a[$(cmd)]'`` runs ``cmd``. That holds for a literal
+    ``$(`` or backtick (:func:`_holds_substitution`) in the names ``read``,
+    ``printf -v`` (zsh's ``print -v``), ``test -v`` and ``unset`` take, ``let``'s
+    words, an operand of ``-eq`` and its kind, a subscript assigned to, and any
+    word inside ``((…))`` or ``$((…))``. A name, operand or expression only
+    filled in at run time (``read "$V"``, ``[[ $x -eq 1 ]]``) is not one, though
+    its value may hold such a subscript: ordinary scripts are full of them.
+    """
+    if any(
+        _holds_substitution(word.text)
+        and (
+            cmd.arithmetic
+            or (
+                (match := _SUBSCRIPT_ASSIGNMENT.match(word.text)) is not None
+                and _holds_substitution(match.group(1))
+            )
+        )
+        for word in cmd.words
+    ):
+        return True
+    if not core:
+        return False
+    name, args = core[0].text, core[1:]
+    names: list[_Word] = []
+    if name == "read":
+        # zsh: ``read "name?prompt"``.
+        names = [word for word in _read_names(args) if not re.match(r"\w*\?", word.text)]
+    elif name in ("printf", "print") and args and args[0].text.startswith("-v"):
+        names = [replace(args[0], text=args[0].text[2:])] if args[0].text != "-v" else args[1:2]
+    elif name in ("test", "[", "[[", "-v"):  # ``[[ x && -v a ]]``: ``-v`` starts a command here
+        names = [after for word, after in zip(core, args, strict=False) if word.text == "-v"]
+    if any(_holds_substitution(word.text) for word in names):
+        return True
+    if name in ("let", "unset"):
+        return any(_holds_substitution(word.text) for word in args)
+    return name not in _TEXT_FILTERS and any(
+        word.text in _ARITHMETIC_TESTS
+        and any(_holds_substitution(near.text) for near in core[max(at - 1, 0) : at + 2])
+        for at, word in enumerate(core)
+    )
 
 
 def _check_inline_programs(words: list[_Word], cmd: _Command, reading: _Reading) -> None:
@@ -2910,6 +3180,25 @@ _FD_SHORT_WITH_VALUE = frozenset("tedEcjSoC")
 #: put the path found in a clause's words.
 _FIND_PLACEHOLDER = re.compile(r"\{\}")
 _FD_PLACEHOLDER = re.compile(r"\{(?:/|//|\.|/\.)?\}")
+#: ``find``'s options that come before the paths, and the tests and actions
+#: that take a value (``-fprintf`` takes two).
+_FIND_LEADING_OPTION = re.compile(r"-[HLPEXdsx]+|-O\d*|--")
+_FIND_WITH_VALUE = re.compile(
+    r"-(?:[aBcm]min|[aBcm]time|[aBcm]?newer|newer[aBcm][aBcmt]|context|D|f|files0-from|flags|fls"
+    r"|fprint0?|fprintf|fstype|gid|group|i?l?name|inum|i?path|i?regex|i?wholename|links"
+    r"|maxdepth|mindepth|perm|printf|regextype|samefile|size|type|uid|used|user|xattrname|xtype)"
+)
+#: fd's long options that take a value.
+_FD_LONG_WITH_VALUE: frozenset[str] = frozenset(
+    {
+        "--and", "--base-directory", "--batch-size", "--changed-after", "--changed-before",
+        "--changed-within", "--color", "--exact-depth", "--exclude", "--extension", "--format",
+        "--ignore-file", "--max-depth", "--max-results", "--maxdepth", "--min-depth", "--newer",
+        "--older", "--owner", "--path-separator", "--search-path", "--size", "--threads", "--type",
+    }
+)  # fmt: skip
+#: An expansion that is several words even in quotes: ``"$@"``, ``"${a[@]}"``.
+_MANY_WORDS = re.compile(r"\$\{?[@*]|\[[@*]\]")
 #: How many ``-exec``-like clauses one line may hold; more cannot be read.
 _MAX_EXEC_CLAUSES = 16
 
@@ -3009,6 +3298,70 @@ def _exec_clauses(name: str, args: list[_Word], reading: _Reading) -> list[list[
     return [clause for clause in clauses if clause]
 
 
+def _may_hold_an_action(name: str, args: list[_Word]) -> bool:
+    """Whether a word of ``find``'s or ``fd``'s *args* filled in at run time may be an action.
+
+    Claim: in ``find``'s expression (from the first word that starts with
+    ``-`` or is ``(``, ``)``, ``!`` or ``,``) such a word may be ``-delete`` or
+    ``-exec``, unless it is the value of a test that takes one
+    (:data:`_FIND_WITH_VALUE`) or an argument of an ``-exec`` clause. So may a
+    path after the first, or for ``fd`` an operand after its pattern and first
+    path, when it is outside quotes and not spelled as a path
+    (:func:`_is_a_path`), or a command's output; an ``fd``
+    option that is not all there (``-$X``); and ``"$@"`` or ``"${a[@]}"``
+    anywhere. The first path (``find $DIR``) and any in quotes (``find "$A"
+    "$B"``) are taken for paths, though ``"$B"`` may hold ``-delete``.
+    """
+    finds = name in _FINDS
+    if not finds and name not in _FDS:
+        return False
+    expression = False
+    operands = 0
+    i = 0
+    while i < len(args):
+        word = args[i]
+        text = word.text
+        i += 1
+        if word.unknown and _MANY_WORDS.search(text):
+            return True
+        if text in _FIND_ACTIONS if finds else _fd_action(text) == "action":
+            expression = finds
+            while i < len(args) and args[i].text != ";":
+                i += 1
+                if finds and [w.text for w in args[i - 1 : i + 1]] == ["{}", "+"]:
+                    break
+            i += 1
+        elif finds and expression and (word.unknown or word.globs):
+            return True
+        elif finds and not word.unknown and not expression and _FIND_LEADING_OPTION.fullmatch(text):
+            pass
+        elif finds and (text.startswith("-") or text in ("(", ")", "!", ",")):
+            if word.unknown:
+                return True
+            expression = expression or text not in ("-D", "-f")
+            if _FIND_WITH_VALUE.fullmatch(text):
+                i += 2 if text == "-fprintf" else 1
+        elif not finds and text == "--":
+            return any(word.unknown and _MANY_WORDS.search(word.text) for word in args[i:])
+        elif not finds and text.startswith("-") and text != "-":
+            spelled = text.partition("$")[0].partition("`")[0]
+            joined = any(letter in _FD_SHORT_WITH_VALUE for letter in spelled[1:])
+            if word.unknown and "=" not in spelled and (spelled.startswith("--") or not joined):
+                return True
+            if text in _FD_LONG_WITH_VALUE or (
+                joined
+                and not text.startswith("--")
+                and _value_follows(text, frozenset("-" + c for c in _FD_SHORT_WITH_VALUE))
+            ):
+                i += 1
+        else:
+            later = operands >= (1 if finds else 2)
+            if later and (word.runs or (word.unknown and word.splits)) and not _is_a_path(word):
+                return True
+            operands += 1
+    return False
+
+
 def _shown(text: str) -> str:
     """*text* as one word on a command line: bare when that is safe, else quoted.
 
@@ -3055,10 +3408,15 @@ def _read_command(
         _check_assignment(assignment, cmd, depth, reading)
     if split:
         reading.runs_inline_shell = True
+    if _evaluates_a_subscript(core, cmd):
+        reading.ask(_CANNOT_READ)
     starter = next((word for word in args if not _ASSIGNMENT.match(word.text)), None)
     if (
         starter is not None
-        and _program_name(starter) in _STARTS_A_SHELL
+        and (
+            _program_name(starter) in _STARTS_A_SHELL
+            or (not core and _program_name(starter) in _SETARCH_NAMES)
+        )
         and (cmd.inputs or cmd.stdin_unknown)
     ):
         # ``unshare <<E``, ``doas -s <<E``: a shell of its choosing reads that input.
@@ -3080,6 +3438,9 @@ def _read_command(
     ):
         if reading.unread_program is None:
             reading.unread_program = program.text
+        reading.ask(_CANNOT_READ)
+    in_zsh = reading.line_comments != "always" and reading.zsh_lines
+    if in_zsh and not run_by and _replays_history(core):
         reading.ask(_CANNOT_READ)
     if not run_by and not program.quoted and program.text in reading.aliases:
         # The alias's text stands where its name was, the arguments after it.
@@ -3117,7 +3478,11 @@ def _read_command(
                 _read_payload(payload, depth, reading)
     else:
         _check_shell_in_arguments(core, cmd, depth, reading)
+    for helper in _helper_programs(name, core[1:]):
+        _read_callback(helper, depth, reading)
     _check_inline_programs(core, cmd, reading)
+    if _may_hold_an_action(name, core[1:]):
+        reading.ask(_CANNOT_READ)
     runs = [
         _read_command(
             _Command(
@@ -3140,12 +3505,34 @@ def _read_command(
         reading.scratch_exempted = True
         return ":"
     shown = list(wrappers)
+    if "xargs" in wrappers:
+        # What ``xargs`` runs, as a command of its own, given what it reads.
+        runs.append(" ".join(_shown(text) for text in [name, *(w.text for w in core[1:]), "{}"]))
     shown.append(_shown(name))
     shown.extend(_shown(word.text) for word in core[1:])
     shown.extend(
         word.text if word.text == word.redirect else _shown(word.text) for word in redirects
     )
     return ";\n".join([" ".join(shown), *(run for run in runs if run)])
+
+
+def _hash_moves_lines(line: str, spans: list[tuple[int, int, bool]]) -> bool:
+    """Whether *line*, some of its ``#`` comments and others text, may run what neither reading saw.
+
+    Claim: bash reads one command at a time, so a command may turn
+    ``interactive_comments`` on or off for those after it. A line with a
+    comment (*spans*, :attr:`_Lexer.comment_spans`) ends in the same place
+    read either way, unless the ``#`` and what follows it, read as text, open
+    a quote, substitution or heredoc, join the next line, or close the
+    substitution they stand in. The lines after such a comment differ between
+    the two readings of the whole, so a later ``#`` there may be read in a way
+    neither covers. With no later ``#``, the two readings are all there is.
+    """
+    for start, end, nested in spans:
+        tail = line[start : end + 1]
+        if (nested and (")" in tail or "`" in tail)) or _waiting(tail, hash_is_text=True):
+            return "#" in line[end:]
+    return False
 
 
 def _read_line(
@@ -3169,9 +3556,10 @@ def _read_line(
     line: as the reading's comments say): ``"always"`` as a comment,
     ``"text"`` as text, ``"never"``: a line with a comment in it cannot be
     read, ``"either"``: a line with one is read both ways, each in full,
-    ``"zsh"``: as a comment, in a zsh. Any but ``"always"`` is a zsh's,
-    where a line left open at its end, read either way, cannot be read
-    (``histchars``).
+    ``"zsh"``: as a comment, in a zsh. In a zsh a line left open at its end,
+    read either way, cannot be read (``histchars``). ``"bash"``: both ways, in
+    a bash, where such a line is read, unless its comments may move where
+    later lines start (:func:`_hash_moves_lines`).
     """
     if comments is None:
         comments = reading.comments
@@ -3180,13 +3568,15 @@ def _read_line(
     if lexer.comments and comments == "never":
         raise _UnreadableError
     lexers = [lexer]
-    if lexer.comments and comments == "either":
+    if comments == "bash" and _hash_moves_lines(line, lexer.comment_spans):
+        raise _UnreadableError
+    if lexer.comments and comments in ("either", "bash"):
         lexers.append(_Lexer(line, hash_is_text=True))
         lexers[-1].read()
     for each in lexers:
         if whole and each.unterminated:
             raise _UnreadableError
-        if each.spans_lines and comments != "always" and reading.zsh_lines:
+        if each.spans_lines and comments not in ("always", "bash") and reading.zsh_lines:
             # ``histchars`` may have made any character zsh's comment
             # character: a word starting with it hides the rest of the line,
             # so what this reader takes for a quoted string, a continued line
@@ -3355,7 +3745,7 @@ def leaves_shell_waiting(text: str, *, comments: CommentRule = "always") -> bool
     *structure_only*: a line that is whole but cannot be classed (``echo
     {1..100000}``) is not waiting, so it is decided once. Fails closed: text
     whose structure the reader cannot follow, or any error, counts as waiting.
-    When *comments* is not ``"always"`` (interactive zsh, :data:`CommentRule`),
+    When *comments* is not ``"always"`` (interactive zsh or bash, :data:`CommentRule`),
     the text is waiting if it is when read with ``#`` as text or as a comment:
     a quote after a ``#`` is open to zsh with comments off.
     """
@@ -3385,6 +3775,9 @@ class ShellsStarted:
     #: A shell that expands history (``!!``): one with ``i`` or ``H`` among
     #: its options, ``set -H``/``-o history``, any zsh or a terminal.
     history: bool = False
+    #: Not a shell started: a command that runs, or adds to, the history of the
+    #: shell reading the text, if that keeps one (:func:`_replays_history`).
+    replays_history: bool = False
 
     def __or__(self, other: ShellsStarted) -> ShellsStarted:
         return ShellsStarted(
@@ -3434,13 +3827,51 @@ def _shells_started(text: str) -> ShellsStarted:
     found = ShellsStarted()
     for core, env_filled_in in reading.started:
         found = found | _core_starts(core, env_filled_in=env_filled_in)
+    if any(_replays_history(core) for core, _ in reading.started):
+        found = replace(found, replays_history=True)
     return found
 
 
-#: Programs that only show text but run a program an option of theirs names
-#: (``sort --compress-program``, ``man -P``/``--pager``/``-H``/``--html``,
-#: ``rg --pre``, ``ag``/``ack --pager``): see :func:`_names_a_program`.
-_TEXT_FILTERS_RUNNING_A_PROGRAM: frozenset[str] = frozenset({"sort", "man", "rg", "ag", "ack"})
+#: The options that name a program the program runs, up to their joined value:
+#: ``sort --compress-program``, ``man -P``/``--pager``/``-H``/``--html``, ``rg
+#: --pre``/``--hostname-bin``, ``ag``/``ack --pager``, and how each may be cut short.
+_HELPER_OPTIONS: dict[str, re.Pattern[str]] = {
+    "sort": re.compile(r"--co[^=]*(?:=(.*))?", re.DOTALL),
+    "man": re.compile(r"--(?:pa|ht)[^=]*(?:=(.*))?|-(?!-)[^PH]*[PH](.*)", re.DOTALL),
+    "rg": re.compile(r"--(?:pre|hostname-bin)(?:=(.*))?", re.DOTALL),
+    "ag": re.compile(r"--pa[^=]*(?:=(.*))?", re.DOTALL),
+    "ack": re.compile(r"--pa[^=]*(?:=(.*))?", re.DOTALL),
+}
+
+
+def _helper_programs(name: str, args: list[_Word]) -> list[_Word]:
+    """The programs options in *args* name for *name* to run (:data:`_HELPER_OPTIONS`).
+
+    Claim: each is joined to its option or is the next word, and *name* runs
+    it as a command line with words of its own added. ``man``'s ``-H`` and
+    ``--html`` take only a joined value; without one the browser comes from
+    the environment, so it is a word filled in at run time.
+    """
+    pattern = _HELPER_OPTIONS.get(name)
+    if pattern is None:
+        return []
+    found: list[_Word] = []
+    for at, word in enumerate(args):
+        match = pattern.fullmatch(word.text)
+        if match is None:
+            continue
+        value = next((group for group in match.groups() if group), "")
+        if value:
+            found.append(_Word(text=value, unknown=word.unknown or word.tilde))
+        elif name == "man" and re.fullmatch(r"--ht.*|-[^P]*H", word.text):
+            found.append(_Word(text="$BROWSER", unknown=True))
+        else:
+            found += args[at + 1 : at + 2] or [_Word(unknown=True)]
+    return found
+
+
+#: Programs that only show text but run a program an option of theirs names.
+_TEXT_FILTERS_RUNNING_A_PROGRAM: frozenset[str] = frozenset(_HELPER_OPTIONS)
 #: Programs that run none of their arguments as a program, whatever they are:
 #: those that only show text (:data:`_TEXT_FILTERS`, but for
 #: :data:`_TEXT_FILTERS_RUNNING_A_PROGRAM`), builtins that set or test
@@ -3533,27 +3964,13 @@ def _names_a_program(core: list[_Word]) -> bool:
     ``--compress-program`` starts ``--co``; ``man`` runs a pager or browser
     given by ``-P``/``-H`` (in a cluster too) or ``--pager``/``--html``
     (counted from ``--pa``/``--ht``, which ``--path`` shares: it counts too);
-    ``rg`` runs ``--pre``'s program; ``ag`` and ``ack`` take a unique start
+    ``rg`` runs ``--pre``'s and ``--hostname-bin``'s program; ``ag`` and ``ack`` take a unique start
     of a long option too, and run ``--pager``'s program (counted from
     ``--pa``). Such a command may start any shell. A
     word filled in at run time may be any of these options: it counts by
     itself (:func:`_core_starts`).
     """
-    name = core[0].text
-    for word in core[1:]:
-        text = word.text
-        if name == "sort" and text.startswith("--co"):
-            return True
-        if name == "rg" and (text == "--pre" or text.startswith("--pre=")):
-            return True
-        if name in ("ag", "ack") and text.startswith("--pa"):
-            return True
-        if name == "man" and (
-            text.startswith(("--pa", "--ht"))
-            or (text.startswith("-") and not text.startswith("--") and ("P" in text or "H" in text))
-        ):
-            return True
-    return False
+    return bool(_helper_programs(core[0].text, core[1:]))
 
 
 def _core_starts(core: list[_Word], *, env_filled_in: bool = False) -> ShellsStarted:
@@ -3648,17 +4065,7 @@ def _binds_a_program(core: list[_Word]) -> bool:
             or (len(args) > 1 and _runtime_word(args[1]))
         )
     if name == "read":
-        value_next = False
-        for word in args:
-            text = word.text
-            if not value_next and (not text.startswith("-") or word.unknown):
-                if _sets_a_table(word):
-                    return True
-            value_next = (
-                not value_next and text.startswith("-") and len(text) > 1
-                and text[-1] in "dinNptu"
-            )  # fmt: skip
-        return False
+        return any(_sets_a_table(word) for word in _read_names(args))
     if name in _DECLARATIONS and any(_cluster_has(word, "n") for word in args):
         return any(
             _runtime_word(word) or word.text.partition("=")[2].partition("[")[0] in _PROGRAM_TABLES

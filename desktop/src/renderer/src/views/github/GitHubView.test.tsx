@@ -42,7 +42,7 @@ describe('the source', () => {
     await open((work) => {
       work.status = status({
         lastOkAt: Date.now() - 3.5 * 60_000,
-        nextPollAt: Date.now() + 8 * 60_000,
+        nextPollAt: Date.now() + 6 * 60_000,
       })
     })
     expect(source()).toHaveAttribute('data-source', 'ready')
@@ -53,7 +53,7 @@ describe('the source', () => {
       'agent helper',
       'mode observe',
       'read 3m ago',
-      'next in 8m',
+      'next in 6m',
     ])
       expect(source()).toHaveTextContent(text)
     expect(within(source()!).queryByRole('heading')).toBeNull()
@@ -332,6 +332,20 @@ describe('tickets', () => {
   it('say when the opened one is in no list shown, once every list answered', async () => {
     await open(undefined, '/github?ticket=t99')
     expect(await screen.findByText(/The opened ticket is not in the lists shown/)).toBeVisible()
+  })
+
+  it('do not say so, nor that there are none, while those that need you cannot be read', async () => {
+    await open((work) => {
+      const real = work.rpc.handlers.get('work.tickets')!
+      work.rpc.handle('work.tickets', (params: Record<string, unknown>) => {
+        if (params.stage === 'needs_you') throw coded('INTERNAL', 'the database is locked')
+        return real(params)
+      })
+    }, '/github?ticket=t99')
+    expect(await screen.findByText(/Could not check what needs you/)).toBeVisible()
+    expect(within(area('tickets')!).getByText('No other tickets.')).toBeVisible()
+    expect(screen.queryByText('No tickets yet')).toBeNull()
+    expect(screen.queryByText(/is not in the lists shown/)).toBeNull()
   })
 
   it('load older ones on request', async () => {
@@ -807,6 +821,29 @@ describe('the keyboard', () => {
     await settle()
     expect(row(7)).toBeNull()
     expect(screen.getByRole('heading', { name: 'Tickets' })).toHaveFocus()
+  })
+
+  it('comes back from a dialog over the page when its ticket moved meanwhile', async () => {
+    const { work } = await open((it) => {
+      it.tickets = [ticket(7, { stage: 'running' }), ticket(8)]
+    })
+    act(() => row(7)!.focus())
+    const dialog = document.createElement('div')
+    dialog.setAttribute('role', 'dialog')
+    const field = document.createElement('input')
+    dialog.append(field)
+    document.body.append(dialog)
+    act(() => field.focus())
+    await settle()
+    move(work.tickets[0]!, 'needs_you', { stageReason: 'run_failed' })
+    act(() => work.change('tickets'))
+    await settle()
+    expect(field).toHaveFocus()
+    act(() => dialog.remove())
+    // Sooner than the next tick of the page's clock.
+    await act(async () => void (await vi.advanceTimersByTimeAsync(50)))
+    expect(area('needs')).toContainElement(row(7))
+    expect(row(7)).toHaveFocus()
   })
 
   it('is not taken back from outside the page', async () => {

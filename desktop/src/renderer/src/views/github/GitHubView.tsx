@@ -9,6 +9,7 @@ import { freshest, paceOf, showFrom, type Group, type Show } from '@/lib/github/
 import { spelled } from '@/lib/github/marks'
 import { useOwnerProof } from '@/lib/github/owner-proof'
 import { threadOf } from '@/lib/github/tickets'
+import { useKeepFocus } from '@/lib/github/use-keep-focus'
 import { olderOf, rowsOf, useAllTickets, type TicketQuery } from '@/lib/github/use-tickets'
 import { useSlow } from '@/lib/github/use-slow'
 import { useEvents, useWorkLive, useWorkStatus } from '@/lib/github/use-work'
@@ -38,7 +39,6 @@ import { StopDialog } from './StopDialog'
 import { TicketGroup, TicketRow, type RowContext } from './Tickets'
 import { useGitHubGateway, useGitHubOffered } from './use-github-sync'
 import { HadKeyboard, useNoteKeyboard } from './use-hand-over'
-import { useKeepFocus } from './use-keep-focus'
 
 // GitHub work: does something need me, is GitHub being read, what happened and
 // why. Reads `work.status`, `work.tickets` (a list per stage, so "nothing needs
@@ -236,7 +236,11 @@ function Work({
   const now = useNow(visible ? TICK_MS : 0)
 
   const settled = !Object.values(tickets).some((query) => query.isFetching)
-  const { root, onFocus, onBlur, goOnAt } = useKeepFocus(settled)
+  const { root, onFocus, onBlur, goOnAt } = useKeepFocus({
+    settled,
+    row: '.ghv-ticket',
+    lists: '#ghv-tickets',
+  })
   // After the dialog: the button it was opened from is gone with the ticket's stage.
   const closed = useRef<string | null>(null)
   useEffect(() => {
@@ -304,10 +308,12 @@ function Work({
   const loading = listed.some((query) => !query.data && !query.isError)
   const failed = listed.find((query) => query.isError)
   const noOthers = listed.every((query) => query.data && !query.data.rows.length)
+  // Could not be read: a ticket may be there that nothing here knows of.
+  const needsUnread = tickets.needs.isError
   // Opened by a link, or left out by the filter since. Said once every list answered.
   const missing =
     !!open &&
-    ![tickets.needs, ...listed].some((query) => !query.data && !query.isError) &&
+    [tickets.needs, ...listed].every((query) => query.data && !query.isError) &&
     ![...needs, ...shownRows(listed)].some((ticket) => ticket.ticketId === open)
 
   const off = status.data?.state === 'off'
@@ -320,7 +326,7 @@ function Work({
   let list
   if (loading) {
     list = <Wait label={tShared('webGithub.ticketsLoading')} />
-  } else if (noOthers && show === 'all' && needs.length) {
+  } else if (noOthers && show === 'all' && (needs.length || needsUnread)) {
     list = <p className="ghv-empty">{tShared('webGithub.ticketsNoOthers')}</p>
   } else if (noOthers && show === 'all') {
     list = (

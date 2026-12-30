@@ -787,6 +787,16 @@ reading, periodic refreshes (`tick`, `presence`, `health`) are dropped and
 their `seq` still consumed, so the client sees a gap and resynchronizes;
 anything else closes the socket with `1008` `slow consumer`.
 
+`channel.status` `{name, state}` says that a messaging channel's state
+changed. `state` is one of the `state` values of `channels.status`
+(`connected`, `disconnected`, `retrying`, `start_failed`, `stuck`, `stopped`,
+`terminal`, `blocked`); a channel waiting for its next automatic restart is
+sent as `retrying`. The event carries no reason: read `channels.status` for the
+rest. It goes to Control connections only (not to one opened with an agent's
+token), once per change and not once per retry. A connection an adapter loses
+or regains by itself is noticed at the next `channels.status` read or health
+sweep, not at once.
+
 `sessions.list` returns `count` (rows returned) and `total` (all sessions before the limit).
 `sessions.list` also takes an optional `agentId` (alias `agent_id`, a non-empty string; `default` means `main`): only that agent's sessions, newest first, filtered before `limit`, with `total` counting that agent only and `includePinned` adding only that agent's pins. Without it nothing changes; a non-string or empty value is `INVALID_REQUEST`. A gateway older than this ignores the param and returns every agent's rows, so a client should still check each row's `agentId`.
 `sessions.patch` and `sessions.rename` on an ephemeral WebChat key
@@ -1316,7 +1326,8 @@ opened with an agent's token: `reasons` is a sorted subset of `source`,
 `work.status`, `changes` for `work.change.get`. A
 read that finds nothing sends none, so `lastOkAt` and `nextPollAt` move on
 without one; nor does a `[work]` that is switched on while it is off, because
-nothing of it runs before the restart.
+nothing of it runs before the restart. `lastOkAt` is the last read of `repo`:
+`null` until a newly configured repository was read once.
 
 #### Changes of the code (`work.change.*`)
 

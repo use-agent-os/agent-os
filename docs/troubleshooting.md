@@ -57,6 +57,10 @@ For a focused gateway guide, see [`gateway.md`](gateway.md).
 
 ## Port Already In Use
 
+`agentos gateway run` ends with exit code 1 and
+`Gateway could not start: cannot listen on 127.0.0.1:18791: ...` when another
+program has the port.
+
 Use another port:
 
 ```sh

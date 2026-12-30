@@ -195,6 +195,11 @@ A stopped ticket posts nothing more. A reply that is already on its way to
 GitHub at that moment can still appear. Only a new mention by an allowed person
 opens a new ticket.
 
+What counts is when the gateway read a comment, not when it was written. One
+from just before the stop that is read only after it belongs to the new ticket:
+a mention opens it, and with `accept_mode = "observe"` another comment is part
+of what the next one sees. Stop that ticket too if you do not want it.
+
 An answer that is saved but could not be posted yet, for example because you
 turned GitHub work off, is posted once the setup holds again. Stop its ticket
 if you do not want that. After 7 days it is given up (`reply_not_sent`).
@@ -210,7 +215,12 @@ if you do not want that. After 7 days it is given up (`reply_not_sent`).
 
 While a ticket is `replying`, its reason is the error of the last attempt. A
 `queued` or `replying` ticket with the reason `repository_changed` waits: the
-config names another repository now. It goes on when its own is back.
+config names another repository now. It goes on when its own is back, and a
+saved answer is then posted at once.
+
+After a repository was **renamed**, its tickets of the old name wait like this
+too, and that name does not come back. Stop them, and ask again under the new
+name where an answer is still wanted.
 
 | Reason on `needs_you` | Meaning |
 | --- | --- |

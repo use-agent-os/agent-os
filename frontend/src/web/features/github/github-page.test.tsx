@@ -828,6 +828,44 @@ it('says which comments are listed while the mode is off', async () => {
   expect(area('decisions')).toHaveTextContent('mention the agent or belong to an open ticket')
 })
 
+describe('while the tickets that need you cannot be read', () => {
+  const broken = (work: FakeWork) => {
+    const real = work.rpc.handlers.get('work.tickets')!
+    work.rpc.handle('work.tickets', (params: Record<string, unknown>) => {
+      if (params.stage === 'needs_you') throw coded('INTERNAL', 'the database is locked')
+      return real(params)
+    })
+    return () => work.rpc.handle('work.tickets', real)
+  }
+
+  it('does not say that there are none, nor that the opened one is not shown', async () => {
+    const work = new FakeWork()
+    work.tickets = [ticket(7, { stage: 'needs_you', stageReason: 'run_failed' })]
+    const mend = broken(work)
+    await open(work, '/github?ticket=t7')
+    expect(await screen.findByText('Could not check what needs you')).toBeVisible()
+    expect(within(area('tickets')).getByText('No other tickets.')).toBeVisible()
+    expect(screen.queryByText('No tickets yet')).toBeNull()
+    expect(screen.queryByText(/is not in the lists shown/)).toBeNull()
+
+    mend()
+    await userEvent.click(within(area('needs')).getByRole('button'))
+    await waitFor(() => expect(area('needs')).toContainElement(row(7)))
+  })
+
+  it('says neither after an empty answer that could not be read again', async () => {
+    const work = new FakeWork()
+    await open(work, '/github?ticket=t7')
+    expect(await screen.findByText(/is not in the lists shown/)).toBeVisible()
+    expect(screen.getByText('No tickets yet')).toBeVisible()
+    broken(work)
+    act(() => work.change('tickets'))
+    expect(await screen.findByText('Could not check what needs you')).toBeVisible()
+    expect(screen.queryByText('No tickets yet')).toBeNull()
+    expect(screen.queryByText(/is not in the lists shown/)).toBeNull()
+  })
+})
+
 describe('stopping a ticket', () => {
   async function ask(work: FakeWork) {
     const view = await open(work, '/github?ticket=t7')
@@ -1311,6 +1349,50 @@ describe('live', () => {
     await settle()
     expect(area('needs')).toContainElement(row(7))
     expect(screen.queryByText(/is not in the lists shown/)).toBeNull()
+  })
+
+  it.each([
+    ['is in another list', '/github', () => row(7)],
+    [
+      'left the lists shown',
+      '/github?show=working',
+      () => screen.getByRole('heading', { name: 'Tickets' }),
+    ],
+  ])('gives the keyboard back after the palette when the ticket %s', async (_, path, place) => {
+    const work = new FakeWork()
+    work.tickets = [ticket(7, { stage: 'running' }), ticket(8)]
+    await open(work, path)
+    act(() => row(7).focus())
+    fireEvent.keyDown(row(7), { key: 'k', metaKey: true })
+    const palette = await screen.findByRole('dialog', { name: 'Command palette' })
+    await waitFor(() => expect(palette).toContainElement(document.activeElement as HTMLElement))
+    move(work.tickets[0]!, 'answered')
+    act(() => work.change('tickets'))
+    await settle()
+    expect(palette).toContainElement(document.activeElement as HTMLElement)
+    fireEvent.keyDown(document.activeElement!, { key: 'Escape' })
+    // Sooner than the next tick of the page's clock.
+    await settle(50)
+    expect(screen.queryByRole('dialog')).toBeNull()
+    expect(place()).toHaveFocus()
+  })
+
+  it('leaves the keyboard alone after a click on nothing', async () => {
+    const work = new FakeWork()
+    work.tickets = [ticket(7, { stage: 'running' }), ticket(8)]
+    await open(work)
+    act(() => row(7).focus())
+    await userEvent
+      .setup({ advanceTimers: vi.advanceTimersByTime })
+      .click(screen.getByRole('heading', { name: 'GitHub', level: 1 }))
+    await settle()
+    // The shell's <main> takes the click, not the page in it.
+    expect(screen.getByRole('main')).toHaveFocus()
+    move(work.tickets[0]!, 'needs_you', { stageReason: 'run_failed' })
+    act(() => work.change('tickets'))
+    await settle()
+    expect(area('needs')).toContainElement(row(7))
+    expect(screen.getByRole('main')).toHaveFocus()
   })
 
   it('keeps the keyboard on a ticket that moves to another list', async () => {

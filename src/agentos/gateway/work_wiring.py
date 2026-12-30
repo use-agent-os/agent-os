@@ -47,6 +47,7 @@ from agentos.work.engine import (
     RunResult,
     RunSpoiledError,
     Settings,
+    last_read_ms,
 )
 from agentos.work.model import CHANGE_TOOLS, SOURCE, TICKET_TOOLS, Row, delivery_id
 from agentos.work.prompt import ticket_message
@@ -360,6 +361,9 @@ class _Replies:
     async def drop(self, delivery: str, *, reason: str) -> None:
         await self.outbox.drop(delivery, reason=reason)
 
+    async def hasten(self, delivery: str) -> None:
+        await self.outbox.hasten(delivery)
+
     async def state(self, delivery: str) -> tuple[str, str | None] | None:
         row = await self.outbox.get(delivery)
         return None if row is None else (str(row["state"]), row["reason"])
@@ -570,8 +574,8 @@ class WorkService:
         self._logged: set[str] = set()
         #: GitHub asked to be left alone until then. For reads and posts alike.
         self._paused_until_ms = 0
-        #: The ticket that runs now, and its task.
-        self._running: tuple[str, str] | None = None
+        #: The ticket that runs now, its session and its task.
+        self._running: tuple[str, str, str] | None = None
 
     def _open_changes(
         self,
@@ -987,7 +991,7 @@ class WorkService:
             stream_event_sink=text,
             idempotency_key=f"{ticket_id}:{ticket['attempt']}",
         )
-        self._running = (ticket_id, handle.task_id)
+        self._running = (ticket_id, session_key, handle.task_id)
         try:
             current = await self.store.ticket(ticket_id)
             if current is None or current["ended_at_ms"] is not None:
@@ -1034,15 +1038,16 @@ class WorkService:
 
         if self._running is None or self._running[0] != ticket_id:
             return
+        # Nothing is looked up here: the database may be why the run is given up.
+        _ticket, session_key, task_id = self._running
         try:
-            ticket = await self.store.ticket(ticket_id)
             await abort_session_runs(
                 self._runtime,
-                ticket["session_key"] if ticket else "",
+                session_key,
                 session_manager=self._sessions,
                 source="work",
                 reason="work_stopped",
-                runs=[self._running[1]],
+                runs=[task_id],
             )
         except Exception:  # noqa: BLE001 - its answer is not used either way
             log.warning("work.cancel_failed", ticket_id=ticket_id, exc_info=True)
@@ -1114,7 +1119,7 @@ class WorkService:
             "agentId": self.settings.agent_id or None,
             "acceptMode": self.settings.accept_mode,
             "accountLogin": row.get("account_login"),
-            "lastOkAt": row.get("last_ok_ms"),
+            "lastOkAt": last_read_ms(row or None, self.settings.repo),
             "lastError": row.get("last_error"),
             "failures": int(row.get("failures") or 0),
             "nextPollAt": self._next_poll_ms if hold is None and self._tasks else None,
