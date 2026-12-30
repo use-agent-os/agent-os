@@ -1040,7 +1040,7 @@ async def test_the_loops_answer_a_mention_by_themselves(
         async with asyncio.timeout(10):
             while not gateway.replies():
                 await asyncio.sleep(0.001)
-        assert len(gateway.service._tasks) == 3
+        assert len(gateway.service._tasks) == 4
     finally:
         await gateway.close()
     assert gateway.service._tasks == []
@@ -1361,7 +1361,7 @@ async def _with_a_run(gateway: Gateway) -> list[int]:
 async def _closes(gateway: Gateway) -> bool:
     """Whether ``close()`` returns and leaves no loop behind."""
     loops = list(gateway.service._tasks)
-    assert len(loops) == 3
+    assert len(loops) == 4
     async with asyncio.timeout(10):
         await gateway.service.close()
     return all(task.done() for task in loops)

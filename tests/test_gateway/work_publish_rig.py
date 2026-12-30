@@ -103,7 +103,6 @@ class Desk:
             runner=self.hub.run,
             clock=self.hub.now_ms,
             which=lambda name: f"/usr/bin/{name}",
-            changes_available=True,
             repository=self.repository,
             new_checks=lambda: CheckRunner(["make", "test"], timeout_s=5, backend=self.stand),
         )

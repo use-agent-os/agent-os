@@ -509,7 +509,8 @@ class WorkService:
         if runner is None:
             folder = str(Path(work.github.gh_config_dir or "").expanduser())
             runner = gh.GhProcess(folder, command=(which("gh") or "gh",))
-        #: Writes changes. ``None`` as long as the lock of ``CHANGES_AVAILABLE`` is on.
+        #: Writes changes, and clears up after them once they are switched off.
+        #: ``None``: no repository is configured.
         self.change_runs: ChangeRuns | None = None
         if changes_available and self.settings.repo:
             self._change_timeout_s = change_timeout_s or work.change.run_timeout_minutes * 60.0
@@ -536,7 +537,7 @@ class WorkService:
         )
         self.outbox = outbox
         self.worker = OutboxWorker(outbox, self._deliver)
-        #: Publishes what the owner approved. ``None`` as long as the lock is on.
+        #: Publishes what the owner approved. There is one wherever something writes changes.
         self.publisher: Publisher | None = None
         if self.change_runs is not None:
             self.publications = _outbox(PUBLISH_KIND, self._publication_expired)
@@ -869,14 +870,22 @@ class WorkService:
                 await asyncio.sleep(POST_CHECK_S)
 
     async def publish_waiting(self) -> None:
-        """Publish what is approved, while changes are not held and GitHub asks for no pause."""
+        """Publish what is approved, while changes are not held and GitHub asks for no pause.
+
+        While they are held an approval still ends after its seven days. Changes may be
+        switched off for good, and then nothing else gives the change back to the owner.
+        """
         if self.publisher is None:
             return
         try:
-            ready = await self._ready() and self.change_hold() is None
-            if ready and self._pause_left_s() <= 0:
-                await self.publisher.stage()
-                await self.publish_worker.run_once()
+            if await self._ready():
+                if self.change_hold() is not None:
+                    await self.publisher.stage()
+                    for row in await self.publications.due():
+                        await self.publications.expire(row)
+                elif self._pause_left_s() <= 0:
+                    await self.publisher.stage()
+                    await self.publish_worker.run_once()
             self._logged.discard("work.publish_failed")
         except Exception:  # noqa: BLE001 - the changes stay approved; look again later
             self._log_once("work.publish_failed")

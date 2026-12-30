@@ -1713,15 +1713,15 @@ async def test_a_decision_wakes_the_loop_that_clears_up(gateway: ChangeGateway) 
     assert gateway.service._wake.is_set() and gateway.runs.untidy
 
 
-# ── the lock ─────────────────────────────────────────────────────────────────
+# ── a release without changes ────────────────────────────────────────────────
 
 
-async def test_with_the_lock_on_nothing_of_it_exists(
+async def test_a_release_without_changes_makes_nothing_of_a_request(
     tmp_path: Path, hub: FakeGitHub, state: Path
 ) -> None:
     """A request on record, as another release would leave it, is held and no more."""
     gateway = ChangeGateway(tmp_path, hub)
-    gateway.available = change.CHANGES_AVAILABLE
+    gateway.available = False
     await gateway.open()
     assert (gateway.service.change_runs, gateway.service.repository) == (None, None)
     await gateway.settle(recover=True)

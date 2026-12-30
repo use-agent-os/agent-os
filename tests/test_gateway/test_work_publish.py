@@ -1837,7 +1837,7 @@ async def test_the_token_is_in_no_argument_file_log_or_row(
     assert "TOKEN-WORDS" not in repr(seen) + repr(logs) + repr(hub.calls)
 
 
-# ── the loop, and the lock ───────────────────────────────────────────────────
+# ── the loop, and a release without changes ──────────────────────────────────
 
 
 async def _until(condition: Callable[[], Awaitable[bool]]) -> None:
@@ -1895,7 +1895,7 @@ async def test_the_loops_publish_by_themselves_and_a_slow_push_holds_no_reply(
     await desk.service.close()
 
 
-async def test_with_the_lock_on_there_is_no_publisher(desk: Desk) -> None:
+async def test_a_release_without_changes_has_no_publisher(desk: Desk) -> None:
     """An approved change on record, as another release would leave it, stays as it is."""
     await desk.ask()
     await desk.approve()
@@ -1909,6 +1909,7 @@ async def test_with_the_lock_on_there_is_no_publisher(desk: Desk) -> None:
         runner=desk.hub.run,
         clock=desk.hub.now_ms,
         which=lambda name: f"/usr/bin/{name}",
+        changes_available=False,
     )
     assert service.publisher is None and not hasattr(service, "publications")
     calls = len(desk.hub.calls)
