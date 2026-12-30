@@ -1,6 +1,6 @@
 import { t } from '@/i18n'
 import '@/i18n/en/webGithub'
-import type { WorkTicket } from '@/lib/protocol/work.generated'
+import type { WorkStatusResult, WorkTicket } from '@/lib/protocol/work.generated'
 import { plain, threadName } from './logic'
 import { errorText, publishes, replyTrouble, stageText, ticketWhy, type TicketNote } from './words'
 
@@ -60,10 +60,28 @@ export function rowNote(ticket: WorkTicket, repo: string | null): RowNote | null
   return { stage: stageText(stage), ...ticketWhy(stageReason) }
 }
 
-/** The next step in full, for a ticket that is opened; null where there is none to say. */
-export function nextStep(ticket: WorkTicket, repo: string | null): string | null {
+/** Whether requests for a change wait for now, in a gateway that takes some. */
+export const changesWait = (status: WorkStatusResult | undefined): boolean =>
+  status?.change.state === 'blocked' && status.change.reason !== 'not_available'
+
+/** What a run can fail with, one for an answer and one for a change alike. */
+const RUN_FAILED = /^(timed_out|run_failed|no_answer|interrupted)$/
+/** What a reply can fail with. */
+const REPLY_FAILED = /^(delivery_timeout|reply_.*)$/
+
+/**
+ * The next step in full, for a ticket that is opened; null where there is none to say.
+ * *waits*: {@link changesWait}. The gateway does not say of a ticket whether one waits there.
+ */
+export function nextStep(ticket: WorkTicket, repo: string | null, waits = false): string | null {
   const found = rowNote(ticket, repo)?.next
-  return found ?? (publishes(ticket) ? t('webGithub.nextPublishing') : null)
+  if (found == null) return publishes(ticket) ? t('webGithub.nextPublishing') : null
+  const here = ticket.repo.toLowerCase() === repo?.toLowerCase() && !ticket.isPull
+  const why = ticket.stage === 'needs_you' ? (ticket.stageReason ?? '') : ''
+  // The latest run was the change's own: that request is used up, and nothing goes on.
+  const own = ticket.change?.attempt === ticket.attempt
+  const beside = REPLY_FAILED.test(why) || (RUN_FAILED.test(why) && !own)
+  return waits && here && beside ? `${found} ${t('webGithub.nextBesideChange')}` : found
 }
 
 /** What a stop does to a ticket, by the stage it is in. */

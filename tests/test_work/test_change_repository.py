@@ -417,6 +417,49 @@ async def test_a_snapshot_waits_for_whoever_writes(place: Place) -> None:
     assert (await waiting).files
 
 
+async def test_a_folder_that_becomes_a_link_on_the_way_down_costs_the_owner_nothing(
+    place: Place, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Listed as a folder, and a link to the owner's files by the time it is opened."""
+    folder, owners = place.trees / "t1-1", place.base / "owners"
+    (folder / "inner").mkdir(parents=True)
+    owners.mkdir()
+    (owners / "letter.txt").write_text("dear\n")
+    real = os.open
+
+    def _exchanged(path: Any, *args: Any, **how: Any) -> int:
+        if path == "inner" and (folder / "inner").is_dir() and not (folder / "inner").is_symlink():
+            (folder / "inner").rename(place.base / "moved")
+            (folder / "inner").symlink_to(owners, target_is_directory=True)
+        return real(path, *args, **how)
+
+    monkeypatch.setattr(repository_module.os, "open", _exchanged)
+    with pytest.raises(RepositoryError, match="storage_failed"):
+        await remove_folder(folder)
+    monkeypatch.undo()
+    assert (owners / "letter.txt").read_text() == "dear\n"
+    await remove_folder(folder)  # now it is a link from the start
+    assert not folder.exists() and (owners / "letter.txt").exists()
+
+
+async def test_a_deletion_that_fails_under_the_lock_is_said(
+    place: Place, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(repository_module, "_clear_leftovers", _disk_full)
+    with pytest.raises(RepositoryError) as caught:
+        await place.repository().drop(work_ref("t1", 1))
+    assert _said(caught) == ("storage_failed", "ENOSPC")
+
+
+async def test_a_word_that_is_no_commit_deletes_no_folder(place: Place) -> None:
+    folder = place.trees / "t1-1"
+    folder.mkdir(parents=True)
+    (folder / "a.txt").write_text("a\n")
+    with pytest.raises(ValueError):
+        await place.repository().export("main", folder)
+    assert (folder / "a.txt").exists()
+
+
 # ── byte for byte (B9) ───────────────────────────────────────────────────────
 
 LONG = b"".join(b"line %d\n" % number for number in range(60))

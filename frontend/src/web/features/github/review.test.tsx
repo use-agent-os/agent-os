@@ -713,9 +713,9 @@ describe('a version that is not there to be decided on', () => {
     // True on the first day and after the last one.
     expect(notices()).toHaveTextContent('deleted 30 days after the discard at the earliest')
     await waitFor(() =>
-      expect(area('files')).toHaveTextContent('The gateway does not keep these lines any more.'),
+      expect(area('files')).toHaveTextContent('These lines can no longer be read here.'),
     )
-    expect(area('files')).toHaveTextContent('deleted after 30 days')
+    expect(area('files')).toHaveTextContent('are kept for 30 days')
     expect(within(area('files')).queryByRole('button', { name: /try again|retry/i })).toBeNull()
     // Nothing else goes with the lines: the files, the summary's text, the check, the note.
     expect(within(area('files')).getByRole('button', { name: /README\.md/ })).toBeVisible()
@@ -787,7 +787,7 @@ describe('a version that is not there to be decided on', () => {
     move(work.asked, stage)
     act(() => work.change('tickets'))
     await waitFor(() => expect(decisions()).toEqual(['Ask for changes']))
-    expect(notices()).toHaveTextContent('That request left no other version.')
+    expect(notices()).toHaveTextContent('No other version has come of that request so far.')
   })
 
   it.each([

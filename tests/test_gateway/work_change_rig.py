@@ -16,7 +16,6 @@ from agentos.gateway import work_checks
 from agentos.gateway.session_services import get_session_storage
 from agentos.gateway.work_checks import CheckRunner
 from agentos.gateway.work_wiring import WorkService
-from agentos.paths import state_dir
 from agentos.sandbox.backend.base import Backend
 from agentos.sandbox.types import SandboxRequest, SandboxResult
 from agentos.work.repository import Repository
@@ -70,7 +69,7 @@ class Stand(Backend):
         return SandboxResult(
             returncode=code,
             stdout="" if probing else self.output,
-            stderr="",
+            stderr="" if probing else f"{work_checks._STARTED}\n",
             wall_time_s=0.5,
             backend_used=self.name,
             **({} if probing else self.result),
@@ -124,7 +123,7 @@ class ChangeGateway(Gateway):
             changes_available=self.available,
             # Where a gateway keeps it: a folder that is protected.
             repository=Repository(
-                state_dir("work").resolve() / "repos",
+                Path(self.config.state_dir).resolve() / "work" / "repos",
                 REPO,
                 address=f"file://{self.place.remotes}",
                 protocol="file",

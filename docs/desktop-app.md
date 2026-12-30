@@ -385,7 +385,7 @@ page, in this order:
    lines starts closed. The gateway points out files that change what runs by itself or
    the rules agents follow. If fewer or more lines came than it counted, the file says
    so. The lines of a version that was discarded or replaced can be read for 30 days
-   from then on, and after that each file says that they are not kept any more. Those
+   from then on, and after that each file says that they can no longer be read. Those
    of a version that was approved once stay, as it may be public.
 4. **Texts for GitHub**: every text that would become public, word for word.
 5. **Your decision**, last. **Go to your decision** at the top leads there.

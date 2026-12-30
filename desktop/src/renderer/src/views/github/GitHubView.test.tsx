@@ -236,6 +236,29 @@ describe('tickets', () => {
     expect(await screen.findByText('No run is waiting or going')).toBeVisible()
   })
 
+  it('say of a failed answer that a change of its thread goes on by itself', async () => {
+    await open((work) => {
+      work.tickets = [ticket(7, { stage: 'needs_you', stageReason: 'run_failed' })]
+      work.status = status({ change: { state: 'blocked', reason: 'cannot_confine' } })
+    }, '/github?ticket=t7')
+    const detail = await screen.findByRole('region', { name: 'Details of #7' })
+    expect(detail).toHaveTextContent('If a change was asked for in this thread too')
+  })
+
+  it.each(['run_failed', 'timed_out', 'interrupted'])(
+    'do not say so when the run of the change itself ended with %s',
+    async (stageReason) => {
+      const change = { attempt: 2, state: 'failed' as const }
+      await open((work) => {
+        work.tickets = [ticket(7, { stage: 'needs_you', stageReason, attempt: 2, change })]
+        work.status = status({ change: { state: 'blocked', reason: 'cannot_confine' } })
+      }, '/github?ticket=t7')
+      const detail = await screen.findByRole('region', { name: 'Details of #7' })
+      expect(detail).toHaveTextContent('A new mention by an allowed person')
+      expect(detail).not.toHaveTextContent('If a change was asked for in this thread too')
+    },
+  )
+
   it('open by address, with every comment, its decision and the reason', async () => {
     await open((work) => {
       work.tickets = [ticket(7, { stage: 'needs_you', stageReason: 'reply_thread_locked' })]
@@ -299,6 +322,33 @@ describe('tickets', () => {
     await waitFor(() => expect(listed()).toHaveLength(20))
     await userEvent.click(screen.getByRole('button', { name: 'Show older: Answered' }))
     await waitFor(() => expect(listed()).toHaveLength(25))
+  })
+
+  it('are said the same with a table for changes that this release cannot make', async () => {
+    vi.useFakeTimers({ toFake: ['Date'] }) // the page says how long ago things were
+    const said: string[] = []
+    for (const change of [
+      { state: 'off', reason: 'disabled' },
+      { state: 'blocked', reason: 'not_available' },
+    ] as const) {
+      const { view } = await open((work) => {
+        work.status = status({ change })
+        work.tickets = [
+          ticket(7, { stage: 'needs_you', stageReason: 'run_failed' }),
+          ticket(8, { stage: 'replying', stageReason: 'unreachable' }),
+          ticket(9, { stage: 'queued' }),
+          ticket(10),
+        ]
+        work.events = [event(1)]
+      }, '/github?ticket=t7')
+      const detail = await screen.findByRole('region', { name: 'Details of #7' })
+      await waitFor(() => expect(listed()).toHaveLength(4))
+      await waitFor(() => expect(detail).toHaveTextContent('An allowed person mentioned'))
+      said.push(document.querySelector('.ghv')!.textContent!)
+      view.unmount()
+    }
+    expect(said[0]).toContain('The run failed')
+    expect(said[1]).toBe(said[0])
   })
 
   it('say nothing about changes of the code, and link to none', async () => {

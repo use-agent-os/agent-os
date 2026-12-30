@@ -22,8 +22,10 @@ import time
 import warnings
 from collections.abc import Callable, Iterator
 from pathlib import Path
+from typing import Any
 
 import pytest
+from structlog.testing import capture_logs
 
 from agentos.gateway import work_checks
 from agentos.gateway.work_checks import (
@@ -72,6 +74,18 @@ async def confined() -> None:
         pytest.skip(reason)
 
 
+@pytest.fixture(params=["sh", "bash"])
+def shell(request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch) -> str:
+    """What the command is started by: the ``sh`` of this machine, and bash, which is ``sh``
+    on others."""
+    if request.param == "bash":
+        if shutil.which("bash", path=work_checks._PATH) is None:
+            pytest.skip("bash is not installed")
+        as_sh = ("bash", "--posix", *work_checks._WRAPPER[1:])
+        monkeypatch.setattr(work_checks, "_WRAPPER", as_sh)
+    return str(request.param)
+
+
 def _bash(script: str, **how: object) -> CheckRunner:
     return CheckRunner(["bash", "-c", script], **({"timeout_s": 20.0} | how))  # type: ignore[arg-type]
 
@@ -95,7 +109,7 @@ class Stand(Backend):
         return SandboxResult(
             returncode=self.probe if probing else next(self.codes),
             stdout="" if probing else self.stdout,
-            stderr="",
+            stderr="" if probing else f"{work_checks._STARTED}\n",
             wall_time_s=1.25,
             backend_used="stand",
             **({} if probing else self.result),  # type: ignore[arg-type]
@@ -193,7 +207,8 @@ async def test_a_probe_comes_right_before_every_check_and_is_set_up_the_same(
     probe, check, *again = stand.requests
     assert [request.argv for request in again] == [probe.argv, check.argv]
     assert probe.argv[-3:] == ("sh", "-c", "(exit 37); exit $?")
-    assert check.argv[-6:] == ("sh", "-c", 'exec "$@" 2>&1', "check", "make", "test")
+    script = 'echo started >&2; exec 2>&1; trap : INT; (exec "$@"); exit $?'
+    assert check.argv[-6:] == ("sh", "-c", script, "check", "make", "test")
     limits = check.argv[:-6]
     assert probe.argv[:-3] == limits
     assert (probe.cwd, probe.env, probe.policy.mounts, probe.policy.network) == (
@@ -361,17 +376,32 @@ def test_bounds_never_ask_for_more_than_there_is(monkeypatch: pytest.MonkeyPatch
 
 
 @LINUX
+async def test_a_machine_without_setpriv_checks_all_the_same(
+    confined: None, folder: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    real = shutil.which
+    monkeypatch.setattr(
+        work_checks.shutil,
+        "which",
+        lambda name, **how: None if name == "setpriv" else real(name, **how),
+    )
+    assert work_checks._dies_with_bubblewrap() == ()
+    assert (await _bash("exit 0").run(folder)).state == "passed"
+
+
+@LINUX
 def test_a_check_gets_half_of_what_is_left_wherever_a_bound_is(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     mib, user = 1024**2, os.getuid()
     session = tmp_path / f"user.slice/user-{user}.slice/user@{user}.service"
     (session / "app.slice").mkdir(parents=True)
-    groups = (session / "app.slice", session, session.parent, session.parent.parent)
+    # The last is what a container has at the top, where a machine has no bound.
+    groups = (session / "app.slice", session, session.parent, session.parent.parent, tmp_path)
     monkeypatch.setattr(work_checks, "_CGROUPS", tmp_path)
 
     def bounds(available: int, memory: dict[int, int], tasks: dict[int, int]) -> tuple[int, int]:
-        """With so many MiB available, and bounds on some of the four cgroups."""
+        """With so many MiB available, and bounds on some of the five cgroups."""
         text = f"MemTotal:  99999999 kB\nMemAvailable:  {available * 1024} kB\n"
         for number, group in enumerate(groups):
             most = memory.get(number)
@@ -390,13 +420,61 @@ def test_a_check_gets_half_of_what_is_left_wherever_a_bound_is(
     assert [bounds(gib * 1024, {}, {}) for gib in (64, 8, 2)] == [
         *((4096, 512), (4096, 512), (1024, 512)),
     ]
-    for number in range(4):
+    for number in range(5):
         assert bounds(65_536, {number: 1000}, {number: 600}) == (400, 250)
     assert bounds(65_536, {0: 5000, 3: 1000}, {1: 300, 2: 9000}) == (400, 100)
     assert bounds(65_536, {1: 150}, {1: 50}) == (0, 0)  # and then nothing can be started
     # What systemd gives the slice of a user by default (33 %) on a machine of 1 GiB.
     assert bounds(600, {}, {2: 2703}) == (300, 512)
     assert work_checks._left(tmp_path / "not-there", "memory") == sys.maxsize
+    # A kernel that does not say what are files in memory: all of it counts as used.
+    (tmp_path / "memory.max").write_text(f"{1000 * mib}\n")
+    (tmp_path / "memory.stat").write_text("anon 1\n")
+    assert work_checks._left(tmp_path, "memory") == 700 * mib
+
+
+@LINUX
+@pytest.mark.parametrize(
+    ("bounds", "proved"),
+    [
+        ({}, True),
+        # Twice the 200 and the 50 of the check, wherever it is.
+        ({"": (400, 100)}, True),
+        ({"": (399, 100)}, False),
+        ({"": (400, 99)}, False),
+        ({"": (None, 99)}, False),
+        ({"a": (400, 100)}, True),
+        ({"a": (399, "max")}, False),
+        ({"a": ("max", 99)}, False),
+        ({"a/b": (399, 100)}, False),
+        ({"a/b": ("max", "max"), "a": ("max", "max"), "": ("max", "max")}, True),
+        # Its own scope has to have the bounds, and no more than those.
+        ({"a/b/scope": (201, 50)}, False),
+        ({"a/b/scope": ("max", 50)}, False),
+        ({"a/b/scope": (200, 51)}, False),
+    ],
+)
+def test_room_for_twice_the_check_is_proved_at_every_level_up_to_a_containers_own(
+    tmp_path: Path, bounds: dict[str, tuple[object, object]], proved: bool
+) -> None:
+    """The script itself, on a tree of files. The top has no such files on a machine."""
+    top = tmp_path / "cgroup"
+    levels: dict[str, tuple[object, object]] = {
+        "a": ("max", "max"),
+        "a/b": ("max", "max"),
+        "a/b/scope": (200, 50),
+    }
+    for name, (memory, tasks) in (levels | bounds).items():
+        (top / name).mkdir(parents=True, exist_ok=True)
+        for kind, most in (("memory", memory), ("pids", tasks)):
+            if most is not None:
+                (top / name / f"{kind}.max").write_text(f"{most}\n")
+    (top / "a/b/scope/memory.swap.max").write_text("0\n")
+    (tmp_path / "self").write_text("0::/a/b/scope\n")
+    script = work_checks._PROVE.replace("/sys/fs/cgroup", str(top))
+    script = script.replace("/proc/self/cgroup", str(tmp_path / "self")) + "exit 0\n"
+    done = subprocess.run(["sh", "-s", "200", "50"], input=script.encode(), capture_output=True)
+    assert (done.returncode == 0) is proved, done.stderr
 
 
 @pytest.fixture
@@ -582,8 +660,105 @@ async def test_a_command_that_is_too_long_says_so_and_nothing_of_the_machine(
     confined: None, folder: Path
 ) -> None:
     result = await CheckRunner(["true", "x" * 200_000], timeout_s=10).run(folder)
-    assert (result.state, result.exit_code) == ("not_started", 126)
-    assert result.output == "[the command could not be started; it may be too long]"
+    assert (result.state, result.exit_code) == ("not_started", None)
+    assert result.output == "[the command did not run: it is too long]"
+
+
+@LINUX
+@pytest.mark.parametrize("fails", ["systemd-run", "bwrap", "without a word", "with 0"])
+async def test_a_check_whose_own_setup_failed_says_so_and_the_log_says_why(
+    confined: None,
+    tmp_path: Path,
+    folder: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    fails: str,
+) -> None:
+    """The probe worked a moment ago. The length of the command has nothing to do with it."""
+    program = "bwrap" if fails == "bwrap" else "systemd-run"
+    seen, real = tmp_path / "seen", shutil.which(program)
+    # Its own word for it is not the one that the command says on a line alone.
+    says = f"echo '{program}: {tmp_path} was not started' >&2;"
+    says = "" if fails == "without a word" else says
+    code = 0 if fails == "with 0" else 1
+    (tmp_path / "bin").mkdir()
+    stand_in = tmp_path / "bin" / program
+    stand_in.write_text(
+        f"#!/bin/sh\nif [ ! -e '{seen}' ]; then : > '{seen}'; exec {real} \"$@\"; fi\n"
+        f"{says} exit {code}\n"
+    )
+    stand_in.chmod(0o755)
+    monkeypatch.setenv("PATH", f"{tmp_path / 'bin'}:{os.environ['PATH']}")
+    with capture_logs() as logs:
+        result = await _bash("echo it ran").run(folder)
+    assert (result.state, result.exit_code) == ("not_started", None)
+    assert result.output.startswith("[the command did not run: the check could not be set up.")
+    assert str(tmp_path) not in result.output and "too long" not in result.output
+    (line,) = [line for line in logs if line["event"] == "work.check_not_set_up"]
+    assert (line["code"], bool(line["said"])) == (code, bool(says))
+
+
+@LINUX
+async def test_a_check_cannot_hide_that_it_started(
+    confined: None, folder: Path, shell: str
+) -> None:
+    """Nobody inside holds the output of the setup, to write there or to take what is in it."""
+    look = "ls -l /proc/[0-9]*/fd > /tmp/all; grep -o 'pipe:.*' /tmp/all | sort -u"
+    held = await _bash(look).run(folder)
+    assert held.state == "passed" and held.output.count("pipe:") == 1  # its own output
+    with capture_logs() as logs:
+        loud = await _bash("echo no setup > /proc/1/fd/2; exit 3").run(folder)
+        silent = await _bash("exit 3").run(folder)
+    assert (loud.state, loud.exit_code, loud.output) == ("failed", 3, "no setup\n")
+    assert (silent.state, silent.exit_code, silent.output) == ("failed", 3, "")
+    assert logs == []
+
+
+@LINUX
+async def test_a_command_is_a_program_and_no_word_of_the_shell(
+    confined: None, folder: Path, shell: str
+) -> None:
+    """A shell line as a list. The shell would do the first word, forget the rest, and pass."""
+    for words in (
+        ["cd", ".", "&&", "false"],
+        ["cd", "/"],
+        ["export", "CI=1", "false"],
+        ["set", "-e", "false"],
+        [":", "false"],
+        ["eval", "false", "||", "true"],
+        ["exit", "0"],
+    ):
+        if shutil.which(words[0], path=work_checks._PATH):
+            continue  # some systems have a program of that name
+        result = await CheckRunner(words, timeout_s=10).run(folder)
+        assert (result.state, result.exit_code) == ("not_started", 127), words
+        assert f"{words[0]}: not found" in result.output, result.output
+
+
+@LINUX
+async def test_a_check_that_interrupts_its_group_ends_with_its_own_code(
+    confined: None, folder: Path, shell: str
+) -> None:
+    for code, state in ((0, "passed"), (3, "failed")):
+        lives = await _bash(f"trap '' INT; kill -INT 0; exit {code}").run(folder)
+        assert (lives.state, lives.exit_code) == (state, code)
+    dies = await _bash("kill -INT 0; echo it went on").run(folder)
+    assert (dies.state, dies.exit_code) == ("failed", 130) and "went on" not in dies.output
+    # The command itself neither ignores it nor has it caught.
+    grep = ["grep", "-E", "Sig(Ign|Cgt)", "/proc/self/status"]
+    asked = await CheckRunner(grep, timeout_s=10).run(folder)
+    masks = [int(line.split()[1], 16) for line in asked.output.splitlines()]
+    assert len(masks) == 2 and not any(mask >> (signal.SIGINT - 1) & 1 for mask in masks)
+
+
+@LINUX
+async def test_a_command_is_not_process_1(confined: None, folder: Path, shell: str) -> None:
+    """That one is not ended by a signal it has no handler for, so a check would go on and
+    pass."""
+    ended = await _bash("kill -TERM $$; echo it went on").run(folder)
+    assert (ended.state, ended.exit_code) == ("failed", 143) and "went on" not in ended.output
+    # Children nobody waits for are cleared away, or they would count against the bound.
+    left = "(sleep 0.1 & sleep 0.1 &); sleep 0.6; grep -l 'State:.Z' /proc/[0-9]*/status; echo ok"
+    assert (await _bash(left).run(folder)).output == "ok\n"
 
 
 @LINUX
@@ -795,8 +970,19 @@ async def test_all_of_a_check_together_gets_no_more_than_its_memory(
 
 
 @LINUX
-async def test_a_check_ended_from_outside_says_so(confined: None, folder: Path) -> None:
-    runner = _bash("echo started; touch ready; sleep 30")
+async def test_a_check_ended_from_outside_says_so(
+    confined: None, folder: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """It ends with its bubblewrap, and not with the scope alone: a killed gateway ends none."""
+    seconds, left, end_scope = f"6{os.getpid():07d}", [], work_checks._end_scope
+
+    async def _end_scope(*args: Any) -> None:
+        await asyncio.sleep(0.5)
+        left.extend(_running(f"sleep {seconds}"))
+        await end_scope(*args)
+
+    monkeypatch.setattr(work_checks, "_end_scope", _end_scope)
+    runner = _bash(f"echo started; touch ready; sleep {seconds}")
     running = asyncio.ensure_future(runner.run(folder))
     while not (folder / "ready").exists():
         await asyncio.sleep(0.02)
@@ -809,6 +995,7 @@ async def test_a_check_ended_from_outside_says_so(confined: None, folder: Path) 
     assert (result.state, result.exit_code) == ("failed", None)
     assert result.output.startswith("started\n")
     assert result.output.endswith("too much memory]")
+    assert left == []
 
 
 @LINUX

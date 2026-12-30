@@ -7,8 +7,9 @@ from pathlib import Path
 
 import pytest
 
-from agentos.work.repository import Repository, work_ref
-from tests.test_work.git_rig import NEEDS_GIT, Place, git
+from agentos.work import repository as repository_module
+from agentos.work.repository import Repository, RepositoryError, work_ref
+from tests.test_work.git_rig import NEEDS_GIT, Place, a_day_later, git
 
 pytestmark = NEEDS_GIT
 
@@ -28,6 +29,11 @@ def repository(place: Place) -> Repository:
 
 def _loose(repository: Repository) -> set[Path]:
     return {path for path in (repository.git_dir / "objects").glob("??/*") if path.is_file()}
+
+
+async def _prune(repository: Repository) -> None:
+    a_day_later(repository)
+    await repository.prune()
 
 
 def _whole(repository: Repository) -> None:
@@ -83,11 +89,11 @@ async def test_what_only_a_dropped_version_had_is_deleted(
 ) -> None:
     base, one, two = versions
     before = _loose(repository)
-    await repository.prune()
+    await _prune(repository)
     assert _loose(repository) == before  # both have a ref
     await repository.drop(work_ref("t1", 1))
     assert await repository.holds(one)
-    await repository.prune()
+    await _prune(repository)
     # The commit, its folder and the one file. What the other one has too stays.
     assert not await repository.holds(one) and len(before - _loose(repository)) == 3
     _whole(repository)
@@ -108,9 +114,33 @@ async def test_a_commit_that_others_stand_on_outlives_its_ref(
     place.commit({"a.txt": "upstream went on\n"})
     await repository.fetch("main")
     await repository.drop(work_ref("t1", 1))
-    await repository.prune()
+    await _prune(repository)
     assert await repository.holds(base, one, three.commit)
     assert len(await repository.diff(base, one)) == 2
+
+
+async def test_what_is_younger_than_a_day_stays(
+    repository: Repository, versions: tuple[str, str, str]
+) -> None:
+    """Else a git that outlived its gateway would take what the next one makes: it knows
+    the refs of the moment it began, and deletes whatever else it finds later."""
+    _base, one, _two = versions
+    await repository.drop(work_ref("t1", 1))
+    await repository.prune()
+    assert await repository.holds(one)
+    await _prune(repository)
+    assert not await repository.holds(one)
+
+
+async def test_a_deletion_has_a_limit_of_its_own(
+    repository: Repository, versions: tuple[str, str, str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The walk takes longer than any other step on this machine."""
+    repository._local_timeout_s = 0.0
+    await _prune(repository)
+    monkeypatch.setattr(repository_module, "PRUNE_TIMEOUT_S", 0.0)
+    with pytest.raises(RepositoryError, match="timed_out"):
+        await repository.prune()
 
 
 @pytest.mark.parametrize("cut", range(8))
@@ -121,7 +151,7 @@ async def test_a_deletion_that_was_cut_off_harms_nothing(
     base, one, two = versions
     content = {path: path.read_bytes() for path in _loose(repository)}
     await repository.drop(work_ref("t1", 1))
-    await repository.prune()
+    await _prune(repository)
     deleted = sorted(content.keys() - _loose(repository))
     assert len(deleted) == 3
     for index, path in enumerate(deleted):
@@ -140,7 +170,7 @@ async def test_a_deletion_that_was_cut_off_harms_nothing(
     _whole(repository)
     # And the next deletion does the rest.
     await repository.drop(work_ref("t1", 3))
-    await repository.prune()
+    await _prune(repository)
     assert _loose(repository) == content.keys() - set(deleted)
 
 
@@ -154,7 +184,7 @@ async def test_nothing_is_deleted_while_a_commit_is_made(
     real, pruning = repository._refuse_unreadable, []
 
     async def _meanwhile(entries: object) -> None:
-        pruning.append(asyncio.create_task(repository.prune()))
+        pruning.append(asyncio.create_task(_prune(repository)))
         await asyncio.wait(pruning, timeout=0.5)
         await real(entries)  # type: ignore[arg-type]
 

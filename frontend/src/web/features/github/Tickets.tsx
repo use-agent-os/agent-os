@@ -25,6 +25,8 @@ export interface RowContext {
   now: number
   /** The repository that is read: its threads are named by number alone. */
   repo: string | null
+  /** Requests for a change wait for now. */
+  changesWait: boolean
   open: string | null
   onToggle: (ticketId: string) => void
   onStop: (ticket: WorkTicket) => void
@@ -70,7 +72,7 @@ function Detail({ ticket, id, context }: { ticket: WorkTicket; id: string; conte
   const thread = threadOf(ticket, repo)
   const rows = comments.data?.rows
   const said = rowNote(ticket, repo)
-  const next = nextStep(ticket, repo)
+  const next = nextStep(ticket, repo, context.changesWait)
   return (
     <div
       id={id}

@@ -59,6 +59,25 @@ describe('why an approved change is not published', () => {
     expect(next).toContain('If it was merged, stop the ticket')
   })
 
+  it('leads on from a pull request of a former account, or one without its fork', () => {
+    const { why, todo, next } = ticketWhy('change_pull_unusable')
+    // Said of a run that never started: nothing was approved.
+    expect(why).not.toContain('Publishing failed')
+    for (const text of [todo, next]) expect(text).toMatch(/stop the ticket.* ask again/i)
+    expect(next).toContain('configure the former one again')
+  })
+
+  it('claims nothing about what was sent where only a reason is known', () => {
+    // The login may have become unusable after the push.
+    expect(ticketWhy('publish_login_unusable').next).not.toMatch(/nothing was sent/i)
+  })
+
+  it('leads on when GitHub does not say what is public', () => {
+    const { next } = ticketWhy('change_public_unknown')
+    expect(next).toContain('wait a few minutes first')
+    expect(next).toContain('If it stays like this, stop the ticket')
+  })
+
   it('names the scope a refused workflow file needs, and how to get it', () => {
     const { why, next } = ticketWhy('publish_workflow_refused')
     expect(why).toContain('scope workflow')
