@@ -1013,8 +1013,15 @@ def _plain_word_aliases_another_name(word: str, target: str | Path) -> bool:
     real file. On POSIX a trailing dot or a ``~`` is an ordinary
     filename character and a junction cannot exist, so only the link
     tests run there.
+
+    A ``..`` segment also takes the full check: the link test runs on
+    the path as typed, and ``sr*/../notes`` names no directory
+    literally, so ``islink`` is false even when ``notes`` links to the
+    vault and the shell opens it after expanding the glob.
     """
     if _WINDOWS_HOST and ("~" in word or word.endswith((".", " "))):
+        return True
+    if ".." in str(target).replace("\\", "/").split("/"):
         return True
     return os.path.islink(target) or os.path.isjunction(target)
 

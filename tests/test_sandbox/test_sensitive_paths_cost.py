@@ -157,6 +157,21 @@ def test_a_link_to_a_secret_is_still_caught_by_its_plain_name(layout: Path) -> N
     assert _tiers("cat plain.txt", layout) == ("/id_rsa", False)
 
 
+@pytest.mark.skipif(os.name != "posix", reason="symlink spellings are POSIX here")
+def test_a_link_reached_through_dotdot_is_still_caught(layout: Path) -> None:
+    """A glob/substitution plus ``..`` must not hide that ``notes`` is a link.
+
+    ``sr*`` names no directory literally, so ``islink("sr*/../notes")``
+    is false even though the shell expands the glob, climbs back, and
+    opens the link to the vault; the resolved check must still run.
+    """
+    home = layout.parent / "home"
+    (layout / "notes").symlink_to(home / ".agentos" / "wallets" / "unlock.key")
+
+    assert _tiers("cat sr*/../notes", layout) == ("/unlock.key", True)
+    assert _tiers("cat $(echo src)/../notes", layout) == ("/unlock.key", True)
+
+
 def test_a_plain_word_that_names_the_next_segment_is_still_caught(layout: Path) -> None:
     """``wallets`` under ``~/.agentos`` is the vault, plain word or not."""
     assert _tiers("cd ~/.agentos && cat wallets", layout) == ("~/.agentos/wallets", True)
