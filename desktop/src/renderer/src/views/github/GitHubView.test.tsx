@@ -310,6 +310,33 @@ describe('tickets', () => {
     await waitFor(() => expect(listed()).toHaveLength(25))
   })
 
+  it('are said the same with a table for changes that this release cannot make', async () => {
+    const said: string[] = []
+    for (const change of [
+      { state: 'off', reason: 'disabled' },
+      { state: 'blocked', reason: 'not_available' },
+    ] as const) {
+      const { view } = await open((work) => {
+        work.status = status({ change })
+        work.tickets = [
+          ticket(7, { stage: 'needs_you', stageReason: 'run_failed' }),
+          ticket(8, { stage: 'replying', stageReason: 'unreachable' }),
+          ticket(9, { stage: 'queued' }),
+          ticket(10),
+        ]
+        work.events = [event(1)]
+      }, '/github?ticket=t7')
+      const detail = await screen.findByRole('region', { name: 'Details of #7' })
+      await waitFor(() => expect(listed()).toHaveLength(4))
+      await waitFor(() => expect(detail).toHaveTextContent('An allowed person mentioned'))
+      const page = document.querySelector('.ghv')!.textContent!
+      said.push(page.replace(/\d+s\b|just now|now/g, ''))
+      view.unmount()
+    }
+    expect(said[0]).toContain('The run failed')
+    expect(said[1]).toBe(said[0])
+  })
+
   it('say nothing about changes of the code, and link to none', async () => {
     await open((work) => {
       work.status = status({ change: { state: 'blocked', reason: 'not_available' } })

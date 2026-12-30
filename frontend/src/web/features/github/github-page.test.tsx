@@ -71,6 +71,34 @@ beforeEach(() => {
 })
 afterEach(() => setVisibility('visible'))
 
+describe('a table for changes that this release cannot make', () => {
+  it('changes no word of the page', async () => {
+    const said: string[] = []
+    for (const change of [
+      { state: 'off', reason: 'disabled' },
+      { state: 'blocked', reason: 'not_available' },
+    ] as const) {
+      const work = new FakeWork()
+      work.status = status({ change })
+      work.tickets = [
+        ticket(7, { stage: 'needs_you', stageReason: 'run_failed' }),
+        ticket(8, { stage: 'replying', stageReason: 'unreachable' }),
+        ticket(9, { stage: 'queued' }),
+        ticket(10),
+      ]
+      work.events = [event(1)]
+      const { unmount } = await open(work, '/github?ticket=t7')
+      await screen.findByRole('region', { name: 'Details of #7' })
+      await waitFor(() => expect(listed()).toHaveLength(4))
+      await screen.findAllByText('An allowed person mentioned the agent.')
+      said.push(document.querySelector('main')!.textContent!.replace(/\d+s\b|just now|now/g, ''))
+      unmount()
+    }
+    expect(said[0]).toContain('The run failed')
+    expect(said[1]).toBe(said[0])
+  })
+})
+
 describe('the source', () => {
   it('is one quiet line while GitHub is being read', async () => {
     const work = new FakeWork()
