@@ -100,6 +100,16 @@ CRON = "cron:job-1:run:r1"
 CHAT = "4242"
 
 
+@pytest.fixture(autouse=True)
+def no_agent_names(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Notices name an agent by its id here.
+
+    The registry is process-wide, and a test that booted a gateway earlier in
+    the same worker leaves its own behind.
+    """
+    monkeypatch.setattr(agents_tool, "_agent_registry", None)
+
+
 @pytest.fixture
 async def storage(tmp_path: Path) -> AsyncIterator[SessionStorage]:
     store = SessionStorage(str(tmp_path / "sessions.db"))

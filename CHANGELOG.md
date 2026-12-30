@@ -6,6 +6,14 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
 ## [Unreleased]
 
+### Added
+- **`cron-watchers`: be told when a number gets too low.** The new
+  `watch_threshold.py` reads one number from a JSON response and reports once
+  when it drops below a threshold and once when it is back, with an optional
+  scale for integer base units and an optional maximum age. A missing, stale or
+  invalid number fails the run and keeps the last good state. `agentos skills
+  view cron-watchers` has the arguments.
+
 ## [2026.12.30.post1] - 2026-12-30
 
 ### Added
