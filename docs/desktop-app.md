@@ -634,7 +634,9 @@ command waiting in several sessions is grouped ("Seen in N sessions") and
 each occurrence links to its session. Runtime issues come from the doctor
 and the connection: open the fix steps in place, jump to the right
 Settings section, dismiss for this session, or **Restart gateway**, which
-asks before restarting. Questions are collected from the sessions this
+asks before restarting. An order, DCA plan, price trigger or list of paired
+devices that failed the gateway's integrity check is one of them too, and stays
+as it does in the [Web UI's Inbox](web-ui.md#attention-inbox). Questions are collected from the sessions this
 window has open; the gateway does not list unanswered questions.
 
 ### Setup requests

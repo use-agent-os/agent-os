@@ -8,6 +8,7 @@ import { fallbackBootstrap, fetchBootstrap, resolveWsUrl, type Bootstrap } from 
 import { WsRpcClient, type RpcState } from '@/lib/ws-rpc'
 import { bindActivityInbox } from '@/lib/activity-sync'
 import { bindPendingQuestions } from '@/lib/pending-questions'
+import { bindIntegrityAlerts } from '@/lib/integrity-alerts'
 import { bindRuntimeSignals } from '@/lib/runtime-signals'
 import { startSetupSync } from '@/lib/setup-sync'
 import { NO_TICKETS, useWaitingTickets } from '@/lib/waiting-tickets'
@@ -88,6 +89,7 @@ export function GatewayProviders({ children }: { children: ReactNode }) {
     initLocale()
     const offState = rpc.on('_state', (s) => useConnection.getState().setState(s as RpcState))
     const offSignals = bindRuntimeSignals(rpc)
+    const offIntegrity = bindIntegrityAlerts(rpc)
     const offQuestions = bindPendingQuestions(rpc)
     // The gateway's inbox (ended children, failed runs), read again on `activity.changed`.
     const offActivity = bindActivityInbox(rpc)
@@ -99,6 +101,7 @@ export function GatewayProviders({ children }: { children: ReactNode }) {
     return () => {
       offState()
       offSignals()
+      offIntegrity()
       offQuestions()
       offActivity()
       offTickets()

@@ -3,6 +3,7 @@
 import { useActivityInbox } from '@/lib/activity-inbox'
 import { ATTENTION_SOURCES, noteRead } from '@/lib/attention-reads'
 import { usePairingRequests } from '@/lib/pairing-requests'
+import { useIntegrityAlerts } from '@/lib/integrity-alerts'
 import { useMcpSignIn } from '@/lib/runtime-issues'
 import { NO_TICKETS, useWaitingTickets } from '@/lib/waiting-tickets'
 import { useApprovals } from '@/services/approval-monitor'
@@ -61,6 +62,7 @@ export function resetShellState(): void {
   useActivityInbox.getState().reset()
   usePairingRequests.getState().reset()
   useMcpSignIn.getState().set([])
+  useIntegrityAlerts.setState({ gateway: '', alerts: [] })
   useWaitingTickets.setState(NO_TICKETS)
   useProvisionalSessions.setState({ rows: [] })
   useConnection.getState().setState('connected')

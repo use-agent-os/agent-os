@@ -9,6 +9,7 @@ import { initLocale, t } from '@/i18n'
 import { approvalMonitor } from '@/services/approval-monitor'
 import { noteRead, onAttentionRefresh, type AttentionSource } from '@/lib/attention-reads'
 import { bindPendingQuestions, loadPendingQuestions } from '@/lib/pending-questions'
+import { bindIntegrityAlerts } from '@/lib/integrity-alerts'
 import { bindRuntimeSignals } from '@/lib/runtime-signals'
 import { loadOnHello } from '@/lib/load-on-hello'
 import type { RpcState } from '@/lib/ws-rpc'
@@ -71,6 +72,7 @@ export function AppProviders({
     // The truth badge and the attention inbox read what this connection sees:
     // frame age, refused handshakes, doctor/ready, presented ask_user questions.
     const unbindSignals = bindRuntimeSignals(rpc)
+    const unbindIntegrity = bindIntegrityAlerts(rpc)
     const unbindQuestions = bindPendingQuestions(rpc)
     // Questions asked before this connection (a reload, a reconnect).
     const offQuestionsLoad = rpc.on('_hello', () => void loadPendingQuestions(rpc))
@@ -178,6 +180,7 @@ export function AppProviders({
       rpc.setRequestSigner(null)
       unbindHttp()
       unbindSignals()
+      unbindIntegrity()
       unbindQuestions()
       offQuestionsLoad()
       offQuestionsRefresh()

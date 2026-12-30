@@ -2219,7 +2219,8 @@ child process. A script job runs under the agent's rules: the scheduler hands
 it an agent token, so an `agentos trade` command inside it is an agent order
 (threshold, daily cap, approval) and the owner-only commands fail in it.
 The bundled `cron-watchers` skill ships scripts for RSS, JSON
-endpoints, and GitHub repos that already follow this contract.
+endpoints, GitHub repos, and a number crossing a threshold that already follow
+this contract.
 
 #### Seeing what the script did
 

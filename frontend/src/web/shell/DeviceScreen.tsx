@@ -13,6 +13,7 @@ import {
   type DeviceAuthCode,
   type PasskeyChallenge,
 } from '@/lib/device-webauthn'
+import { useIntegrityAlerts } from '@/lib/integrity-alerts'
 import { Button } from '@/web/components/ui/button'
 import { Input } from '@/web/components/ui/input'
 
@@ -64,6 +65,8 @@ function cleanCode(value: string): string {
 export function DeviceScreen() {
   const rpc = useRpc()
   const sessionNotSent = useDeviceGate((s) => s.sessionNotSent)
+  // The gateway's last word to a paired browser it cut off.
+  const altered = useIntegrityAlerts((s) => s.alerts.some((a) => a.kind === 'devices'))
   const supported = passkeysSupported()
   const [mode, setMode] = useState<'signin' | 'pair'>('signin')
   const [code, setCode] = useState('')
@@ -198,6 +201,11 @@ export function DeviceScreen() {
             </p>
           </div>
         </div>
+        {altered ? (
+          <p className="text-pretty rounded-card border border-danger/30 bg-danger/[0.07] px-3 py-2.5">
+            {t('webConnection.deviceListAltered')}
+          </p>
+        ) : null}
         {alert ? (
           <p
             role="alert"

@@ -822,6 +822,7 @@ class SessionStorage:
         self._db_path = db_path
         self._conn: Any | None = None
         self._write_lock = asyncio.Lock()
+        self._removal_listener: Callable[[SessionNode], Awaitable[Any]] | None = None
 
     async def connect(self) -> None:
         self._conn = await aiosqlite.connect(self._db_path)
@@ -1615,8 +1616,36 @@ class SessionStorage:
             rows = await cur.fetchall()
         return [SessionNode(**_deserialize_row(dict(r))) for r in rows]
 
-    @_serialized_write
+    def attach_removal_listener(
+        self, listener: Callable[[SessionNode], Awaitable[Any]] | None
+    ) -> None:
+        """Attach what is told of every session removed: ``listener(node)``.
+
+        For what a session keeps outside this database (files). Every removal
+        ends in :meth:`delete_session` -- ``sessions.delete``, the manager's
+        delete, prune and cap, the cron reaper -- so one listener here sees them
+        all. It is called once the row is gone, never for a removal that failed,
+        and outside the write lock. An error it raises is logged: the session is
+        already removed.
+        """
+        self._removal_listener = listener
+
     async def delete_session(self, session_key: str) -> None:
+        """Delete a session with everything stored under it, then tell the listener."""
+        session = await self._delete_session_rows(session_key)
+        listener = self._removal_listener
+        if session is None or listener is None:
+            return
+        try:
+            await listener(session)
+        except Exception:  # noqa: BLE001 - the session is gone, whatever this left
+            log.warning(
+                "Cleanup after removing session %s failed", session.session_key, exc_info=True
+            )
+
+    @_serialized_write
+    async def _delete_session_rows(self, session_key: str) -> SessionNode | None:
+        """Delete the rows; the session they belonged to, ``None`` when there was none."""
         session_key = canonicalize_session_key(session_key)
         session = await self.get_session(session_key)
         if session is None:
@@ -1633,7 +1662,7 @@ class SessionStorage:
                 "DELETE FROM session_diff_notes WHERE session_key = ?", (session_key,)
             )
             await self.conn.commit()
-            return
+            return None
         # Session keys are deterministic, so any row left behind here resurfaces
         # in the next session that reuses the key. Delete every session-scoped
         # table in one transaction: no table declares a foreign key, so a partial
@@ -1680,6 +1709,7 @@ class SessionStorage:
         except Exception:
             await self.conn.rollback()
             raise
+        return session
 
     async def list_stale_session_keys(self, before_ms: int) -> list[str]:
         """Return keys of sessions not updated since ``before_ms`` epoch ms.
