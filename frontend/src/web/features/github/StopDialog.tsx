@@ -107,13 +107,7 @@ export function StopDialog({
 
   return (
     <AlertDialog open onOpenChange={(open) => (open || (busy && !slow) ? undefined : onClose())}>
-      {/* Scrolls on a low window (400% zoom): which ticket it is and what the stop
-          does must be readable before it is confirmed. */}
-      <AlertDialogContent
-        onCloseAutoFocus={onCloseAutoFocus}
-        data-stop-dialog
-        className="max-h-[calc(100dvh-2rem)] overflow-y-auto"
-      >
+      <AlertDialogContent onCloseAutoFocus={onCloseAutoFocus} data-stop-dialog>
         <AlertDialogHeader>
           <AlertDialogTitle>{title}</AlertDialogTitle>
           <AlertDialogDescription asChild>

@@ -6,6 +6,18 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
 ## [Unreleased]
 
+### Fixed
+- **GitHub page: small gaps, in the web console and the desktop app.**
+  - A ticket that changes its list while the command palette or another dialog
+    is open keeps the keyboard: it is back at the ticket when that closes.
+  - The page no longer says "No tickets yet", or that the opened ticket is not
+    in the lists shown, while the tickets that need you could not be read.
+  - With `work.github.poll_seconds` between 601 and 1199 the source line changed
+    between "Reading" and "Waiting to read" twice per interval. It now goes by
+    the length of the interval: over about 10 minutes it says "Waiting to read".
+- **Web console: long confirmations can be scrolled in a low window.** This
+  held only for those of the GitHub page.
+
 ## [2026.12.30.post1] - 2026-12-30
 
 ### Added
