@@ -330,8 +330,8 @@ file too.
 
 A check starts with little. `HOME` is an empty `/tmp`, and `PATH` has the folders of the
 system only, so name a tool in a virtual environment by its whole path, such as
-`/home/you/site/.venv/bin/pytest`. It gets half of the memory that is free when it
-starts, 4 GiB at most, and 512 processes and threads. A file may have 1 GiB.
+`/srv/site/.venv/bin/pytest`. It gets half of the memory that is free when it
+starts, 4 GiB at most, and up to 512 processes and threads. A file may have 1 GiB.
 
 The other keys are limits: how long a run and a check may take, how many
 requests are accepted in a day, how large a change may be. All of them are in
