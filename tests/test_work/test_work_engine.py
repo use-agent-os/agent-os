@@ -597,6 +597,65 @@ async def test_work_of_another_repository_waits_and_each_has_its_own_cursor(
         await third.close()
 
 
+async def test_a_reply_that_expired_leaves_the_reason_on_a_ticket_that_waits(
+    tmp_path: Path, hub: FakeGitHub
+) -> None:
+    path = tmp_path / "sessions.db"
+    first = await Rig(path, hub).open()
+    await first.engine.poll()
+    hub.say(7, ALICE, "@helper-bot saved but not posted")
+    await first.engine.poll()
+    await first.engine.run_next()
+    hub.say(7, ALICE, "@helper-bot and this?")
+    await first.engine.poll()
+    await first.close()
+
+    second = await Rig(path, hub, repo="acme/other").open()
+    await second.worker.run_once()
+    hub.tick(8 * 24 * 3600)
+    await second.worker.run_once()
+    (ticket,) = await second.tickets()
+    assert (ticket["stage"], ticket["stage_reason"]) == ("queued", "repository_changed")
+    assert not await second.engine.run_next()
+    await second.close()
+
+    third = await Rig(path, hub).open()
+    try:
+        await third.settle()
+        assert [answered for _id, _attempt, answered in third.runs] == [["@helper-bot and this?"]]
+        assert (await third.tickets())[0]["stage"] == "answered"
+    finally:
+        await third.close()
+
+
+async def test_a_saved_reply_is_posted_as_soon_as_its_repository_is_back(
+    tmp_path: Path, hub: FakeGitHub
+) -> None:
+    path = tmp_path / "sessions.db"
+    first = await Rig(path, hub).open()
+    await first.engine.poll()
+    hub.say(7, ALICE, "@helper-bot hi")
+    await first.engine.poll()
+    await first.engine.run_next()
+    await first.close()
+
+    second = await Rig(path, hub, repo="acme/other").open()
+    for _ in range(6):  # the pause between two tries grows to half an hour
+        await second.worker.run_once()
+        hub.tick(1800)
+    await second.worker.run_once()
+    assert (await second.tickets())[0]["stage_reason"] == "repository_changed"
+    await second.close()
+
+    third = await Rig(path, hub).open()
+    try:
+        await third.worker.run_once()
+        assert len(third.replies()) == 1
+        assert (await third.tickets())[0]["stage"] == "answered"
+    finally:
+        await third.close()
+
+
 @pytest.mark.parametrize(("then", "now"), [("acme/site", "ACME/Site"), ("ACME/Site", "acme/site")])
 async def test_the_repository_is_the_same_in_any_letters(
     rig: Rig, hub: FakeGitHub, then: str, now: str

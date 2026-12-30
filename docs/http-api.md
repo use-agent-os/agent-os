@@ -1326,7 +1326,8 @@ opened with an agent's token: `reasons` is a sorted subset of `source`,
 `work.status`, `changes` for `work.change.get`. A
 read that finds nothing sends none, so `lastOkAt` and `nextPollAt` move on
 without one; nor does a `[work]` that is switched on while it is off, because
-nothing of it runs before the restart.
+nothing of it runs before the restart. `lastOkAt` is the last read of `repo`:
+`null` until a newly configured repository was read once.
 
 #### Changes of the code (`work.change.*`)
 

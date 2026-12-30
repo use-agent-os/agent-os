@@ -20,6 +20,15 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
   poll. Both already listened for the event; nothing sent it. See
   [`docs/http-api.md`](docs/http-api.md).
 
+### Fixed
+- **GitHub work: small gaps after a change of the repository.** A saved answer
+  is posted as soon as its repository is configured again, not up to 30 minutes
+  later. A newly configured repository is no longer shown as read already, and
+  a ticket of another one keeps saying why it waits. An answer is cleaned again
+  after folder names were taken out of it, and a turn is also cancelled when its
+  ticket cannot be looked up. See
+  [`docs/github-work.md`](docs/github-work.md#see-it-and-stop-it).
+
 ## [2026.12.30.post1] - 2026-12-30
 
 ### Added

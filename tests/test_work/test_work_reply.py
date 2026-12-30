@@ -170,6 +170,33 @@ def test_what_shows_nothing_cannot_split_a_credential(unseen: str) -> None:
     assert token[12:-4] not in shown and "is used" in shown
 
 
+FOLDER = "/srv/agents/helper/"
+
+
+@pytest.mark.parametrize("depth", [1, 3, MAX_ROUNDS + 5])
+def test_a_folder_that_is_taken_out_leaves_no_disguise_behind(depth: int) -> None:
+    """What stood before and after it becomes one word."""
+    folder = FOLDER
+    for _ in range(depth - 1):  # taking one out puts the next one together
+        folder = f"/srv/agents/hel{folder}per/"
+
+    def _shown(text: str) -> str:
+        return public_reply(
+            text,
+            redact=lambda t: redact_sensitive_text(t, force=True) or "",
+            hidden_paths=[(FOLDER[:-1], "", "the workspace")],
+        )
+
+    name = _shown(f"&comm{folder}at;octocat")
+    assert not re.search(r"@\w|&commat", name)
+    assert "<!--" not in _shown(f"a <&e{folder}xcl;-- agentos-work:t1:1 --> b")
+    token = "ghp_" + "a1B2" * 9
+    shown = _shown(f"the token {token[:12]}{folder}{token[12:]} is used")
+    assert token not in shown and "is used" in shown
+    if depth == 1:
+        assert name == f"@{Z}octocat" and token[12:-4] not in shown
+
+
 def test_characters_a_language_or_an_emoji_needs_are_kept() -> None:
     persian = "\u0645\u06cc\u200c\u062e\u0648\u0627\u0647\u0645"
     for text in (persian, "\u2764\ufe0f 1\ufe0f\u20e3", "\U0001f469\u200d\U0001f4bb"):
