@@ -7,7 +7,11 @@ previous attempt superseded, so a late completion from it is ignored
 still starting is held until its spawn's outcome, and reported when the
 spawn fails (``attempts.hold_completion``). Once the retry has started, the previous
 attempt's session is closed (``lifecycle``), so no message restarts it; a
-retry whose spawn fails leaves it open and current. Only the parent session
+retry whose spawn fails leaves it open and current. A mark left with no
+successor row -- the release's clearing write failed, or a restart came
+between the claim and the spawn's outcome -- is treated as released: at
+boot (:func:`release_stranded_superseded_marks`), in the message refusal
+and in the retry claim. Only the parent session
 that spawned the child may retry it, from a turn of the same requester (a
 turn with no human sender of its own -- a wake, a queued turn -- is the
 parent's own), and only the latest attempt of a chain. ``[subagents] max_retries`` (default 3) caps
@@ -169,17 +173,28 @@ async def claim_retry(
                 "this child was started for another person in this chat; only their own "
                 "turn (or the agent's own follow-up) may retry it"
             )
-        later = None
-        if not attempts.stale_attempt(origin, None):
-            # The mark can be lost (a whole-row write, a restart): the retry's row says it.
-            from agentos.gateway.session_services import get_session_storage
+        from agentos.gateway.session_services import get_session_storage
 
-            later = await attempts.retried_by(get_session_storage(mgr), previous_key, spawned_by)
-        if later or (record is not None and attempts.stale_attempt(origin, None)):
+        # The mark can be lost (a whole-row write, a restart): the retry's row
+        # says it. And a mark can outlive its retry (the release's clearing
+        # write failed, or a restart came between the claim and the spawn's
+        # outcome): with no successor row and no spawn still starting in this
+        # process, that mark is stranded and the attempt is current again.
+        later = await attempts.retried_by(get_session_storage(mgr), previous_key, spawned_by)
+        previous_id = str((record or {}).get("id") or "")
+        starting = attempts.retry_starting_here(previous_id)
+        stranded = (
+            record is not None
+            and later is None
+            and not starting
+            and attempts.unfinished_mark(record) is not None
+        )
+        if later or (record is not None and attempts.stale_attempt(origin, None) and not stranded):
             later = later or (record or {}).get("superseded_by_session")
             raise _refused(
                 f"{previous_key} was already retried"
                 + (f"; retry the latest attempt, {later}" if later else "")
+                + ("; its retry is still starting" if starting and not later else "")
             )
         cap = max_retries(gateway_config)
         number = attempts.attempt_number(origin)
@@ -189,6 +204,9 @@ async def claim_retry(
                 f"[subagents] max_retries ({cap}) allows no further retry of this task. "
                 "Report the failure to the user instead of trying again."
             )
+        if stranded:
+            # The new claim's mark overwrites the stranded one below.
+            log.info("subagent.retry.stranded_mark_released", previous=previous_key)
         attempt = attempts.next_attempt(previous_key, origin, requester=current or recorded)
         # A child spawned before attempts were recorded gets its record now.
         previous_record = dict(record) if record is not None else attempts.first_attempt()
@@ -255,13 +273,27 @@ _releases: set[asyncio.Task[None]] = set()
 
 
 async def _release_rows(mgr: Any, plan: RetryPlan) -> None:
-    """The previous attempt's row is current again; the failed spawn's child is stopped."""
+    """The previous attempt's row is current again; the failed spawn's child is stopped.
+
+    Each write stands alone: a failed clearing write must not skip fencing
+    the child the failed spawn left, and a failed fence write must not skip
+    stopping it. When the clearing write fails and no successor is left
+    standing, the persisted mark is stranded -- this process knows it was
+    released, so the message refusal is told (``note_released_mark``) and
+    the attempt is not refused for good by a mark with no successor.
+    """
     record = dict(plan.previous_record)
     record.pop("superseded_by", None)
     left = None
+    successor_known = False
     try:
+        cleared = True
         try:
             await write_attempt(mgr, plan.previous_key, record)
+        except Exception:  # noqa: BLE001 - the spawn's own error is what the caller sees
+            cleared = False
+            log.warning("subagent.retry.release_failed", previous=plan.previous_key, exc_info=True)
+        try:
             # A row the failed spawn left behind names the previous attempt as
             # retried (``attempts.retried_by``): it no longer does.
             from agentos.gateway.session_services import get_session_storage
@@ -269,22 +301,44 @@ async def _release_rows(mgr: Any, plan: RetryPlan) -> None:
             left = await attempts.retried_by(
                 get_session_storage(mgr), plan.previous_key, plan.parent_key
             )
+            successor_known = True
             if left is not None:
                 row = await mgr.get_session(left)
                 mine = attempts.attempt_of(_field(row, "origin") if row is not None else None)
                 if mine is not None and mine.get("id") == plan.attempt["id"]:
-                    await write_attempt(
-                        mgr, left, {**mine, "released": True, "superseded_by": "released"}
-                    )
+                    try:
+                        await write_attempt(
+                            mgr,
+                            left,
+                            {**mine, "released": True, "superseded_by": attempts.RELEASED_MARK},
+                        )
+                    except Exception:  # noqa: BLE001 - it is still stopped and closed below
+                        log.warning(
+                            "subagent.retry.release_failed",
+                            previous=plan.previous_key,
+                            exc_info=True,
+                        )
                 else:
+                    # Another attempt's row: not this release's to fence, and
+                    # a successor stands, so the mark is not stranded.
                     left = None
+                    successor_known = False
         except Exception:  # noqa: BLE001 - the spawn's own error is what the caller sees
+            left = None
+            successor_known = False
             log.warning("subagent.retry.release_failed", previous=plan.previous_key, exc_info=True)
         if left is not None:
             await _stop_attempt(mgr, left, event="subagent.retry.stopped_released")
             # Closed as a replaced attempt is: a message would otherwise start it
             # again next to the previous attempt, in a harness's worktree.
             await _close_attempt(mgr, left, plan.runtime)
+        if not cleared and successor_known:
+            from agentos.session_messaging.policy import note_released_mark
+
+            note_released_mark(
+                str(plan.previous_record.get("id") or ""), str(plan.attempt.get("id") or "")
+            )
+            log.info("subagent.retry.stranded_mark_released", previous=plan.previous_key)
     finally:
         # Its harness may run in the worktree again (a retry suspended it).
         _resume_attempt(plan)
@@ -467,3 +521,79 @@ async def _finish_rows(mgr: Any, plan: RetryPlan, new_session_key: str) -> None:
         log.warning("subagent.retry.mark_failed", previous=plan.previous_key, exc_info=True)
     await _stop_attempt(mgr, plan.previous_key, event="subagent.retry.stopped_previous")
     await _close_attempt(mgr, plan.previous_key, plan.runtime)
+
+
+async def release_stranded_superseded_marks(mgr: Any) -> int:
+    """Boot sweep: a ``superseded_by`` mark with no successor row is released.
+
+    A restart between claiming a retry and its spawn's outcome -- or a
+    release whose clearing row write failed before the restart -- leaves the
+    previous attempt marked replaced with no successor: it would refuse
+    every message, refuse a fresh retry, and lose its result. Each
+    unfinished mark (``attempts.unfinished_mark``) is settled under the
+    parent's claim lock, so a retry claimed by this process is never
+    cleared under it, and one still starting is skipped. A mark whose
+    successor row exists is a finish whose row write failed: the successor
+    session is named on the row, as the finish would have. Returns how many
+    stranded marks were released. Never raises: boot carries on, and a mark
+    whose clearing write fails again is noted as released for the message
+    refusal (``note_released_mark``) instead of stranding the attempt.
+    """
+    from agentos.gateway.session_services import get_session_storage
+
+    storage = get_session_storage(mgr)
+    list_unfinished = getattr(storage, "list_unfinished_superseded_sessions", None)
+    if not callable(list_unfinished):
+        return 0
+    try:
+        rows = await list_unfinished()
+    except Exception:  # noqa: BLE001 - boot carries on without the sweep
+        log.warning("subagent.retry.stranded_sweep_failed", exc_info=True)
+        return 0
+    released = 0
+    for row in rows or []:
+        key = _field(row, "session_key")
+        if not isinstance(key, str) or not key:
+            continue
+        parent = _field(row, "spawned_by") or _field(row, "parent_session_key")
+        if not isinstance(parent, str) or not parent:
+            continue  # no parent to look the successor up under: leave the mark
+        lock = _retry_locks.setdefault(canonicalize_session_key(parent), asyncio.Lock())
+        try:
+            async with lock:
+                released += await _settle_unfinished_mark(mgr, storage, key, parent)
+        except Exception:  # noqa: BLE001 - one row must not stop the sweep
+            log.warning("subagent.retry.stranded_sweep_failed", previous=key, exc_info=True)
+    if released:
+        log.info("subagent.retry.stranded_marks_released", count=released)
+    return released
+
+
+async def _settle_unfinished_mark(mgr: Any, storage: Any, key: str, parent: Any) -> int:
+    """Settle one unfinished mark; ``1`` when a stranded mark was released."""
+    row = await mgr.get_session(key)
+    record = attempts.attempt_of(_field(row, "origin") if row is not None else None)
+    mark = attempts.unfinished_mark(record)
+    if record is None or mark is None:
+        return 0
+    if attempts.retry_starting_here(str(record["id"])):
+        return 0  # claimed by this process: its successor row may not exist yet
+    later = await attempts.retried_by(storage, key, parent)
+    if later is not None:
+        # The retry started; only the finish's row write was lost.
+        try:
+            await write_attempt(mgr, key, {**record, "superseded_by_session": later})
+        except Exception:  # noqa: BLE001 - the mark still fences it either way
+            log.warning("subagent.retry.mark_failed", previous=key, exc_info=True)
+        return 0
+    cleared = {k: v for k, v in record.items() if k != "superseded_by"}
+    try:
+        await write_attempt(mgr, key, cleared)
+    except Exception:  # noqa: BLE001 - noted as released below instead
+        log.warning("subagent.retry.release_failed", previous=key, exc_info=True)
+        from agentos.session_messaging.policy import note_released_mark
+
+        note_released_mark(str(record["id"]), mark)
+    attempts.forget_superseded(str(record["id"]))
+    log.info("subagent.retry.stranded_mark_released", previous=key)
+    return 1

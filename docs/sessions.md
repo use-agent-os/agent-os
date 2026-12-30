@@ -416,6 +416,13 @@ session:
   stopped and closed before the previous attempt takes turns again, and is
   refused messages like a replaced attempt. Stopping the parent's turn while
   this release runs does not cut it short.
+  A superseded mark with no successor attempt behind it -- the release's
+  row write failed, or the gateway restarted between claiming the retry and
+  its spawn's outcome -- does not strand the previous attempt: it is
+  treated as released, at boot, in the message refusal and when a fresh
+  retry is claimed, so the attempt takes messages and can be retried again.
+  While a retry is still starting, and once its successor exists, the mark
+  refuses as above.
   Only the newest attempt reports to the parent: a completion that still
   arrives from a replaced attempt (its stop, or a late result) is logged as
   `subagent_announce.stale_attempt_ignored` and goes nowhere.
