@@ -935,7 +935,17 @@ def test_gemini_3_flash_non_thinking_sends_minimal_not_none(
     assert "thinking" not in captured["payload"]
 
 
-@pytest.mark.parametrize("model", ["gemini-2.5-pro", "gemini-3-pro", "gemini-4-hydrogen"])
+@pytest.mark.parametrize(
+    "model",
+    [
+        "gemini-2.5-pro",
+        "gemini-3-pro",
+        "gemini-4-hydrogen",
+        "gemini-4-carbon",
+        "gemini-3.8-flash",
+        "models/gemini-3.8-flash",
+    ],
+)
 def test_gemini_non_thinking_omits_effort_without_documented_floor(
     monkeypatch: Any, model: str
 ) -> None:
@@ -950,17 +960,51 @@ def test_gemini_non_thinking_omits_effort_without_documented_floor(
 @pytest.mark.parametrize(
     ("model", "expected"),
     [
+        ("gemini-4-neon", "xhigh"),
         ("gemini-4-hydrogen", "xhigh"),
+        ("gemini-helium", "xhigh"),
+        ("models/gemini-4-neon", "xhigh"),
+        ("gemini-4-carbon", "high"),
+        ("gemini-3.8-flash", "high"),
         ("gemini-3.5-flash-lite", "high"),
         ("gemini-3-pro", "high"),
         ("gemini-2.5-pro", "high"),
     ],
 )
-def test_gemini_xhigh_effort_only_for_gemini_4(monkeypatch: Any, model: str, expected: str) -> None:
+def test_gemini_xhigh_effort_only_where_documented(
+    monkeypatch: Any, model: str, expected: str
+) -> None:
     captured: dict[str, Any] = {}
     _patch_transport(monkeypatch, captured)
 
     _collect(_gemini_provider(model), _gemini_cfg(thinking=True, level=ThinkingLevel.XHIGH))
+
+    assert captured["payload"]["reasoning_effort"] == expected
+
+
+@pytest.mark.parametrize(
+    ("model", "expected"),
+    [
+        ("gemini-helium", "minimal"),
+        ("gemini-3.5-flash-lite", "minimal"),
+        ("models/gemini-3.5-flash-lite", "minimal"),
+        ("gemini-3.5-flash-image-preview", "minimal"),
+        ("gemini-4-carbon", "low"),
+        ("gemini-4-neon", "low"),
+        ("gemini-3.8-flash", "low"),
+        ("models/gemini-3.8-flash", "low"),
+        ("gemini-3-pro-preview", "low"),
+        ("gemini-3.1-pro-preview", "low"),
+        ("gemini-2.5-flash-lite", "low"),
+    ],
+)
+def test_gemini_minimal_effort_raised_to_low_only_where_unsupported(
+    monkeypatch: Any, model: str, expected: str
+) -> None:
+    captured: dict[str, Any] = {}
+    _patch_transport(monkeypatch, captured)
+
+    _collect(_gemini_provider(model), _gemini_cfg(thinking=True, level=ThinkingLevel.MINIMAL))
 
     assert captured["payload"]["reasoning_effort"] == expected
 
