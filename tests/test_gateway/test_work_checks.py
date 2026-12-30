@@ -74,6 +74,18 @@ async def confined() -> None:
         pytest.skip(reason)
 
 
+@pytest.fixture(params=["sh", "bash"])
+def shell(request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch) -> str:
+    """What the command is started by: the ``sh`` of this machine, and bash, which is ``sh``
+    on others."""
+    if request.param == "bash":
+        if shutil.which("bash", path=work_checks._PATH) is None:
+            pytest.skip("bash is not installed")
+        as_sh = ("bash", "--posix", *work_checks._WRAPPER[1:])
+        monkeypatch.setattr(work_checks, "_WRAPPER", as_sh)
+    return str(request.param)
+
+
 def _bash(script: str, **how: object) -> CheckRunner:
     return CheckRunner(["bash", "-c", script], **({"timeout_s": 20.0} | how))  # type: ignore[arg-type]
 
@@ -195,7 +207,7 @@ async def test_a_probe_comes_right_before_every_check_and_is_set_up_the_same(
     probe, check, *again = stand.requests
     assert [request.argv for request in again] == [probe.argv, check.argv]
     assert probe.argv[-3:] == ("sh", "-c", "(exit 37); exit $?")
-    script = 'echo started >&2; exec 2>&1; "$@"; exit $?'
+    script = 'echo started >&2; exec 2>&1; trap : INT; (exec "$@"); exit $?'
     assert check.argv[-6:] == ("sh", "-c", script, "check", "make", "test")
     limits = check.argv[:-6]
     assert probe.argv[:-3] == limits
@@ -361,6 +373,20 @@ def test_bounds_never_ask_for_more_than_there_is(monkeypatch: pytest.MonkeyPatch
         assert work_checks._file_limit() == ("/usr/bin/prlimit", f"--fsize={size}")
     found.clear()
     assert work_checks._file_limit() == ()
+
+
+@LINUX
+async def test_a_machine_without_setpriv_checks_all_the_same(
+    confined: None, folder: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    real = shutil.which
+    monkeypatch.setattr(
+        work_checks.shutil,
+        "which",
+        lambda name, **how: None if name == "setpriv" else real(name, **how),
+    )
+    assert work_checks._dies_with_bubblewrap() == ()
+    assert (await _bash("exit 0").run(folder)).state == "passed"
 
 
 @LINUX
@@ -672,7 +698,9 @@ async def test_a_check_whose_own_setup_failed_says_so_and_the_log_says_why(
 
 
 @LINUX
-async def test_a_check_cannot_hide_that_it_started(confined: None, folder: Path) -> None:
+async def test_a_check_cannot_hide_that_it_started(
+    confined: None, folder: Path, shell: str
+) -> None:
     """Nobody inside holds the output of the setup, to write there or to take what is in it."""
     look = "ls -l /proc/[0-9]*/fd > /tmp/all; grep -o 'pipe:.*' /tmp/all | sort -u"
     held = await _bash(look).run(folder)
@@ -686,13 +714,46 @@ async def test_a_check_cannot_hide_that_it_started(confined: None, folder: Path)
 
 
 @LINUX
-@pytest.mark.parametrize("shell", ["sh", "bash"])
-async def test_a_command_is_not_process_1(
-    confined: None, folder: Path, monkeypatch: pytest.MonkeyPatch, shell: str
+async def test_a_command_is_a_program_and_no_word_of_the_shell(
+    confined: None, folder: Path, shell: str
 ) -> None:
+    """A shell line as a list. The shell would do the first word, forget the rest, and pass."""
+    for words in (
+        ["cd", ".", "&&", "false"],
+        ["cd", "/"],
+        ["export", "CI=1", "false"],
+        ["set", "-e", "false"],
+        [":", "false"],
+        ["eval", "false", "||", "true"],
+        ["exit", "0"],
+    ):
+        if shutil.which(words[0], path=work_checks._PATH):
+            continue  # some systems have a program of that name
+        result = await CheckRunner(words, timeout_s=10).run(folder)
+        assert (result.state, result.exit_code) == ("not_started", 127), words
+        assert f"{words[0]}: not found" in result.output, result.output
+
+
+@LINUX
+async def test_a_check_that_interrupts_its_group_ends_with_its_own_code(
+    confined: None, folder: Path, shell: str
+) -> None:
+    for code, state in ((0, "passed"), (3, "failed")):
+        lives = await _bash(f"trap '' INT; kill -INT 0; exit {code}").run(folder)
+        assert (lives.state, lives.exit_code) == (state, code)
+    dies = await _bash("kill -INT 0; echo it went on").run(folder)
+    assert (dies.state, dies.exit_code) == ("failed", 130) and "went on" not in dies.output
+    # The command itself neither ignores it nor has it caught.
+    grep = ["grep", "-E", "Sig(Ign|Cgt)", "/proc/self/status"]
+    asked = await CheckRunner(grep, timeout_s=10).run(folder)
+    masks = [int(line.split()[1], 16) for line in asked.output.splitlines()]
+    assert len(masks) == 2 and not any(mask >> (signal.SIGINT - 1) & 1 for mask in masks)
+
+
+@LINUX
+async def test_a_command_is_not_process_1(confined: None, folder: Path, shell: str) -> None:
     """That one is not ended by a signal it has no handler for, so a check would go on and
-    pass. Which shell ``sh`` is depends on the machine."""
-    monkeypatch.setattr(work_checks, "_WRAPPER", (shell, *work_checks._WRAPPER[1:]))
+    pass."""
     ended = await _bash("kill -TERM $$; echo it went on").run(folder)
     assert (ended.state, ended.exit_code) == ("failed", 143) and "went on" not in ended.output
     # Children nobody waits for are cleared away, or they would count against the bound.

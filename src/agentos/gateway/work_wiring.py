@@ -585,7 +585,9 @@ class WorkService:
         protect_secret_path(state / "work" / "repos")  # wherever that is
         # Its folders are refused behind a link, so follow one now.
         folder = (state / "work").resolve()
+        # Not everything the gateway keeps goes by the same spelling: some of it follows a "~".
         private = [default_agentos_home(), login, state]
+        private += [gateway_state_dir(self._config).expanduser()]
 
         def checks() -> CheckRunner:
             return CheckRunner(

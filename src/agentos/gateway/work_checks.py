@@ -93,10 +93,19 @@ _PATH = "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
 #: in the order they were written. This shell is process 1 inside, so by then nobody there
 #: holds the error output any more, and nothing in the change can hide or fake that the setup
 #: worked. The last ``exit`` keeps it process 1: a shell may run its last command in its own
-#: place, and process 1 is not ended by a signal it has no handler for. A missing program
-#: ends it with 127, where bubblewrap would say 1.
+#: place, and process 1 is not ended by a signal it has no handler for.
+#:
+#: ``exec`` starts a program and nothing else. Without it the shell takes words of its own
+#: first, and a command that begins with ``cd`` or ``set`` would pass and run nothing. A
+#: missing program ends it with 127, where bubblewrap would say 1. The trap is for a check
+#: that interrupts all of its group: some shells end with that then, whatever the command
+#: ends with. In the parentheses it is gone, so the command itself is interrupted as ever.
 _STARTED = "started"
-_WRAPPER = ("sh", "-c", f'echo {_STARTED} >&2; exec 2>&1; "$@"; exit $?', "check")
+_WRAPPER = (
+    *("sh", "-c"),
+    f'echo {_STARTED} >&2; exec 2>&1; trap : INT; (exec "$@"); exit $?',
+    "check",
+)
 
 _MIB = 1024 * 1024
 #: For all of a check together, its files in memory included: enough for the test

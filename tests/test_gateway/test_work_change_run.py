@@ -239,7 +239,15 @@ async def test_changes_lie_beside_the_database_however_its_folder_is_spelled(
         database = _state_path(gateway.config, "sessions.db").resolve()
         assert runs.repository.git_dir.is_relative_to(database.parent / "work" / "repos")
         assert runs.trees == database.parent / "work" / "trees"
-        assert not read_path_allowed(str(database.parent), runs._private)
+        assert sensitive_path_marker(str(runs.repository.git_dir / "config"))
+        # A check may read neither that folder nor the one a "~" leads to: other things of
+        # the gateway are there.
+        beside = tmp_path / name / "beside"
+        followed = Path(gateway.config.state_dir or beside).expanduser()
+        for path in (database.parent, followed, beside):
+            path.mkdir(parents=True, exist_ok=True)
+            allowed = read_path_allowed(str(path.absolute()), runs._private)
+            assert allowed is (path == beside), path
         folders.append(runs.trees)
     assert (folders[0] == folders[1]) is (spelled is None)
 
