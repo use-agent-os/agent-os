@@ -914,6 +914,9 @@ async def _reboot(
     await rig.crash()
     await storage.mark_abandoned_agent_tasks()
     _forget_spawn_groups()
+    # Held completion notices live in the dead process's memory only: the
+    # new process must not send a line the old one was still holding.
+    subagent_announce.reset_held_notices()
     team = rig.team
     team.manager = SessionManager(storage, inject_time_prefix=False)
     rebooted = rigs(team, rig.chat)
@@ -2611,6 +2614,34 @@ async def test_settled_waits_for_a_held_notice_that_is_still_on_its_way(
 
     assert len(chat.sent) == 1
     assert chat.texts()[0].endswith("completed with status succeeded.\nHELPER-DONE: 42")
+
+
+async def test_a_held_notice_does_not_survive_a_reboot(
+    rigs: Callable[[Any, _Chat], _Rig], storage: SessionStorage
+) -> None:
+    """#4162 item 9: a notice held by the dead process is not sent by the new one.
+
+    The helper ends while main's turn still runs, so its line is held. The
+    process then dies and boots again on the same store: ``_reboot`` forgets
+    the held notice and its watcher, so nothing the old process was holding
+    can reach the chat afterwards.
+    """
+    team = _SlowParent(SessionManager(storage, inject_time_prefix=False), yields=False)
+    chat = _Chat()
+    rig = rigs(team, chat)
+    await rig.ask("look into the numbers")
+    await _helpers_reported(rig)
+    assert chat.sent == []
+    assert subagent_announce._held_notices
+    assert subagent_announce._notice_watchers
+
+    rebooted = await _reboot(rig, rigs, storage)
+
+    assert subagent_announce._held_notices == {}
+    assert not subagent_announce._notice_watchers
+    team.go_on.set()
+    await _settled(rebooted)
+    assert chat.sent == []
 
 
 async def test_aborting_a_turn_that_did_not_yield_sends_no_notice_for_its_helper(
