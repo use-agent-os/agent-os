@@ -422,7 +422,7 @@ async def test_start_gateway_server_schedules_router_preload_after_channels(
         name = getattr(code, "co_name", "")
         if name in {"preload_agentos_router_runtime", "_router_preload_sidecar"}:
             events.append("router.preload.scheduled")
-        elif name == "serve":
+        elif name == "_serve_uvicorn":
             events.append("server.serve.scheduled")
         close = getattr(coro, "close", None)
         if callable(close):

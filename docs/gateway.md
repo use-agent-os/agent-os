@@ -144,8 +144,8 @@ way to find which channel crashes the gateway.
 
 A clean stop never counts: `agentos gateway stop`, a service manager's or the
 desktop app's SIGTERM, `Ctrl+C` and an in-place restart are all clean. Nor
-does a boot that failed before it served (a bad config, a failed migration):
-safe mode could not help it. If the boot ledger cannot be read the breaker is
+does a boot that failed before it served (a bad config, a failed migration, a
+taken port): safe mode could not help it. If the boot ledger cannot be read the breaker is
 skipped for that boot (fail open), never the start.
 
 ## Supervisor Contract
@@ -160,7 +160,7 @@ rely on:
 | `GET /startupz` | `200` once every boot sidecar settled (channels started, router preloaded), `503` before; `pending` lists what is left. |
 | WebSocket `connect` during boot | Answered with a retryable error `UNAVAILABLE`, `details: {code: "STARTUP_SIDECARS", retry_after_ms}`, then close `1013` (`gateway starting`). Clients retry after `retry_after_ms`; the CLI retries for up to 30 s, the web console and desktop keep "connecting". |
 | `shutdown` event | `{reason, restart_expected_ms}`, flushed to every connection before its socket closes with `1012`. A number is an in-place restart with an estimate of when the gateway serves again (this boot's own duration plus teardown, at least 3 s); `null` is a terminal stop (a signal, `Ctrl+C`). A client that stopped reading may still miss it (each flush is bounded to 1 s); on close `1012` without the frame, reconnect with the normal backoff. |
-| Exit code `78` | `EX_CONFIG`: a startup failure only a configuration change fixes — a config file that is not valid TOML or does not validate, a schema migration that cannot apply, a public bind without auth. Repair, then retry; systemd's `RestartPreventExitStatus=78` stops a restart loop. Other startup failures exit `1`. |
+| Exit code `78` | `EX_CONFIG`: a startup failure only a configuration change fixes — a config file that is not valid TOML or does not validate, a schema migration that cannot apply, a public bind without auth. Repair, then retry; systemd's `RestartPreventExitStatus=78` stops a restart loop. Other startup failures exit `1`, a taken port among them: the gateway closes what it had opened, says which address it could not listen on, and ends. |
 
 The desktop app follows it: a spawned gateway is "running" once `/ready`
 answers `200`; on exit `78` it runs `agentos doctor --json` once, retries the

@@ -31,7 +31,7 @@ from agentos.gateway.bind_modes import (
     CommandRunner,
     resolve_bind,
 )
-from agentos.gateway.boot import start_gateway_server
+from agentos.gateway.boot import GatewayListenError, start_gateway_server
 from agentos.gateway.config import (
     GatewayConfig,
     GatewayConfigError,
@@ -302,6 +302,13 @@ def run_gateway(
         console.print("Inspect: agentos doctor")
         _service_config_backoff()
         raise typer.Exit(code=EX_CONFIG) from exc
+    except GatewayListenError as exc:
+        console.print(f"[red]Gateway could not start:[/red] {escape(str(exc))}", soft_wrap=True)
+        console.print(
+            "If another program uses the port, stop it or choose another one with --port.",
+            soft_wrap=True,
+        )
+        raise typer.Exit(code=1) from exc
     except ValueError as exc:
         from agentos.onboarding.next_steps import env_recovery_commands
         from agentos.onboarding.status import get_onboarding_status
