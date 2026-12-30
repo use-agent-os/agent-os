@@ -24,6 +24,7 @@ from collections.abc import Callable, Iterator
 from pathlib import Path
 
 import pytest
+from structlog.testing import capture_logs
 
 from agentos.gateway import work_checks
 from agentos.gateway.work_checks import (
@@ -95,7 +96,7 @@ class Stand(Backend):
         return SandboxResult(
             returncode=self.probe if probing else next(self.codes),
             stdout="" if probing else self.stdout,
-            stderr="",
+            stderr="" if probing else f"{work_checks._STARTED}\n",
             wall_time_s=1.25,
             backend_used="stand",
             **({} if probing else self.result),  # type: ignore[arg-type]
@@ -193,7 +194,8 @@ async def test_a_probe_comes_right_before_every_check_and_is_set_up_the_same(
     probe, check, *again = stand.requests
     assert [request.argv for request in again] == [probe.argv, check.argv]
     assert probe.argv[-3:] == ("sh", "-c", "(exit 37); exit $?")
-    assert check.argv[-6:] == ("sh", "-c", 'exec "$@" 2>&1', "check", "make", "test")
+    script = 'echo started >&2; exec "$@" 2>&1'
+    assert check.argv[-6:] == ("sh", "-c", script, "check", "make", "test")
     limits = check.argv[:-6]
     assert probe.argv[:-3] == limits
     assert (probe.cwd, probe.env, probe.policy.mounts, probe.policy.network) == (
@@ -367,11 +369,12 @@ def test_a_check_gets_half_of_what_is_left_wherever_a_bound_is(
     mib, user = 1024**2, os.getuid()
     session = tmp_path / f"user.slice/user-{user}.slice/user@{user}.service"
     (session / "app.slice").mkdir(parents=True)
-    groups = (session / "app.slice", session, session.parent, session.parent.parent)
+    # The last is what a container has at the top, where a machine has no bound.
+    groups = (session / "app.slice", session, session.parent, session.parent.parent, tmp_path)
     monkeypatch.setattr(work_checks, "_CGROUPS", tmp_path)
 
     def bounds(available: int, memory: dict[int, int], tasks: dict[int, int]) -> tuple[int, int]:
-        """With so many MiB available, and bounds on some of the four cgroups."""
+        """With so many MiB available, and bounds on some of the five cgroups."""
         text = f"MemTotal:  99999999 kB\nMemAvailable:  {available * 1024} kB\n"
         for number, group in enumerate(groups):
             most = memory.get(number)
@@ -390,13 +393,61 @@ def test_a_check_gets_half_of_what_is_left_wherever_a_bound_is(
     assert [bounds(gib * 1024, {}, {}) for gib in (64, 8, 2)] == [
         *((4096, 512), (4096, 512), (1024, 512)),
     ]
-    for number in range(4):
+    for number in range(5):
         assert bounds(65_536, {number: 1000}, {number: 600}) == (400, 250)
     assert bounds(65_536, {0: 5000, 3: 1000}, {1: 300, 2: 9000}) == (400, 100)
     assert bounds(65_536, {1: 150}, {1: 50}) == (0, 0)  # and then nothing can be started
     # What systemd gives the slice of a user by default (33 %) on a machine of 1 GiB.
     assert bounds(600, {}, {2: 2703}) == (300, 512)
     assert work_checks._left(tmp_path / "not-there", "memory") == sys.maxsize
+    # A kernel that does not say what are files in memory: all of it counts as used.
+    (tmp_path / "memory.max").write_text(f"{1000 * mib}\n")
+    (tmp_path / "memory.stat").write_text("anon 1\n")
+    assert work_checks._left(tmp_path, "memory") == 700 * mib
+
+
+@LINUX
+@pytest.mark.parametrize(
+    ("bounds", "proved"),
+    [
+        ({}, True),
+        # Twice the 200 and the 50 of the check, wherever it is.
+        ({"": (400, 100)}, True),
+        ({"": (399, 100)}, False),
+        ({"": (400, 99)}, False),
+        ({"": (None, 99)}, False),
+        ({"a": (400, 100)}, True),
+        ({"a": (399, "max")}, False),
+        ({"a": ("max", 99)}, False),
+        ({"a/b": (399, 100)}, False),
+        ({"a/b": ("max", "max"), "a": ("max", "max"), "": ("max", "max")}, True),
+        # Its own scope has to have the bounds, and no more than those.
+        ({"a/b/scope": (201, 50)}, False),
+        ({"a/b/scope": ("max", 50)}, False),
+        ({"a/b/scope": (200, 51)}, False),
+    ],
+)
+def test_room_for_twice_the_check_is_proved_at_every_level_up_to_a_containers_own(
+    tmp_path: Path, bounds: dict[str, tuple[object, object]], proved: bool
+) -> None:
+    """The script itself, on a tree of files. The top has no such files on a machine."""
+    top = tmp_path / "cgroup"
+    levels: dict[str, tuple[object, object]] = {
+        "a": ("max", "max"),
+        "a/b": ("max", "max"),
+        "a/b/scope": (200, 50),
+    }
+    for name, (memory, tasks) in (levels | bounds).items():
+        (top / name).mkdir(parents=True, exist_ok=True)
+        for kind, most in (("memory", memory), ("pids", tasks)):
+            if most is not None:
+                (top / name / f"{kind}.max").write_text(f"{most}\n")
+    (top / "a/b/scope/memory.swap.max").write_text("0\n")
+    (tmp_path / "self").write_text("0::/a/b/scope\n")
+    script = work_checks._PROVE.replace("/sys/fs/cgroup", str(top))
+    script = script.replace("/proc/self/cgroup", str(tmp_path / "self")) + "exit 0\n"
+    done = subprocess.run(["sh", "-s", "200", "50"], input=script.encode(), capture_output=True)
+    assert (done.returncode == 0) is proved, done.stderr
 
 
 @pytest.fixture
@@ -582,8 +633,48 @@ async def test_a_command_that_is_too_long_says_so_and_nothing_of_the_machine(
     confined: None, folder: Path
 ) -> None:
     result = await CheckRunner(["true", "x" * 200_000], timeout_s=10).run(folder)
-    assert (result.state, result.exit_code) == ("not_started", 126)
-    assert result.output == "[the command could not be started; it may be too long]"
+    assert (result.state, result.exit_code) == ("not_started", None)
+    assert result.output == "[the command did not run: it is too long]"
+
+
+@LINUX
+@pytest.mark.parametrize("fails", ["systemd-run", "bwrap", "without a word", "with 0"])
+async def test_a_check_whose_own_setup_failed_says_so_and_the_log_says_why(
+    confined: None,
+    tmp_path: Path,
+    folder: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    fails: str,
+) -> None:
+    """The probe worked a moment ago. The length of the command has nothing to do with it."""
+    program = "bwrap" if fails == "bwrap" else "systemd-run"
+    seen, real = tmp_path / "seen", shutil.which(program)
+    says = "" if fails == "without a word" else f"echo '{program}: no {tmp_path}' >&2;"
+    code = 0 if fails == "with 0" else 1
+    (tmp_path / "bin").mkdir()
+    stand_in = tmp_path / "bin" / program
+    stand_in.write_text(
+        f"#!/bin/sh\nif [ ! -e '{seen}' ]; then : > '{seen}'; exec {real} \"$@\"; fi\n"
+        f"{says} exit {code}\n"
+    )
+    stand_in.chmod(0o755)
+    monkeypatch.setenv("PATH", f"{tmp_path / 'bin'}:{os.environ['PATH']}")
+    with capture_logs() as logs:
+        result = await _bash("echo it ran").run(folder)
+    assert (result.state, result.exit_code) == ("not_started", None)
+    assert result.output.startswith("[the command did not run: the check could not be set up.")
+    assert str(tmp_path) not in result.output and "too long" not in result.output
+    (line,) = [line for line in logs if line["event"] == "work.check_not_set_up"]
+    assert (line["code"], bool(line["said"])) == (code, bool(says))
+
+
+@LINUX
+async def test_a_check_cannot_hide_that_it_started(confined: None, folder: Path) -> None:
+    """What it writes where the setup writes changes nothing, and a silent end stays silent."""
+    loud = await _bash("echo no setup > /proc/1/fd/2; exit 3").run(folder)
+    silent = await _bash("exit 3").run(folder)
+    for result in (loud, silent):
+        assert (result.state, result.exit_code, result.output) == ("failed", 3, "")
 
 
 @LINUX

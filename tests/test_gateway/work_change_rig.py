@@ -69,7 +69,7 @@ class Stand(Backend):
         return SandboxResult(
             returncode=code,
             stdout="" if probing else self.output,
-            stderr="",
+            stderr="" if probing else f"{work_checks._STARTED}\n",
             wall_time_s=0.5,
             backend_used=self.name,
             **({} if probing else self.result),

@@ -17,7 +17,8 @@ in a container, or in a system service of its own, has none and cannot confine.
 
 bubblewrap ends with 1 both when its setup failed and when the command did. So
 a probe runs first, set up exactly like the check, and has to end with 37. It
-does so only in a scope that has the bounds.
+does so only in a scope that has the bounds. Should the setup work then and fail
+for the check itself, the command never said that it starts, and the record says so.
 
 The disk is looked at once a second. A check that leaves too little of it free is
 stopped; until the next look it can take what there is.
@@ -40,6 +41,8 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Final
 
+import structlog
+
 from agentos.sandbox.backend.base import Backend
 from agentos.sandbox.backend.bubblewrap import (
     NETWORK_ENV_NAMES,
@@ -57,6 +60,8 @@ from agentos.sandbox.types import (
     SandboxResult,
     SecurityLevel,
 )
+
+log = structlog.get_logger(__name__)
 
 CANNOT_CONFINE: Final = "cannot_confine"
 
@@ -83,9 +88,11 @@ _PROBE = ("sh", "-c", f"(exit {_PROBE_CODE}); exit $?")
 #: Where the exported files are inside.
 _WORKSPACE = Path("/workspace")
 _PATH = "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
-#: A missing program ends the shell with 127, where bubblewrap would say 1.
-#: Both outputs become one, in the order they were written.
-_WRAPPER = ("sh", "-c", 'exec "$@" 2>&1', "check")
+#: On the error output before anything of the change runs, so nothing in it can hide or
+#: fake that the setup worked. After it both outputs become one, in the order they were
+#: written. A missing program ends the shell with 127, where bubblewrap would say 1.
+_STARTED = "started"
+_WRAPPER = ("sh", "-c", f'echo {_STARTED} >&2; exec "$@" 2>&1', "check")
 
 _MIB = 1024 * 1024
 #: For all of a check together, its files in memory included: enough for the test
@@ -108,8 +115,12 @@ _DISK_NOTE = "[the check was stopped: it left too little of the disk free]"
 #: Over the memory bound the kernel kills one process. systemd may then end the rest
 #: of the scope; if not, the check goes on without it and ends with a code of its own.
 _ENDED_NOTE = "[the check was ended from outside, as one is that needs too much memory]"
-#: What went wrong before it is only on the error output, with paths of this machine.
-_SETUP_NOTE = "[the command could not be started; it may be too long]"
+#: Why is on the error output, with paths of this machine: that goes to the log.
+_SETUP_NOTE = (
+    "[the command did not run: the check could not be set up. "
+    "The gateway log says why, under work.check_not_set_up]"
+)
+_TOO_LONG_NOTE = "[the command did not run: it is too long]"
 
 _CGROUPS = Path("/sys/fs/cgroup")
 #: Where the scopes are made, so that the bounds above them are known.
@@ -117,14 +128,19 @@ _SLICE = "app.slice"
 #: Runs inside the scope, before bubblewrap: no bound, no check. The kernel is
 #: asked and not systemd, which ignores what it cannot do. A cgroup above may have a
 #: bound too. The gateway can be in there, and over that bound the kernel ends the
-#: largest process in it, so it has to have room for twice the check.
+#: largest process in it, so it has to have room for twice the check. The topmost one has
+#: a bound only in a container that sees its own cgroup as that.
 _PROVE = """\
 own=/sys/fs/cgroup$(sed -n 's/^0:://p' /proc/self/cgroup)
 [ "$(cat "$own/memory.max")" -le "$1" ] && [ "$(cat "$own/memory.swap.max")" -eq 0 ] &&
 [ "$(cat "$own/pids.max")" -le "$2" ] || exit 1
 twice() { [ "$1" = max ] || [ "$1" -ge $(($2 * 2)) ]; }
-while own=${own%/*}; [ "$own" != /sys/fs/cgroup ]; do
-twice "$(cat "$own/memory.max")" "$1" && twice "$(cat "$own/pids.max")" "$2" || exit 1
+room() {
+[ "$own" = /sys/fs/cgroup ] && [ ! -e "$own/$1.max" ] || twice "$(cat "$own/$1.max")" "$2"
+}
+while own=${own%/*}; do
+room memory "$1" && room pids "$2" || exit 1
+[ "$own" != /sys/fs/cgroup ] || break
 done
 """
 _OUTPUT_BYTES = _MIB
@@ -152,7 +168,8 @@ class CheckResult:
     #: programs it started, killed for their memory for instance, passes as well.
     state: str
     #: ``None`` when it was stopped as a whole: at the time limit, or (``failed``) for
-    #: the disk or the memory it took. The last line of ``output`` says so then.
+    #: the disk or the memory it took. The last line of ``output`` says so then. Also when
+    #: it never ran, as its setup failed (``not_started``): the code is not its own.
     exit_code: int | None
     duration_ms: int
     #: What it printed, as untrusted as the files it ran on.
@@ -280,7 +297,8 @@ def _bounds() -> tuple[int, int]:
     user = os.getuid()
     # Where systemd has them. A bound that is somewhere else is found by _PROVE.
     session = _CGROUPS / "user.slice" / f"user-{user}.slice" / f"user@{user}.service"
-    for group in (session / _SLICE, *(session / _SLICE).parents[:3]):
+    # The last is _CGROUPS itself: a container's own, if that is where this runs.
+    for group in (session / _SLICE, *(session / _SLICE).parents[:4]):
         memory.append(_left(group, "memory"))
         tasks.append(_left(group, "pids"))
     return min(MEMORY_MIB, max(0, min(memory)) // 2 // _MIB), min(TASKS, max(0, min(tasks)) // 2)
@@ -296,7 +314,7 @@ def _left(group: Path, what: str) -> int:
         if what == "memory":  # the kernel gives up cached files before it ends anything
             about = (group / "memory.stat").read_text(encoding="ascii").splitlines()
             kinds = dict(line.split() for line in about)
-            used -= int(kinds["active_file"]) + int(kinds["inactive_file"])
+            used -= sum(int(kinds.get(name, 0)) for name in ("active_file", "inactive_file"))
         return int(most) - used
     except OSError:  # no such cgroup, or no bounds in it
         return sys.maxsize
@@ -397,22 +415,28 @@ class CheckRunner:
         if not await self._probe(folder):
             raise CannotConfineError
         result = await self._confined(folder, (*_WRAPPER, *self._command), self._timeout_s)
+        said, code = result.stdout, result.returncode
+        stopped = result.timed_out or bool(result.backend_notes)
         # The command's own error output is in ``stdout``; the rest is about the setup.
-        broken = bool(result.stderr) and result.returncode > 0
-        said = result.stdout or (_SETUP_NOTE if broken else "")
+        started = _STARTED in result.stderr.splitlines()
+        if not started and not stopped:
+            log.warning("work.check_not_set_up", code=code, said=result.stderr.strip()[:500])
+            long = "Argument list too long" in result.stderr
+            said = _TOO_LONG_NOTE if long else _SETUP_NOTE
         output, cut = _kept("\n".join((said, *result.backend_notes)))
-        code = result.returncode
         if result.backend_notes:
             state = FAILED
         elif result.timed_out:
             state = TIMED_OUT
+        elif not started:
+            state = NOT_STARTED
         elif code == 0:
             state = PASSED
         else:
             state = NOT_STARTED if code in _NOT_STARTED_CODES else FAILED
         return CheckResult(
             state=state,
-            exit_code=None if result.timed_out or result.backend_notes else code,
+            exit_code=code if started and not stopped else None,
             duration_ms=round(result.wall_time_s * 1000),
             output=output,
             output_cut=cut or result.truncated_stdout,
