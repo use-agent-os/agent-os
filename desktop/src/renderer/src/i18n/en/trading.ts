@@ -723,6 +723,7 @@ export const trading = {
   'trading.card.approveAgain': 'Click again to approve and execute',
   'trading.card.rejectSend': 'Reject with note',
   'trading.card.dismiss': 'Dismiss this receipt',
+  'trading.card.makeRecurring': 'Make it recurring',
   'trading.card.reasonPlaceholder': 'Why? (the agent reads this)',
   // An order no agent asked for (no session): nobody reads the reason but the ledger.
   'trading.card.reasonPlaceholder.optional': 'Why? (optional)',

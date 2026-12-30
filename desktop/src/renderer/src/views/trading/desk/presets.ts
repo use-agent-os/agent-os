@@ -64,6 +64,8 @@ export interface MissionPreset {
   stop?: StopRule
   /** Said in the contract when the preset promises less than its name implies. */
   caveat?: MessageKey
+  /** A DCA form opened from this preset: buy right away (default true). */
+  startNow?: boolean
 }
 
 const every = (seconds: number): Interval => ({ kind: 'every', seconds })

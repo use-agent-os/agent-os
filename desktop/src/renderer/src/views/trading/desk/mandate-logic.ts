@@ -1,7 +1,8 @@
 import type { MessageKey } from '~/i18n'
 import { sameAddress } from '../logic'
-import type { Mandate, Wallet } from '../types'
-import type { MissionPreset } from './presets'
+import { NATIVE_ADDRESS, type Mandate, type Order, type Wallet } from '../types'
+import { orderKind } from './desk-logic'
+import { MISSION_PRESETS, type MissionPreset } from './presets'
 
 /**
  * DCA mandates on the desk (docs/dca.md): the engine owns the schedule, the
@@ -11,6 +12,7 @@ import type { MissionPreset } from './presets'
 
 const BASE = 8453
 const ROBINHOOD = 4663
+const BASE_USDC = '0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913'
 
 /** The catalogue entries that create a mandate instead of a cron job. */
 const MANDATE_PRESET_IDS: ReadonlySet<string> = new Set(['dca', 'dca-capped'])
@@ -343,7 +345,9 @@ export function dcaFormFromPreset(
   params: Readonly<Record<string, string>>,
   ctx: { primary: string | null },
 ): DcaForm {
-  const token = (params.token ?? 'ETH').trim().toUpperCase() || 'ETH'
+  // A contract address goes through as typed: the engine reads a leading "0x".
+  const typed = (params.token ?? 'ETH').trim()
+  const token = (/^0x/i.test(typed) ? typed : typed.toUpperCase()) || 'ETH'
   const usd = positive(params.usd ?? '') !== null ? (params.usd ?? '').trim() : '10'
   const maxPrice = preset?.id === 'dca-capped' ? (params.maxPrice ?? '').trim() : ''
   const interval = preset?.interval
@@ -360,7 +364,7 @@ export function dcaFormFromPreset(
     wallet: ctx.primary ?? '',
     chainId: BASE,
     name: '',
-    startNow: true,
+    startNow: preset?.startNow ?? true,
   }
   return { ...form, name: dcaAutoName(form) }
 }
@@ -467,4 +471,38 @@ export function dcaUpdatePatch(form: DcaForm, m: Mandate): Record<string, unknow
   const name = form.name.trim()
   if (name && name !== m.name) patch.name = name
   return patch
+}
+
+/**
+ * The one receipt that offers "Make it recurring": the newest swap of this
+ * session, once confirmed, into a verified token other than USDC on Base,
+ * from the primary wallet. Read from every session order, so an older receipt
+ * never inherits the button from a newer swap that is dismissed or unsettled.
+ */
+export function recurringOrderId(orders: readonly Order[], primary: string | null): string | null {
+  let newest: Order | null = null
+  for (const o of orders) {
+    if (orderKind(o) !== 'swap') continue
+    if (!newest || o.createdAt > newest.createdAt) newest = o
+  }
+  if (!newest || newest.batchId || newest.status !== 'confirmed') return null
+  if (newest.chainId !== BASE || !primary || !sameAddress(newest.wallet, primary)) return null
+  const out = newest.tokenOut
+  if (!out.verified || sameAddress(out.address, BASE_USDC)) return null
+  return newest.orderId
+}
+
+/** The DCA preset opened on the token just bought, with the first buy left to the schedule. */
+export function recurringPreset(
+  token: Pick<Order['tokenOut'], 'address' | 'native'>,
+): MissionPreset | null {
+  const dca = MISSION_PRESETS.find((p) => p.id === 'dca')
+  if (!dca) return null
+  // Native by address, never by symbol; any other token is named by contract.
+  const value = token.native || sameAddress(token.address, NATIVE_ADDRESS) ? 'ETH' : token.address
+  return {
+    ...dca,
+    startNow: false,
+    knobs: dca.knobs.map((k) => (k.key === 'token' ? { ...k, value } : k)),
+  }
 }

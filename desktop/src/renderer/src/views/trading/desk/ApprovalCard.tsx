@@ -124,6 +124,7 @@ export function ApprovalCard({
   onReject,
   focusOnMount,
   onDismiss,
+  onMakeRecurring,
 }: {
   order: Order
   /** Every leg of the batch this order belongs to (the order included). */
@@ -136,6 +137,8 @@ export function ApprovalCard({
   focusOnMount: boolean
   /** Settled cards only: close this one now instead of waiting it out. */
   onDismiss?: () => void
+  /** A confirmed swap only: open a DCA form on the token it bought. */
+  onMakeRecurring?: () => void
 }) {
   const ask = askOf(order, legs)
   const risk = askRisk(ask)
@@ -378,10 +381,17 @@ export function ApprovalCard({
             url={order.bridge.destinationExplorerUrl ?? null}
           />
         </div>
-      ) : order.txHash && !ask.batch ? (
+      ) : (order.txHash && !ask.batch) || onMakeRecurring ? (
         <div className="trd-card__actions">
           <span className="trd-card__spacer" />
-          <TxLink hash={order.txHash} url={order.explorerUrl} />
+          {onMakeRecurring ? (
+            <Button variant="secondary" onClick={onMakeRecurring} data-testid="card-make-recurring">
+              {t('trading.card.makeRecurring')}
+            </Button>
+          ) : null}
+          {order.txHash && !ask.batch ? (
+            <TxLink hash={order.txHash} url={order.explorerUrl} />
+          ) : null}
         </div>
       ) : null}
 

@@ -1,8 +1,8 @@
 import { readFileSync } from 'node:fs'
 import { act, fireEvent, screen, waitFor } from '@testing-library/react'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
-import { order, renderDesk, WALLET } from '../test-utils'
-import type { MandatePayload } from '../types'
+import { ETH, order, renderDesk, USDC, WALLET } from '../test-utils'
+import type { BracketPayload, MandatePayload, Order, Token, TriggerPayload } from '../types'
 import { PLACEHOLDERS } from './desk-logic'
 import { useDeskFrame } from './TradingDesk'
 import { useDeskInstruments } from './useDeskInstruments'
@@ -66,6 +66,7 @@ function Harness({
       {inst.region}
       {inst.dockAbove}
       {inst.seats}
+      {inst.modal}
       <span data-testid="composer-placeholder">{inst.placeholder}</span>
       <button type="button" onClick={frame.desk?.onStartFresh} data-testid="start-fresh">
         fresh
@@ -461,5 +462,211 @@ describe('useDeskInstruments · the composer hint', () => {
     await waitFor(() =>
       expect(screen.getByTestId('composer-placeholder')).toHaveTextContent(/^Watch ETH · /),
     )
+  })
+})
+
+describe('useDeskInstruments · make it recurring', () => {
+  const read = (name: string) =>
+    JSON.parse(
+      readFileSync(`src/renderer/src/views/trading/desk/__fixtures__/${name}.json`, 'utf8'),
+    )
+  const MANDATE = (read('dca/mandate') as MandatePayload).mandate
+  const TRIGGER = (read('trigger/trigger') as TriggerPayload).trigger
+  const BRACKET = (read('bracket/bracket') as BracketPayload).bracket
+  const JOB = {
+    id: 'j1',
+    name: 'Watch ETH',
+    enabled: true,
+    sessionKey: SESSION,
+    scheduleKind: 'every',
+    scheduleRaw: 3600,
+  }
+  const TOKEN: Token = {
+    chainId: 8453,
+    address: '0xAbCdEf0123456789aBcDeF0123456789AbCdEf01',
+    symbol: 'DEGEN',
+    name: 'Degen',
+    decimals: 18,
+    logoUrl: null,
+    native: false,
+    verified: true,
+  }
+  const WRITES = [
+    'trading.dca.create',
+    'trading.swap',
+    'cron.create',
+    'cron.update',
+    'cron.run',
+    'cron.remove',
+  ]
+
+  /** A confirmed swap bought after the desk opened, so its receipt stamps. */
+  function bought(extra: Partial<Order> = {}, at = 1): Order {
+    const t = Date.now() + at * 60_000
+    return order({
+      orderId: 'sw',
+      sessionKey: SESSION,
+      status: 'confirmed',
+      tokenIn: USDC,
+      tokenOut: ETH,
+      createdAt: t,
+      updatedAt: t,
+      ...extra,
+    })
+  }
+  function desk(orders: Order[], more: Record<string, unknown> = {}) {
+    rpcCall.mockImplementation(
+      answers({
+        'trading.orders.list': () => ({ orders, pendingApprovals: 0 }),
+        ...more,
+      }),
+    )
+    renderDesk(<Harness active />)
+  }
+  /** Every list the button waits on has answered, and the card is on screen. */
+  async function settled(orderId = 'sw') {
+    await waitFor(() => expect(document.querySelector(`[data-order="${orderId}"]`)).not.toBeNull())
+    for (const m of [
+      'trading.dca.list',
+      'trading.trigger.list',
+      'trading.bracket.list',
+      'cron.list',
+    ])
+      await waitFor(() => expect(rpcCall.mock.calls.some((c) => c[0] === m)).toBe(true))
+    await act(async () => {
+      await new Promise((r) => setTimeout(r, 30))
+    })
+  }
+
+  it('opens the DCA form on ETH with the first buy unchecked, and calls nothing', async () => {
+    desk([bought()])
+    const button = await screen.findByTestId('card-make-recurring')
+    const before = rpcCall.mock.calls.length
+    fireEvent.click(button)
+    expect(await screen.findByTestId('dca-contract')).toBeInTheDocument()
+    expect(screen.getByTestId('dca-token')).toHaveValue('ETH')
+    expect(screen.getByTestId('dca-start-now')).not.toBeChecked()
+    await act(async () => {
+      await Promise.resolve()
+    })
+    const methods = rpcCall.mock.calls.slice(before).map((c) => c[0])
+    expect(methods.filter((m) => WRITES.includes(m))).toEqual([])
+  })
+
+  it('offers the button on a receipt with no tx hash, beside nothing else but dismiss', async () => {
+    desk([bought({ txHash: null })])
+    await screen.findByTestId('card-make-recurring')
+    expect(screen.getByTestId('card-dismiss')).toBeInTheDocument()
+  })
+
+  it.each([
+    ['an ERC-20', TOKEN],
+    ['an ERC-20 whose symbol is ETH', { ...TOKEN, symbol: 'ETH', name: 'Fake Ether' }],
+  ])('fills %s by its exact contract address', async (_name, tokenOut) => {
+    desk([bought({ tokenOut })])
+    fireEvent.click(await screen.findByTestId('card-make-recurring'))
+    const field = await screen.findByTestId('dca-token')
+    expect(field).toHaveValue(TOKEN.address)
+    expect((field as HTMLInputElement).value.startsWith('0x')).toBe(true)
+    expect(screen.getByTestId('dca-start-now')).not.toBeChecked()
+  })
+
+  const NO_BUTTON: [string, Partial<Order>][] = [
+    ['awaiting approval', { status: 'awaiting_approval' }],
+    ['failed', { status: 'failed' }],
+    ['rejected', { status: 'rejected' }],
+    ['a send', { kind: 'send', recipient: '0x2222222222222222222222222222222222222222' }],
+    ['a bridge', { kind: 'bridge' }],
+    ['an lp_add', { kind: 'lp_add' }],
+    ['a batch leg', { batchId: 'b1' }],
+    ['USDC bought', { tokenOut: USDC }],
+    ['an unverified token', { tokenOut: { ...TOKEN, verified: false } }],
+    ['Robinhood Chain', { chainId: 4663 }],
+    ['another wallet', { wallet: '0x3333333333333333333333333333333333333333' }],
+  ]
+  it.each(NO_BUTTON)('offers no button for %s', async (_name, extra) => {
+    desk([bought(extra)])
+    await settled()
+    expect(screen.queryByTestId('card-make-recurring')).toBeNull()
+  })
+
+  it('offers none for an older swap while a newer one failed, was dismissed or is pending', async () => {
+    const older = bought({ orderId: 'old' }, 1)
+    desk([older, bought({ orderId: 'new', status: 'failed' }, 2)])
+    await settled('old')
+    await settled('new')
+    expect(screen.queryByTestId('card-make-recurring')).toBeNull()
+    // Dismissed: the older receipt still does not inherit the button.
+    const stamps = screen.getAllByTestId('card-dismiss')
+    fireEvent.click(stamps[stamps.length - 1]!)
+    await act(async () => {
+      await Promise.resolve()
+    })
+    expect(screen.queryByTestId('card-make-recurring')).toBeNull()
+  })
+
+  it('offers none for an older swap while a newer one is awaiting approval', async () => {
+    desk([
+      bought({ orderId: 'old' }, 1),
+      bought({ orderId: 'new', status: 'awaiting_approval' }, 2),
+    ])
+    await settled('old')
+    expect(screen.queryByTestId('card-make-recurring')).toBeNull()
+  })
+
+  it.each([
+    ['a DCA mandate', { 'trading.dca.list': { mandates: [{ ...MANDATE, sessionKey: 'other' }] } }],
+    ['a trigger', { 'trading.trigger.list': { triggers: [TRIGGER] } }],
+    ['a bracket', { 'trading.bracket.list': { brackets: [BRACKET] } }],
+    ['a cron mission', { 'cron.list': { jobs: [JOB] } }],
+  ])('offers no button next to %s', async (_name, more) => {
+    desk([bought()], more)
+    await settled()
+    expect(screen.queryByTestId('card-make-recurring')).toBeNull()
+  })
+
+  it('offers no button while the automation lists are loading, or failed to load', async () => {
+    const never = new Promise(() => {})
+    desk([bought()], { 'trading.dca.list': () => never })
+    await waitFor(() => expect(document.querySelector('[data-order="sw"]')).not.toBeNull())
+    await act(async () => {
+      await new Promise((r) => setTimeout(r, 30))
+    })
+    expect(screen.queryByTestId('card-make-recurring')).toBeNull()
+  })
+
+  it.each(['cron.list', 'trading.dca.list', 'trading.trigger.list', 'trading.bracket.list'])(
+    'offers no button when %s fails to load',
+    async (method) => {
+      desk([bought()], {
+        [method]: () => {
+          throw new Error('gateway down')
+        },
+      })
+      await settled()
+      // The failed query has errored (retries are off in the test client).
+      await act(async () => {
+        await new Promise((r) => setTimeout(r, 30))
+      })
+      expect(screen.queryByTestId('card-make-recurring')).toBeNull()
+    },
+  )
+
+  it('is not hidden by a mandate that finished more than an hour ago', async () => {
+    const old = new Date(Date.now() - 2 * 3_600_000).toISOString()
+    desk([bought()], {
+      'trading.dca.list': {
+        mandates: [{ ...MANDATE, status: 'completed', sessionKey: SESSION, updatedAt: old }],
+      },
+    })
+    expect(await screen.findByTestId('card-make-recurring')).toBeInTheDocument()
+  })
+
+  it('keeps ETH and the first buy checked when DCA opens from Start a mission', async () => {
+    desk([])
+    fireEvent.click(await screen.findByTestId('mission-start'))
+    fireEvent.click(await screen.findByTestId('preset-dca'))
+    expect(await screen.findByTestId('dca-token')).toHaveValue('ETH')
+    expect(screen.getByTestId('dca-start-now')).toBeChecked()
   })
 })

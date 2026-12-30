@@ -11,9 +11,12 @@ import { useMutation, useQueryClient } from '@tanstack/react-query'
 import {
   invalidateTrading,
   useBatchLegs,
+  useBrackets,
+  useMandates,
   useOrderDecision,
   useOrders,
   useTradingStatus,
+  useTriggers,
 } from '~/stores/trading'
 import { useTradingUi, type BookTab } from '~/stores/trading-ui'
 import { useUi } from '~/stores/ui'
@@ -34,11 +37,16 @@ import {
   type MissionForm,
   type MissionKind,
 } from './desk-logic'
-import { dcaCreateParams, isMandatePreset } from './mandate-logic'
+import {
+  dcaCreateParams,
+  isMandatePreset,
+  recurringOrderId,
+  recurringPreset,
+} from './mandate-logic'
 import { MissionContract } from './MissionContract'
 import { MissionControls, MissionStrip, missionWord } from './MissionControls'
 import { MissionPicker } from './MissionPicker'
-import type { MissionsApi } from './missions'
+import { MISSIONS_KEY, type MissionsApi } from './missions'
 import type { MissionPreset } from './presets'
 import { BurnSheet } from './BurnSheet'
 import { SendSheet } from './SendSheet'
@@ -220,6 +228,34 @@ export function useDeskInstruments(
       ),
     [sessionOrders, now, mountedAt, dismissed, adoptedIds, operatorAsks],
   )
+  // "Make it recurring" waits for the desk's automation lists to load: an
+  // empty array while loading (or after a failed load) is not "none". The
+  // queries share their keys with the missions' own, so this is one fetch.
+  const allMandates = useMandates(true, enabled)
+  const allTriggers = useTriggers(true, enabled)
+  const allBrackets = useBrackets(true, enabled)
+  const recurringId = useMemo(
+    () => recurringOrderId(sessionOrders, desk?.primary ?? null),
+    [sessionOrders, desk?.primary],
+  )
+  // The desk's own lists (live, plus finished within the hour): an old
+  // finished mission must not hide the button for good. A failed `cron.list`
+  // leaves `missions` empty, so the query must have actually succeeded.
+  const missionsLoaded = queryClient.getQueryState(MISSIONS_KEY)?.status === 'success'
+  const noAutomations =
+    desk !== null &&
+    !desk.missions.loading &&
+    missionsLoaded &&
+    allMandates.isSuccess &&
+    allTriggers.isSuccess &&
+    allBrackets.isSuccess &&
+    desk.missions.missions.length === 0 &&
+    desk.missions.mandates.length === 0 &&
+    desk.missions.triggers.length === 0 &&
+    desk.missions.brackets.length === 0 &&
+    desk.missions.awaitingMandates.length === 0 &&
+    desk.missions.awaitingTriggers.length === 0 &&
+    desk.missions.awaitingBrackets.length === 0
   const decide = useOrderDecision()
   // The toast names what was decided — "Send rejected · 0.00001 ETH →
   // 0x6c83…8312" — never "Swap" for a send. The legs of a batch are read
@@ -459,6 +495,11 @@ export function useDeskInstruments(
         onReject={onReject}
         focusOrderId={focusOrderId}
         onDismiss={onDismissStamp}
+        recurringOrderId={noAutomations ? recurringId : null}
+        onMakeRecurring={(o) => {
+          const preset = recurringPreset(o.tokenOut)
+          if (preset) setContract({ mode: 'form', kind: 'dca', preset })
+        }}
         mandates={awaitingMandates}
         mandateDeciding={missions.mandate.pending}
         onApproveMandate={(m) => void missions.mandate.approve(m)}
