@@ -800,8 +800,11 @@ _CANNOT_READ = "cannot read what runs"
 #: ``histchars`` may have changed: the line is read both ways, and asks if
 #: either reading does. Text that the shell reads as a string (``eval``, a
 #: ``trap`` action, ``zsh -c``) in a zsh is read both ways too, and alias text
-#: is read as the line that uses it is (:func:`_read_line`).
-CommentRule = Literal["always", "never", "either"]
+#: is read as the line that uses it is (:func:`_read_line`). ``"bash"``: a bash
+#: that may be interactive, where ``shopt -u interactive_comments`` (or its
+#: startup file) makes ``#`` text: read both ways too, but bash has no other
+#: comment character, so a line left open at its end is still read.
+CommentRule = Literal["always", "never", "either", "bash"]
 #: The rule for ``python3 -c``, ``node -e`` and the like calling a file API that
 #: deletes (:data:`_INLINE_DELETES`).
 _INLINE_PROGRAM_DELETES = "inline program deletes files"
@@ -1172,6 +1175,9 @@ class _Lexer:
         self.hash_is_text = hash_is_text
         #: A ``#`` at the start of a word was skipped as a comment.
         self.comments = False
+        #: Where each such comment starts and its line ends, and whether it
+        #: stands inside a substitution (:func:`_hash_moves_lines`).
+        self.comment_spans: list[tuple[int, int, bool]] = []
         self._brace_budget = [_BRACE_BUDGET]
         self.i = 0
         self.commands: list[_Command] = []
@@ -1258,7 +1264,9 @@ class _Lexer:
             if word is None and ch == "#" and not self.hash_is_text:
                 self.comments = True
                 newline = text.find("\n", self.i)
-                self.i = n if newline < 0 else newline
+                end = n if newline < 0 else newline
+                self.comment_spans.append((self.i, end, nesting > 0))
+                self.i = end
             elif ch in "<>" or (ch == "&" and text.startswith(">", self.i + 1)):
                 self._redirect(cmd, word, nesting)
                 word = None
@@ -1653,6 +1661,10 @@ class _Lexer:
                 )
                 inner._double_quoted(body, nesting, "")
                 self.comments = self.comments or inner.comments
+                self.comment_spans.extend(
+                    (start + body_start, end + body_start, True)
+                    for start, end, _ in inner.comment_spans
+                )
                 body.text = "".join(body.parts)
                 body.parts = []
                 for command in inner.commands:
@@ -2101,7 +2113,7 @@ class _Reading:
     exec_clauses: int = 0
     #: How the top-level line reads a word-initial ``#``: ``"always"`` and
     #: ``"never"`` as :data:`CommentRule` says, ``"text"`` as ordinary text,
-    #: ``"zsh"`` as a comment, in a zsh (:func:`_read_line`).
+    #: ``"zsh"`` as a comment, in a zsh, ``"bash"`` both ways (:func:`_read_line`).
     comments: str = "always"
     #: How the command line being read reads one: the same values and
     #: ``"either"`` (:func:`_read_line`).
@@ -2505,15 +2517,16 @@ def _read_payload(
     a ``trap`` action is pasted into other text, where an open quote would
     join it to what follows. *comments* says how the text reads a
     word-initial ``#`` (:func:`_read_line`); by default, as a string the same
-    shell runs: in a zsh (any line not read ``"always"``), whose comment
-    character ``histchars`` may have changed, both ways (``"either"``).
+    shell runs: in a zsh, whose comment character ``histchars`` may have
+    changed, both ways (``"either"``), and so in a bash read ``"bash"``.
     """
     reading.runs_inline_shell = True
     if word.unknown or word.tilde or depth >= _MAX_PAYLOAD_DEPTH:
         reading.ask(_CANNOT_READ)
         return
     if comments is None:
-        comments = "always" if reading.line_comments == "always" else "either"
+        same = reading.line_comments in ("always", "bash")
+        comments = reading.line_comments if same else "either"
     # The same text read the same way again (each reading of a line read both
     # ways holds it) adds nothing: what it runs is in the reading already.
     key = (word.text, depth, whole, comments, tuple(reading.aliases.items()))
@@ -2764,6 +2777,8 @@ def _check_shell(words: list[_Word], cmd: _Command, depth: int, reading: _Readin
     ``#`` at the start of a word as text: its program with a comment in it
     cannot be read. Any other zsh's program is read both ways
     (:data:`CommentRule`): ``histchars`` may have changed its comment character.
+    So is that of another shell given ``-i``, or an option filled in at run
+    time: an interactive bash may have ``interactive_comments`` off.
     """
     shell = _shell_name(words[0])
     if shell in _OTHER_SHELLS:
@@ -2783,6 +2798,11 @@ def _check_shell(words: list[_Word], cmd: _Command, depth: int, reading: _Readin
     comments = "always"
     if shell == "zsh":
         comments = "never" if _zsh_is_interactive(words) else "either"
+    elif any(
+        word.unknown or (_cluster_has(word, "i") and not word.text.startswith("--"))
+        for word in words[1 : _shell_options(words)[0]]
+    ):
+        comments = "bash"
     for payload in programs:
         if shell == "zsh" and _ZSH_EQUALS.search(payload.text):
             reading.ask(_CANNOT_READ)
@@ -3148,6 +3168,25 @@ def _read_command(
     return ";\n".join([" ".join(shown), *(run for run in runs if run)])
 
 
+def _hash_moves_lines(line: str, spans: list[tuple[int, int, bool]]) -> bool:
+    """Whether *line*, some of its ``#`` comments and others text, may run what neither reading saw.
+
+    Claim: bash reads one command at a time, so a command may turn
+    ``interactive_comments`` on or off for those after it. A line with a
+    comment (*spans*, :attr:`_Lexer.comment_spans`) ends in the same place
+    read either way, unless the ``#`` and what follows it, read as text, open
+    a quote, substitution or heredoc, join the next line, or close the
+    substitution they stand in. The lines after such a comment differ between
+    the two readings of the whole, so a later ``#`` there may be read in a way
+    neither covers. With no later ``#``, the two readings are all there is.
+    """
+    for start, end, nested in spans:
+        tail = line[start : end + 1]
+        if (nested and (")" in tail or "`" in tail)) or _waiting(tail, hash_is_text=True):
+            return "#" in line[end:]
+    return False
+
+
 def _read_line(
     line: str,
     depth: int,
@@ -3169,9 +3208,10 @@ def _read_line(
     line: as the reading's comments say): ``"always"`` as a comment,
     ``"text"`` as text, ``"never"``: a line with a comment in it cannot be
     read, ``"either"``: a line with one is read both ways, each in full,
-    ``"zsh"``: as a comment, in a zsh. Any but ``"always"`` is a zsh's,
-    where a line left open at its end, read either way, cannot be read
-    (``histchars``).
+    ``"zsh"``: as a comment, in a zsh. In a zsh a line left open at its end,
+    read either way, cannot be read (``histchars``). ``"bash"``: both ways, in
+    a bash, where such a line is read, unless its comments may move where
+    later lines start (:func:`_hash_moves_lines`).
     """
     if comments is None:
         comments = reading.comments
@@ -3180,13 +3220,15 @@ def _read_line(
     if lexer.comments and comments == "never":
         raise _UnreadableError
     lexers = [lexer]
-    if lexer.comments and comments == "either":
+    if comments == "bash" and _hash_moves_lines(line, lexer.comment_spans):
+        raise _UnreadableError
+    if lexer.comments and comments in ("either", "bash"):
         lexers.append(_Lexer(line, hash_is_text=True))
         lexers[-1].read()
     for each in lexers:
         if whole and each.unterminated:
             raise _UnreadableError
-        if each.spans_lines and comments != "always" and reading.zsh_lines:
+        if each.spans_lines and comments not in ("always", "bash") and reading.zsh_lines:
             # ``histchars`` may have made any character zsh's comment
             # character: a word starting with it hides the rest of the line,
             # so what this reader takes for a quoted string, a continued line
@@ -3355,7 +3397,7 @@ def leaves_shell_waiting(text: str, *, comments: CommentRule = "always") -> bool
     *structure_only*: a line that is whole but cannot be classed (``echo
     {1..100000}``) is not waiting, so it is decided once. Fails closed: text
     whose structure the reader cannot follow, or any error, counts as waiting.
-    When *comments* is not ``"always"`` (interactive zsh, :data:`CommentRule`),
+    When *comments* is not ``"always"`` (interactive zsh or bash, :data:`CommentRule`),
     the text is waiting if it is when read with ``#`` as text or as a comment:
     a quote after a ``#`` is open to zsh with comments off.
     """

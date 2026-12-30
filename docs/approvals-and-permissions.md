@@ -234,7 +234,10 @@ the command line:
     line from a word starting with it, so in any zsh program a line left
     open at its end (a quote or `$'…'` across lines, a backslash before the
     newline, a heredoc), whether `#` is read as a comment or as text, cannot
-    be read;
+    be read. The program of a bash given `-i` (`bash -ic` text, a heredoc),
+    where `interactive_comments` may be off, is read both ways too: it asks if
+    either reading does, or if a comment with an open quote in it (`# don't`)
+    is followed by a line with another `#`;
   - `env` sets a name the shell cannot (an exported function,
     `BASH_FUNC_name%%`), an `alias` value ends in a blank, or a variable is
     set to text holding `$(` or a backtick that a later expansion may run;

@@ -959,12 +959,14 @@ def _comment_rule(session: _BgSession, text: str) -> CommentRule:
     both ways (``"either"``): that input may have gone to a program other than
     zsh. Any other zsh (``session.any_zsh``, or *text* or its command starting
     one) reads it both ways too: ``histchars`` may have made another character
-    its comment character, and ``#`` text. Any other shell reads comments as
-    ``sh`` does (``"always"``).
+    its comment character, and ``#`` text. Any other shell that may be
+    interactive (:func:`_expands_history` covers those) reads it both ways as a
+    bash (``"bash"``), where ``shopt -u interactive_comments`` or its startup
+    file makes ``#`` text. The rest read comments as ``sh`` does (``"always"``).
     """
     zsh, interactive = _zsh_in(session, text)
     if not zsh:
-        return "always"
+        return "bash" if _expands_history(session, text) else "always"
     if interactive and not (session.zsh_comments or _ZSH_COMMENTS_ON.search(session.command)):
         return "never"
     return "either"

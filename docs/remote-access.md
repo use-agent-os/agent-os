@@ -1034,7 +1034,11 @@ their arguments counts. Input the reader
 cannot follow (it asks) may have started any shell, so input after it is read as
 for an interactive zsh. Plain `sh` and bash read comments as before, unless input
 to them started one of these or a one-shot terminal command (`ssh host uptime`,
-`tmux ls`). A
+`tmux ls`), or the shell may be interactive (`bash -i`, or one that may expand
+history, as above): bash there takes a `#` as text once `interactive_comments` is
+off, so input is read both ways and asks if either reading does. A comment whose
+text opens a quote or heredoc (`# don't`) keeps the input pending until it
+closes, and asks when a line after it has a `#` too. A
 heredoc whose delimiter is not
 a plain word (`<<$(…)`, `<< <(…)`) asks, and so does one a command never closes,
 or input still holding one at end of input. A complete line that cannot be
