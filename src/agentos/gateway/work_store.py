@@ -551,10 +551,12 @@ class WorkStore:
         now_ms: int,
         url: str | None = None,
         changes_held: bool = False,
+        repo: str | None = None,
     ) -> bool:
         """The reply will not be posted: the answer stays on the ticket for the owner.
 
-        *changes_held* is that of :meth:`fail_run`.
+        *changes_held* is that of :meth:`fail_run`. A ticket that goes back to the
+        queue says so when it is not of *repo*, the one that is read now.
         """
         async with self._storage.transaction() as conn:
             if url:
@@ -562,9 +564,12 @@ class WorkStore:
                     "UPDATE work_tickets SET reply_url = ? WHERE ticket_id = ? AND attempt = ?",
                     (url, ticket_id, attempt),
                 )
-            return await _settle(
+            moved = await _settle(
                 conn, ticket_id, attempt, REPLYING, NEEDS_YOU, reason, now_ms, changes_held
             )
+            if moved and repo is not None:
+                await _mark_elsewhere(conn, repo)
+            return moved
 
     async def note_reply_error(self, ticket_id: str, attempt: int, error: str) -> bool:
         """Why the last try to post failed, while the ticket is still ``replying``.
@@ -644,13 +649,7 @@ class WorkStore:
             )
             if ended.rowcount:
                 await changes.discard_of_ended(conn, now_ms)
-            waiting = await conn.execute(
-                "UPDATE work_tickets SET stage_reason = 'repository_changed' "
-                "WHERE ended_at_ms IS NULL AND stage = 'queued' AND lower(repo) != ? "
-                "AND stage_reason IS NOT 'repository_changed'",
-                (repo.lower(),),
-            )
-            return int(ended.rowcount) + int(waiting.rowcount)
+            return int(ended.rowcount) + await _mark_elsewhere(conn, repo)
 
     async def recover_interrupted(self, *, now_ms: int) -> tuple[int, int]:
         """Runs nobody is running any more. ``(run again, given up)``.
@@ -727,6 +726,17 @@ def _unless_cut_off() -> str:
     """The same for a ticket that goes on. Three answers that were cut off say nothing of
     the change beside them."""
     return f"CASE WHEN stage_reason = 'interrupted' THEN 0 ELSE {_tries('tries')} END"
+
+
+async def _mark_elsewhere(conn: Any, repo: str) -> int:
+    """Queued tickets of another repository than *repo* say why they wait; how many did not."""
+    cur = await conn.execute(
+        "UPDATE work_tickets SET stage_reason = 'repository_changed' "
+        "WHERE ended_at_ms IS NULL AND stage = 'queued' AND lower(repo) != ? "
+        "AND stage_reason IS NOT 'repository_changed'",
+        (repo.lower(),),
+    )
+    return int(cur.rowcount)
 
 
 async def _settle(
