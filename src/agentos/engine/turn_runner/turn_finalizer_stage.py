@@ -686,10 +686,10 @@ class ReplyPersistence:
             self._mark_stored()
             _detach(task, what="reply_write", message_id=self.message_id)
         elif self.token.in_store:
-            # Inside the store's transaction a cancel would cut the writer
-            # off from a statement the database thread still runs, and from
-            # the rollback that belongs to it. The store sees the revoked
-            # token before it commits and rolls back itself.
+            # Inside the store's transaction a cancel gains nothing: the store
+            # ends the statement in flight and rolls back before it lets the
+            # cancel through. It sees the revoked token before it commits and
+            # rolls back itself.
             _detach(task, what="reply_write", message_id=self.message_id)
         else:
             task.cancel()
