@@ -210,20 +210,23 @@ class WorkStore:
     async def next_queued(self, repo: str, *, changes_held: bool = True) -> Row | None:
         """The ticket of *repo* whose turn it is.
 
-        The one that has waited longest, those nobody asked for a change in first:
-        a change takes much longer than an answer, so a question waits for the one
+        The one that has waited longest, those whose next run is an answer first:
+        a change takes much longer than that, so a question waits for the one
         under way and for no other. What keeps questions from holding changes back
         for good is ``[work] max_runs_per_day``: 20 of both together by default, and
         an answer takes ten minutes at most.
 
-        While runs for a change are held, a ticket :meth:`claim_run` put aside
-        for that is passed over, so the answers behind it go on.
+        While runs for a change are held, a ticket where somebody asked a question
+        too has its turn for that one. Any other that :meth:`claim_run` put aside for
+        the hold is passed over.
         """
-        for only in (f"AND NOT {changes.CHANGE_WAITS} ", ""):
+        for due in (
+            f"(NOT {changes.CHANGE_WAITS} OR (?2 AND {changes.QUESTION_WAITS}))",
+            "(stage_reason IS NOT 'change_held' OR NOT ?2)",
+        ):
             rows = await self._rows(
                 f"SELECT {_TICKET_COLUMNS} FROM work_tickets WHERE stage = 'queued' "
-                "AND ended_at_ms IS NULL AND lower(repo) = ? "
-                f"AND (stage_reason IS NOT 'change_held' OR NOT ?) {only}"
+                f"AND ended_at_ms IS NULL AND lower(repo) = ?1 AND {due} "
                 "ORDER BY updated_at_ms ASC LIMIT 1",
                 (repo.lower(), changes_held),
             )
@@ -419,8 +422,9 @@ class WorkStore:
         A run is for a change when a comment it takes asks for one, or the
         owner's note does: its row in ``work_changes`` starts here. *change_ids*
         are the people who may ask for one now, looked at as *allowed_ids* are.
-        ``None``: such runs are held, and the ticket stays queued with
-        ``change_held``.
+        ``None``: such runs are held. Then a run answers the questions that wait and
+        leaves the request for a change where it is, and a ticket without a question
+        stays queued with ``change_held``.
         """
         async with self._storage.transaction() as conn:
             async with conn.execute(
@@ -458,12 +462,15 @@ class WorkStore:
                 )
                 return None, [], refused
             for_change = await changes.change_waits(conn, ticket_id)
+            left_out = ""
             if for_change and change_ids is None:
-                await conn.execute(
-                    "UPDATE work_tickets SET stage_reason = 'change_held' WHERE ticket_id = ?",
-                    (ticket_id,),
-                )
-                return None, [], refused
+                if not await changes.question_waits(conn, ticket_id):
+                    await conn.execute(
+                        "UPDATE work_tickets SET stage_reason = 'change_held' WHERE ticket_id = ?",
+                        (ticket_id,),
+                    )
+                    return None, [], refused
+                for_change, left_out = False, f" AND NOT {changes.ASKS_FOR_CHANGE}"
             attempt = int(row["attempt"]) + 1
             session = session_key_for(
                 row["agent_id"], row["repo"], row["number"], ticket_id, attempt
@@ -475,7 +482,8 @@ class WorkStore:
                 (RUNNING, attempt, session, now_ms, ticket_id),
             )
             await conn.execute(
-                "UPDATE work_events SET attempt = ? WHERE ticket_id = ? AND attempt IS NULL",
+                "UPDATE work_events SET attempt = ? "
+                f"WHERE ticket_id = ? AND attempt IS NULL{left_out}",
                 (attempt, ticket_id),
             )
             if for_change:
@@ -511,23 +519,43 @@ class WorkStore:
             )
             return bool(cur.rowcount)
 
-    async def fail_run(self, ticket_id: str, attempt: int, reason: str, *, now_ms: int) -> bool:
-        """The run gave no answer: the ticket waits for the owner, or for a waiting request."""
+    async def fail_run(
+        self, ticket_id: str, attempt: int, reason: str, *, now_ms: int, changes_held: bool = False
+    ) -> bool:
+        """The run gave no answer: the ticket waits for the owner, or for a waiting request.
+
+        *changes_held*: not for a request for a change. Its run may be long in coming, and
+        until then nobody would learn of the failure. See :meth:`resume_changes`.
+        """
         async with self._storage.transaction() as conn:
             await changes.end_writing(conn, ticket_id, attempt, reason, now_ms)
-            return await _settle(conn, ticket_id, attempt, RUNNING, NEEDS_YOU, reason, now_ms)
+            return await _settle(
+                conn, ticket_id, attempt, RUNNING, NEEDS_YOU, reason, now_ms, changes_held
+            )
 
     async def reply_failed(
-        self, ticket_id: str, attempt: int, reason: str, *, now_ms: int, url: str | None = None
+        self,
+        ticket_id: str,
+        attempt: int,
+        reason: str,
+        *,
+        now_ms: int,
+        url: str | None = None,
+        changes_held: bool = False,
     ) -> bool:
-        """The reply will not be posted: the answer stays on the ticket for the owner."""
+        """The reply will not be posted: the answer stays on the ticket for the owner.
+
+        *changes_held* is that of :meth:`fail_run`.
+        """
         async with self._storage.transaction() as conn:
             if url:
                 await conn.execute(
                     "UPDATE work_tickets SET reply_url = ? WHERE ticket_id = ? AND attempt = ?",
                     (url, ticket_id, attempt),
                 )
-            return await _settle(conn, ticket_id, attempt, REPLYING, NEEDS_YOU, reason, now_ms)
+            return await _settle(
+                conn, ticket_id, attempt, REPLYING, NEEDS_YOU, reason, now_ms, changes_held
+            )
 
     async def note_reply_error(self, ticket_id: str, attempt: int, error: str) -> bool:
         """Why the last try to post failed, while the ticket is still ``replying``.
@@ -558,6 +586,24 @@ class WorkStore:
                 (url, ticket_id, attempt),
             )
             return await _settle(conn, ticket_id, attempt, REPLYING, ANSWERED, None, now_ms)
+
+    async def resume_changes(self, repo: str, *, now_ms: int) -> bool:
+        """Changes are not held: queue the tickets where one waits behind a failed answer."""
+        waiting = (
+            "stage = 'needs_you' AND ended_at_ms IS NULL AND lower(repo) = ? "
+            f"AND {changes.CHANGE_WAITS}"
+        )
+        if not await self._rows(
+            f"SELECT 1 FROM work_tickets WHERE {waiting} LIMIT 1", (repo.lower(),)
+        ):
+            return False
+        async with self._storage.transaction() as conn:
+            cur = await conn.execute(
+                "UPDATE work_tickets SET stage = 'queued', stage_reason = NULL, tries = 0, "
+                f"updated_at_ms = ? WHERE {waiting}",
+                (now_ms, repo.lower()),
+            )
+            return bool(cur.rowcount)
 
     # ── stop and restart ─────────────────────────────────────────────────────
 
@@ -667,9 +713,17 @@ async def _settle(
     stage: str,
     reason: str | None,
     now_ms: int,
+    changes_held: bool = False,
 ) -> bool:
-    """Move a ticket out of *leaves*; back to the queue when a request came in meanwhile."""
-    if await _exists(conn, _WAITING_REQUEST, ticket_id):
+    """Move a ticket out of *leaves*; back to the queue when a request waits.
+
+    With *changes_held* only when one waits that a run would answer now.
+    """
+    if (
+        await changes.question_waits(conn, ticket_id)
+        if changes_held
+        else await _exists(conn, _WAITING_REQUEST, ticket_id)
+    ):
         stage, reason = QUEUED, None
     cur = await conn.execute(
         "UPDATE work_tickets SET stage = ?, stage_reason = ?, "

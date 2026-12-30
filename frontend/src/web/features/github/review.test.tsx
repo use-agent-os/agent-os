@@ -2,7 +2,7 @@ import '@/test/web'
 import { readFileSync } from 'node:fs'
 import { act, fireEvent, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
 import { useOperatorStanding } from '@/lib/operator-standing'
 import type { WorkChange } from '@/lib/protocol/work_change.generated'
 import { useSetupProposals } from '@/lib/setup-proposals-store'
@@ -73,6 +73,12 @@ async function press(name: string | RegExp) {
   return screen.findByRole('alertdialog')
 }
 
+// Else the first test waits for them, and a busy machine takes longer than a test may.
+beforeAll(async () => {
+  await import('@/web/features/github/route')
+  await import('@/web/features/github/GitHubPage')
+  await import('@/web/features/github/Review')
+})
 beforeEach(() => {
   resetShellState()
   standing(true)
@@ -676,11 +682,11 @@ describe('a version that is not there to be decided on', () => {
   })
 
   it.each([
-    ['change_put_back', 'Nobody has to ask again'],
+    ['change_put_back', 'Nobody has to ask again, unless the ticket was stopped'],
     ['change_commit_gone', 'Stop the ticket, then ask again in the thread'],
     ['change_check_not_confined', 'See to that, then ask again'],
-    ['run_failed', 'The gateway log has the reason, under work.change_failed'],
-    ['no_answer', 'The gateway log has the reason, under work.change_failed'],
+    ['run_failed', 'the end of its session when the turn itself failed, and else in the gateway'],
+    ['no_answer', 'the end of its session when the turn itself failed, and else in the gateway'],
     ['timed_out', 'A new request by an allowed person in the thread starts another one'],
     ['interrupted', 'A new request by an allowed person in the thread starts another one'],
     ['change_public_unknown', 'A new request by an allowed person in the thread starts one'],
@@ -696,6 +702,42 @@ describe('a version that is not there to be decided on', () => {
     // A plain mention starts an answer, and a change is no answer to post.
     expect(notices()).not.toHaveTextContent(/mention|No reply/)
     expect(notices()).not.toHaveTextContent('Publishing failed')
+  })
+
+  it('says that lines are not kept, and offers no other try', async () => {
+    const work = new FakeChanges(change({ ...closed, state: 'discarded' }))
+    work.rpc.handle('work.change.diff', () => {
+      throw refused('UNAVAILABLE', { reason: 'not_kept' })
+    })
+    await open(work)
+    // True on the first day and after the last one.
+    expect(notices()).toHaveTextContent('deleted 30 days after the discard at the earliest')
+    await waitFor(() =>
+      expect(area('files')).toHaveTextContent('The gateway does not keep these lines any more.'),
+    )
+    expect(area('files')).toHaveTextContent('deleted after 30 days')
+    expect(within(area('files')).queryByRole('button', { name: /try again|retry/i })).toBeNull()
+    // Nothing else goes with the lines: the files, the summary's text, the check, the note.
+    expect(within(area('files')).getByRole('button', { name: /README\.md/ })).toBeVisible()
+    expect(area('check')).toHaveTextContent('Passed')
+    expect(area('texts')).toHaveTextContent('Requested in #7. The README names the port now.')
+    expect(area('plan')).toHaveTextContent(COMMIT)
+  })
+
+  it('says before a discard how long the lines stay', async () => {
+    await open(new FakeChanges(change()))
+    expect(await press('Discard')).toHaveTextContent('for at least 30 more days')
+  })
+
+  it('says nothing of a deletion where a version may be public, as its lines stay', async () => {
+    const { unmount } = await open(new FakeChanges(change({ approvedAt: T0 })))
+    const dialog = await press('Discard')
+    expect(dialog).toHaveTextContent('a later version does not start from it')
+    expect(dialog).not.toHaveTextContent('days')
+    unmount()
+    await open(new FakeChanges(change({ ...closed, state: 'discarded', approvedAt: T0 })))
+    expect(notices()).toHaveTextContent('Nothing more of it is published.')
+    expect(notices()).not.toHaveTextContent(/deleted|days/)
   })
 
   it('links to a draft that was opened while the ticket was stopped', async () => {

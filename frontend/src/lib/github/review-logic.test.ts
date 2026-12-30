@@ -9,6 +9,7 @@ import {
   checkWarning,
   commandLine,
   complete,
+  discardText,
   duration,
   failedNext,
   failedWhy,
@@ -17,6 +18,7 @@ import {
   follows,
   holdOf,
   movedOn,
+  noLinesText,
   noPullText,
   offersOf,
   planText,
@@ -498,10 +500,38 @@ describe('words that differ for a change', () => {
       expect(failedNext(reason)).not.toMatch(/mention|No reply/)
     }
     for (const reason of ['run_failed', 'no_answer'])
-      expect(failedNext(reason)).toContain('under work.change_failed')
+      expect(failedNext(reason)).toMatch(/its session.*under work\.change_failed/)
     // What only a change can end with has a next step of its own.
     const own = Object.keys(TICKET_WORDS).filter((word) => /^(change|publish)_/.test(word))
     for (const reason of own) expect(failedNext(reason)).toBe(ticketWhy(reason).next)
+  })
+
+  it('speak of a deletion only where one can come', () => {
+    for (const ahead of [true, false]) {
+      const never = discardText({ approvedAt: null, pushedAt: null }, { ahead })
+      expect(never).toMatch(/lines.* 30 /)
+      for (const one of [
+        { approvedAt: 1, pushedAt: null },
+        { approvedAt: null, pushedAt: 1 },
+      ])
+        expect(discardText(one, { ahead })).not.toMatch(/lines|days/)
+    }
+    expect(discardText(change(), { ahead: true })).toMatch(/You cannot undo it\.$/)
+  })
+
+  it('tell lines that are gone from lines that did not come this time', () => {
+    const gone = noLinesText(refused('UNAVAILABLE', { reason: 'not_kept' }))
+    expect(gone).toMatchObject({ gone: true, text: expect.stringContaining('not keep these') })
+    for (const error of [
+      refused('UNAVAILABLE'),
+      refused('work.operator_required', { reason: 'not_kept' }),
+      new Error('lost\u202e'),
+    ])
+      expect(noLinesText(error)).toMatchObject({
+        gone: false,
+        text: expect.not.stringContaining('not keep'),
+      })
+    expect(noLinesText(new Error('lost\u202e')).text).toBe('lost[U+202E]')
   })
 
   it('promise a draft only while one can still be opened', () => {

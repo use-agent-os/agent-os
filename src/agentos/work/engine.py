@@ -136,10 +136,20 @@ class Store(Protocol):
     async def save_answer(
         self, ticket_id: str, attempt: int, text: str, *, now_ms: int
     ) -> bool: ...
-    async def fail_run(self, ticket_id: str, attempt: int, reason: str, *, now_ms: int) -> bool: ...
-    async def reply_failed(
-        self, ticket_id: str, attempt: int, reason: str, *, now_ms: int, url: str | None = None
+    async def fail_run(
+        self, ticket_id: str, attempt: int, reason: str, *, now_ms: int, changes_held: bool = False
     ) -> bool: ...
+    async def reply_failed(
+        self,
+        ticket_id: str,
+        attempt: int,
+        reason: str,
+        *,
+        now_ms: int,
+        url: str | None = None,
+        changes_held: bool = False,
+    ) -> bool: ...
+    async def resume_changes(self, repo: str, *, now_ms: int) -> bool: ...
     async def note_reply_error(self, ticket_id: str, attempt: int, error: str) -> bool: ...
     async def record_reply(
         self, ticket_id: str, attempt: int, *, body: str, url: str, posted_at_ms: int, now_ms: int
@@ -391,15 +401,22 @@ class Engine:
 
     # ── 2. run ───────────────────────────────────────────────────────────────
 
+    def _change_ids(self) -> frozenset[int] | None:
+        """Who may ask for a change now. ``None``: no run for one starts."""
+        change = self.settings.change
+        if change is None or self._write_change is None or self._change_hold() is not None:
+            return None
+        return change.allowed_ids
+
     async def run_next(self) -> bool:
         """Run the ticket that has waited longest; ``False`` when none waits."""
         # Runs go one at a time, so a run still marked as running here has none:
         # it was thrown away, or what followed it failed. It counts as a try.
         await self._recover_runs()
-        change, write = self.settings.change, self._write_change
-        change_ids = None if change is None else change.allowed_ids
-        if write is None or self._change_hold() is not None:
-            change_ids = None
+        change_ids, write = self._change_ids(), self._write_change
+        if change_ids is not None:
+            if await self._store.resume_changes(self.settings.repo, now_ms=self._clock()):
+                self._changed("tickets")
         waiting = await self._store.next_queued(self.settings.repo, changes_held=change_ids is None)
         if waiting is None:
             return False
@@ -430,7 +447,11 @@ class Engine:
                     self._changed("tickets")
                     await self.stage_reply(ticket_id)
             elif await self._store.fail_run(
-                ticket_id, attempt, result.failed or "no_answer", now_ms=self._clock()
+                ticket_id,
+                attempt,
+                result.failed or "no_answer",
+                now_ms=self._clock(),
+                changes_held=self._change_ids() is None,
             ):
                 self._changed("tickets")
         except asyncio.CancelledError:
@@ -559,7 +580,12 @@ class Engine:
     ) -> None:
         """The outbox will not send this reply any more: the owner has to look."""
         given_up = await self._store.reply_failed(
-            ticket_id, attempt, reason, now_ms=self._clock(), url=url
+            ticket_id,
+            attempt,
+            reason,
+            now_ms=self._clock(),
+            url=url,
+            changes_held=self._change_ids() is None,
         )
         if given_up or url:
             self._changed("tickets")

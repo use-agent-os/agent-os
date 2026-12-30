@@ -3,7 +3,7 @@ import { useId, type Dispatch, type ReactNode, type SetStateAction } from 'react
 import { t as tShared, tPlural } from '@/i18n'
 import '@/i18n/en/webGithub'
 import { Shown } from '@/lib/github/marks'
-import { checkWarning } from '@/lib/github/review-logic'
+import { checkWarning, discardText } from '@/lib/github/review-logic'
 import type { Deciding } from '@/lib/github/use-deciding'
 import { MAX_NOTE, useSendDecision } from '@/lib/github/use-send-decision'
 import { flagText, publicText, type FixText } from '@/lib/github/words'
@@ -194,7 +194,7 @@ export function DecideDialog({
     title = tShared('webGithub.discardTitle')
     body = (
       <>
-        <p>{tShared('webGithub.discardBody')}</p>
+        <p>{discardText(change, { ahead: true })}</p>
         <p>{publicText(change)}</p>
       </>
     )

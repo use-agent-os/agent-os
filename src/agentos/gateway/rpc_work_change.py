@@ -14,6 +14,7 @@ from typing import Any
 
 import structlog
 
+from agentos.gateway.protocol import ErrorCode
 from agentos.gateway.rpc.registry import (
     RpcContext,
     RpcHandlerError,
@@ -192,6 +193,12 @@ async def _handle_work_change_diff(params: dict | None, ctx: RpcContext) -> dict
     file = next((file for file in files if file["path"] == path), None)
     if row is None or file is None:
         raise _not_found()
+    if not await service.change_store.lines_kept(ticket_id, attempt, now_ms=service.now_ms()):
+        raise RpcHandlerError(
+            ErrorCode.UNAVAILABLE,
+            "The changed lines of this version are not kept any more",
+            details={"reason": "not_kept"},
+        )
     if service.repository is None:
         raise RpcUnavailableError("The repository is not open in this gateway")
     try:

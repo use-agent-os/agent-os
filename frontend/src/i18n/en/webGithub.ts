@@ -385,10 +385,10 @@ export const webGithub = defineNamespace('webGithub', {
     'It was tried three times, and none of it is ready. A check needs Linux with bubblewrap allowed to run, a gateway in your own user session, and enough free memory. See to that, then ask again.',
   doCheckConfined: 'See to what the check needs, then ask again.',
   nextRunFailed:
-    'No reply was posted for this run. If it was to answer, its session shows how far it got. If it was to change code, the gateway log has the reason, under work.change_failed. A new mention by an allowed person in the thread starts another one.',
-  whyPutBack: 'It was cut off before it was done, and its ticket starts again by itself',
+    'No reply was posted for this run. If it was to answer, its session shows how far it got. If it was to change code, the reason is at the end of its session when the turn itself failed, and else in the gateway log, under work.change_failed. A new mention by an allowed person in the thread starts another one.',
+  whyPutBack: 'It was cut off before it was done',
   nextPutBack:
-    'Nobody has to ask again. While changes are held, the ticket waits until they are not.',
+    'Nobody has to ask again, unless the ticket was stopped: it starts again by itself. While changes are held, it waits until they are not.',
   whyCommitGone: 'A commit of this change is not in the gateway’s repository any more',
   nextCommitGone:
     'That happens when the folder state/work/repos was deleted. No run can go on from there, and nothing of it can be published. Stop the ticket, then ask again in the thread: that opens a new ticket and starts from what the repository has now. If a commit was pushed already, it stays public in the agent’s fork.',
@@ -498,6 +498,8 @@ export const webGithub = defineNamespace('webGithub', {
     'Publishing waits until changes are not held any more. If that takes more than 7 days from your approval, you decide again.',
   standPublished: 'It is in pull request',
   standDiscarded: 'Nothing more of it is published.',
+  standDiscardedLines:
+    'Nothing more of it is published. Its lines are deleted {days} days after the discard at the earliest.',
   standSuperseded: 'The version for that request can be opened here once it is ready.',
   standSupersededOver:
     'That request left no other version. You can ask for changes to this one again.',
@@ -505,7 +507,7 @@ export const webGithub = defineNamespace('webGithub', {
     'This version cannot be approved: what is stored is not what the gateway wrote. Ask for changes to get another one, or discard it.',
   failedTimedOut: 'The run took too long and was cancelled',
   failedNextLog:
-    'The run left no change to look at. The gateway log has the reason, under work.change_failed. A new request by an allowed person in the thread starts another one.',
+    'The run left no change to look at. The reason is at the end of its session when the turn itself failed, and else in the gateway log, under work.change_failed. A new request by an allowed person in the thread starts another one.',
 
   // What approving does
   planTitle: 'What approving does',
@@ -582,6 +584,8 @@ export const webGithub = defineNamespace('webGithub', {
   linesLoading: 'Loading the lines…',
   linesError: 'Could not load the lines of this file',
   linesUnavailable: 'The gateway cannot read them from its copy of the repository now.',
+  linesNotKept:
+    'The gateway does not keep these lines any more. Those of a version that was discarded or replaced, and never approved, are deleted after {days} days.',
   lineAdded: 'Added, line {number}:',
   lineRemoved: 'Removed, line {number}:',
 
@@ -641,6 +645,8 @@ export const webGithub = defineNamespace('webGithub', {
   discardTitle: 'Discard this change?',
   discardBody:
     'Nothing more of it is published, and a later version does not start from it. You cannot undo it.',
+  discardBodyLines:
+    'Nothing more of it is published, and a later version does not start from it. Its lines can be read here for at least {days} more days. You cannot undo it.',
   discardConfirm: 'Discard change',
   discardCancel: 'Keep it',
   discardWorking: 'Discarding…',
