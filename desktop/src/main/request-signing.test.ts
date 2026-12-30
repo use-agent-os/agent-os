@@ -861,6 +861,37 @@ describe('describeSignRequest', () => {
     }
   })
 
+  it('words the approval of a change with its whole commit and digest', () => {
+    const params = {
+      ticketId: 't_7f3a',
+      attempt: 2,
+      commit: 'c'.repeat(40),
+      approvalDigest: 'd'.repeat(64),
+    }
+    const method = 'work.change.approve'
+    const { reason, lines } = terms(input({ method, params }))
+    expect(reason).toBe('publish change 2 of the GitHub ticket t_7f3a')
+    expect(lines[0]).toMatch(/^PUBLISH change 2 of the GitHub ticket t_7f3a: push its commit/)
+    expect(lines[1]).toBe(`Commit: ${params.commit}`)
+    expect(lines[2]).toContain(`Digest: ${params.approvalDigest}.`)
+    // Whatever else is in the request is shown as well.
+    const more = terms(input({ method, params: { ...params, note: 'and one more thing' } }))
+    expect(more.lines.join('\n')).toContain('and one more thing')
+    // Nothing is signed that names no whole commit, digest or ticket.
+    for (const wrong of [
+      { commit: 'c'.repeat(39) },
+      { commit: null },
+      { approvalDigest: 'd'.repeat(63) },
+      { approvalDigest: null },
+      { attempt: 0 },
+      { ticketId: '' },
+    ])
+      expect(
+        describeSignRequest(input({ method, params: { ...params, ...wrong } })).ok,
+        JSON.stringify(wrong),
+      ).toBe(false)
+  })
+
   it('does not put the key to a method it has no words for', () => {
     for (const method of ['trading.orders.cancel', 'devices.revoke', 'sessions.reset']) {
       expect(describeSignRequest(input({ method, params: { id: 'x' } }))).toEqual({

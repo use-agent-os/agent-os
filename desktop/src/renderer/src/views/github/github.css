@@ -17,7 +17,7 @@
      .ghv-ticket      one ticket: .ghv-row, and .ghv-detail while it is open
      .ghv-decision    one comment and what was decided on it
      .ghv-setup       the steps while GitHub work is off
-     .ghv-alert       the confirmation of a stop
+     .ghv-alert       a confirmation (`Alert.tsx`)
      .gr-mark .gr-row  marks and lines of the shared `@/lib/github/marks`
    The strips, chips and segments are the app's own (views/workspace/parts.tsx). */
 
@@ -123,6 +123,12 @@
 }
 .ghv-link > svg {
   flex-shrink: 0;
+}
+/* What the ticket waits for, before the links that only lead away. */
+.ghv-link--strong {
+  font-weight: 500;
+  color: var(--foreground);
+  text-decoration-color: var(--border);
 }
 .ghv-older {
   align-self: flex-start;
@@ -269,12 +275,13 @@
 }
 
 .ghv-trouble {
+  --tone: var(--warn);
   display: flex;
   gap: 12px;
   padding: 14px 16px;
-  border: 1px solid color-mix(in srgb, var(--warn) 28%, transparent);
+  border: 1px solid color-mix(in srgb, var(--tone) 28%, transparent);
   border-radius: var(--radius-surface);
-  background: color-mix(in srgb, var(--warn) 6%, var(--background));
+  background: color-mix(in srgb, var(--tone) 6%, var(--background));
 }
 .ghv-trouble__mark {
   display: grid;
@@ -283,8 +290,8 @@
   flex-shrink: 0;
   place-items: center;
   border-radius: var(--radius-pill);
-  background: color-mix(in srgb, var(--warn) 13%, transparent);
-  color: var(--warn);
+  background: color-mix(in srgb, var(--tone) 13%, transparent);
+  color: var(--tone);
 }
 .ghv-trouble__body {
   display: flex;
@@ -299,7 +306,7 @@
 .ghv-trouble__kicker {
   font-size: 12px;
   font-weight: 500;
-  color: var(--warn);
+  color: var(--tone);
 }
 .ghv-trouble__title {
   font-size: 15px;
@@ -739,7 +746,7 @@
   color: var(--primary);
 }
 
-/* ── The confirmation of a stop ───────────────────────────────────────────── */
+/* ── A confirmation ───────────────────────────────────────────────────────── */
 
 .ghv-alert__overlay {
   position: fixed;

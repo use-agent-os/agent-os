@@ -28,6 +28,7 @@ import {
   show,
   startsOpen,
 } from './review-logic'
+import { NOT_CONNECTED } from '@/lib/ws-rpc'
 import { changeHoldText, TICKET_WORDS, ticketWhy } from './words'
 
 const kinds = (text: string) =>
@@ -326,6 +327,27 @@ describe('a decision the gateway did not take', () => {
     expect(refusalOf(closed).text).toBe('Nothing was signed, so nothing was sent.')
     expect(refusalOf(new Error('Connection closed')).text).toContain('Connection closed')
   })
+
+  it('is sure only where nothing can have run', () => {
+    for (const code of ['signature_invalid', 'signature_required', 'revoked']) {
+      const { text, unsure } = refusalOf(refused(`device.${code}`))
+      expect(unsure, code).toBeUndefined()
+      expect(text).toBe(`Nothing was decided. refused: device.${code}`)
+    }
+    const { text, unsure } = refusalOf(new Error(NOT_CONNECTED))
+    expect(unsure).toBeUndefined()
+    expect(text).toBe('Nothing was decided, as there was no connection to the gateway.')
+    for (const error of [
+      new Error('Connection closed'),
+      refused('UNAVAILABLE'),
+      refused('INTERNAL_ERROR'),
+      // The gateway's own words, not those of the client.
+      Object.assign(refused('INTERNAL_ERROR'), { message: NOT_CONNECTED }),
+    ]) {
+      expect(refusalOf(error).unsure, error.message).toBe(true)
+      expect(refusalOf(error).text).toContain('did not confirm it')
+    }
+  })
 })
 
 const PULL = { number: 12, url: 'https://github.com/acme/site/pull/12' }
@@ -392,6 +414,13 @@ describe('what is public', () => {
       ['Text of the pull request', 'Requested in #7.\n\nThe README names the port now.'],
       ['Answer in #7', 'The README names the port now.'],
       ['Commit message', 'Say which port\n\nRequested in #7. Written by an AI agent.'],
+    ])
+    // The one text that does not go out quite as it stands there.
+    expect(texts.map(({ hint }) => hint)).toEqual([
+      undefined,
+      undefined,
+      'The gateway puts the link to the pull request in front of it.',
+      undefined,
     ])
   })
 

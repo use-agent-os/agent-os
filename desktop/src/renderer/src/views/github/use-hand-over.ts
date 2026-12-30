@@ -40,11 +40,30 @@ export function useNoteKeyboard() {
  * was on. It goes on at *box* of the new one then, or at the first *inside* of it, and
  * stays wherever else it is.
  */
-export function useHandOver(box: RefObject<HTMLElement | null>, inside?: string): void {
+export function useHandOver(
+  box: RefObject<HTMLElement | null>,
+  inside?: string,
+  wanted = true,
+): void {
   const had = useContext(HadKeyboard)
   useEffect(() => {
-    if (!had.current || document.activeElement !== document.body) return
+    if (!wanted || !had.current || document.activeElement !== document.body) return
     const first = inside ? box.current?.querySelector<HTMLElement>(inside) : null
     ;(first ?? box.current)?.focus()
-  }, [had, box, inside])
+  }, [had, box, inside, wanted])
+}
+
+/**
+ * A button that comes and goes with what it is about, such as **Try again**: when it is not
+ * *there* any more and the keyboard was on it, the keyboard goes on at *next*.
+ */
+export function useGoOn(there: boolean, next: () => HTMLElement | null | undefined): void {
+  const had = useContext(HadKeyboard)
+  const was = useRef(there)
+  useEffect(() => {
+    const left = was.current && !there
+    was.current = there
+    if (!left || !had.current || document.activeElement !== document.body) return
+    next()?.focus({ preventScroll: true })
+  })
 }

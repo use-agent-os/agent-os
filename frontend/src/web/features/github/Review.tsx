@@ -551,6 +551,7 @@ export function Review({ ticketId }: { ticketId: string }) {
     <DecideDialog
       decision={deciding.what}
       change={deciding.about}
+      thread={thread}
       over={deciding.over}
       held={hold}
       connected={connected}

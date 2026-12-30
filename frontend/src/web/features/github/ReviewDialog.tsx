@@ -89,6 +89,7 @@ function Automation({ change }: { change: WorkChange }) {
 export function DecideDialog({
   decision,
   change,
+  thread,
   over,
   held,
   connected,
@@ -102,6 +103,8 @@ export function DecideDialog({
   decision: Decision
   /** The version this was opened for, as it was then. */
   change: WorkChange
+  /** Names the ticket in a message about it. */
+  thread: string
   /** It is not up for this decision any more: the page heard so while this was open. */
   over: boolean
   /** Why nothing can be started now. */
@@ -122,6 +125,7 @@ export function DecideDialog({
     busy,
     slow,
     refusal,
+    unsure,
     ended,
     stopped,
     length,
@@ -129,7 +133,7 @@ export function DecideDialog({
     empty,
     decide,
     leave,
-  } = useSendDecision({ decision, change, over, held, connected, note, onNote, onClose })
+  } = useSendDecision({ decision, change, thread, over, held, connected, note, onNote, onClose })
   const field = useRef<HTMLTextAreaElement>(null)
   const ids = { note: useId(), count: useId() }
 
@@ -139,7 +143,7 @@ export function DecideDialog({
   let leaving = t('webGithub.stopClose')
   if (ended) {
     title = t('webGithub.overTitle')
-    body = refusal ? null : <p>{t('webGithub.overBody')}</p>
+    body = refusal || unsure ? null : <p>{t('webGithub.overBody')}</p>
   } else if (commandRuns) {
     title = t('webSetup.unlockBusyTitle')
     body = <p>{t('webSetup.unlockBusyBody')}</p>
@@ -148,7 +152,7 @@ export function DecideDialog({
     body = (
       <>
         <p>
-          {t('webGithub.unlockBody')} {t('webGithub.unlockNothing')}
+          {t('webGithub.unlockBody')} {unsure ? null : t('webGithub.unlockNothing')}
         </p>
         <p>{t('webGithub.unlockHow')}</p>
         <code className="gh-command">{UNLOCK_COMMAND}</code>
@@ -291,7 +295,7 @@ export function DecideDialog({
             ) : null}
           </div>
         ) : null}
-        {refusal && !unproved ? (
+        {refusal ? (
           <p role="alert" className="text-danger">
             {refusal.text}
           </p>

@@ -25,7 +25,8 @@ place to fix a gateway change.
 
 `@/lib/github` is shared the same way: reading GitHub work, its words, the marks
 for hidden characters, the proof of the owner and the rules for deciding on a
-change (no view here uses those yet). `views/github` is the page on top of it.
+change. `views/github` is the page on top of it, and
+`Review.tsx` there the change of one ticket (`/github?review=<ticket>`).
 Nothing in the shared part listens for a new connection, so
 `views/github/use-github-sync.ts` does, for the whole app: it reads the query keys
 `github-work` and `github-work-patch` again after every `_hello`, and drops them
@@ -33,7 +34,7 @@ when the app changes to another gateway. An address does not say which gateway i
 behind it (an SSH tunnel), so after a hello it compares the repository and the
 account of `work.status` before anything read earlier counts as current. While the
 page is closed nobody reads that, so everything is dropped then instead. The marks (`gr-mark`, `gr-row`) are
-styled in `github.css`.
+styled in `github.css`, and what a change adds to them in `review.css`.
 
 What it does **not** take is the console's appearance. `frontend`'s
 stylesheets and the web console's own tree (`frontend/src/web`) are never
@@ -121,9 +122,11 @@ desktop/
             ├── views/flows/  #   Image Flows: home (`/flows`, list + templates) and the
             │                 #   node editor (`/flows/:id`, @xyflow/react) over `flows.*`
             ├── views/github/ #   GitHub work (`/github`, ⌘⇧G, lazy chunk) over `work.*`: the
-            │                 #   source, tickets, decisions, setup steps and Stop. The row
+            │                 #   source, tickets, decisions, setup steps and Stop, and the
+            │                 #   change of a ticket (Review.tsx, DecideDialog.tsx). The row
             │                 #   and the key exist only while the gateway lists `work.status`;
             │                 #   owner.tsx says why an app that proves nothing cannot stop
+            │                 #   or decide; send-decision.ts is what stands before an approval
             ├── views/quick-ask/ # The Quick Ask panel (its own window, `#/quick-ask`)
             ├── views/setup/  #   first-run overlay: engine install, then the provider step
             ├── views/skills/ #   Skills panel (a layer over the window, ⌘⇧S): installed
@@ -458,6 +461,12 @@ toasts and sends nothing; the card stays live. While the sheet is up the
 button that asked reads "Touch ID…" and a second click is ignored. The setting
 itself never needs Touch ID to change. Tool approvals are not gated: they are
 file and command gates, not money.
+
+The approval of a change (`work.change.approve`, `views/github/send-decision.ts`) is
+asked for as high-risk too. On a paired connection it is signed in main instead, by
+`lib/signed-request.ts`. The shared `use-send-decision.ts` waits for either before it
+sends, and sends nothing when by then another version came, another gateway answers, the
+connection is away, the change was not read again yet, or the page was left.
 
 **Copy** on an exported private key puts it on the clipboard and asks main
 (`app.scrubClipboard`, `main/clipboard-scrub.ts`) to blank it a minute later
