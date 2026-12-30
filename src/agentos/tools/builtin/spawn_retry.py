@@ -218,8 +218,19 @@ async def claim_retry(
         try:
             await write_attempt(mgr, previous_key, previous_record)
         except BaseException:
+            # No plan is returned, so no release follows. The write can have landed
+            # all the same (a cancel does not take it back): the mark is cleared here.
             attempts.forget_superseded(previous_id)
-            _deliver_held(attempts.retry_released(previous_id), previous_key)
+            held = attempts.retry_released(previous_id)
+            clear = asyncio.get_running_loop().create_task(
+                _clear_mark(mgr, previous_key, previous_record)
+            )
+            _releases.add(clear)
+            clear.add_done_callback(_releases.discard)
+            try:
+                await asyncio.shield(clear)
+            finally:
+                _deliver_held(held, previous_key)
             raise
     worktree = origin.get("worktree") if previous_runtime == "acp" else None
     log.info(
@@ -238,6 +249,22 @@ async def claim_retry(
         previous_requester=previous_requester,
         worktree=dict(worktree) if isinstance(worktree, dict) else None,
     )
+
+
+async def _clear_mark(mgr: Any, previous_key: str, marked: dict[str, Any]) -> None:
+    """Take back the mark of a claim that did not finish; never raises.
+
+    When the row write fails, the message refusal is told instead
+    (``note_released_mark``): no retry was started, so none stands behind the mark.
+    """
+    record = {k: v for k, v in marked.items() if k != "superseded_by"}
+    try:
+        await write_attempt(mgr, previous_key, record)
+    except Exception:  # noqa: BLE001 - the claim's own error is what the caller sees
+        log.warning("subagent.retry.release_failed", previous=previous_key, exc_info=True)
+        from agentos.session_messaging.policy import note_released_mark
+
+        note_released_mark(str(marked["id"]), str(marked["superseded_by"]))
 
 
 async def release_retry(mgr: Any, plan: RetryPlan) -> None:

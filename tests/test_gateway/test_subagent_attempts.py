@@ -1084,3 +1084,52 @@ async def test_a_second_retry_claim_while_the_first_spawn_starts_is_refused(
     second_key = (await rig.spawn(retry_of=first_key))["session_key"]
     monkeypatch.setattr(rig.runtime, "enqueue", enqueue)
     rig.workers.gate(second_key).set()
+
+
+@pytest.mark.parametrize("clearing_fails", [False, True])
+@pytest.mark.parametrize("cancels", [1, 2])
+async def test_a_cancel_while_the_claim_writes_its_mark_strands_nothing(
+    rig: _Rig, monkeypatch: pytest.MonkeyPatch, cancels: int, clearing_fails: bool
+) -> None:
+    """The mark's write lands although the call is cancelled, and no spawn follows."""
+    from agentos.tools.builtin import spawn_retry
+
+    first_key = (await rig.spawn(task="t"))["session_key"]
+    rig.workers.gate(first_key).set()
+    await _until(lambda: any(e.child_session_key == first_key for e in rig.reported), "A's end")
+    write_attempt = spawn_retry.write_attempt
+    marked, clearing, go_on = asyncio.Event(), asyncio.Event(), asyncio.Event()
+
+    async def _write(mgr: Any, key: str, record: dict[str, Any]) -> None:
+        if record.get("superseded_by"):
+            await write_attempt(mgr, key, record)
+            marked.set()
+            await asyncio.Event().wait()  # until the cancel
+        clearing.set()
+        await go_on.wait()
+        if clearing_fails:
+            raise RuntimeError("row write failed")
+        await write_attempt(mgr, key, record)
+
+    monkeypatch.setattr(spawn_retry, "write_attempt", _write)
+    call = asyncio.ensure_future(rig.spawn(retry_of=first_key))
+    await marked.wait()
+    call.cancel()
+    await _until(clearing.is_set, "the mark being cleared")
+    if cancels == 2:
+        call.cancel()  # stop pressed twice: the clearing goes on by itself
+    else:
+        go_on.set()
+    with pytest.raises(asyncio.CancelledError):
+        await call
+    go_on.set()
+    while spawn_retry._releases:
+        await asyncio.gather(*spawn_retry._releases)
+    monkeypatch.setattr(spawn_retry, "write_attempt", write_attempt)
+
+    record = attempts.attempt_of((await rig.manager.get_session(first_key)).origin)
+    assert record is not None and ("superseded_by" in record) is clearing_fails
+    sent = await _message(rig, first_key, message="carry on")
+    assert sent.status == "queued" and sent.task_id
+    await _until(lambda: rig.workers.started.count(first_key) == 2, "A's second turn")
+    assert (await rig.spawn(retry_of=first_key))["attempt"] == 2
