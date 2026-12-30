@@ -40,10 +40,11 @@
     text-size-adjust: 100%;
   }
 
-  /* Interface text is 14px; the root stays at the browser default so rem
-     units (Tailwind spacing, 16px inputs) keep their meaning. */
+  /* Interface text is 14px at the browser's default size. Every text size is
+     in rem and the root is left alone, so a larger default font size in the
+     browser enlarges the text. */
   body {
-    font-size: 14px;
+    font-size: 0.875rem;
     line-height: 1.45;
     margin: 0;
     min-height: 100dvh;
@@ -207,7 +208,7 @@ input[type='search']::-webkit-search-decoration {
 .page-description {
   max-width: 64ch;
   margin-top: 6px;
-  font-size: 15px;
+  font-size: 0.9375rem;
   line-height: 1.5;
   letter-spacing: -0.005em;
   color: var(--text-muted);
@@ -309,7 +310,7 @@ input[type='search']::-webkit-search-decoration {
   height: 20px;
 }
 .empty-title {
-  font-size: 18px;
+  font-size: 1.125rem;
   font-weight: 600;
   line-height: 1.3;
   letter-spacing: -0.02em;
@@ -336,12 +337,12 @@ input[type='search']::-webkit-search-decoration {
   height: 17px;
 }
 .empty-state[data-size='sm'] .empty-title {
-  font-size: 15px;
+  font-size: 0.9375rem;
   letter-spacing: -0.01em;
 }
 .empty-state[data-size='sm'] .empty-description {
   margin-top: 4px;
-  font-size: 13px;
+  font-size: 0.8125rem;
 }
 /* An error notice: a soft danger tint with an inner hairline, not an
    outlined slab. */

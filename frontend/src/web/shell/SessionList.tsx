@@ -860,7 +860,7 @@ function SessionItem(props: ItemProps) {
                   <span className="flex min-w-0 items-center gap-1.5 text-small leading-4 text-text-muted">
                     <span className="min-w-0 truncate">
                       {headline.title === null ? (
-                        <span className="font-mono text-[11.5px] tracking-tight">
+                        <span className="font-mono text-[0.71875rem] tracking-tight">
                           {headline.id}
                           <span aria-hidden>{' · '}</span>
                         </span>

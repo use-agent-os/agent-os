@@ -33,7 +33,7 @@ export function ShellBar({
     >
       <div>
         <div
-          className={`flex min-h-10 items-center gap-2.5 py-1 pr-1.5 pl-4 text-[13px] max-sm:gap-2 max-sm:pl-3 ${className ?? ''}`}
+          className={`flex min-h-10 items-center gap-2.5 py-1 pr-1.5 pl-4 text-[0.8125rem] max-sm:gap-2 max-sm:pl-3 ${className ?? ''}`}
         >
           <span aria-hidden className="shell-bar-icon">
             {icon}
