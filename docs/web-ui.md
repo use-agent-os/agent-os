@@ -880,6 +880,9 @@ it full width at `/github?review=<ticketId>`. From top to bottom the page has:
    than 400 changed lines starts closed. The gateway points out files that change
    what runs by itself, the rules agents follow, or that hold characters which do
    not show. If fewer or more lines came than the gateway counted, the file says so.
+   The lines of a version that was discarded or replaced can be read for 30 days from
+   then on. After that each file says that they are not kept any more; the rest of the
+   page stays. A version that was approved once keeps its lines, as it may be public.
 4. **Texts for GitHub**: the title and the text of the pull request, the answer in
    the issue and the commit message, word for word and as quotes. A pull request
    that is there keeps its title and text.

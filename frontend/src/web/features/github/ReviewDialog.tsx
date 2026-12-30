@@ -3,7 +3,7 @@ import { useId, useRef, type Dispatch, type ReactNode, type SetStateAction } fro
 import { t, tPlural } from '@/i18n'
 import '@/i18n/en/webGithub'
 import '@/i18n/en/webSetup'
-import { checkWarning } from '@/lib/github/review-logic'
+import { checkWarning, discardText } from '@/lib/github/review-logic'
 import type { Decision } from '@/lib/github/use-deciding'
 import { MAX_NOTE, useSendDecision } from '@/lib/github/use-send-decision'
 import { flagText, publicText, type FixText } from '@/lib/github/words'
@@ -206,7 +206,7 @@ export function DecideDialog({
     title = t('webGithub.discardTitle')
     body = stopped ? null : (
       <>
-        <p>{t('webGithub.discardBody')}</p>
+        <p>{discardText(change, { ahead: true })}</p>
         <p>{publicText(change)}</p>
       </>
     )

@@ -7,6 +7,7 @@ from pathlib import Path
 import pytest
 
 from agentos.work.repository import Repository
+from tests import conftest
 from tests.repository_guard import on_this_machine
 
 
@@ -24,6 +25,21 @@ async def test_a_repository_that_nobody_injected_is_refused_and_noticed(
     # What makes the test fail that did not expect it. This one did.
     assert _no_remote_repository == ["https://github.com"] * 3
     _no_remote_repository.clear()
+
+
+async def test_a_test_that_took_the_refusal_for_an_ordinary_error_fails_at_its_end(
+    tmp_path: Path,
+) -> None:
+    guard = conftest._no_remote_repository.__wrapped__()
+    next(guard)
+    with pytest.raises(RuntimeError):
+        await Repository(tmp_path / "repos", "acme/site").default_branch()
+    with pytest.raises(pytest.fail.Exception, match=r"asked \['https://github.com'\]"):
+        next(guard)
+    guard = conftest._no_remote_repository.__wrapped__()
+    next(guard)
+    with pytest.raises(StopIteration):
+        next(guard)
 
 
 @pytest.mark.parametrize(

@@ -18,6 +18,7 @@ import { hasMarks, Shown, ShownLines, spelled } from '@/lib/github/marks'
 import { useOwnerProof } from '@/lib/github/owner-proof'
 import {
   commandLine,
+  discardText,
   duration,
   failedNext,
   failedWhy,
@@ -180,7 +181,7 @@ function Standing({ change, waits, held }: { change: WorkChange; waits: boolean;
     case 'discarded':
       return (
         <Notice tone="neutral" icon={CircleX} title={title}>
-          <p>{tShared('webGithub.standDiscarded')}</p>
+          <p>{discardText(change, { ahead: false })}</p>
         </Notice>
       )
     case 'superseded':

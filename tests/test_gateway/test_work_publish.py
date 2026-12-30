@@ -219,8 +219,7 @@ async def test_a_discarded_change_leaves_nothing_on_github(desk: Desk) -> None:
     await desk.settle()
     assert await desk.where() == ("answered", "change_discarded", "discarded", None)
     assert desk.hub.writes() == [] and desk.trace.count("upstream") == 0
-    refs = desk.repository.git_dir / "refs" / "work"
-    assert list(refs.glob("*/*")) == [] and list(desk.service.change_runs.trees.glob("*")) == []
+    assert list(desk.service.change_runs.trees.glob("*")) == []
 
 
 # ── the process dies ─────────────────────────────────────────────────────────

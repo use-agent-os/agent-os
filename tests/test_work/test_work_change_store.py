@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import random
 from collections.abc import Awaitable, Callable
 from dataclasses import replace
 from pathlib import Path
@@ -14,7 +15,7 @@ from agentos.gateway import work_change_store
 from agentos.gateway.work_change_store import ChangeRefusedError, ChangeStore
 from agentos.gateway.work_store import DAY_MS, WorkStore
 from agentos.session.storage import SessionStorage
-from agentos.work.change import ChangedFile, CheckResult, Prepared
+from agentos.work.change import KEEP_LINES_DAYS, ChangedFile, CheckResult, Prepared
 from agentos.work.model import MAX_TRIES, ChangePolicy, Policy
 
 ALICE, BOB = 1, 2
@@ -209,6 +210,106 @@ async def test_while_changes_are_held_the_ticket_waits_and_answers_go_on(desk: D
     assert (waiting["ticket_id"], waiting["updated_at_ms"]) == ("t1", before)
     assert await desk.claim() == [FORM]
     assert await desk.stands() == ("running", None, "writing")
+
+
+WHERE = "@helper-bot where?"
+
+
+@pytest.mark.parametrize("by", ["somebody", "the owner"])
+async def test_a_question_beside_a_held_change_is_answered_without_it(desk: Desk, by: str) -> None:
+    """The request stays as it is, and its run comes once changes are not held any more."""
+    first = 1
+    if by == "the owner":
+        await desk.to("superseded")  # by a note, which waits now
+        first = 2
+    else:
+        await desk.say()
+    asked = [] if by == "the owner" else [FORM]
+    assert await desk.claim(may_change=None) == []
+    before = await desk.stands()
+    assert before[:2] == ("queued", "change_held")
+    await desk.say("thanks for looking")
+    await desk.say(WHERE)
+    assert (await desk.store.next_queued("acme/site"))["ticket_id"] == "t1"
+    assert await desk.claim(may_change=None) == ["thanks for looking", WHERE]
+    # An answer: it makes no version, and the owner's words stay out of it.
+    assert await desk.stands() == ("running", None, *before[2:])
+    ticket = await desk.store.ticket("t1")
+    assert await desk.store.owner_notes(ticket, limit=5) == []
+    earlier = await desk.store.earlier(ticket, allowed_ids={ALICE, BOB}, limit=20)
+    assert "shorter" not in [row["text"] for row in earlier]
+    assert await desk.store.save_answer("t1", first, "In config.toml.", now_ms=30)
+    posted = {"body": "x", "url": "u", "posted_at_ms": 31}
+    assert await desk.store.record_reply("t1", first, **posted, now_ms=31)
+    # Nothing else waits, so it is put aside again.
+    assert (await desk.store.next_queued("acme/site"))["ticket_id"] == "t1"
+    assert await desk.claim(may_change=None) == []
+    assert await desk.stands() == before
+    assert await desk.store.next_queued("acme/site") is None
+    assert await desk.claim() == (asked or ["shorter"])
+    assert await desk.stands() == ("running", None, *before[2:], "writing")
+
+
+async def test_questions_have_their_turn_in_order_while_changes_are_held(desk: Desk) -> None:
+    await desk.say()
+    await desk.say(WHERE)
+    await desk.say(WHERE, number=8, now=11)
+    turns = []
+    for _ in range(2):
+        ticket = await desk.store.next_queued("acme/site")
+        turns.append(ticket["ticket_id"])
+        await desk.store.claim_run(
+            ticket["ticket_id"], allowed_ids={ALICE}, change_ids=None, now_ms=20
+        )
+    assert turns == ["t1", "t2"]
+
+
+async def test_a_change_with_a_question_beside_it_waits_like_any_change(desk: Desk) -> None:
+    """Changes are not held, so its run is one for the change, which takes long."""
+    await desk.say()
+    await desk.say(WHERE)
+    await desk.say(WHERE, number=8, now=11)
+    waiting = await desk.store.next_queued("acme/site", changes_held=False)
+    assert waiting["ticket_id"] == "t2"
+
+
+@pytest.mark.parametrize("fails", ["the run", "the reply"])
+async def test_an_answer_that_failed_is_told_although_a_change_waits(
+    desk: Desk, fails: str
+) -> None:
+    """The hold can last for days. Then the change goes on without being asked for again."""
+    await desk.say()
+    await desk.say(WHERE)
+    await desk.claim(may_change=None)
+    why = {"now_ms": 30, "changes_held": True}
+    if fails == "the run":
+        assert await desk.store.fail_run("t1", 1, "run_failed", **why)
+    else:
+        assert await desk.store.save_answer("t1", 1, "In config.toml.", now_ms=30)
+        assert await desk.store.reply_failed("t1", 1, "run_failed", **why)
+    assert await desk.stands() == ("needs_you", "run_failed")
+    assert not await desk.store.resume_changes("acme/other", now_ms=40)
+    assert await desk.store.resume_changes("Acme/Site", now_ms=40)
+    assert await desk.stands() == ("queued", None)
+    assert (await desk.store.ticket("t1"))["tries"] == 0
+    assert await desk.claim() == [FORM]
+
+
+async def test_a_question_that_came_in_meanwhile_is_answered_after_a_failure(desk: Desk) -> None:
+    await desk.say()
+    await desk.say(WHERE)
+    await desk.claim(may_change=None)
+    await desk.say("@helper-bot and why?")
+    assert await desk.store.fail_run("t1", 1, "run_failed", now_ms=30, changes_held=True)
+    assert await desk.stands() == ("queued", None)
+    assert await desk.claim(may_change=None) == ["@helper-bot and why?"]
+
+
+async def test_nothing_is_queued_for_a_change_nobody_waits_for(desk: Desk) -> None:
+    await desk.to("ready")
+    await desk.say(WHERE)
+    assert not await desk.store.resume_changes("acme/site", now_ms=40)
+    assert await desk.stands() == ("needs_you", "change_ready", "ready")
 
 
 async def test_a_run_for_a_change_never_saves_an_answer(desk: Desk) -> None:
@@ -848,6 +949,135 @@ async def test_a_change_that_cannot_be_published_needs_a_new_approval(
         assert await desk.approve() is True
 
 
+# ── what is kept of a version that is over ───────────────────────────────────
+
+KEEP = KEEP_LINES_DAYS * DAY_MS
+
+
+async def _kept(desk: Desk, now: int, *, github: int | None = None) -> list[int]:
+    """The versions kept at *now*, of the one ticket there is, by both of its questions.
+
+    By GitHub's clock it is the same time, or *github*.
+    """
+    await desk.say("thanks", number=99, created_at_ms=now if github is None else github)
+    versions = sorted(attempt for _ticket, attempt in await desk.changes.kept(now_ms=now))
+    for attempt in range(1, 9):
+        kept = await desk.changes.lines_kept("t1", attempt, now_ms=now)
+        assert kept is (attempt in versions)
+    return versions
+
+
+@pytest.mark.parametrize("state", ["writing", "ready", "approved", "published"])
+async def test_a_version_that_is_not_over_is_kept(desk: Desk, state: str) -> None:
+    await desk.to(state)
+    assert await _kept(desk, 99 * KEEP) == [1]
+
+
+async def test_a_discarded_version_is_kept_for_thirty_days(desk: Desk) -> None:
+    await desk.to("discarded")  # at 60
+    assert KEEP_LINES_DAYS == 30
+    assert await _kept(desk, 60 + KEEP - 1) == [1]
+    assert await _kept(desk, 60 + KEEP) == []
+
+
+async def test_a_clock_that_is_ahead_lets_nothing_go_by_itself(desk: Desk) -> None:
+    """GitHub's date on what somebody wrote has to say so too, whoever wrote it."""
+    await desk.to("discarded")
+    assert await _kept(desk, 99 * KEEP, github=60 + KEEP - 1) == [1]
+    async with desk.storage.transaction() as conn:
+        note = "UPDATE work_events SET source = 'owner', created_at_ms = ?"
+        await conn.execute(note, (99 * KEEP,))
+    assert await _kept(desk, 99 * KEEP, github=70) == [1]  # the owner's notes have our date
+    assert await _kept(desk, 99 * KEEP, github=60 + KEEP) == []
+    # An old comment that comes in late does not turn that back, nor does a clock set right.
+    assert await _kept(desk, 99 * KEEP, github=80) == []
+    assert await _kept(desk, 61) == [1]
+
+
+@pytest.mark.parametrize("known", ["approved_at_ms", "pushed_at_ms"])
+async def test_a_version_that_may_be_public_is_kept_after_a_discard(desk: Desk, known: str) -> None:
+    """Either is enough: a push nobody heard of leaves the approval alone on record."""
+    await desk.to("discarded")
+    async with desk.storage.transaction() as conn:
+        await conn.execute(f"UPDATE work_changes SET {known} = 50")
+    assert await _kept(desk, 99 * KEEP) == [1]
+
+
+async def test_a_run_that_left_nothing_keeps_nothing(desk: Desk) -> None:
+    await desk.to("failed")
+    assert await _kept(desk, 60) == []
+
+
+async def test_what_a_version_starts_from_is_kept_as_long_as_it_is_needed(desk: Desk) -> None:
+    late = 99 * KEEP
+    await desk.to("superseded")
+    assert await _kept(desk, late) == [1]  # the next one starts from it
+    await desk.claim()
+    assert await _kept(desk, late) == [1, 2]  # and is being written
+    await desk.store.fail_run("t1", 2, "no_change", now_ms=70)
+    assert await _kept(desk, late) == [1]
+    await desk.say()
+    await desk.write(3)
+    assert await _kept(desk, late) == [1, 3]  # and waits for the owner
+    await desk.approve(3)
+    assert await _kept(desk, late) == [1, 3]
+    await desk.changes.refuse_publish("t1", 3, "publish_refused", now_ms=80)
+    await desk.changes.revise("t1", 3, "again", now_ms=81)
+    await desk.write(4)
+    # The third was approved once. The first is no start any more: its own days count.
+    assert await _kept(desk, late) == [3, 4]
+    assert await _kept(desk, 60 + KEEP - 1) == [1, 3, 4]
+    await desk.changes.discard("t1", 4, now_ms=90)
+    assert await _kept(desk, late) == [3]
+
+
+async def test_nothing_starts_from_a_version_of_a_ticket_that_is_over(desk: Desk) -> None:
+    await desk.to("superseded")
+    assert await desk.store.stop("t1", by="owner", now_ms=70)
+    assert await _kept(desk, 60 + KEEP - 1) == [1]
+    assert await _kept(desk, 60 + KEEP) == []
+
+
+@pytest.mark.parametrize("seed", range(25))
+async def test_no_version_that_is_needed_is_ever_let_go(desk: Desk, seed: int) -> None:
+    """Whatever became of a ticket, long after: compared with where the next one starts."""
+    draw = random.Random(seed)
+    changes, attempt = desk.changes, 0
+    for day in range(1, 40):
+        stage = (await desk.stands())[0] if attempt or day > 1 else "none"
+        states = (await desk.stands())[2:] if attempt else ()
+        if stage in ("none", "answered") or (stage == "needs_you" and states[-1:] != ("ready",)):
+            await desk.say(now=day * DAY_MS)
+        elif stage == "queued":
+            attempt += 1
+            if attempt > 8:
+                break
+            if draw.random() < 0.3:
+                await desk.claim()
+                await desk.store.fail_run("t1", attempt, "no_change", now_ms=30)
+            else:
+                await desk.write(attempt)
+        else:
+            step = draw.choice(["publish", "refuse", "discard", "revise", "ask"])
+            if step in ("publish", "refuse"):
+                await desk.push(attempt, refused=step == "refuse")
+            elif step == "discard":
+                await changes.discard("t1", attempt, now_ms=60)
+            elif step == "revise":
+                await changes.revise("t1", attempt, "shorter", now_ms=60)
+            else:
+                await desk.say(now=day * DAY_MS)
+        rows = await changes._rows("SELECT * FROM work_changes", ())
+        kept = await _kept(desk, 99 * KEEP)
+        commits = {row["commit_sha"] for row in rows if row["attempt"] in kept}
+        assert {commit for commit in await changes.start_point("t1") if commit} <= commits
+        for row in rows:
+            public = row["approved_at_ms"] is not None or row["pushed_at_ms"] is not None
+            if row["commit_sha"] and (public or row["state"] in ("ready", "approved")):
+                assert row["attempt"] in kept
+    assert attempt > 3
+
+
 # ── stop ─────────────────────────────────────────────────────────────────────
 
 
@@ -902,6 +1132,8 @@ async def test_every_statement_on_changes_uses_an_index(desk: Desk) -> None:
     await desk.store.owner_notes(await desk.store.ticket("t1"), limit=5)
     await changes.get("t1", 2)
     await changes.latest(["t1"])
+    await desk.store.resume_changes("acme/site", now_ms=89)
+    await desk.store.next_queued("acme/site")
     await desk.store.retire(agent_id="other", repo="acme/site", now_ms=90)
     await desk.storage.conn.set_trace_callback(None)
     statements = {

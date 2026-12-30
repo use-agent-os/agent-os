@@ -130,6 +130,11 @@ CHANGE_STATES: Final[tuple[str, ...]] = (
     FAILED,
 )
 
+#: How long the changed lines of a version stay readable after it was discarded or
+#: replaced. One that was approved, or that another starts from, keeps them longer:
+#: ``ChangeStore.kept``.
+KEEP_LINES_DAYS: Final = 30
+
 #: Reasons a ticket carries because of its change.
 CHANGE_READY: Final = "change_ready"
 CHANGE_DISCARDED: Final = "change_discarded"

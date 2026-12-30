@@ -544,11 +544,43 @@ class Repository:
         patches = await self._patches(*both, near, MAX_PATCH_BYTES, *names)
         return patches[near.index(wanted)]
 
+    # ── what is kept ─────────────────────────────────────────────────────────
+
+    async def holds(self, *commits: str) -> bool:
+        """Whether all of *commits* are here. git says so: they may be packed by now."""
+        if not all(map(_COMMIT.fullmatch, commits)) or not await self._made():
+            return False
+        asked = "".join(f"{commit}\n" for commit in commits).encode()
+        kinds = await self._git("cat-file", "--batch-check=%(objecttype)", stdin=asked)
+        return kinds.split() == [b"commit"] * len(commits)
+
+    async def kept(self) -> list[str]:
+        """Every ref :meth:`snapshot` was given and :meth:`drop` was not."""
+        if not await self._made():
+            return []
+        listed = await self._git("for-each-ref", "--format=%(refname)", "refs/work")
+        return list(filter(_WORK_REF.fullmatch, listed.decode("ascii", "replace").split()))
+
     async def drop(self, ref: str) -> None:
         """Forget the commit kept under *ref*. One that is not there is fine."""
         _matching(_WORK_REF, ref)
         async with self._writing():
             await self._git("update-ref", "-d", ref)
+
+    async def prune(self) -> None:
+        """Delete every object that no ref leads to: what was only in dropped commits.
+
+        git walks through all that is kept first, so this takes longer the more history
+        there is. It deletes one file after another, of what nothing leads to. So one that
+        is cut off harms nothing, and the next one deletes the rest.
+        """
+        if await self._made():
+            async with self._writing():
+                await self._git("prune", "--expire=now")
+
+    async def _made(self) -> bool:
+        """Whether there is a repository. Asking about none does not make one."""
+        return await _apart(self.git_dir.is_dir)
 
     async def _tree(self, commit: str) -> list[tuple[str, int, bytes]]:
         """Mode, size and path of every file in *commit*, within the size limits."""

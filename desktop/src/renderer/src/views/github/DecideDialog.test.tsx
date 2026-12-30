@@ -215,10 +215,16 @@ describe('the other two', () => {
   it('discard, and say that a pushed commit stays', async () => {
     const { work, dialog } = await ask('discard', [change({ approvedAt: T0, pushedAt: T0 })])
     expect(dialog).toHaveTextContent('Its commit is public in the agent’s fork.')
+    expect(dialog).not.toHaveTextContent('days')
     expect(inside('Keep it')).toHaveFocus()
     await userEvent.click(inside('Discard change'))
     expect(sent(work, 'discard')).toEqual([{ ticketId: 't7', attempt: 1 }])
     await waitFor(() => expect(stands()).toHaveTextContent('Discarded'))
+  })
+
+  it('discard, and say how long the lines of one nobody approved stay', async () => {
+    const { dialog } = await ask('discard')
+    expect(dialog).toHaveTextContent('Its lines can be read here for at least 30 more days.')
   })
 
   it('ask to look for the owner’s own words beside an approval of a version with some', async () => {

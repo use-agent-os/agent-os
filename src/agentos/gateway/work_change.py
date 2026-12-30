@@ -22,7 +22,6 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
-import re
 import shutil
 from collections.abc import Awaitable, Callable, Sequence
 from dataclasses import dataclass
@@ -60,7 +59,9 @@ log = structlog.get_logger(__name__)
 #: How long changes stay held after a check could not be confined although the probe
 #: before it worked. As long as an answer of the probe is good for.
 UNCONFINED_MS = 10 * 60 * 1000
-_REF = re.compile(r"([A-Za-z0-9_-]{1,64})/([1-9][0-9]{0,8})")
+#: How often it looks for versions that need not be kept any more, and has git delete what
+#: only they had.
+SWEEP_MS = 24 * 60 * 60 * 1000
 
 
 class _NotNowError(Exception):
@@ -139,6 +140,7 @@ class ChangeRuns:
         #: A run or a decision may have left something for :meth:`tidy`.
         self.untidy = True
         self._untidied: str | None = None
+        self._swept_at_ms: int | None = None
 
     # ── what this machine needs ──────────────────────────────────────────────
 
@@ -326,8 +328,8 @@ class ChangeRuns:
             raise _FailedError(over, over)
         files, parent = await self._changes.start_point(ticket_id)
         known = parent or files
-        there = await asyncio.to_thread(_commits, self.repository.git_dir, ticket_id)
-        if not {commit for commit in (files, parent) if commit} <= there:
+        needed = [commit for commit in (files, parent) if commit]
+        if needed and not await self.repository.holds(*needed):
             # Somebody deleted the repository. Nothing here brings the commit back.
             raise _FailedError(change.COMMIT_GONE, change.COMMIT_GONE)
         if known is None:
@@ -358,10 +360,6 @@ class ChangeRuns:
                 raise RepositoryError(NO_CHANGE)
         return snapshot
 
-    async def kept(self, ticket_id: str, commit: str) -> bool:
-        """Whether the repository still has this commit of the ticket."""
-        return commit in await asyncio.to_thread(_commits, self.repository.git_dir, ticket_id)
-
     # ── what is left behind ──────────────────────────────────────────────────
 
     async def _remove(self, folder: Path) -> None:
@@ -371,20 +369,26 @@ class ChangeRuns:
     async def tidy(self) -> None:
         """Delete what a run left in its folders, and the commits nobody needs any more.
 
-        Between two runs only. A commit goes when its run did not finish, or when the
-        owner discarded a change that was never approved. All others stay, as the owner
-        can still read them and a later version may start from them.
+        Between two runs only. A commit goes when its run did not finish, or by the rule
+        of ``ChangeStore.kept``. Its ref goes first. The objects follow once a day, and
+        after a start, as a gateway may have been cut off between the two: until then they
+        take room and nothing else.
         """
-        if not self.untidy:
+        now, last = self._clock(), self._swept_at_ms
+        sweeps = last is None or not 0 <= now - last < SWEEP_MS
+        if not self.untidy and not sweeps:
             return
         self.untidy = False  # first, as a decision may come in while this works
         try:
             for folder in (self.trees, self.copies):
                 await remove_folder(folder)
-            kept = await self._changes.kept()
-            for ticket_id, attempt in await asyncio.to_thread(_refs, self.repository.git_dir):
-                if (ticket_id, attempt) not in kept:
-                    await self.repository.drop(work_ref(ticket_id, attempt))
+            kept = {work_ref(*version) for version in await self._changes.kept(now_ms=now)}
+            for ref in await self.repository.kept():
+                if ref not in kept:
+                    await self.repository.drop(ref)
+            if sweeps:
+                self._swept_at_ms = now  # first: it takes too long to be repeated at once
+                await self.repository.prune()
             self._untidied = None
         except BaseException as exc:
             self.untidy = True
@@ -393,22 +397,6 @@ class ChangeRuns:
             if str(exc) != self._untidied:  # it is tried again every half a minute
                 self._untidied = str(exc)
                 log.warning("work.change_not_tidied", error=str(exc))
-
-
-def _refs(git_dir: Path) -> list[tuple[str, int]]:
-    """The versions the repository keeps a commit of. Blocking.
-
-    Read from its folder: every ref is a file there, as nothing ever packs them.
-    """
-    files = (git_dir / "refs" / "work").glob("*/*")
-    names = [_REF.fullmatch(f"{file.parent.name}/{file.name}") for file in files]
-    return [(name[1], int(name[2])) for name in names if name]
-
-
-def _commits(git_dir: Path, ticket_id: str) -> set[str]:
-    """The commits of *ticket_id* the repository keeps, read as :func:`_refs` does. Blocking."""
-    files = (git_dir / "refs" / "work" / ticket_id).glob("*")
-    return {file.read_text(encoding="ascii", errors="replace").strip() for file in files}
 
 
 def _fenced(text: str, source: str) -> str:

@@ -1321,6 +1321,12 @@ signs `approve` and `revise`. Errors: `work.not_found`,
 (`details.reason`: a reason of `work.status`, or `repository_changed` when the
 config names another repository than the ticket's). `work.change.diff` answers
 `UNAVAILABLE` when the lines of a file that is part of the change cannot be read.
+With `details.reason` `not_kept` they never will be again: the lines of a version
+that was discarded or replaced are kept for 30 days from that moment. They go only
+once GitHub has dated a comment after that too, so a gateway whose clock is ahead
+deletes nothing by itself. These are never deleted: a version that was approved
+once, also when no push of it is on record, because it may be public, and one the
+next version of an open ticket starts from.
 
 ### Environment variables (`env.*`)
 

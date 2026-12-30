@@ -203,7 +203,11 @@ describe('where it stands', () => {
     ['writing', over('writing', none), ['Being written', 'nothing to read yet']],
     ['approved', over('approved', { approvedAt: T0 }), ['Approved, publishing is not finished']],
     ['published', over('published', { pull: PULL, pushedAt: T0 }), ['Published', '#12']],
-    ['discarded', over('discarded'), ['Discarded', 'Nothing more of it is published.']],
+    [
+      'discarded',
+      over('discarded'),
+      ['Discarded', 'Its lines are deleted 30 days after the discard at the earliest.'],
+    ],
     ['failed', over('failed', { ...none, stateReason: 'no_change' }), ['The run changed nothing']],
     ['failed late', over('failed', { ...none, stateReason: 'timed_out' }), ['took too long']],
     ['replaced', over('superseded'), ['Replaced by a newer request']],
@@ -215,6 +219,12 @@ describe('where it stands', () => {
     // What a run did not leave is not there, and nothing is made up for it.
     expect(!!area('plan')).toBe(version.commit !== null)
     expect(page()!.textContent).not.toMatch(/undefined|null/)
+  })
+
+  it('says nothing of a deletion where a version may be public, as its lines stay', async () => {
+    await openChange([over('discarded', { approvedAt: T0 })])
+    expect(stands()).toHaveTextContent('Nothing more of it is published.')
+    expect(stands()).not.toHaveTextContent(/deleted|days/)
   })
 
   it('has a place for a decision only on a version that waits', async () => {
@@ -499,6 +509,28 @@ describe('the files', () => {
     await screen.findByRole('group', { name: 'Changed lines of b.py' })
     // The button is gone: the keyboard goes on at its file, not at the top of the page.
     expect(head('b.py')).toHaveFocus()
+  })
+
+  it('say that lines are not kept any more, as no failure and with nothing to try', async () => {
+    const { work } = await openChange([over('discarded')], {
+      prepare: (it) => void (it.patches = {}),
+    })
+    // The keyboard is on a button that goes: the lines went between two tries.
+    act(() => screen.getByRole('button', { name: 'Try again' }).focus())
+    work.rpc.handle('work.change.diff', () => {
+      throw refused('UNAVAILABLE', { reason: 'not_kept' })
+    })
+    await userEvent.keyboard('{Enter}')
+    await waitFor(() => expect(area('files')).toHaveTextContent('does not keep these lines'))
+    expect(area('files')).toHaveTextContent('are deleted after 30 days')
+    expect(area('files')).not.toHaveTextContent('Could not load')
+    expect(within(area('files')!).queryByRole('alert')).toBeNull()
+    expect(screen.queryByRole('button', { name: 'Try again' })).toBeNull()
+    expect(head('README.md')).toHaveFocus()
+    // Nothing else goes with them.
+    expect(area('check')).toHaveTextContent('Passed')
+    expect(area('texts')).toHaveTextContent('The README names the port now.')
+    expect(area('plan')).toHaveTextContent(COMMIT)
   })
 
   it('point out what to look at twice, also on a file that is closed', async () => {

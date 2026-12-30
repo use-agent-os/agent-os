@@ -10,13 +10,13 @@ import {
 } from 'react'
 import { formatNumber, t, tPlural } from '@/i18n'
 import '@/i18n/en/webGithub'
-import { errorCode, readErrorText } from '@/lib/github/logic'
 import { parsePatch, type PatchLine } from '@/lib/github/patch'
 import {
   changedLines,
   complete,
   FILE_LETTERS,
   fileStatusText,
+  noLinesText,
   startsOpen,
 } from '@/lib/github/review-logic'
 import { usePatch } from '@/lib/github/use-review'
@@ -159,14 +159,13 @@ function Patch({
   const query = usePatch(change, file, true)
   if (query.data !== undefined) return <Lines text={query.data} file={file} onSeen={onSeen} />
   if (query.isError) {
-    const unavailable = errorCode(query.error) === 'UNAVAILABLE'
+    const { gone, text } = noLinesText(query.error)
+    if (gone) return <p className="gh-note gr-pad">{text}</p>
     return (
       <ErrorState
         className="gr-pad"
         title={t('webGithub.linesError')}
-        message={
-          unavailable ? t('webGithub.linesUnavailable') : spelled(readErrorText(query.error))
-        }
+        message={text}
         onRetry={() => void query.refetch()}
         retrying={query.isFetching}
       />
