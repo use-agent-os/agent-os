@@ -870,6 +870,18 @@ describe('Home and the GitHub tickets that need the owner', () => {
     expect(await says('All clear')).toBeInTheDocument()
   }, 15_000)
 
+  it('is not "all clear" before the gateway said whether changes are held', async () => {
+    const read = later()
+    SOURCES.held.answer(read.answer)
+    open()
+    await up()
+    await othersRead('held')
+    expect(await says('Checking what needs you…')).toBeInTheDocument()
+    expect(screen.queryByText(CLEAR)).toBeNull()
+    await read.land(status())
+    expect(await says('All clear')).toBeInTheDocument()
+  }, 15_000)
+
   it('shows a hostile title as one line of text with its hidden characters marked', async () => {
     const bidi = String.fromCodePoint(0x202e)
     const title = `<img src=x onerror=alert(1)>${bidi}gnp.exe\n[x](https://evil.example)`

@@ -504,6 +504,27 @@ describe('a hold of changes that waits for the owner', () => {
     expect(shown).toHaveLength(1)
   })
 
+  it('is not told of another gateway either while the tickets cannot be read', async () => {
+    const busy = () => {
+      const list = rpc.handlers.get('work.tickets')!
+      rpc.handle('work.tickets', (params: Record<string, unknown>) => {
+        if (params.stage === 'needs_you') throw coded('UNAVAILABLE', 'busy')
+        return list(params)
+      })
+    }
+    busy()
+    await start()
+    await drop()
+    work = gateway()
+    work.status = holds('git_not_found', { repo: 'other/repo', accountLogin: 'other-bot' })
+    work.tickets = [queued(8, { repo: 'other/repo' })]
+    busy()
+    await hello()
+    await settled()
+    expect(names()).toEqual([WAITS])
+    expect(shown).toEqual([])
+  })
+
   it('is not told of another gateway, nor with details that are switched off', async () => {
     notifications({ sound: false, preview: false })
     await start()
