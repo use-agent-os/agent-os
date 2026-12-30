@@ -1338,6 +1338,9 @@ agentos cost                   # usage + billed spend, estimated for calls witho
 # cost support filtering and grouping:
 # agentos cost [--by-model] [--json] [--csv]
 # agentos cost --start-date YYYY-MM-DD --end-date YYYY-MM-DD
+# agentos cost --daily | --by-agent [--start-date …] [--end-date …] [--tz <IANA|+07:00>] [--json] [--csv] [--export <path>]
+#   sums per local day / per agent; default last 7 days, max 400; no other filter. A day before the first record is
+#   "not recorded" (null in JSON), never $0. User-only: refused (usage.operator_required) from an agent's shell
 # agentos cost --agent-id <agent-id> --channel-type <channel-type>
 # agentos cost --tool-name <tool-name> --skill <skill-name>
 # agentos cost --limit <n>   # max rows, most recent first (default 500, max 5000); truncated=true when more match, total still covers all
