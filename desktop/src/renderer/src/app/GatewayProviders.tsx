@@ -10,6 +10,7 @@ import { bindActivityInbox } from '@/lib/activity-sync'
 import { bindPendingQuestions } from '@/lib/pending-questions'
 import { bindRuntimeSignals } from '@/lib/runtime-signals'
 import { startSetupSync } from '@/lib/setup-sync'
+import { NO_TICKETS, useWaitingTickets } from '@/lib/waiting-tickets'
 import { approvalMonitor } from '@/services/approval-monitor'
 import { useConnection } from '@/stores/connection'
 import { useTheme as useWebTheme } from '@/stores/theme'
@@ -17,6 +18,7 @@ import { bindDeviceLink } from '~/app/device-link'
 import { clearGatewayLists } from '~/app/gateway-cache'
 import { ApprovalDialog } from '~/components/approval/ApprovalDialog'
 import { desktopApi } from '~/lib/desktop-api'
+import { bindGitHubNeeds } from '~/lib/github-needs'
 import { t, type MessageKey } from '~/i18n'
 import { type DeviceHold, useDeviceAccess } from '~/stores/device-access'
 import { useGateway } from '~/stores/gateway'
@@ -89,6 +91,8 @@ export function GatewayProviders({ children }: { children: ReactNode }) {
     const offQuestions = bindPendingQuestions(rpc)
     // The gateway's inbox (ended children, failed runs), read again on `activity.changed`.
     const offActivity = bindActivityInbox(rpc)
+    // GitHub tickets that need the owner, where the gateway has GitHub work.
+    const offTickets = bindGitHubNeeds(rpc)
     // A gateway on another machine may ask for a paired device: this Mac's
     // key answers its challenge (main signs; see app/device-link.ts).
     const offDevice = bindDeviceLink(rpc)
@@ -97,6 +101,7 @@ export function GatewayProviders({ children }: { children: ReactNode }) {
       offSignals()
       offQuestions()
       offActivity()
+      offTickets()
       offDevice()
     }
   }, [rpc])
@@ -128,6 +133,8 @@ export function GatewayProviders({ children }: { children: ReactNode }) {
   }, [resolvedTheme])
 
   useEffect(() => {
+    // Stopped, or pointed at another gateway: the tickets are the last one's.
+    useWaitingTickets.setState(NO_TICKETS)
     if (gatewayState !== 'running' || !gatewayUrl) {
       rpc.disconnect()
       // Stopping, stopped or failed: the sidebar empties now, not whenever a

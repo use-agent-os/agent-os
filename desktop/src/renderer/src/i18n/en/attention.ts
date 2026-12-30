@@ -3,6 +3,7 @@ export const attention = {
   'truth.label': 'Runtime status',
   'truth.attention.none': 'Nothing is waiting on you',
   'truth.attention.some': '{count} waiting on you',
+  'truth.attention.atLeast': 'At least {count} waiting on you',
   'truth.action.retry': 'Retry connection',
   'truth.action.start': 'Start gateway',
   'truth.action.inbox': 'Show what needs you',
@@ -10,11 +11,24 @@ export const attention = {
 
   'attention.button': 'Needs you',
   'attention.title': 'Needs you',
+  'attention.atLeast': 'at least {count}',
   'attention.empty': 'Nothing needs you',
   'attention.empty.help': 'Approvals, agent questions and runtime issues land here as they happen.',
+  'attention.empty.help.tickets':
+    'Approvals, agent questions, GitHub tickets and runtime issues land here as they happen.',
   'attention.empty.unknown': 'Can’t tell what needs you',
   'attention.empty.unknown.help':
     'There is no live connection to the gateway, so this list cannot be trusted to be complete.',
+  'attention.empty.checking': 'Checking what needs you',
+  'attention.empty.checking.help': 'The gateway has not answered for the GitHub tickets yet.',
+  'attention.empty.held.help': 'The gateway shows this Mac nothing until it is paired.',
+  'attention.empty.tickets.help': 'The GitHub tickets could not be read.',
+  'attention.tickets.failed':
+    'The GitHub tickets could not be read, so this list may be incomplete or out of date.',
+  'attention.tickets.checking': 'Reading the GitHub tickets…',
+  'attention.tickets.more': 'More GitHub tickets wait than are listed here.',
+  'attention.tickets.page': 'Open GitHub',
+  'attention.tryAgain': 'Try again',
   'attention.kind.approval': 'Approval',
   'attention.kind.question': 'Question',
   'attention.kind.issue': 'Runtime issue',

@@ -121,6 +121,21 @@ describe('buildTrayMenu', () => {
     expect(item(menu, 'live-turns').label).toBe('1 reply in progress')
   })
 
+  it('has a row for the GitHub tickets that need you, with their number and no more', () => {
+    const a = actions()
+    const menu = (patch: Partial<TraySummary>) =>
+      buildTrayMenu(summary({ liveTurns: 1, ...patch }), RUNNING, DEFAULT_SETTINGS, a, NOW)
+    const rows = ids(menu({ approvalsPending: 1, tickets: 2 }))
+    expect(rows.slice(2, 5)).toEqual(['approvals', 'github-tickets', 'live-turns'])
+    const label = (patch: Partial<TraySummary>) => item(menu(patch), 'github-tickets').label
+    expect(label({ tickets: 1 })).toBe('1 GitHub ticket needs you')
+    expect(label({ tickets: 2 })).toBe('2 GitHub tickets need you')
+    expect(label({ tickets: 100, moreTickets: true })).toBe('At least 100 GitHub tickets need you')
+    expect(ids(menu({ tickets: 0, moreTickets: true }))).not.toContain('github-tickets')
+    click(item(menu({ tickets: 2 }), 'github-tickets'))
+    expect(a.navigate).toHaveBeenLastCalledWith({ type: 'github' })
+  })
+
   it('counts in the singular and plural', () => {
     const one = buildTrayMenu(
       summary({ approvalsPending: 1 }),
@@ -266,6 +281,8 @@ describe('trayTitle', () => {
     expect(trayTitle(summary())).toBe('')
     expect(trayTitle(summary({ approvalsPending: 2 }))).toBe('2')
     expect(trayTitle(summary({ approvalsPending: 120 }))).toBe('99+')
+    // A ticket keeps no agent waiting: it has its row, and nothing beside the icon.
+    expect(trayTitle(summary({ tickets: 3 }))).toBe('')
   })
 })
 
@@ -277,12 +294,16 @@ describe('sanitizeTraySummary', () => {
         liveTurns: 1,
         approvalsPending: 2,
         tradeApprovals: 1,
+        tickets: 100,
+        moreTickets: true,
         nextMandate: { label: 'ETH → USDC', at },
       }),
     ).toEqual({
       liveTurns: 1,
       approvalsPending: 2,
       tradeApprovals: 1,
+      tickets: 100,
+      moreTickets: true,
       nextMandate: { label: 'ETH → USDC', at },
     })
   })
@@ -292,7 +313,11 @@ describe('sanitizeTraySummary', () => {
       liveTurns: -3,
       approvalsPending: 1e9,
       tradeApprovals: 2.7,
+      tickets: 1e9,
+      moreTickets: 'yes',
     })
+    expect(s.tickets).toBe(TRAY_COUNT_MAX)
+    expect(s.moreTickets).toBe(false)
     expect(s.liveTurns).toBe(0)
     expect(s.approvalsPending).toBe(TRAY_COUNT_MAX)
     expect(s.tradeApprovals).toBe(2)

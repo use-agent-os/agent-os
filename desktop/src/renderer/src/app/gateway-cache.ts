@@ -1,4 +1,5 @@
 import type { Query, QueryClient } from '@tanstack/react-query'
+import type { WorkStatusResult } from '@/lib/protocol/work.generated'
 import { SESSIONS_QUERY_KEY } from '~/stores/sessions'
 
 /**
@@ -16,6 +17,19 @@ export const GITHUB_WORK_KEYS = [['github-work'], ['github-work-patch']] as cons
 
 /** Which gateway it is, as far as GitHub work tells: the one answer that names a repository. */
 export const GITHUB_STATUS_KEY = ['github-work', 'status'] as const
+
+/**
+ * Whether *after* can be the answer of the gateway that gave *before*. An address does
+ * not say so: behind an SSH tunnel it is the same for every machine, and the hello names
+ * none. The repository and the account do. A gateway that knows its account keeps it.
+ */
+export function sameGateway(before: WorkStatusResult, after: WorkStatusResult): boolean {
+  const repo = (status: WorkStatusResult) => status.repo?.toLowerCase() ?? null
+  return (
+    repo(before) === repo(after) &&
+    (before.accountLogin == null || before.accountLogin === after.accountLogin)
+  )
+}
 
 /** The changes of the code: what is decided on has to be read over the present connection. */
 export const GITHUB_CHANGES_KEY = ['github-work', 'changes'] as const

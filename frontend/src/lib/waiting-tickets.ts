@@ -2,10 +2,10 @@
  * GitHub tickets that wait for the owner (`work.tickets`, stage `needs_you`),
  * as the attention inbox lists them.
  *
- * This module is the store alone, all the initial bundle needs for the rail
- * badge; the host words each row. Reading (`waiting-tickets-sync.ts`) is loaded
- * on the first hello, by the web console only: the desktop's panel has no row
- * for a ticket, so there the store stays empty.
+ * This module is the store alone, all the initial bundle needs for a count; the
+ * host words each row. Reading (`waiting-tickets-sync.ts`) is loaded on a hello:
+ * the first one in the web console, the first of a gateway that lists
+ * `work.status` in the desktop app.
  */
 import { create } from 'zustand'
 import type { WorkTicket } from '@/lib/protocol/work.generated'

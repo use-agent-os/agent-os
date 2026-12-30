@@ -137,7 +137,6 @@ export function AppProviders({
       notLoaded('setup'),
     )
     // GitHub tickets that need the owner (read on hello and on `work.changed`).
-    // Web only, as above: the desktop's panel has no row for a ticket.
     let unbindTickets: (() => void) | null = null
     const offTickets = loadOnHello(
       rpc,

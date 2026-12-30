@@ -56,6 +56,38 @@ describe('waiting tickets', () => {
     expect(useWaitingTickets.getState().more).toBe(listed.length > 0)
   })
 
+  it.each([
+    ['METHOD_NOT_FOUND', undefined],
+    ['work.operator_required', { kind: 'process' }],
+  ])('%s is a failed read from a gateway that listed the method', async (code, details) => {
+    rpc.handle('work.tickets', { tickets: [one], nextCursor: null })
+    const off = bindWaitingTickets(rpc, () => true)
+    rpc.emit('_hello', {})
+    await vi.waitFor(() => expect(ids()).toEqual(['t1']))
+    rpc.handle('work.tickets', () => {
+      throw Object.assign(new Error('no'), { code, details })
+    })
+    refreshAttention()
+    await vi.waitFor(() => expect(useAttentionReads.getState().github?.failed).toBe(true))
+    expect(ids()).toEqual(['t1'])
+    off()
+  })
+
+  it('asks a gateway for nothing that does not offer the list', async () => {
+    let offered = false
+    const off = bindWaitingTickets(rpc, () => offered)
+    rpc.handle('work.tickets', { tickets: [one], nextCursor: null })
+    rpc.emit('_hello', {})
+    rpc.emit('work.changed', { reasons: ['tickets'] })
+    refreshAttention()
+    expect(rpc.calls).toEqual([])
+    expect(useAttentionReads.getState().github).toBeUndefined()
+    offered = true
+    rpc.emit('_hello', {})
+    await vi.waitFor(() => expect(ids()).toEqual(['t1']))
+    off()
+  })
+
   it('lets the tickets go with the gateway they are from, also when the next one does not tell', async () => {
     rpc.currentUrl = 'ws://one/ws'
     rpc.handle('work.tickets', { tickets: [one], nextCursor: '1:1' })

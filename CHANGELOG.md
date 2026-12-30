@@ -61,6 +61,11 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
   read and what to fix when it is not, every ticket with its comments, and **Stop
   ticket**. Where the app cannot prove that it is yours, it says why and what to
   do. See [`docs/desktop-app.md`](docs/desktop-app.md#github-work).
+- **GitHub tickets that need you, all over the macOS app.** They are in **Needs you**
+  in the toolbar and in its count, one click from the ticket; a new one sends one
+  notification; and the menu bar item has a row with their number. "Nothing needs
+  you" now waits until the gateway has answered for them. See
+  [`docs/desktop-app.md`](docs/desktop-app.md#tickets-that-need-you).
 - **Browser tool: wait for text or for an address.** `wait` took a selector or
   a number of milliseconds, so after a click that loads a result or sends a
   form the agent guessed a delay or polled with `snapshot`. `wait` with `text`
