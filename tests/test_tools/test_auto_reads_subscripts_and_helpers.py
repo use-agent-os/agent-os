@@ -28,7 +28,7 @@ CANNOT_READ = "cannot read what runs"
 #: Text that makes the file ``ran``, where a subscript is evaluated.
 RAN = "a[$(touch ran)]"
 
-#: Run by every bash, 3.2 on; the test below checks each one does.
+#: Run by bash 3.2 and by newer ones; the test below checks each one does.
 EVALUATED: tuple[str, ...] = (
     f"read '{RAN}' <<< x",
     f"read -r -p '? ' '{RAN}' <<< x",
@@ -38,7 +38,6 @@ EVALUATED: tuple[str, ...] = (
     f"(( '{RAN}' ))",
     f"(( 1 + '{RAN}' ))",
     f"(( 1 > '{RAN}' ))",
-    "echo $(( a[\\$(touch ran)] ))",
     f"echo $(( (1 + 2) * '{RAN}' ))",
     f"let '{RAN}'",
     f"a=(1); unset '{RAN}'",
@@ -47,8 +46,9 @@ EVALUATED: tuple[str, ...] = (
     "a=(x ['$(touch ran)']=1)",
     f"declare '{RAN}=1'",
 )
-#: Run by newer bash, ksh or zsh.
+#: Run by some shells only: newer or older bash, ksh or zsh.
 EVALUATED_ELSEWHERE: tuple[str, ...] = (
+    "echo $(( a[\\$(touch ran)] ))",  # not by the bash of Ubuntu's CI image
     f"printf -v '{RAN}' x",
     f"printf '-v{RAN}' x",
     'printf -v "$name" %s x',
