@@ -1253,18 +1253,19 @@ describe('a browser that has not proved it is the owner’s', () => {
 describe('while changes are held', () => {
   it('gives the reason and its fix, and only a discard goes through', async () => {
     const work = new FakeChanges(change())
-    work.status = status({ change: { state: 'blocked', reason: 'not_available' } })
+    work.status = status({ change: { state: 'blocked', reason: 'cannot_confine' } })
     await open(work)
     expect(notices()).toHaveTextContent('Changes are held')
-    expect(notices()).toHaveTextContent('This release cannot change code yet')
-    expect(notices()).toHaveTextContent('The setting has no effect.')
+    const title = 'This machine cannot close the check off from the rest of it'
+    expect(notices()).toHaveTextContent(title)
+    expect(notices()).toHaveTextContent('It needs Linux with bubblewrap (bwrap)')
     // Nothing is promised that cannot happen.
     expect(area('plan')).toHaveTextContent('What approving would do')
     expect(area('plan')).toHaveTextContent('It is off for now.')
     expect(area('plan')).not.toHaveTextContent('The gateway pushes')
     expect(area('texts')).not.toHaveTextContent('once you approve')
     const why = area('decide')
-    expect(why).toHaveTextContent('Held: This release cannot change code yet. Discarding works.')
+    expect(why).toHaveTextContent(`Held: ${title}. Discarding works.`)
     for (const name of [APPROVE, 'Ask for changes']) {
       expect(button(name)).toHaveAttribute('aria-disabled', 'true')
       expect(button(name)).toHaveAccessibleDescription(/^Held: /)

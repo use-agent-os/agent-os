@@ -289,5 +289,5 @@ def test_the_documented_reasons_are_the_ones_the_gateway_gives() -> None:
     documented = set(re.findall(r"`([a-z_]+)`", guide))
     assert hold_reasons() - documented <= {"check_failed"}
     assert ticket_reasons() - change.TICKET_REASONS - documented <= {DELIVERY_TIMEOUT_REASON}
-    # Also those of a change, which the guide has under "not available yet".
+    # Also those of a change.
     assert (change.TICKET_REASONS | change.HOLD_REASONS) - documented == set()

@@ -30,6 +30,7 @@ import asyncio
 import contextlib
 import math
 import os
+import re
 import secrets
 import shlex
 import shutil
@@ -134,6 +135,10 @@ _SETUP_NOTE = (
     "The gateway log says why, under work.check_not_set_up]"
 )
 _TOO_LONG_NOTE = "[the command did not run: it is too long]"
+#: Why a probe failed that never began.
+_NOTHING_TO_ASK = "bwrap or systemd-run is not there, or could not be started"
+#: Names of its own, another one each time.
+_OWN_NAMES = re.compile(r"(agentos-(?:check|probe)-)\w+")
 
 _CGROUPS = Path("/sys/fs/cgroup")
 #: Where the scopes are made, so that the bounds above them are known.
@@ -409,13 +414,16 @@ class CheckRunner:
         self._clock = clock
         self._probing = asyncio.Lock()
         self._probed: tuple[float, bool] | None = None
+        #: What stood in the way when the last probe failed, for the log. A probe runs
+        #: nothing of a change, so nothing of one is in it.
+        self.said = ""
 
     async def hold_reason(self) -> str | None:
         """Why no check could run now, or ``None``. Asks at most once in ten minutes."""
         async with self._probing:
             if self._probed is None or self._clock() - self._probed[0] >= PROBE_VALID_S:
-                self._probed = (self._clock(), False)
-                with contextlib.suppress(OSError):  # no room for a folder, no check either
+                self._probed, self.said = (self._clock(), False), "no room for a folder"
+                with contextlib.suppress(OSError):  # then there is none for a check either
                     made = await asyncio.to_thread(tempfile.mkdtemp, prefix="agentos-probe-")
                     try:
                         await self._probe(Path(made))
@@ -461,9 +469,13 @@ class CheckRunner:
 
     async def _probe(self, folder: Path) -> bool:
         works = False
+        self.said = _NOTHING_TO_ASK if sys.platform.startswith("linux") else "this is not Linux"
         try:
             result = await self._confined(folder, _PROBE, PROBE_TIMEOUT_S)
             works = result.returncode == _PROBE_CODE and not result.timed_out
+            ended = "no answer in time" if result.timed_out else f"exit {result.returncode}"
+            said = _OWN_NAMES.sub(r"\1*", result.stderr.strip())[:300]
+            self.said = "" if works else said or ended
         except CannotConfineError:
             pass
         self._probed = (self._clock(), works)

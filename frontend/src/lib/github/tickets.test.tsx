@@ -4,7 +4,16 @@ import { describe, expect, it } from 'vitest'
 import { FakeRpc } from '@/test/fake-rpc'
 import { FakeWork, status, ticket } from '@/test/github-work'
 import { providersFor } from '@/test/providers'
-import { changesWait, nextStep, rowNote, stageOf, stopEffect, threadOf } from './tickets'
+import {
+  changesWait,
+  heldWhy,
+  isHeld,
+  nextStep,
+  rowNote,
+  stageOf,
+  stopEffect,
+  threadOf,
+} from './tickets'
 import { olderOf, rowsOf, useAllTickets } from './use-tickets'
 import { ticketWhy } from './words'
 
@@ -109,12 +118,78 @@ describe('a failed answer while changes are held', () => {
   })
 })
 
+describe('a change that waits because changes are held', () => {
+  const held = (reason: string, more = {}) =>
+    status({ change: { state: reason === 'disabled' ? 'off' : 'blocked', reason }, ...more })
+  const queued = ticket(7, { stage: 'queued', stageReason: 'change_held' })
+  const approved = ticket(7, { stage: 'replying', change: { attempt: 1, state: 'approved' } })
+
+  it('says why, on the ticket that waits for a run and on one that waits to be published', () => {
+    for (const one of [queued, approved]) {
+      const confine = heldWhy(one, held('cannot_confine'))!
+      expect(confine.title).toBe('This machine cannot close the check off from the rest of it')
+      // All that is needed: a container and a system service have the first two.
+      for (const needed of ['Linux', 'bubblewrap (bwrap)', 'your own user session with systemd'])
+        expect(confine.fix).toContain(needed)
+      expect(confine.setting).toBeNull()
+      expect(heldWhy(one, held('check_command_missing'))?.setting).toBe('work.change.check_command')
+      expect(heldWhy(one, held('disabled'))?.setting).toBe('work.change.enabled')
+      // GitHub's names ignore letter case, and the config has what the owner typed.
+      expect(heldWhy(one, held('disabled', { repo: 'ACME/Site' }))).not.toBeNull()
+    }
+    // What is in the way of bubblewrap stands in no text here: the log has it.
+    const { fix } = heldWhy(queued, held('cannot_confine'))!
+    expect(fix).toContain('The gateway log says what is in the way, under work.changes_held')
+  })
+
+  it.each([null, 'unreachable', 'not_signed_in (HTTP 401)', 'publish_error'])(
+    'says of an approved one that it waits, and nothing of the last try: %s',
+    (stageReason) => {
+      const one = { ...approved, stageReason }
+      const all = { state: 'blocked', reason: 'safe_mode' } as const
+      const hold = held('disabled')
+      for (const now of [hold, { ...hold, ...all, change: all }]) {
+        expect(isHeld(one, now)).toBe(true)
+        expect(rowNote(one, HERE, true)).toBeNull()
+        expect(stageOf(one, true)).toBe('The approved change waits')
+        // Nothing ends while all of GitHub work is held, so it does not say when it does.
+        const next = nextStep(one, HERE, changesWait(now), true)
+        expect(next).toBe(
+          'Publishing waits until changes are not held any more. If that takes more than 7 days from your approval, you decide again.',
+        )
+      }
+      expect(isHeld(one, status({ change: { state: 'ready', reason: null } }))).toBe(false)
+      expect(isHeld(one, undefined)).toBe(false)
+    },
+  )
+
+  it('says nothing where no change waits, or something else is in the way', () => {
+    const { change } = held('cannot_confine')
+    expect(heldWhy(queued, undefined)).toBeNull()
+    const ready = { change: { state: 'ready', reason: null } } as const
+    expect(heldWhy(queued, status(ready))).toBeNull()
+    // All of GitHub work is held: the page says that once, above the tickets.
+    const all = { state: 'blocked', reason: 'tools_reduced', change } as const
+    expect(heldWhy(queued, status(all))).toBeNull()
+    expect(heldWhy(queued, held('cannot_confine', { repo: 'acme/other' }))).toBeNull()
+    for (const other of [
+      ticket(7),
+      ticket(7, { stage: 'queued' }),
+      ticket(7, { stage: 'replying' }),
+      ticket(7, { stage: 'replying', change: { attempt: 1, state: 'published' } }),
+      ticket(7, { stage: 'needs_you', stageReason: 'run_failed' }),
+    ])
+      expect(heldWhy(other, held('cannot_confine'))).toBeNull()
+  })
+})
+
 describe('a ticket whose approved change is published', () => {
   const change = { attempt: 1, state: 'approved' } as const
   const one = (extra = {}) => ticket(7, { stage: 'replying', change, ...extra })
 
   it('says so, and until when it is tried, without any trouble', () => {
     expect(stageOf(one())).toBe('Publishing the change')
+    expect(stageOf(one(), true)).toBe('The approved change waits')
     expect(rowNote(one(), HERE)).toBeNull()
     expect(nextStep(one(), HERE)).toContain('for up to 7 days after your approval')
   })
