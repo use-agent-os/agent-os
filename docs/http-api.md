@@ -631,7 +631,7 @@ with credentials and local paths removed from `message`:
 | `403` | `agent_caller` | The caller is an agent (above). |
 | `404` | `model_not_found` | `model` names no enabled agent. |
 | `408` | `request_timeout` | The body did not arrive within `read_timeout_s` (60 s). |
-| `413` | `request_too_large` | The body is over `max_body_bytes` (20 MiB), declared or streamed. |
+| `413` | `request_too_large` | The body is over `[gateway.http] max_body_bytes` (4 MiB), declared or streamed. |
 | `429` | `rate_limit_exceeded` | More than `max_concurrent_completions` (8) completion requests in flight at once. A request counts once its body has arrived and parsed, not while it is still uploading; bodies being uploaded have a cap of their own of the same size (`429` past it too). |
 | `429` | `queue_full` | The session's queue is full. The shared rate limit (`[rate_limit]`, by transport peer, never by `X-Forwarded-For` from an untrusted peer) answers `429` too, with the gateway's own body. |
 | `500` | `turn_failed`, … | The agent's turn failed or was cancelled. |

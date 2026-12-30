@@ -1959,7 +1959,7 @@ adds nothing, and CORS never answers `*`. Environment overrides:
 ```toml
 [gateway.http]
 chat_completions = false     # serve GET /v1/models and POST /v1/chat/completions
-max_body_bytes = 20971520    # 20 MiB per request body
+max_body_bytes = 4194304     # 4 MiB per request body
 read_timeout_s = 60          # seconds for the request body to arrive
 max_concurrent_completions = 8  # completion requests in flight at once
 ```
@@ -1967,7 +1967,7 @@ max_concurrent_completions = 8  # completion requests in flight at once
 | Key | Default | Meaning |
 | --- | --- | --- |
 | `gateway.http.chat_completions` | `false` | Serve the OpenAI-compatible endpoints ([HTTP API → OpenAI-compatible endpoints](http-api.md#openai-compatible-endpoints)). The gateway token then runs any agent's turns through them. The routes are added at startup: if it was off when the gateway started, turning it on needs a restart. Turning it off by reload answers `404` at once, and if it was on at startup, turning it back on by reload works again. |
-| `gateway.http.max_body_bytes` | `20971520` | Largest request body, by `Content-Length` and by the bytes that actually arrive (chunked bodies too); past it `413`. 1 KiB to 100 MiB. |
+| `gateway.http.max_body_bytes` | `4194304` | Largest request body, by `Content-Length` and by the bytes that actually arrive (chunked bodies too); past it `413`. Only text is accepted, so 4 MiB holds about a million tokens of history; raise it for a client that sends more. 1 KiB to 100 MiB. |
 | `gateway.http.read_timeout_s` | `60` | How long the body may take to arrive; past it `408`. It does not limit how long the agent's turn runs. |
 | `gateway.http.max_concurrent_completions` | `8` | How many `POST /v1/chat/completions` requests may be in flight at once, across the gateway; one more is `429` (`code: "rate_limit_exceeded"`). The same number also caps how many request bodies may be uploading at once. Each holds a connection for up to 15 minutes while its agent works. 1 to 256; applies on reload. |
 
