@@ -87,3 +87,31 @@ async def test_skill_view_reads_a_skill_saved_with_a_mark(loader: SkillLoader, n
 
 def test_every_variant_is_listed(loader: SkillLoader) -> None:
     assert sorted(skill.name for skill in loader.load_all()) == sorted(VARIANTS)
+
+
+async def _skill_edit(name: str, **changes: str) -> str:
+    registered = get_default_registry().get("skill_edit")
+    assert registered is not None
+    return await registered.handler(name=name, **changes)
+
+
+@pytest.mark.parametrize("name", sorted(VARIANTS))
+async def test_skill_edit_keeps_what_it_was_not_asked_to_change(
+    loader: SkillLoader, name: str
+) -> None:
+    before = loader.get_by_name(name)
+    assert before is not None
+
+    await _skill_edit(name, content="New steps.")
+
+    after = loader.get_by_name(name)
+    assert after is not None
+    assert (after.description, after.content) == ("Notes helper — café", "New steps.")
+
+    await _skill_edit(name, description="Changed")
+
+    after = loader.get_by_name(name)
+    assert after is not None
+    assert (after.description, after.content) == ("Changed", "New steps.")
+    # One frontmatter, not the new one in front of the old.
+    assert Path(after.file_path).read_text(encoding="utf-8").count("name:") == 1
