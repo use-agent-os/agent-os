@@ -535,7 +535,8 @@ the API's route too, unattended, and also records `api` as who asked.
   operator's chats, an owner DM, a channel or another agent's sessions.
   `session_search` and the transcript hits of
   `memory_search(source="sessions")` (or `"all"`) are held to the same
-  sessions.
+  sessions. So is a turn its shell starts with the `agentos` CLI: a message
+  sent from there, or a goal set there, runs under the API turn's limits.
 - **Subagents** of another agent only where the agent's own
   `subagents.allow_agents` names it; every subagent keeps the same ceiling.
 - **No cron jobs, ACP harnesses, gateway control or node commands.** The
@@ -546,7 +547,8 @@ the API's route too, unattended, and also records `api` as who asked.
   the `gateway` tool could restart the gateway (when
   `[gateway_control] chat_restart` is on) or read configuration with
   `config_get`. Existing jobs cannot be listed, cloned, run or changed from
-  here.
+  here. `agentos cron add` and `cron update` from the turn's own shell are
+  refused too.
 - **Artifacts** are delivered without local paths in the reply.
 - Approvals, setup and config changes, and trades still wait for you in the
   console or the desktop app, as they do for an agent. The turn runs
