@@ -74,6 +74,15 @@ delete`, `agents team create`, `checkpoints restore`, `env
 get --reveal`, `env unset`, `wallet remove`, `cron run|remove`, `channels
 start|restart|logout`, `trade approve`, `trade dca|trigger|bracket approve`.
 
+### A config file that does not load
+
+When `config.toml` is not valid TOML, or a setting in it or in an
+`AGENTOS_GATEWAY_*` variable has a value that is not allowed, a command that
+needs the config prints the reason and exits 2. It names the line, or each
+setting, and not the value. With `--json` the error is
+`{"error": {"code": "CONFIG_ERROR", ...}}`; the `gateway` commands and `config
+reload` print text. `gateway run` exits 78, `config reload` and `acp run` exit 1.
+
 ## Run Surfaces
 
 Web UI and gateway:

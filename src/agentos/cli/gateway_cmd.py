@@ -14,6 +14,7 @@ from typing import Any
 import typer
 from rich.markup import escape
 
+from agentos.cli.config_errors import config_error_lines
 from agentos.cli.gateway_auth_prompt import (
     AuthProvisionOutcome,
     provision_public_bind_auth,
@@ -62,28 +63,16 @@ def _load_config_or_exit(config_path: str | None, *, exit_code: int = 2) -> Gate
     with the environment variable named when one is set for that key, since
     that is the setting the operator has to fix or unset.
     """
-    import tomllib
-
-    from pydantic import ValidationError
-
     try:
         return GatewayConfig.load(config_path or os.environ.get("AGENTOS_GATEWAY_CONFIG_PATH"))
-    except tomllib.TOMLDecodeError as exc:
-        console.print(
-            "[red]AgentOS config error:[/red] the config file is not valid TOML: "
-            + escape(str(exc)),
-            soft_wrap=True,
-        )
-        raise typer.Exit(exit_code) from exc
-    except ValidationError as exc:
-        console.print("[red]AgentOS config error:[/red] the gateway configuration is invalid")
-        for error in exc.errors():
-            loc = ".".join(str(part) for part in error.get("loc", ()))
-            reason = str(error.get("msg") or "invalid value")
-            env_key = "AGENTOS_GATEWAY_" + loc.upper().replace(".", "__")
-            source = f" (set by {env_key})" if env_key in os.environ else ""
-            # soft_wrap keeps the variable name on one line so it stays copy-pasteable.
-            console.print(f"  {escape(loc)}: {escape(reason)}{escape(source)}", soft_wrap=True)
+    except ValueError as exc:
+        lines = config_error_lines(exc)
+        if lines is None:
+            raise
+        # soft_wrap keeps a variable name on one line so it stays copy-pasteable.
+        console.print(f"[red]AgentOS config error:[/red] {escape(lines[0])}", soft_wrap=True)
+        for line in lines[1:]:
+            console.print(escape(line), soft_wrap=True)
         raise typer.Exit(exit_code) from exc
 
 

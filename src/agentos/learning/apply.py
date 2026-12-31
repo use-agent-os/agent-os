@@ -31,6 +31,7 @@ from agentos.learning.store import (
     now_iso,
 )
 from agentos.memory.atomic_write import atomic_write_text
+from agentos.text_encoding import read_text_honouring_bom
 
 log = structlog.get_logger(__name__)
 
@@ -223,7 +224,7 @@ class ProposalApplier:
                 "can be changed"
             )
         path = Path(existing.file_path)
-        previous = path.read_text(encoding="utf-8")
+        previous = read_text_honouring_bom(path)
         updated = _update_skill_md(
             previous,
             name=name,

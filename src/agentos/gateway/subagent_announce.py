@@ -1453,15 +1453,23 @@ async def chat_behind_wakes(task_id: Any, *, session_manager: Any | None) -> Not
 
     ``None`` when that was not a chat's message, or its route is not known.
     """
+    turn = await chat_turn_behind_wakes(task_id, session_manager=session_manager)
+    if turn is not None:
+        target = envelope_from_task(turn, input_provenance={}, metadata={}).reply_target
+        if target is not None and target.kind == "channel" and target.channel_name:
+            return (target.channel_name, target.to, target.thread_id)
+    return None
+
+
+async def chat_turn_behind_wakes(task_id: Any, *, session_manager: Any | None) -> Any | None:
+    """The chat message's turn that began the work of the turn *task_id*, if one did."""
     try:
         turn = await _turn_behind_wakes(task_id, session_manager=session_manager)
     except Exception:  # noqa: BLE001 - what is sent still goes, by the parent's fields
         log.warning("subagent_announce.notice_route_read_failed", exc_info=True)
         return None
     if turn is not None and _row_value(turn, "run_kind") == run_kinds.CHANNEL_TURN:
-        target = envelope_from_task(turn, input_provenance={}, metadata={}).reply_target
-        if target is not None and target.kind == "channel" and target.channel_name:
-            return (target.channel_name, target.to, target.thread_id)
+        return turn
     return None
 
 
@@ -1474,10 +1482,29 @@ def is_wake_provenance(provenance: Any) -> bool:
     )
 
 
+def turn_it_carries_on(provenance: Any) -> str | None:
+    """The turn that a turn with this input provenance carries on, if it does.
+
+    A wake carries on the turn that spawned the group it reports, a turn
+    resumed after a restart the one that was cut short.
+    """
+    from agentos.gateway.turn_recovery import RECOVERY_SOURCE_TOOL
+
+    if not isinstance(provenance, dict) or provenance.get("kind") != "internal_system":
+        return None
+    if is_wake_provenance(provenance):
+        task_id = provenance.get("parent_task_id")
+    elif provenance.get("source_tool") == RECOVERY_SOURCE_TOOL:
+        task_id = provenance.get("origin_task_id")
+    else:
+        return None
+    return task_id if isinstance(task_id, str) and task_id else None
+
+
 async def _turn_behind_wakes(task_id: Any, *, session_manager: Any) -> Any | None:
     """The turn *task_id*, or for a wake turn the one its chain of wakes began with.
 
-    A wake's provenance names the turn that spawned the group it reports.
+    Also followed through a turn that a restart cut short and resumed.
     ``None`` when a turn on the way is not on record, or ran on another session.
     """
     session_key: Any = None
@@ -1493,9 +1520,10 @@ async def _turn_behind_wakes(task_id: Any, *, session_manager: Any) -> Any | Non
         session_key = ran_on
         details = _row_value(turn, "details")
         provenance = details.get("input_provenance") if isinstance(details, dict) else None
-        if not isinstance(provenance, dict) or not is_wake_provenance(provenance):
-            return turn
-        task_id = provenance.get("parent_task_id")
+        before = turn_it_carries_on(provenance)
+        if before is None or _row_value(turn, "run_kind") == run_kinds.CHANNEL_TURN:
+            return turn  # a chat message's resumed turn has that chat's route itself
+        task_id = before
     return None
 
 
