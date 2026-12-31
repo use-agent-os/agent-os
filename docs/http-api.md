@@ -911,7 +911,7 @@ before relying on it.
   checkpoint takes runs as the next turn. When the running turn does not check
   (a coding-harness turn, a turn still starting) `steer` still replaces it.
   A `noMemoryCapture` message steers too; the turn it joins then skips
-  memory capture. The send answer carries `task_id` and the effective
+  memory capture, and so do the subagents and wakes it causes from then on. The send answer carries `task_id` and the effective
   `queue_mode` (`steer`, `interrupt`, `followup`, `collect`); an explicit
   `steer` that fell back to interrupt also carries `steer_fallback`:
   `attachments` (a message with attachments always starts its own turn) or
