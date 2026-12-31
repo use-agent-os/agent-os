@@ -56,7 +56,7 @@ import { SubagentAvatar } from '@/web/features/chat/panels/session/SubagentAvata
 import { sessionKeyToPath } from '@/web/shell/session-url'
 import { answerRow } from '@/web/shell/answer-press'
 import '@/web/styles/setup-proposal.css'
-import { UnlockButton, useUnlock } from './unlock'
+import { UnlockApprovalsButton, useUnlock } from './unlock'
 
 const STATUS_TONE: Record<ProposalState, 'warn' | 'ok' | 'danger' | 'neutral' | 'info'> = {
   pending: 'warn',
@@ -344,7 +344,7 @@ function Actions({ proposal, editable }: { proposal: SetupProposal; editable: bo
             <p className="font-medium">{t('webSetup.lockedTitle')}</p>
             <p className="text-small text-text-muted">{t('webSetup.lockedBody')}</p>
           </div>
-          <UnlockButton />
+          <UnlockApprovalsButton />
         </div>
       ) : null}
 

@@ -78,7 +78,7 @@ export function leaveUnlock({ from, around, place, back, onProved }: Asked, prov
 }
 
 /** The small prompt's button: **Unlock**. */
-export function UnlockButton() {
+export function UnlockApprovalsButton() {
   return (
     <Button
       size="sm"

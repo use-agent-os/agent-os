@@ -53,7 +53,7 @@ import {
 import { Input } from '@/web/components/ui/input'
 import { EmptyState, ErrorState, LoadingRegion, Skeleton } from '@/web/components/ui/states'
 import { Switch } from '@/web/components/ui/switch'
-import { UnlockButton, useUnlock } from '@/web/features/setup/unlock'
+import { UnlockApprovalsButton, useUnlock } from '@/web/features/setup/unlock'
 import { afterConfigWrite } from '../config-editor'
 import { useRegisterFields } from '../fields'
 import { Disclosure, Notice, SectionActions } from '../ui'
@@ -668,7 +668,12 @@ export function AgentsSection() {
       </SectionActions>
       {lockedOut && write.code === 'custom' ? (
         // Not while the gateway is away: then that is the reason.
-        <Notice tone="neutral" icon={<Lock />} actions={<UnlockButton />} className="text-small">
+        <Notice
+          tone="neutral"
+          icon={<Lock />}
+          actions={<UnlockApprovalsButton />}
+          className="text-small"
+        >
           {write.reason}
         </Notice>
       ) : (

@@ -18,7 +18,7 @@ import { SubagentAvatar } from '@/web/features/chat/panels/session/SubagentAvata
 import { answerRow } from '@/web/shell/answer-press'
 import '@/web/styles/setup-proposal.css'
 import { DiffView, RestartBanner } from './SetupProposalCard'
-import { UnlockButton, useUnlock } from './unlock'
+import { UnlockApprovalsButton, useUnlock } from './unlock'
 
 /** Whether this proposal reads as "applied at once" (or its undo), not as a request to decide. */
 export function isAppliedCard(proposal: SetupProposal): boolean {
@@ -178,7 +178,7 @@ export function AppliedSetupCard({ proposal }: { proposal: SetupProposal }) {
             <div className="sp-locked" role="note">
               <Lock aria-hidden className="size-4 shrink-0" />
               <p className="min-w-0 flex-1 text-small">{t('webSetup.undoLocked')}</p>
-              <UnlockButton />
+              <UnlockApprovalsButton />
             </div>
           ) : null}
           <div ref={answerRow} className="flex flex-wrap items-center gap-2">
