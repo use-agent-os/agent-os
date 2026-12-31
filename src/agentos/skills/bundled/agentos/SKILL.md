@@ -372,7 +372,9 @@ Default port **18791**, loopback bind. `--listen HOST` overrides
 `--bind` (use `--port PORT` to specify port, e.g. `--listen 0.0.0.0 --port 18791`).
 `--bind-mode lan|tailnet|loopback|custom` (or `[gateway] bind`) picks a listener
 without naming an address; `tailnet` fails rather than fall back to `0.0.0.0`.
-`status`/`stop`/`restart` follow the mode `start` recorded.
+`status`/`stop`/`restart` follow the mode `start` recorded. When the gateway
+ends before it is ready (port taken, bad config), `start` exits 1 at once with
+`GATEWAY_EXITED`, the reason and the log's path.
 `gateway status` (and `--json`) reports **both**
 the installed CLI version (`cliVersion`) and the running gateway's version
 (`gatewayVersion`); a `versionMismatch` diagnostic means the gateway is running

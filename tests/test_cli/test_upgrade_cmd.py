@@ -1266,3 +1266,22 @@ def test_fresh_process_clean_exit_without_result_says_so(
 
     assert result.exit_code == 1
     assert "without reporting a result" in result.output
+
+
+def test_a_failed_start_keeps_the_brackets_of_its_reason(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """The reason comes from the gateway's log and is not markup."""
+    manager = _FakeLifecycleManager([])
+    failed = types.SimpleNamespace(
+        exit_code=1, message="set [gateway] bind [/x]", code="", state="start_failed"
+    )
+    monkeypatch.setattr(manager, "start", lambda: failed)
+    _install_fake_lifecycle(monkeypatch, manager)
+
+    verified = upgrade_cmd._restart_and_verify(
+        config_path=None, expected_version="99999.2.0", json_output=False, start_only=True
+    )
+
+    assert verified is False
+    assert "set [gateway] bind [/x]" in capsys.readouterr().out
