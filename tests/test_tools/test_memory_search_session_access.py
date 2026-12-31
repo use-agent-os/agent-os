@@ -113,6 +113,37 @@ class _Retriever:
         return [hit for hit in hits if opts.source is None or hit.source is opts.source]
 
 
+class _RankedRetriever:
+    """Hits in rank order, honouring ``opts.max_results`` like the real one.
+
+    The plain ``_Retriever`` above returns every hit whatever limit it was
+    given, so it cannot show a readable hit being crowded out of the cut
+    by stronger hidden ones ahead of it.
+    """
+
+    def __init__(self, ranked: list[tuple[str, MemorySource]]) -> None:
+        self.ranked = ranked
+        self.limits: list[int] = []
+
+    async def search(self, _query: str, opts: Any, **_kwargs: Any) -> list[MemorySearchResult]:
+        self.limits.append(opts.max_results)
+        hits = [
+            MemorySearchResult(
+                chunk_id=f"chunk-{index}",
+                path=path,
+                source=source,
+                start_line=1,
+                end_line=2,
+                snippet=f"budget hit {path}",
+                score=0.9 - index * 0.01,
+                text=f"budget hit {path}",
+            )
+            for index, (path, source) in enumerate(self.ranked)
+            if opts.source is None or source is opts.source
+        ]
+        return hits[: opts.max_results]
+
+
 @pytest.fixture
 def manager(monkeypatch: pytest.MonkeyPatch) -> _Manager:
     mgr = _Manager()
@@ -145,7 +176,7 @@ async def _search(
     ctx: ToolContext | None,
     tmp_path: Any,
     *,
-    retriever: _Retriever | None = None,
+    retriever: _Retriever | _RankedRetriever | None = None,
     **kwargs: Any,
 ) -> str:
     registry = ToolRegistry()
@@ -299,3 +330,69 @@ async def test_the_default_source_never_reaches_sessions(
     assert _sessions_in(output) == set()
     # No session hit to judge, so no lookup either.
     assert manager.id_lookups == []
+
+
+@pytest.mark.asyncio
+async def test_hidden_hits_do_not_crowd_out_readable_ones(manager: _Manager, tmp_path: Any) -> None:
+    """Over-fetch before the readability filter, then trim to the request.
+
+    The three strongest hits are sessions an API turn may not read and the
+    two it may read rank behind them, so cutting at ``max_results=2``
+    before filtering would return nothing at all.
+    """
+    ranked = [
+        (_path(OPS_MAIN), MemorySource.sessions),
+        (_path(OPS_OTHER), MemorySource.sessions),
+        (_path(OPS_CHILD), MemorySource.sessions),
+        (_path(OPS_API), MemorySource.sessions),
+        (_path(OPS_API_CHILD), MemorySource.sessions),
+    ]
+    retriever = _RankedRetriever(ranked)
+    ctx = _ctx(CallerKind.API, session_key=OPS_API)
+    output = await _search(ctx, tmp_path, retriever=retriever, source="sessions", max_results=2)
+    assert _sessions_in(output) == {OPS_API, OPS_API_CHILD}
+    for hidden in (OPS_MAIN, OPS_OTHER, OPS_CHILD):
+        assert f"budget hit {_path(hidden)}" not in output
+    # Bounded over-fetch: four times the request, not an open-ended scan.
+    assert retriever.limits == [8]
+
+
+@pytest.mark.asyncio
+async def test_over_fetch_trims_back_to_the_requested_count(
+    manager: _Manager, tmp_path: Any
+) -> None:
+    """``source="all"`` over-fetches too, and never returns more than asked."""
+    ranked = [
+        (_path(OPS_MAIN), MemorySource.sessions),
+        (_path(OPS_OTHER), MemorySource.sessions),
+        (_path(OPS_API), MemorySource.sessions),
+        (NOTE_PATH, MemorySource.memory),
+        (_path(OPS_API_CHILD), MemorySource.sessions),
+        ("memory/more.md", MemorySource.memory),
+    ]
+    retriever = _RankedRetriever(ranked)
+    ctx = _ctx(CallerKind.API, session_key=OPS_API)
+    output = await _search(ctx, tmp_path, retriever=retriever, source="all", max_results=3)
+    assert _sessions_in(output) == {OPS_API, OPS_API_CHILD}
+    assert NOTE_PATH in output
+    # The fourth readable hit was fetched, then trimmed away.
+    assert "memory/more.md" not in output
+    assert "[3]" in output
+    assert "[4]" not in output
+    assert retriever.limits == [12]
+
+
+@pytest.mark.asyncio
+async def test_curated_memory_search_does_not_over_fetch(manager: _Manager, tmp_path: Any) -> None:
+    """No session hit can be filtered out of a curated search: no over-fetch."""
+    ranked = [
+        ("memory/one.md", MemorySource.memory),
+        ("memory/two.md", MemorySource.memory),
+        ("memory/three.md", MemorySource.memory),
+    ]
+    retriever = _RankedRetriever(ranked)
+    output = await _search(_ctx(), tmp_path, retriever=retriever, source="memory", max_results=2)
+    assert "memory/one.md" in output
+    assert "memory/two.md" in output
+    assert "memory/three.md" not in output
+    assert retriever.limits == [2]
