@@ -418,7 +418,7 @@ def test_a_text_mode_subprocess_names_its_encoding(script: Path) -> None:
 def test_the_guard_actually_sees_every_script() -> None:
     """If the glob ever stops matching, the guard passes vacuously; pin the
     count the sweep was done against so a silent zero is caught."""
-    assert len(SCRIPTS) >= 50
+    assert len(SCRIPTS) >= 49
 
 
 def test_the_shared_helper_is_not_copied_anywhere() -> None:

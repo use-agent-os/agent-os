@@ -131,7 +131,6 @@ SKILLS = Path(__file__).resolve().parents[2] / "src" / "agentos" / "skills" / "b
     ("relative", "function"),
     [
         ("senior-unilp-manager/scripts/unilp/chains.py", "require_http_url"),
-        ("poolsdotfun-token-launcher/scripts/poolsfun/chains.py", "require_http_url"),
     ],
 )
 @pytest.mark.parametrize("url", [WSS, NO_HOST, f"file:///v2/{RPC_KEY}"])

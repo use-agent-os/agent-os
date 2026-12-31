@@ -84,9 +84,8 @@ The bundled `robinhood-agentic-trading` skill encodes the operating rules:
 
 These install with AgentOS and load on demand. Skills marked
 `risk: high` declare `signing` capability. The ones that sign with a hot-wallet
-key of their own (`senior-unilp-manager`, `poolsdotfun-token-launcher`,
-`gmgn-swap`, `gmgn-cooking`) never see that key in the agent's shell; AgentOS
-passes it to a single direct run of the skill's entry point, and asks you to
+key of their own (`senior-unilp-manager`, `gmgn-swap`, `gmgn-cooking`) never
+see that key in the agent's shell; AgentOS passes it to a single direct run of the skill's entry point, and asks you to
 approve any run that moves funds — see [Safety model](#safety-model).
 
 | Skill | What it does |
@@ -163,8 +162,7 @@ calls themselves, and the model turns you route to a remote provider.
 Trading skills are held to a stricter standard than ordinary tools.
 
 - **Your approval for every skill write that moves funds.** The skill
-  hot-wallet keys — `UNIV4_LP_PRIVATE_KEY`, `POOLSFUN_PRIVATE_KEY`,
-  `GMGN_PRIVATE_KEY` — are held back from every process the agent can drive
+  hot-wallet keys — `UNIV4_LP_PRIVATE_KEY`, `GMGN_PRIVATE_KEY` — are held back from every process the agent can drive
   (its shell, `execute_code`, cron scripts, MCP servers, coding agents). AgentOS
   hands one only to a direct invocation of that skill's own entry point, runs
   its packaged copy itself without a shell, and for a `--broadcast`, a ratchet
