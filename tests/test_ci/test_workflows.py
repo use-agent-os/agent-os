@@ -329,6 +329,14 @@ def test_ci_change_classifier_runs_frontend_gate_for_event_registry_inputs(
         assert outputs["runtime_changed"] == "true", path
 
 
+def test_ci_change_classifier_runs_frontend_gate_for_the_gateway_config(tmp_path: Path) -> None:
+    """sign-terms.test.ts (frontend gate) compares the console's secret config
+    keys with the ones in the gateway's config.py."""
+    outputs = _classify_changed_files(tmp_path, ["src/agentos/gateway/config.py"])
+    assert outputs["frontend_changed"] == "true"
+    assert outputs["runtime_changed"] == "true"
+
+
 def test_ci_change_classifier_runs_desktop_check_for_desktop_and_its_console_imports(
     tmp_path: Path,
 ) -> None:

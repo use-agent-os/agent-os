@@ -42,7 +42,8 @@ mark_release_changed() {
 
 # The frontend source gate (tsc, eslint, prettier, vitest) reads frontend/
 # plus, via event-registry.test.ts, the desktop renderer's rpc listeners and
-# the gateway event registry (_events.json); other Python-only changes skip it.
+# the gateway event registry (_events.json), and, via sign-terms.test.ts, the
+# secret keys in gateway/config.py; other Python-only changes skip it.
 mark_frontend_changed() {
   docs_only=false
   frontend_changed=true
@@ -131,6 +132,12 @@ while IFS= read -r path || [[ -n "${path}" ]]; do
       # The registry event-registry.test.ts checks client listeners against:
       # renaming/registering an event must run the frontend gate, or the
       # failure only surfaces on main after the merge.
+      mark_runtime_changed
+      mark_frontend_changed
+      ;;
+    src/agentos/gateway/config.py)
+      # sign-terms.test.ts holds the console's list of secret config keys to
+      # the one here; same reason as above.
       mark_runtime_changed
       mark_frontend_changed
       ;;
