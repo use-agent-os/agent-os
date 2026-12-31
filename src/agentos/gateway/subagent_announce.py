@@ -1440,19 +1440,37 @@ async def _notice_route(
     a chat message's, or its route is not known. A wake turn runs on the
     session's last route too: it answers for the turn that caused it.
     """
+    chat = await chat_behind_wakes(parent_task_id, session_manager=session_manager)
+    return chat or (
+        getattr(parent, "last_channel", None),
+        getattr(parent, "last_to", None),
+        getattr(parent, "last_thread_id", None),
+    )
+
+
+async def chat_behind_wakes(task_id: Any, *, session_manager: Any | None) -> NoticeRoute | None:
+    """The chat whose message began the work of the turn *task_id*, from the ledger.
+
+    ``None`` when that was not a chat's message, or its route is not known.
+    """
     try:
-        turn = await _turn_behind_wakes(parent_task_id, session_manager=session_manager)
-    except Exception:  # noqa: BLE001 - the notice still goes, by the parent's fields
+        turn = await _turn_behind_wakes(task_id, session_manager=session_manager)
+    except Exception:  # noqa: BLE001 - what is sent still goes, by the parent's fields
         log.warning("subagent_announce.notice_route_read_failed", exc_info=True)
-        turn = None
+        return None
     if turn is not None and _row_value(turn, "run_kind") == run_kinds.CHANNEL_TURN:
         target = envelope_from_task(turn, input_provenance={}, metadata={}).reply_target
         if target is not None and target.kind == "channel" and target.channel_name:
             return (target.channel_name, target.to, target.thread_id)
+    return None
+
+
+def is_wake_provenance(provenance: Any) -> bool:
+    """Whether a turn with this input provenance was started by finished subagents."""
     return (
-        getattr(parent, "last_channel", None),
-        getattr(parent, "last_to", None),
-        getattr(parent, "last_thread_id", None),
+        isinstance(provenance, dict)
+        and provenance.get("kind") == "internal_system"
+        and provenance.get("source_tool") == "subagent_completion"
     )
 
 
@@ -1475,11 +1493,7 @@ async def _turn_behind_wakes(task_id: Any, *, session_manager: Any) -> Any | Non
         session_key = ran_on
         details = _row_value(turn, "details")
         provenance = details.get("input_provenance") if isinstance(details, dict) else None
-        if (
-            not isinstance(provenance, dict)
-            or provenance.get("kind") != "internal_system"
-            or provenance.get("source_tool") != "subagent_completion"
-        ):
+        if not isinstance(provenance, dict) or not is_wake_provenance(provenance):
             return turn
         task_id = provenance.get("parent_task_id")
     return None
