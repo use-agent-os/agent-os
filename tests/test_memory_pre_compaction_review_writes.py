@@ -295,7 +295,8 @@ async def test_the_review_log_names_what_was_written_but_not_its_text(
     """After a forget, the saved text must not survive in the logs."""
     import structlog
 
-    secret_entry = "The user's badge number is 4471."
+    # No number: the logs hold ids and times, which can have any few digits in them.
+    secret_entry = "The user's badge word is zephyr."
     secret_note = "The vault code is kept in the blue binder."
     secret_removal = "short answers"
     await harness.start(
@@ -311,7 +312,7 @@ async def test_the_review_log_names_what_was_written_but_not_its_text(
         assert await _pre_compaction_review(harness) == "ran"
 
     rendered = repr(logs)
-    for text in (secret_entry, secret_note, secret_removal, "4471", "blue binder"):
+    for text in (secret_entry, secret_note, secret_removal, "zephyr", "blue binder"):
         assert text not in rendered
     (done,) = [entry for entry in logs if entry.get("event") == "memory_nudge.review_done"]
     # The refused remove is a tool reply, not an exception; it still did not write.
