@@ -66,6 +66,7 @@ class _Runner:
                 "allowed_tools": None if ctx.allowed_tools is None else set(ctx.allowed_tools),
                 "provenance": dict(kwargs.get("input_provenance") or {}),
                 "persisted_user_message_id": kwargs.get("persisted_user_message_id"),
+                "no_memory_capture": kwargs.get("no_memory_capture"),
             }
         )
         if self.release is not None:
@@ -334,6 +335,23 @@ async def test_unanswered_message_resumes_with_the_full_tool_set(env: _Env) -> N
         "unanswered_input",
         1,
     )
+
+
+@pytest.mark.parametrize("skips", [True, False, None])
+async def test_a_resume_skips_memory_capture_when_the_interrupted_turn_did(
+    tmp_path: Path, skips: bool | None
+) -> None:
+    """Every attempt does. ``None``: a row without the flag."""
+    details = {} if skips is None else {"no_memory_capture": skips}
+    first = _Env(tmp_path)
+    await first.open(fail=1)
+    await _interrupted_session(first, tail="none", details=details)
+    recovery = first.recovery(max_attempts=2)
+    await recovery.scan()
+    await recovery.wait_idle(timeout=RECOVERY_IDLE_TIMEOUT_S)
+    assert first.runner is not None
+    assert [turn["no_memory_capture"] for turn in first.runner.turns] == [skips is True] * 2
+    await first.close()
 
 
 async def test_completed_round_resumes_normally(env: _Env) -> None:

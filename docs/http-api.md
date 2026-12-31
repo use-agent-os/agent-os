@@ -526,11 +526,12 @@ requests without the header and the agent's normal routing unchanged.
 
    **What outlives it.** A throwaway turn cannot write long-term memory (the
    `memory` write tools are not offered, and automatic memory capture is
-   off, also for a turn a finished subagent or background command wakes on
-   the session), schedules no cron job (no API turn does, see below), and its
-   subagents and the background processes it started end with it. What its
-   tools did outside the session stays: files written in the workspace,
-   commands run, messages sent, anything changed through another service.
+   off, also for its subagents and for a turn a finished subagent or
+   background command wakes on the session), schedules no cron job (no API
+   turn does, see below), and its subagents and the background processes it
+   started end with it. What its tools did outside the session stays: files
+   written in the workspace, commands run, messages sent, anything changed
+   through another service.
 
 **History.** OpenAI clients resend the whole conversation on every request.
 In a session that keeps its own history (1 and 2 above) only the trailing
