@@ -16,14 +16,16 @@ import shutil
 import subprocess
 import threading
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Iterable
 from dataclasses import dataclass
 from pathlib import Path, PureWindowsPath
+from typing import Any
 
 import pytest
 
 from agentos.sandbox.sensitive_paths import ProtectedPlaces
 from agentos.tools import confined_git
+from agentos.tools.builtin import git as git_tools
 from agentos.tools.types import SafeToolError
 from tests.test_tools import test_git_confinement as shared
 from tests.test_tools.test_git_confinement import TOOLS, _caller, _git, _repo, posix_programs
@@ -301,9 +303,9 @@ def _in_many_folders(repo: Path, name: str, data: bytes) -> None:
             first = path
 
 
-def _long_names(repo: Path) -> int:
-    """How many names of 4 KB the test writes: fewer for a system that ignores case."""
-    return 50 if (repo / ".GIT").exists() else 5_000
+def _long_names(count: int) -> list[tuple[str, int]]:
+    """Long names. A test has 100 of them at most."""
+    return [(f"{number}/" + "a/" * 2_000, 0o100644) for number in range(count)]
 
 
 FULL = 64 * 1024
@@ -327,8 +329,9 @@ LONG: dict[str, Callable[[Path], None]] = {
         r, b"".join(b'[filter "%d"]\nclean = x\n' % number for number in range(60_000))
     ),
     "many settings": lambda r: _config(r, b"[a]\n" + b"b = c\n" * 400_000),
-    "long names in the index": lambda r: _write_index(
-        r, [(f"{number}/" + "a/" * 2_000, 0o100644) for number in range(_long_names(r))], "1" * 40
+    "long names in the index": lambda r: _write_index(r, _long_names(100), "1" * 40),
+    "long names in one folder": lambda r: _write_index(
+        r, [("a/" * 2_000 + str(number), 0o100644) for number in range(5_000)], "1" * 40
     ),
     "settings up to the limit": lambda r: _config(r, b"[a]\n" + b"b = c\n" * 49_000),
     "many names in the index": lambda r: _write_index(
@@ -384,6 +387,112 @@ async def test_a_name_too_long_for_a_file_is_refused(built: Path, tmp_path: Path
     _write_index(repo, [("a/.b" * 3_000, 0o100644)], "1" * 40)
     result = await _caller(tmp_path / "outer" / "ws", confined=True)("git_status", workdir="repo")
     assert "a path in the repository cannot be understood" in result.content
+
+
+TOO_MANY_FOLDERS = "the index of the repository names too many folders with long paths"
+
+
+@pytest.mark.parametrize("ignores_case", ["true", "false"])
+@pytest.mark.parametrize("tool", ["git_status", "git_diff", "git_commit"])
+async def test_folders_are_counted_before_git_keeps_them(
+    built: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, tool: str, ignores_case: str
+) -> None:
+    """Whatever git is told of case."""
+    shutil.copytree(built, tmp_path / "outer", symlinks=True)
+    repo = tmp_path / "outer" / "ws" / "repo"
+    _config(repo, f"[core]\n\tignoreCase = {ignores_case}\n".encode())
+    index = (repo / ".git" / "index").read_bytes()
+    _write_index(repo, _long_names(40), _git(repo, "rev-parse", "HEAD:a.txt"))
+    ran: list[tuple[str, ...]] = []
+    run = git_tools._exec_git
+
+    async def noted(args: tuple[str, ...], *rest: Any, **how: Any) -> tuple[int, bytes]:
+        ran.append(args)
+        return await run(args, *rest, **how)
+
+    monkeypatch.setattr(git_tools, "_exec_git", noted)
+    call = _caller(tmp_path / "outer" / "ws", confined=True)
+    assert TOO_MANY_FOLDERS in (await call(tool, workdir="repo")).content
+    # Settings and the list of the index need no memory for the folders. All else may.
+    assert [args for args in ran if not {"config", "rev-parse", "--stage"} & {*args}] == []
+
+    # The history is read without the index, and the owner's own turn is as it was.
+    assert not (await call("git_log", workdir="repo")).is_error
+    owner = _caller(tmp_path / "outer" / "ws", confined=False)
+    if tool != "git_commit":
+        assert "git blocked" not in (await owner(tool, workdir="repo")).content
+    (repo / ".git" / "index").write_bytes(index)
+    assert not (await call("git_status", workdir="repo")).is_error
+
+
+def _listing(names: Iterable[str]) -> bytes:
+    """What git prints of an index with these *names*."""
+    return b"".join(b"H 100644 %s 0\t%s\0" % (b"1" * 40, name.encode()) for name in names)
+
+
+def _folder_bytes(ws: Path, *names: str) -> int:
+    look = _look(ws)
+    look._index(_listing(names))
+    return look._folder_bytes
+
+
+def test_a_folder_in_the_index_counts_once_with_its_whole_path(
+    ws: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    each = confined_git._FOLDER_BYTES
+    assert _folder_bytes(ws, "file") == 0
+    assert _folder_bytes(ws, "ab/cd/file") == 2 * each + len("ab") + len("ab/cd")
+    # In any order. In capitals it is another one, which a commit makes a tree of.
+    once = _folder_bytes(ws, "ab/cd/file")
+    assert _folder_bytes(ws, "ab/cd/x", "ab/y", "ab/cd/x2") == once
+    assert _folder_bytes(ws, "ab/x", "ab/cd/x") == once
+    assert _folder_bytes(ws, "ab/cd/x", "ab/CD/x") == once + each + len("ab/CD")
+    assert _folder_bytes(ws, "ab/cd/x", "AB/cd/x") == 2 * once
+    assert _folder_bytes(ws, "ab//x") == 2 * each + len("ab") + len("ab/")
+    with monkeypatch.context() as patch:
+        patch.setattr(os, "name", "nt")
+        assert _folder_bytes(ws, "ab\\cd\\file") == once
+
+
+def test_no_more_folders_are_kept_than_there_may_be(
+    ws: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The one who counts them keeps them too, so it stops at the first one too many."""
+    monkeypatch.setattr(confined_git, "MAX_FOLDER_BYTES", 100_000)
+    look, each = _look(ws), _folder_bytes(ws, "0/a/b/c/file")
+    with pytest.raises(SafeToolError, match=TOO_MANY_FOLDERS):
+        look._index(_listing(f"{number % 10}{number}/a/b/c/file" for number in range(5_000)))
+    assert look._folder_bytes < 100_000 + 2 * each
+
+
+def test_the_folders_of_all_indexes_of_a_call_are_counted(ws: Path) -> None:
+    """A commit looks at the index of each submodule as well."""
+    look, listing = _look(ws), _listing(name for name, _ in _long_names(20))
+    look._index(listing)
+    with pytest.raises(SafeToolError, match=TOO_MANY_FOLDERS):
+        look._index(listing)
+
+
+def _nested(number: int) -> str:
+    package = number // 8
+    around = (f"node_modules/some-package-{package % (k + 40)}" for k in range(1 + package % 12))
+    return "/".join((*around, f"package-{package}/lib/file-{number}.js"))
+
+
+@pytest.mark.parametrize(
+    "name",
+    [
+        _nested,  # 26 folders deep, and more folders than files
+        lambda number: f"{'a-folder-with-a-long-name/' * 9}folder-{number}/index.md",
+        lambda number: f"{'d/' * 200}m{number // 10}/file-{number}.c",
+    ],
+    ids=["packages in packages", "a long path for each file", "200 deep"],
+)
+def test_an_ordinary_index_is_far_from_the_limit(ws: Path, name: Callable[[int], str]) -> None:
+    """The limit on files lets few more than these through in the first layout."""
+    look = _look(ws)
+    look._index(_listing(map(name, range(130_000))))
+    assert look._folder_bytes < confined_git.MAX_FOLDER_BYTES / 2
 
 
 async def test_too_many_programs_to_switch_off_is_said(built: Path, tmp_path: Path) -> None:

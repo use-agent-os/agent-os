@@ -737,7 +737,7 @@ async def test_what_git_uses_in_place_of_a_repository_setting(
     repo = _repo(ws / "repo")
     _git(repo, "config", key, given)
 
-    async def git(*args: str, cwd: Path, env: object = None) -> bytes:
+    async def git(*args: str, cwd: Path, **_: object) -> bytes:
         return subprocess.run(["git", *args], cwd=cwd, check=True, capture_output=True).stdout
 
     found = await confined_git.find(repo, (ws,), ProtectedPlaces.of((ws,), workspace=ws))

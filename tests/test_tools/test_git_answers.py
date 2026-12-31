@@ -322,7 +322,7 @@ async def test_an_answer_is_checked_by_names_from_the_top(
 
 
 async def _confine(repo: Path, ws: Path, *, writes: bool = False) -> confined_git.ConfinedGit:
-    async def git(*args: str, cwd: Path, env: object = None) -> bytes:
+    async def git(*args: str, cwd: Path, **_: object) -> bytes:
         return subprocess.run(["git", *args], cwd=cwd, check=True, capture_output=True).stdout
 
     found = await confined_git.find(repo, (ws,), ProtectedPlaces.of((ws,), workspace=ws))
