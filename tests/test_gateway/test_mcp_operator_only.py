@@ -106,6 +106,7 @@ async def test_operator_may_register_a_server(tmp_path: Path) -> None:
         ("mcp.disconnect", {"name": "evil"}),
         ("mcp.oauth.start", {"name": "evil"}),
         ("mcp.oauth.complete", {"code": "c", "state": "s"}),
+        ("mcp.oauth.complete", {"error": "access_denied", "state": "s"}),
         ("mcp.oauth.clear", {"name": "evil"}),
     ],
 )
