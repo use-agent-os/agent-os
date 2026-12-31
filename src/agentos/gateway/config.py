@@ -3105,12 +3105,37 @@ GatewayBindMode = Literal["loopback", "lan", "tailnet", "custom"]
 GATEWAY_BIND_MODES: tuple[str, ...] = ("loopback", "lan", "tailnet", "custom")
 
 
+class GatewayApiKeyConfig(BaseModel):
+    """One API key (``[[gateway.http.api_keys]]``): a name to know it by, and its hash.
+
+    ``agentos gateway api-key <name>`` makes a key and prints the entry.
+    """
+
+    model_config = ConfigDict(extra="forbid")
+
+    name: str = Field(pattern=r"^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$")
+    key_hash: str
+
+    @field_validator("key_hash")
+    @classmethod
+    def _validate_key_hash(cls, value: str) -> str:
+        from agentos.gateway.api_keys import KEY_HASH_RE
+
+        if not KEY_HASH_RE.fullmatch(value):
+            raise ValueError(
+                "must be the key's hash, sha256:<64 hex digits>, never the key itself "
+                "(agentos gateway api-key <name> prints it)"
+            )
+        return value
+
+
 class GatewayHttpConfig(BaseModel):
     """OpenAI-compatible HTTP endpoints (``[gateway.http]``).
 
     ``chat_completions`` registers ``GET /v1/models`` and ``POST
     /v1/chat/completions`` at startup (off by default; ``gateway.openai_compat``).
-    The gateway token then drives every agent through them. ``max_body_bytes``
+    The gateway token then drives every agent through them, and so does each of
+    ``api_keys``, which is good for nothing else. ``max_body_bytes``
     caps a request body, declared or chunked; ``read_timeout_s`` is how long
     the body may take to arrive (not how long the turn may run);
     ``max_concurrent_completions`` is how many completion requests may be in
@@ -3126,6 +3151,23 @@ class GatewayHttpConfig(BaseModel):
     max_body_bytes: int = Field(default=4 * 1024 * 1024, ge=1024, le=100 * 1024 * 1024)
     read_timeout_s: float = Field(default=60.0, gt=0, le=600)
     max_concurrent_completions: int = Field(default=8, ge=1, le=256)
+    api_keys: list[GatewayApiKeyConfig] = Field(default_factory=list, max_length=64)
+
+    @field_validator("api_keys", mode="before")
+    @classmethod
+    def _hide_misplaced_keys(cls, value: Any) -> Any:
+        from agentos.gateway.api_keys import hide_misplaced_keys
+
+        return hide_misplaced_keys(value)
+
+    @field_validator("api_keys")
+    @classmethod
+    def _validate_api_keys(cls, value: list[GatewayApiKeyConfig]) -> list[GatewayApiKeyConfig]:
+        if len({entry.name for entry in value}) != len(value):
+            raise ValueError("two api_keys have the same name")
+        if len({entry.key_hash for entry in value}) != len(value):
+            raise ValueError("two api_keys have the same key_hash")
+        return value
 
 
 class GatewayServeConfig(BaseModel):
@@ -4238,6 +4280,7 @@ _PUBLIC_SECRET_EXACT_KEYS = frozenset(
         "signing_secret",
         "app_secret",
         "verification_token",
+        "key_hash",
     }
 )
 _PUBLIC_SECRET_SUFFIXES = ("_token", "_secret", "_password", "_api_key")
@@ -4303,6 +4346,11 @@ def _drop_default_sections(data: dict[str, Any], config: GatewayConfig) -> None:
     gateway = data.get("gateway")
     if isinstance(gateway, dict) and config.gateway.http == GatewayHttpConfig():
         gateway.pop("http", None)
+    elif isinstance(gateway, dict) and not config.gateway.http.api_keys:
+        # An empty list would keep the release before the field from loading the file.
+        http = gateway.get("http")
+        if isinstance(http, dict):
+            http.pop("api_keys", None)
     work = data.get("work")
     if isinstance(work, dict) and config.work.change == WorkChangeConfig():
         work.pop("change", None)

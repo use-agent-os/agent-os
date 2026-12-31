@@ -16,6 +16,7 @@ from starlette.responses import JSONResponse, PlainTextResponse, Response
 from starlette.types import ASGIApp
 
 from agentos.gateway.access import is_loopback_address, peer_is_trusted_proxy, resolve_client_ip
+from agentos.gateway.api_keys import api_key_admits
 from agentos.gateway.auth import http_device_token, token_matches
 from agentos.gateway.auth_rate_limit import TOKEN_SCOPE, AuthGuard, retry_after_seconds
 from agentos.gateway.config import GatewayConfig
@@ -256,6 +257,8 @@ class AuthMiddleware(BaseHTTPMiddleware):
     budget shared with the WebSocket handshake (``auth_guard``); a client
     over it is answered ``429`` with ``Retry-After`` until the lockout ends.
     A request with no token is a plain ``401`` and never consumes budget.
+    An API key (``gateway.api_keys``) passes on its own two paths only;
+    anywhere else it is a wrong token like any other.
     """
 
     PUBLIC_PATHS = _PUBLIC_PATHS
@@ -313,7 +316,9 @@ class AuthMiddleware(BaseHTTPMiddleware):
             token = self._extract_token(request)
             limiter = self._auth_guard.limiter if self._auth_guard is not None else None
             if limiter is None or not token:
-                if not self._authenticated(request, token):
+                if not self._authenticated(request, token) and not api_key_admits(
+                    self._config, request, token
+                ):
                     return JSONResponse(
                         {"error": "Unauthorized", "code": "UNAUTHORIZED"}, status_code=401
                     )
@@ -327,14 +332,17 @@ class AuthMiddleware(BaseHTTPMiddleware):
                 decision = limiter.check(client_ip, TOKEN_SCOPE, origin=origin)
                 if not decision.allowed:
                     return _auth_rate_limited(decision.retry_after_ms)
-                if not self._authenticated(request, token):
+                if self._authenticated(request, token):
+                    limiter.record_success(client_ip, TOKEN_SCOPE, origin=origin)
+                elif not api_key_admits(self._config, request, token):
                     decision = limiter.record_failure(client_ip, TOKEN_SCOPE, origin=origin)
                     if decision.delay_s > 0:
                         await asyncio.sleep(decision.delay_s)
                     return JSONResponse(
                         {"error": "Unauthorized", "code": "UNAUTHORIZED"}, status_code=401
                     )
-                limiter.record_success(client_ip, TOKEN_SCOPE, origin=origin)
+                # An API key clears no failures: its holder could otherwise
+                # guess at the gateway token without ever being locked out.
 
         elif auth_mode == "trusted-proxy":
             # A trusted-proxy deployment means a reverse proxy in front of the

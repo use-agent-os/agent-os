@@ -1,0 +1,92 @@
+"""API keys for the OpenAI-compatible endpoints (``[[gateway.http.api_keys]]``).
+
+A client that only talks to ``/v1`` gets a key of its own, so its config never
+holds the gateway token. The gateway keeps a SHA-256 of each key: a key is 256
+random bits, so a slow hash would add nothing. A key is good for the two
+endpoints in :data:`API_KEY_PATHS` and nothing else, in token mode only.
+"""
+
+from __future__ import annotations
+
+import hashlib
+import hmac
+import re
+import secrets
+from typing import TYPE_CHECKING, Any
+
+if TYPE_CHECKING:
+    from starlette.requests import Request
+
+    from agentos.gateway.config import GatewayConfig
+
+#: Stamped on every key, so ``agentos.redact`` can tell one in a log or a transcript.
+API_KEY_PREFIX = "aosk_"
+#: The only paths a key opens, compared whole.
+API_KEY_PATHS = frozenset({"/v1/models", "/v1/chat/completions"})
+
+KEY_HASH_RE = re.compile(r"sha256:[0-9a-f]{64}")
+_HIDDEN = "[hidden]"
+
+
+def hash_api_key(key: str) -> str:
+    return "sha256:" + hashlib.sha256(key.encode("utf-8")).hexdigest()
+
+
+def new_api_key() -> tuple[str, str]:
+    """A new key and the hash to put in the config."""
+    key = API_KEY_PREFIX + secrets.token_urlsafe(32)
+    return key, hash_api_key(key)
+
+
+def api_key_admits(config: GatewayConfig, request: Request, token: str | None) -> bool:
+    """Whether *token* is one of the configured keys and *request* may use one.
+
+    The path is the one the router matches (``scope["path"]``), not
+    ``request.url``, which is built from the client's ``Host`` header. Every
+    hash is compared, so the time taken does not say which one matched. The
+    config is read live: a key removed by a reload stops working at once.
+    """
+    http = config.gateway.http
+    if config.auth.mode != "token" or not http.chat_completions or not token:
+        return False
+    if request.scope.get("path") not in API_KEY_PATHS:
+        return False
+    presented = hash_api_key(token).encode("ascii")
+    matched = False
+    for entry in http.api_keys:
+        matched |= hmac.compare_digest(presented, entry.key_hash.encode("ascii"))
+    return matched
+
+
+def hide_misplaced_keys(value: Any) -> Any:
+    """*value* (raw ``api_keys``) with anything that may be a key itself masked.
+
+    A validation error quotes its input, and a key pasted where its hash
+    belongs must not reach a log that way. The masked value still fails.
+    """
+
+    def item(entry: Any) -> Any:
+        if not isinstance(entry, dict):
+            return _HIDDEN if isinstance(entry, str) else entry
+        shown = {}
+        for name, field in entry.items():
+            text = field if isinstance(field, str) else ""
+            safe = (name == "name" and API_KEY_PREFIX not in text) or (
+                name == "key_hash" and KEY_HASH_RE.fullmatch(text)
+            )
+            shown[name] = field if safe else _HIDDEN
+        return shown
+
+    if isinstance(value, (list, tuple)):
+        return [item(entry) for entry in value]
+    return _HIDDEN
+
+
+__all__ = [
+    "API_KEY_PATHS",
+    "API_KEY_PREFIX",
+    "api_key_admits",
+    "hash_api_key",
+    "hide_misplaced_keys",
+    "new_api_key",
+]

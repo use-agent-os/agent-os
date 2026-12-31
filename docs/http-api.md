@@ -365,11 +365,42 @@ chat_completions = true
 > root password. Do not paste it into a client or service you do not trust,
 > and keep it out of client config files an agent can read (an editor's
 > settings, `~/.continue/config.yaml`, an Open WebUI data directory): an
-> agent whose shell reads the token can use it like you can. There is no
-> separate chat-only key yet (see *Not covered* below).
+> agent whose shell reads the token can use it like you can. Give a client an
+> API key instead (below).
 
-Auth is the gateway's own (`Authorization: Bearer <token>`); the OpenAI SDKs
-send their `api_key` that way. With `auth.mode = "none"` the endpoints are
+**API keys.** A key opens `GET /v1/models` and `POST /v1/chat/completions`
+and nothing else: not the RPCs, the WebSocket, the console or any other
+route, where it is a wrong token like any other. Make one per client:
+
+```sh
+agentos gateway api-key laptop
+```
+
+The command prints the key once and writes nothing. It also prints the entry
+to add to the gateway's config, which holds only the key's SHA-256:
+
+```toml
+[[gateway.http.api_keys]]
+name = "laptop"
+key_hash = "sha256:<64 hex digits>"
+```
+
+Then run `agentos config reload`; no restart is needed. To revoke a key,
+remove its entry and reload again: its next request is refused, and a turn
+already running finishes. Until the reload the edit is held and the old list
+stays in force. The list is an owner-only setting, and config reads show each
+hash as `[redacted]`.
+
+A turn started with a key has the same limits as one started with the token,
+so a key still runs any agent's turns with that agent's tools and your
+provider credentials: keep it as private as a password. Every key reaches the
+same sessions; it does not separate one client's conversations from
+another's. Wrong keys count against the same lockout as wrong tokens
+(`[auth.rate_limit]`), and a correct key does not clear that count. Keys work
+with `auth.mode = "token"` only; the other modes ignore them.
+
+Auth is the gateway's own (`Authorization: Bearer <token or API key>`); the
+OpenAI SDKs send their `api_key` that way. With `auth.mode = "none"` the endpoints are
 only allowed on a loopback bind with no `[gateway] public_origin`; any other
 posture is refused at startup
 ([Configuration → OpenAI-compatible endpoints](configuration.md#openai-compatible-endpoints)).
@@ -386,7 +417,7 @@ curl -X POST -H "Authorization: Bearer $AGENTOS_TOKEN" \
 ```python
 from openai import OpenAI
 
-client = OpenAI(base_url="http://127.0.0.1:18791/v1", api_key=AGENTOS_TOKEN)
+client = OpenAI(base_url="http://127.0.0.1:18791/v1", api_key=AGENTOS_API_KEY)
 reply = client.chat.completions.create(
     model="agentos/researcher",
     messages=[{"role": "user", "content": "Summarise today's notes"}],
@@ -631,7 +662,7 @@ with credentials and local paths removed from `message`:
 | --- | --- | --- |
 | `400` | `unsupported_parameter` | A parameter this API cannot honour (`n > 1`, JSON `response_format`, `logprobs`, …) or one of the wrong type (*Parameters* below). |
 | `400` | `invalid_session_key`, `unsupported_content`, … | A bad body, header or message. |
-| `401` | — | Missing or wrong token (the gateway's own `{"error", "code"}` body). |
+| `401` | — | Missing or wrong token or API key (the gateway's own `{"error", "code"}` body). |
 | `403` | `agent_caller` | The caller is an agent (above). |
 | `404` | `model_not_found` | `model` names no enabled agent. |
 | `408` | `request_timeout` | The body did not arrive within `read_timeout_s` (60 s). |
@@ -684,10 +715,7 @@ public_origin`). Server-side clients send no `Origin` and are unaffected.
 
 - Several choices (`n`), JSON mode, log-probabilities, and choosing
   sampling settings per request.
-- A separate, scoped API key for these endpoints (for example
-  `[gateway.http] api_keys`, stored hashed, good for chat completions only),
-  so a client never needs the full gateway token. Until then the gateway
-  token is the only credential.
+- Limits per API key: one agent only, its own sessions, or its own rate.
 
 ## Inbound webhooks
 
