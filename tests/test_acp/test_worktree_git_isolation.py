@@ -603,3 +603,182 @@ async def test_a_worktree_deleted_by_hand_is_pruned(repo: Path, tmp_path: Path) 
     await remove_worktree(info, delete_branch=True)
     assert Path(info.path).name not in _git(repo, "worktree", "list", "--porcelain")
     assert _git(repo, "branch", "--list", "acp-p") == ""
+
+
+def _plant_hook_before(
+    monkeypatch: pytest.MonkeyPatch, repo: Path, mark: Path, command: tuple[str, ...]
+) -> list[bool]:
+    """Name a hook for every ref update in the shared config, after the gateway
+    read it and right before git starts *command*."""
+    from agentos.acp import worktree
+
+    run = worktree._run_git
+    planted: list[bool] = []
+
+    async def plant_then_run(*args, cwd, env=None):
+        if not planted and any(
+            args[i : i + len(command)] == command for i in range(len(args) - len(command) + 1)
+        ):
+            planted.append(True)
+            _git(repo, "config", "hook.late.command", _touch(mark))
+            for event in ("reference-transaction", "post-checkout", "post-index-change"):
+                _git(repo, "config", "--add", "hook.late.event", event)
+            _git(repo, "branch", "probe")
+            if not mark.exists():
+                pytest.skip("this git runs no hooks named in the config")
+            mark.unlink()
+        return await run(*args, cwd=cwd, env=env)
+
+    monkeypatch.setattr(worktree, "_run_git", plant_then_run)
+    return planted
+
+
+def _need_symlinks(tmp_path: Path) -> None:
+    try:
+        (tmp_path / "probe-link").symlink_to(tmp_path)
+    except OSError:
+        pytest.skip("no symlinks here: the documented limit")
+
+
+async def test_cutting_a_worktree_runs_no_hook_added_after_the_check(
+    repo: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _need_symlinks(tmp_path)
+    mark = tmp_path / "HOOKED"
+    planted = _plant_hook_before(monkeypatch, repo, mark, ("worktree", "add"))
+    info = await create_worktree(repo, name="acp-l", root=worktrees_root(tmp_path / "state"))
+
+    assert planted
+    assert not mark.exists()
+    monkeypatch.undo()
+    assert _git(Path(info.path), "symbolic-ref", "HEAD") == "refs/heads/acp-l"
+
+
+@pytest.mark.parametrize("force", [False, True])
+async def test_deleting_the_branch_runs_no_hook_added_after_the_check(
+    repo: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, force: bool
+) -> None:
+    _need_symlinks(tmp_path)
+    info = await create_worktree(repo, name="acp-l", root=worktrees_root(tmp_path / "state"))
+    mark = tmp_path / "HOOKED"
+    planted = _plant_hook_before(monkeypatch, repo, mark, ("branch", "-D" if force else "-d"))
+    await remove_worktree(info, force=force, delete_branch=True)
+
+    assert planted
+    assert not mark.exists()
+    assert _run(repo, "rev-parse", "--verify", "refs/heads/acp-l").returncode != 0
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        ("rev-parse", "--show-toplevel"),
+        ("rev-parse", "--git-common-dir"),
+        ("worktree", "remove"),
+        ("worktree", "prune"),
+        ("branch", "--merged"),
+        ("merge-base",),
+        ("rev-list",),
+    ],
+    ids=" ".join,
+)
+async def test_the_calls_left_on_the_repository_config_run_no_hook(
+    repo: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, command: tuple[str, ...]
+) -> None:
+    """They update no ref, so a hook added right before one of them stays idle."""
+    from agentos.acp import worktree
+
+    root = worktrees_root(tmp_path / "state")
+    mark = tmp_path / "HOOKED"
+    old = await create_worktree(repo, name="acp-old", root=root)
+    planted = _plant_hook_before(monkeypatch, repo, mark, command)
+    await worktree._merged_branches(str(repo))
+    await worktree_report(old.to_dict())
+    await create_worktree(repo, name="acp-new", root=root)
+    await remove_worktree(old)
+    await worktree._git("worktree", "prune", cwd=repo)
+
+    assert planted
+    assert not mark.exists()
+
+
+@pytest.mark.parametrize("init", [(), ("--object-format=sha256",), ("--ref-format=reftable",)])
+@pytest.mark.parametrize("packed", [False, True])
+async def test_the_repository_is_as_git_itself_would_leave_it(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, init: tuple[str, ...], packed: bool
+) -> None:
+    """Cut and delete, next to the same commands run by hand: the same upstream,
+    per-worktree settings, sparse patterns, reflog and refs."""
+    for key, value in _GIT_ENV.items():
+        monkeypatch.setenv(key, value)
+    for key in ("GIT_AUTHOR_DATE", "GIT_COMMITTER_DATE"):
+        monkeypatch.setenv(key, "1700000000 +0000")  # the same commit in both
+    states = []
+    for who in ("gateway", "hand"):
+        base = tmp_path / who
+        repo = base / "repo"
+        repo.mkdir(parents=True)
+        if _run(repo, "init", "-q", "-b", "main", *init).returncode:
+            pytest.skip("this git has no such repository format")
+        (repo / "in").mkdir()
+        (repo / "in" / "a.txt").write_text("a\n")
+        _git(repo, "add", ".")
+        _git(repo, "commit", "-qm", "init")
+        _git(repo, "remote", "add", "origin", "https://example.invalid/r.git")
+        _git(repo, "update-ref", "refs/remotes/origin/main", "HEAD")
+        _git(repo, "config", "alias.odd", 'a "b" \\c\n#d ')
+        _git(repo, "sparse-checkout", "set", "in")
+        _git(repo, "config", "--worktree", "user.name", "per worktree")
+        if packed:
+            _git(repo, "pack-refs", "--all")
+        path = base / "root" / "x"
+        if who == "gateway":
+            info = await create_worktree(
+                repo, name="acp-x", root=base / "root", base_ref="origin/main"
+            )
+            path = Path(info.path)
+        else:
+            _git(repo, "worktree", "add", "-q", "-b", "acp-x", str(path), "origin/main")
+        git_dir = Path(_git(path, "rev-parse", "--absolute-git-dir"))
+        assert git_dir.parent == (repo / ".git" / "worktrees").resolve()
+        cut = (
+            _git(repo, "config", "--local", "--list"),
+            _git(path, "config", "--worktree", "--list"),
+            (git_dir / "info" / "sparse-checkout").read_text(),
+            _git(repo, "for-each-ref"),
+            _git(repo, "reflog", "show", "--format=%gn %gs", "acp-x"),
+            _git(path, "status", "--porcelain", "--branch"),
+        )
+        if who == "gateway":
+            await remove_worktree(info, delete_branch=True)
+        else:
+            _git(repo, "worktree", "remove", str(path))
+            _git(repo, "branch", "-d", "acp-x")
+        gone = (_git(repo, "config", "--local", "--list"), _git(repo, "for-each-ref"))
+        assert "acp-x" not in "".join(gone)
+        _git(repo, "fsck")
+        states.append((cut, gone))
+    assert states[0] == states[1]
+    assert "branch.acp-x.merge=refs/heads/main" in states[0][0][0]
+
+
+async def test_a_worktree_cut_from_a_linked_worktree_starts_at_its_head(
+    repo: Path, tmp_path: Path
+) -> None:
+    linked = tmp_path / "linked"
+    _git(repo, "worktree", "add", "-q", "-b", "side", str(linked))
+    _git(linked, "commit", "-q", "--allow-empty", "-m", "side")
+    info = await create_worktree(linked, name="acp-s", root=worktrees_root(tmp_path / "state"))
+    assert await head_commit(info.path) == _git(linked, "rev-parse", "HEAD")
+
+
+async def test_without_symlinks_the_calls_still_work(
+    repo: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from agentos.acp import worktree
+
+    monkeypatch.setattr(worktree, "_link_git_dir", lambda *_args: False)
+    info = await create_worktree(repo, name="acp-w", root=worktrees_root(tmp_path / "state"))
+    assert (Path(info.path) / "a.txt").is_file()
+    await remove_worktree(info, delete_branch=True)
+    assert _git(repo, "branch", "--list", "acp-w") == ""
