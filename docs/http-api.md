@@ -547,7 +547,8 @@ the API's route too, unattended, and also records `api` as who asked.
   the `gateway` tool could restart the gateway (when
   `[gateway_control] chat_restart` is on) or read configuration with
   `config_get`. Existing jobs cannot be listed, cloned, run or changed from
-  here.
+  here. `agentos cron add` and `cron update` from the turn's own shell are
+  refused too.
 - **Artifacts** are delivered without local paths in the reply.
 - Approvals, setup and config changes, and trades still wait for you in the
   console or the desktop app, as they do for an agent. The turn runs

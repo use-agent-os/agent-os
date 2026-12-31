@@ -33,6 +33,7 @@ from agentos.gateway.routing import (
 )
 from agentos.gateway.rpc import RpcContext, get_dispatcher
 from agentos.gateway.task_runtime import TaskRuntime
+from agentos.scheduler.types import CronJob
 from agentos.session.manager import SessionManager
 from agentos.session.storage import SessionStorage
 from agentos.tools.authority import (
@@ -229,3 +230,54 @@ async def test_the_ceiling_goes_with_the_token(manager: SessionManager) -> None:
     assert get_agent_surface().revoke_session_tokens(API_SESSION) >= 1
     binding = agent_surface.recognized_agent(ctx)
     assert binding is not None and binding.session_key is None
+
+
+class _Scheduler:
+    """A scheduler holding one job, made by *creator*, that notes every change."""
+
+    def __init__(self, creator: str) -> None:
+        self.job = CronJob(
+            id="j-1",
+            name="j-1",
+            cron_expr="0 * * * *",
+            payload={"kind": "agent_turn", "task": "remind me", "agent_id": "main"},
+            creator_session_key=creator,
+        )
+        self.changed: list[str] = []
+
+    async def get_job(self, _job_id: str) -> CronJob:
+        return self.job
+
+    async def add_job(self, **_kwargs: Any) -> CronJob:
+        self.changed.append("add")
+        return self.job
+
+    async def update_job(self, _job_id: str, **_patch: Any) -> CronJob:
+        self.changed.append("update")
+        return self.job
+
+
+@pytest.mark.parametrize("make", [_api_ctx, _api_child_ctx], ids=["api-turn", "its-subagent"])
+async def test_an_api_turns_shell_schedules_no_job(make: Any, manager: SessionManager) -> None:
+    job = {"expression": "0 * * * *", "text": "remind me", "payloadKind": "agentTurn"}
+    calls = (
+        ("cron.add", {**job, "sessionTarget": "isolated"}),
+        ("cron.update", {"id": "j-1", "text": "remind me later"}),
+    )
+    for method, params in calls:
+        shell_of = make()
+        scheduler = _Scheduler(shell_of.session_key)
+        ctx = _from_shell_of(shell_of, manager)
+        ctx.cron_scheduler = scheduler
+        res = await _call(method, params, ctx)
+        assert not res.ok and res.error is not None
+        assert res.error.code == "FORBIDDEN", (method, res.error)
+        assert scheduler.changed == [], method
+
+        # An ordinary agent's shell still schedules for its own agent.
+        scheduler = _Scheduler(API_SESSION)
+        ctx = _from_shell_of(_console_ctx(), manager)
+        ctx.cron_scheduler = scheduler
+        res = await _call(method, params, ctx)
+        assert res.ok, (method, res.error)
+        assert scheduler.changed, method
