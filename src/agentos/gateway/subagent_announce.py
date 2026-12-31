@@ -3945,19 +3945,32 @@ async def wake_dispatch(
     dropped (or delivered) meanwhile, or whose subagent parent has ended
     (:func:`_reported_without_its_wake`), is not sent. The parent cannot be
     ended between this look and the enqueue: :func:`end_waiting_session`
-    takes the same lock, and then finds the wake turn to stop.
+    takes the same lock, and then finds the wake turn to stop. Nor can the
+    outbox give up on the wake from this look until the sender reported the
+    outcome (``SubagentWakeOutbox.begin_send``).
     """
+    outbox = get_wake_outbox() if parent_task_id else None
     async with _end_lock(parent_session_key):
-        owed = await _wake_still_owed(
-            parent_session_key, parent_task_id, session_manager=session_manager
-        )
-        if not owed:
-            log.info(
-                "subagent_announce.wake_not_owed",
-                parent_session_key=parent_session_key,
-                parent_task_id=parent_task_id,
+        owed = False
+        try:
+            if outbox is not None and parent_task_id:
+                outbox.begin_send(parent_session_key, parent_task_id)
+            owed = await _wake_still_owed(
+                parent_session_key, parent_task_id, session_manager=session_manager
             )
-        yield owed
+            if not owed:
+                log.info(
+                    "subagent_announce.wake_not_owed",
+                    parent_session_key=parent_session_key,
+                    parent_task_id=parent_task_id,
+                )
+            yield owed
+        except BaseException:
+            owed = False  # not enqueued
+            raise
+        finally:
+            if not owed and outbox is not None and parent_task_id:
+                outbox.end_send(parent_session_key, parent_task_id)
 
 
 async def close_to_wakes(
