@@ -4,8 +4,9 @@ import { cn } from '@/lib/utils'
 import { OverlayLayer } from './overlay-layer'
 import { useRestoreFocus } from './restore-focus'
 
-// A side sheet: an editor or a history beside the page, a phone's picker below it. A modal dialog underneath, so focus is trapped, the rest of the
-// page is inert, and Escape or a backdrop tap closes it.
+// A side sheet: an editor or a history beside the page, a phone's picker below
+// it. A modal dialog underneath, so focus is trapped, the rest of the page is
+// inert, and Escape or a backdrop tap closes it.
 
 export const Sheet = DialogPrimitive.Root
 export const SheetTrigger = DialogPrimitive.Trigger

@@ -461,7 +461,7 @@
   background: var(--surface-0);
 }
 /* The page under Sessions or More has no docked bar to keep clear. */
-.app-shell[data-phone-page] {
+.app-shell[data-covered] {
   --tray-clearance: 0px;
 }
 #main-content {

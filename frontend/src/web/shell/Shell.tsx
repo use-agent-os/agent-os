@@ -10,7 +10,7 @@ import '@/web/styles/shell.css'
 import { useConnectGate } from './use-connect-gate'
 import { useEdgeSwipe } from './edge-swipe'
 import { PhoneBar } from './PhoneBar'
-import { usePhonePage } from './phone-page'
+import { stepDrawn, usePhonePage } from './phone-page'
 import { Rail } from './Rail'
 import { pathToSessionKey } from './session-url'
 import { ShellToaster } from './ShellToaster'
@@ -125,6 +125,7 @@ function Workspace() {
   // Before any effect of the page being left runs: its cleanup can ask
   // which session the user is now on (`discardEmptySession`).
   useLayoutEffect(() => {
+    stepDrawn()
     const { pathname } = location
     useShell.setState({
       openSession: pathname.startsWith('/chat/') ? pathToSessionKey(pathname) : null,
@@ -148,7 +149,7 @@ function Workspace() {
     <div
       className="app-shell"
       data-foot={phone ? (typing ? 'keyboard' : 'bar') : undefined}
-      data-phone-page={phonePage ?? undefined}
+      data-covered={phonePage !== null || undefined}
     >
       {phone ? null : (
         <>

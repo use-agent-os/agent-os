@@ -304,18 +304,141 @@ describe('the phone’s pages', () => {
     expect(router.state.location.pathname).toBe('/home')
   })
 
-  it('Escape closes the page before it stops a running turn', async () => {
+  it.each([
+    ['the same item', ['Sessions', 'Sessions']],
+    ['one item and then the other', ['Sessions', 'More']],
+  ])('two taps before the first is drawn open one page: %s', async (_, names) => {
+    phone()
+    const { router } = renderShell('/usage', rows())
+    await act(() => router.navigate('/home'))
+    const items = names.map((name) => barItem(name))
+    act(() => items.forEach((item) => fireEvent.click(item)))
+    expect(await screen.findByRole('region', region('Sessions'))).toBeInTheDocument()
+    await act(() => router.navigate(-1))
+    await closed('Sessions')
+    expect(screen.queryByRole('region', region('More'))).not.toBeInTheDocument()
+    expect(router.state.location.pathname).toBe('/home')
+  })
+
+  it.each<[string, Page | null, (root: HTMLElement | null) => Promise<HTMLElement>, string]>([
+    ['Inbox in the bar', 'More', async () => barItem(/^Inbox/, 'link'), '/inbox'],
+    ['New session in the bar', 'More', async () => barItem('New session'), '/new'],
+    [
+      'a page in More',
+      'More',
+      async (root) => within(root!).getByRole('link', { name: 'Usage' }),
+      '/usage',
+    ],
+    [
+      'View all',
+      'Sessions',
+      async (root) => within(root!).getByRole('link', { name: /^View all/ }),
+      '/sessions',
+    ],
+    [
+      'Manage agents',
+      'More',
+      async (root) => {
+        fireEvent.keyDown(within(root!).getByRole('button', { name: 'Agent: main' }), {
+          key: 'Enter',
+        })
+        return screen.findByRole('menuitem', { name: 'Manage agents' })
+      },
+      '/settings/agents',
+    ],
+  ])('after choosing %s, Back goes to where the user was', async (_, page, choice, path) => {
     phone()
     const user = userEvent.setup()
-    renderShell('/chat/main/webchat/a', rows())
-    const stop = vi.fn()
-    const late = (e: KeyboardEvent) => (e.defaultPrevented ? undefined : stop())
-    document.addEventListener('keydown', late)
-    await openPage(user, 'Sessions')
+    const { router } = renderShell('/home', rows())
+    const root = page && (await openPage(user, page))
+    await user.click(await choice(root))
+    await waitFor(() => expect(router.state.location.pathname).toBe(path))
+    await closed(page!)
+    await act(() => router.navigate(-1))
+    expect(router.state.location.pathname).toBe('/home')
+    expect(screen.queryByRole('region', region(page!))).not.toBeInTheDocument()
+  })
+
+  /** What the console's own shortcuts would hear: the chat stops its turn on Escape. */
+  function below() {
+    const heard = vi.fn()
+    const onKeyDown = (e: KeyboardEvent) => e.key === 'Escape' && heard()
+    document.addEventListener('keydown', onKeyDown)
+    return { heard, stop: () => document.removeEventListener('keydown', onKeyDown) }
+  }
+
+  it.each(['before', 'after'])(
+    'Escape closes the page and goes no further, whatever listens since %s it opened',
+    async (when) => {
+      phone()
+      const user = userEvent.setup()
+      const { router } = renderShell('/chat/main/webchat/a', rows())
+      const early = when === 'before' ? below() : null
+      // As after a reload: the page is there first, the chat comes later.
+      await act(() => router.navigate('/chat/main/webchat/a', { state: { phonePage: 'sessions' } }))
+      await screen.findByRole('region', region('Sessions'))
+      const { heard, stop } = early ?? below()
+      await user.keyboard('{Escape}')
+      await closed('Sessions')
+      expect(heard).not.toHaveBeenCalled()
+      await user.keyboard('{Escape}')
+      expect(heard).toHaveBeenCalledOnce()
+      stop()
+    },
+  )
+
+  it('one press of Escape closes one thing: what is held after that does nothing', async () => {
+    phone()
+    const user = userEvent.setup()
+    renderShell('/home')
+    const more = await openPage(user, 'More')
+    const { heard, stop } = below()
+    const held = () => fireEvent.keyDown(document.activeElement!, { key: 'Escape', repeat: true })
+    // The press that closed a menu does not go on to the page.
+    await user.click(within(more).getByRole('button', { name: 'Agent: main' }))
+    await user.keyboard('{Escape>}')
+    await waitFor(() => expect(screen.queryByRole('menu')).not.toBeInTheDocument())
+    held()
+    await user.keyboard('{/Escape}')
+    expect(more).toBeInTheDocument()
+    // Nor does the one that closed the page go on to the chat.
+    await user.keyboard('{Escape>}')
+    await closed('More')
+    held()
+    held()
+    expect(heard).not.toHaveBeenCalled()
+    await user.keyboard('{/Escape}')
     await user.keyboard('{Escape}')
-    document.removeEventListener('keydown', late)
+    expect(heard).toHaveBeenCalledOnce()
+    stop()
+  })
+
+  it('Escape closes the page from its filter, but not while text is being composed', async () => {
+    phone()
+    const user = userEvent.setup()
+    renderShell('/home')
+    const list = await openPage(user, 'Sessions')
+    const field = within(list).getByRole('searchbox', { name: 'Filter sessions' })
+    await user.type(field, 'plan')
+    fireEvent.keyDown(field, { key: 'Escape', isComposing: true })
+    fireEvent.keyDown(field, { key: 'Escape', keyCode: 229 })
+    await act(async () => {})
+    expect(list).toBeInTheDocument()
+    await user.keyboard('{Escape}')
     await closed('Sessions')
-    expect(stop).not.toHaveBeenCalled()
+  })
+
+  it('a page left open waits while the window is wide, and the main area can be used', async () => {
+    const width = resizable()
+    const user = userEvent.setup()
+    renderShell('/home', rows())
+    await openPage(user, 'More')
+    width('wide')
+    expect(await screen.findByTestId('list-pane')).toBeInTheDocument()
+    expect(screen.queryByRole('region', region('More'))).not.toBeInTheDocument()
+    expect(main()).not.toHaveAttribute('inert')
+    width('phone')
+    expect(await screen.findByRole('region', region('More'))).toBeInTheDocument()
   })
 
   it('one takes the place of the other', async () => {
@@ -358,6 +481,23 @@ describe('the phone’s pages', () => {
     fireEvent.touchStart(document, { touches: [{ clientX: 5, clientY: 300 }] })
     fireEvent.touchMove(document, { touches: [{ clientX: 90, clientY: 305 }] })
     expect(await screen.findByRole('region', region('Sessions'))).toBeInTheDocument()
+  })
+
+  it('does not open behind a dialog', async () => {
+    phone()
+    const user = userEvent.setup()
+    const { router } = renderShell('/home')
+    await user.keyboard('{Control>}k{/Control}')
+    await screen.findByRole('dialog', { name: 'Command palette' })
+    // The dialog's scroll lock reads `changedTouches`.
+    const at = (clientX: number) => {
+      const touches = [{ clientX, clientY: 300 }]
+      return { touches, changedTouches: touches }
+    }
+    fireEvent.touchStart(document, at(5))
+    fireEvent.touchMove(document, at(90))
+    await act(async () => {})
+    expect(router.state.location.state).toBeNull()
   })
 
   it('stays closed while the user scrolls vertically', async () => {
