@@ -12,7 +12,7 @@ import {
 import { reauthenticate } from '@/lib/operator-proof'
 import { Button } from '@/web/components/ui/button'
 import '@/web/styles/setup-proposal.css'
-import { useUnlock } from './UnlockApprovals'
+import { useUnlock } from './unlock'
 
 function when(ms: number, options: Intl.DateTimeFormatOptions): string {
   return new Intl.DateTimeFormat(getLocale(), options).format(new Date(ms))

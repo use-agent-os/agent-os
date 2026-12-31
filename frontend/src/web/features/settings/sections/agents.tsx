@@ -11,7 +11,6 @@ import '@/i18n/en/webSetup'
 import type { Gate } from '@/lib/disabled-reason'
 import { editTarget } from '@/lib/setup-proposals'
 import { useSetupProposals, type SetupProposal } from '@/lib/setup-proposals-store'
-import { useWantUnlock } from '@/lib/useWantUnlock'
 import { denyProposal } from '@/lib/setup-sync'
 import { cn } from '@/lib/utils'
 import { maxChildrenText, parseMaxChildren, withMaxChildren } from '@/views/agents/children'
@@ -54,7 +53,7 @@ import {
 import { Input } from '@/web/components/ui/input'
 import { EmptyState, ErrorState, LoadingRegion, Skeleton } from '@/web/components/ui/states'
 import { Switch } from '@/web/components/ui/switch'
-import { useUnlock } from '@/web/features/setup/UnlockApprovals'
+import { UnlockButton, useUnlock } from '@/web/features/setup/unlock'
 import { afterConfigWrite } from '../config-editor'
 import { useRegisterFields } from '../fields'
 import { Disclosure, Notice, SectionActions } from '../ui'
@@ -570,8 +569,7 @@ export function AgentsSection() {
   const [dialog, setDialog] = useState<DialogState>({ kind: 'none' })
   const [deleting, setDeleting] = useState<string | null>(null)
   const [deleteError, setDeleteError] = useState<string | null>(null)
-  const { state: unlock, standing } = useUnlock()
-  useWantUnlock(unlock !== 'proved' && unlock !== 'unknown')
+  const { standing } = useUnlock()
 
   // "Edit" on a setup request lands here with ?proposal=<id>: the new-agent
   // form opens with what the agent asked for (once unlocked), and closing it
@@ -668,7 +666,14 @@ export function AgentsSection() {
           {t('webSetAccess.agNew')}
         </Button>
       </SectionActions>
-      <GateReason gate={write} />
+      {lockedOut && write.code === 'custom' ? (
+        // Not while the gateway is away: then that is the reason.
+        <Notice tone="neutral" icon={<Lock />} actions={<UnlockButton />} className="text-small">
+          {write.reason}
+        </Notice>
+      ) : (
+        <GateReason gate={write} />
+      )}
 
       {deleteError ? (
         <Notice role="alert" tone="danger" className="anim-fade-in text-small">

@@ -7,9 +7,10 @@ import { noteOperatorHello, useOperatorStanding } from '@/lib/operator-standing'
 import { useSetupProposals, type SetupProposal } from '@/lib/setup-proposals-store'
 import { FakeRpc } from '@/test/fake-rpc'
 import { makeProposal, NOW } from '@/test/setup-proposals'
-import { testQueryClient, WebTestProviders } from '@/test/render-web'
+import { answersFree, testQueryClient, WebTestProviders } from '@/test/render-web'
 import { SetupProposalCard } from './SetupProposalCard'
-import { UnlockBar } from './UnlockApprovals'
+import { useUnlockDialog } from './unlock'
+import { UnlockDialogHost } from './UnlockDialogHost'
 
 function standing(proved: boolean, extra: Record<string, unknown> = {}) {
   noteOperatorHello({
@@ -25,6 +26,7 @@ function mount(proposal: SetupProposal, rpc = new FakeRpc()) {
   const view = render(
     <WebTestProviders rpc={rpc} queryClient={testQueryClient()}>
       <RouterProvider router={router} />
+      <UnlockDialogHost />
     </WebTestProviders>,
   )
   return { rpc, router, ...view }
@@ -33,6 +35,7 @@ function mount(proposal: SetupProposal, rpc = new FakeRpc()) {
 beforeEach(() => {
   vi.useFakeTimers({ toFake: ['Date', 'setInterval', 'clearInterval'], now: NOW })
   useSetupProposals.getState().reset()
+  useUnlockDialog.setState(useUnlockDialog.getInitialState(), true)
   useOperatorStanding.setState({
     known: false,
     proved: false,
@@ -126,6 +129,7 @@ describe('a pending card', () => {
       proposal: { ...proposal, status: 'applied', result: { restartRequired: true } },
     })
     mount(proposal, rpc)
+    await answersFree()
     await user.click(screen.getByRole('button', { name: 'Approve' }))
     expect(rpc.callsTo('setup.proposals.approve')).toEqual([
       { id: 'sp_demo0001', contentHash: 'hash-1' },
@@ -143,8 +147,10 @@ describe('a pending card', () => {
       proposal: { ...proposal, status: 'denied' },
     })
     mount(proposal, rpc)
+    await answersFree()
     await user.click(screen.getByRole('button', { name: 'Deny' }))
     await user.type(screen.getByLabelText(/reason/i), 'not now')
+    await answersFree()
     await user.click(screen.getByRole('button', { name: 'Deny request' }))
     expect(rpc.callsTo('setup.proposals.deny')).toEqual([{ id: 'sp_demo0001', reason: 'not now' }])
   })
@@ -158,6 +164,7 @@ describe('a pending card', () => {
       })
       .handle('setup.proposals.get', { proposal: makeProposal({ contentHash: 'hash-2' }) })
     mount(makeProposal(), rpc)
+    await answersFree()
     await user.click(screen.getByRole('button', { name: 'Approve' }))
     expect(await screen.findByRole('alert')).toHaveTextContent(/changed after you opened it/i)
   })
@@ -170,18 +177,20 @@ describe('the locked state', () => {
     expect(screen.getByText('Approvals are locked in this browser')).toBeInTheDocument()
     expect(screen.getByRole('button', { name: 'Approve' })).toBeDisabled()
     expect(screen.getByRole('button', { name: 'Deny' })).toBeDisabled()
-    // The card points at the page's one bar; it carries no secret field of its own.
+    // The card opens the console's one dialog; it carries no secret field of its own.
     expect(screen.queryByLabelText('Owner secret')).toBeNull()
-    expect(screen.getByRole('button', { name: 'Unlock approvals above' })).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'Unlock' })).toBeInTheDocument()
+    expect(document.body).not.toHaveTextContent(/approvals above/i)
   })
 
-  it('several cards share one unlock bar', () => {
+  it('several cards share one unlock dialog', async () => {
     standing(false)
+    const user = userEvent.setup({ advanceTimers: vi.advanceTimersByTime })
     const rpc = new FakeRpc()
     render(
       <WebTestProviders rpc={rpc} queryClient={testQueryClient()}>
         <MemoryRouter>
-          <UnlockBar />
+          <UnlockDialogHost />
           {[makeProposal({ id: 'a' }), makeProposal({ id: 'b' }), makeProposal({ id: 'c' })].map(
             (p) => (
               <SetupProposalCard key={p.id} proposal={p} />
@@ -190,9 +199,16 @@ describe('the locked state', () => {
         </MemoryRouter>
       </WebTestProviders>,
     )
-    expect(screen.getAllByLabelText('Owner secret')).toHaveLength(1)
-    expect(screen.getAllByRole('button', { name: 'Unlock approvals above' })).toHaveLength(3)
     expect(screen.getAllByRole('button', { name: 'Approve' })[0]).toBeDisabled()
+    const openers = screen.getAllByRole('button', { name: 'Unlock' })
+    expect(openers).toHaveLength(3)
+    for (const opener of openers) {
+      await user.click(opener)
+      expect(await screen.findAllByLabelText('Owner secret')).toHaveLength(1)
+      await user.keyboard('{Escape}')
+      await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
+      await waitFor(() => expect(opener).toHaveFocus())
+    }
   })
 
   it('unlocking stores the secret for the tab and reconnects with it', async () => {
@@ -201,12 +217,12 @@ describe('the locked state', () => {
     const user = userEvent.setup({ advanceTimers: vi.advanceTimersByTime })
     const rpc = new FakeRpc()
     rpc.currentUrl = `ws://${location.host}/ws`
-    render(
-      <WebTestProviders rpc={rpc} queryClient={testQueryClient()}>
-        <UnlockBar />
-      </WebTestProviders>,
-    )
-    await user.type(screen.getByLabelText('Owner secret'), 's3cret')
+    mount(makeProposal(), rpc)
+    await user.click(screen.getByRole('button', { name: 'Unlock' }))
+    const field = await screen.findByLabelText('Owner secret')
+    expect(field).toHaveAttribute('type', 'password')
+    expect(screen.getByRole('button', { name: 'Unlock' })).toBeDisabled()
+    await user.type(field, 's3cret')
     await user.click(screen.getByRole('button', { name: 'Unlock' }))
     expect(rpc.reauthCalls).toEqual([{ operatorSecret: 's3cret' }])
     expect(sessionStorage.getItem('agentos.operatorSecret')).toBe('s3cret')
@@ -218,19 +234,22 @@ describe('the locked state', () => {
     expect(rpc.reauthCalls.at(-1)).toBeNull()
   })
 
-  it('says when the secret was not accepted, and when an agent command is running', () => {
+  it('says when the secret was not accepted, and when an agent command is running', async () => {
     standing(false, { presented: true })
-    const bar = () => (
-      <WebTestProviders rpc={new FakeRpc()} queryClient={testQueryClient()}>
-        <UnlockBar />
-      </WebTestProviders>
+    const user = userEvent.setup({ advanceTimers: vi.advanceTimersByTime })
+    mount(makeProposal())
+    await user.click(screen.getByRole('button', { name: 'Unlock' }))
+    expect(await screen.findByRole('alert')).toHaveTextContent(/not accepted/i)
+    act(() =>
+      noteOperatorHello({ auth: { operator: { proved: false, via: 'window', presented: true } } }),
     )
-    const { unmount } = render(bar())
-    expect(screen.getByRole('alert')).toHaveTextContent(/not accepted/i)
-    unmount()
-    noteOperatorHello({ auth: { operator: { proved: false, via: 'window', presented: true } } })
-    render(bar())
-    expect(screen.getByRole('status')).toHaveTextContent(/agent command is running/i)
+    const dialog = screen.getByRole('dialog')
+    expect(
+      within(dialog)
+        .getByText(/agent command is running/i)
+        .closest('[role]'),
+    ).toHaveAttribute('role', 'status')
+    expect(within(dialog).queryByRole('alert')).toBeNull()
   })
 })
 
@@ -350,6 +369,7 @@ describe('setup requests from chat channels', () => {
       })
       .handle('setup.proposals.get', { proposal: makeProposal() })
     mount(makeProposal(), rpc)
+    await answersFree()
     await user.click(screen.getByRole('button', { name: 'Approve' }))
     expect(await screen.findByRole('alert')).toHaveTextContent(/only be decided in the console/i)
   })

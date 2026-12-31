@@ -5,7 +5,6 @@ import userEvent from '@testing-library/user-event'
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
 import { useOperatorStanding } from '@/lib/operator-standing'
 import type { WorkChange } from '@/lib/protocol/work_change.generated'
-import { useSetupProposals } from '@/lib/setup-proposals-store'
 import { SignCancelled } from '@/lib/passkey-request'
 import { useSignPrompt } from '@/lib/sign-prompt'
 import { useConnection } from '@/stores/connection'
@@ -82,7 +81,6 @@ beforeAll(async () => {
 beforeEach(() => {
   resetShellState()
   standing(true)
-  useSetupProposals.setState({ unlockWanted: 0 })
   outOfView = []
   vi.stubGlobal('IntersectionObserver', Window)
 })
@@ -1156,12 +1154,40 @@ describe('a browser that has not proved it is the owner’s', () => {
     expect(area('decide')).toHaveTextContent('agentos console --unlock')
     await userEvent.click(button('Unlock this browser'))
     await waitFor(() => expect(screen.getByLabelText('Owner secret')).toHaveFocus())
+    expect(screen.getByRole('dialog', { name: 'Unlock approvals' })).toBeVisible()
     act(() => standing(true))
-    await waitFor(() => expect(screen.queryByLabelText('Owner secret')).toBeNull())
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
     await waitFor(() =>
       expect(screen.getByRole('heading', { name: 'Your decision' })).toHaveFocus(),
     )
     expect(decisions()).toEqual([APPROVE, 'Ask for changes', 'Discard'])
+  })
+
+  it.each([
+    ['the button of the decision', false],
+    ['the decisions, once it is proved', true],
+  ])('goes from the confirmation to the unlock dialog, and back to %s', async (_where, proves) => {
+    standing(null)
+    const work = new FakeChanges(change())
+    work.rpc.handle('work.change.approve', () => {
+      throw refused('work.operator_required', { via: 'unbound' })
+    })
+    await open(work)
+    const dialog = await press(APPROVE)
+    await userEvent.click(within(dialog).getByRole('button', { name: 'Approve' }))
+    await userEvent.click(
+      await within(dialog).findByRole('button', { name: 'Unlock this browser' }),
+    )
+    await waitFor(() => expect(screen.getByLabelText('Owner secret')).toHaveFocus())
+    expect(screen.queryByRole('alertdialog')).toBeNull()
+    if (proves) act(() => standing(true))
+    else await userEvent.keyboard('{Escape}')
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
+    await waitFor(() =>
+      expect(
+        proves ? screen.getByRole('heading', { name: 'Your decision' }) : button(APPROVE),
+      ).toHaveFocus(),
+    )
   })
 
   it('waits while an agent command runs', async () => {
