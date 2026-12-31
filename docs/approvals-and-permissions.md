@@ -436,10 +436,10 @@ Details worth knowing:
   a system file or the gateway's own git repositories. Up to 2,000 files are
   looked at in each folder. `exec_command` reads the text of a command only, so
   it does not notice a hard link.
-- `read_file`, `read_spreadsheet`, `memory_get`, the media tools, the images a
-  flow loads from the workspace and the images attached to a coding harness are
-  read from the path that was checked: when a directory on it is replaced by a
-  link after the check, the read is refused. A link that is there before the
+- `read_file`, `read_spreadsheet`, `memory_get`, `publish_artifact`, the media
+  tools, the images a flow loads from the workspace and the images attached to a
+  coding harness are read from the path that was checked: when a directory on it
+  is replaced by a link after the check, the read is refused. A link that is there before the
   check works as always, and what is checked is where it leads. On Windows the
   file is compared after it is opened, so a directory swapped more than once in
   that moment is not caught.
