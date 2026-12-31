@@ -73,6 +73,7 @@ from agentos.sandbox.sensitive_paths import is_benign_device_path
 from agentos.sandbox.types import DenialReason, DenialResult, SandboxPolicy, SandboxRequest
 from agentos.skill_stdio import INLINE_ARTIFACT_NONCE_ENV
 from agentos.tools.authority import (
+    api_ceiling,
     approval_reaches_owner,
     cap_elevated,
     elevation_rank,
@@ -268,7 +269,9 @@ def _add_session_env(env: dict[str, str]) -> None:
     # The gateway-minted token is what makes the marking binding: the CLI
     # presents it at the handshake and the gateway, not the client, decides
     # the connection is an agent's. Never overridable by the caller.
-    env[AGENT_TOKEN_ENV] = get_agent_surface().mint_token(ctx.session_key, ctx.agent_id)
+    env[AGENT_TOKEN_ENV] = get_agent_surface().mint_token(
+        ctx.session_key, ctx.agent_id, api_ceiling=api_ceiling(ctx)
+    )
 
 
 def _window_session_key() -> str | None:

@@ -112,6 +112,7 @@ from agentos.paths import default_agentos_home
 
 if TYPE_CHECKING:
     from agentos.gateway.auth import AccessContext
+    from agentos.tools.types import ToolAuthority
 
 log = structlog.get_logger(__name__)
 
@@ -153,6 +154,10 @@ class AgentBinding:
     #: (``AgentSurface.revoke_session_tokens``) must stop naming a session on
     #: it too (:func:`agent_binding`). ``None`` for every other binding.
     token_id: str | None = field(default=None, compare=False, repr=False)
+    #: What the turns this connection starts may do at most, when the turn its
+    #: token was minted in was an OpenAI-compatible API turn or work one started
+    #: (``tools.authority.api_ceiling``). ``None`` for every other agent.
+    api_ceiling: ToolAuthority | None = field(default=None, compare=False, repr=False)
 
     def to_dict(self) -> dict[str, Any]:
         return {"via": self.via, "sessionKey": self.session_key, "agentId": self.agent_id}
@@ -395,13 +400,20 @@ class AgentSurface:
 
     # ── agent tokens ───────────────────────────────────────────────────
 
-    def mint_token(self, session_key: str | None, agent_id: str | None) -> str:
+    def mint_token(
+        self,
+        session_key: str | None,
+        agent_id: str | None,
+        *,
+        api_ceiling: ToolAuthority | None = None,
+    ) -> str:
         token = secrets.token_urlsafe(32)
         binding = AgentBinding(
             via="token",
             session_key=session_key or None,
             agent_id=agent_id,
             token_id=_digest(token),
+            api_ceiling=api_ceiling,
         )
         with self._lock:
             self._tokens[token] = binding

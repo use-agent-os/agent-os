@@ -329,6 +329,14 @@ def browser_session_of(ctx: RpcContext) -> tuple[str, str] | None:
     return str(device_id), str(session)
 
 
+def _agent_api_ceiling(ctx: RpcContext) -> ToolAuthority | None:
+    """The ceiling of the API turn whose shell this connection comes from, if one's."""
+    from agentos.gateway.agent_surface import recognized_agent
+
+    binding = recognized_agent(ctx)
+    return binding.api_ceiling if binding is not None else None
+
+
 def rpc_turn_authority(
     ctx: RpcContext, authority: ToolAuthority | None = None, *, session_key: str | None = None
 ) -> ToolAuthority | None:
@@ -341,13 +349,19 @@ def rpc_turn_authority(
     :data:`BROWSER_SESSION_TURN_AUTHORITY`, narrowed by *authority*: who asked is
     carried to the work the turn starts (the ceiling's ``caller_kind``), and the
     turn is not the operator's (its origin is withheld too, :func:`_operator_origin`;
-    a turn the runtime sends never has one). Any other request: *authority* as given.
+    a turn the runtime sends never has one). For a connection from the shell of an
+    OpenAI-compatible API turn, or of work one started, it is that turn's own ceiling
+    (``AgentBinding.api_ceiling``): the turn reaches what the API turn did, no more.
+    Any other request: *authority* as given.
 
     With *session_key*, the chat a browser's own turn runs in, the ceiling also
     carries the token of that browser session in that chat
     (``ToolAuthority.unlock``): the same for every such turn, unlocked or not. A
     goal is not given one: it is stored, and runs locked.
     """
+    api_ceiling = _agent_api_ceiling(ctx)
+    if api_ceiling is not None:
+        return narrow_authority(api_ceiling, authority)
     if not _unsigned_browser_session(ctx):
         return authority
     ceiling = BROWSER_SESSION_TURN_AUTHORITY
@@ -1432,7 +1446,8 @@ async def _sessions_send_impl(
     ``authority`` caps the turn's tools and elevation and records who asked
     (``tools.authority``), as for a turn one session queues on another;
     ``api_turn`` runs it in the HTTP API's own route
-    (``routing.build_api_route_envelope``), never the console's;
+    (``routing.build_api_route_envelope``), never the console's, as does a
+    message from an API turn's own shell (:func:`_agent_api_ceiling`);
     ``model_override`` is the provider model for this turn alone, ahead of
     the session's and the agent's, which the caller has already checked
     (``openai_compat``). It is not written on the session.
@@ -1584,7 +1599,7 @@ async def _sessions_send_impl(
     )
 
     agent_id = _effective_agent_id_for_session(session, key)
-    if api_turn:
+    if api_turn or _agent_api_ceiling(ctx) is not None:
         route_envelope = build_api_route_envelope(
             session_key=key,
             agent_id=agent_id,

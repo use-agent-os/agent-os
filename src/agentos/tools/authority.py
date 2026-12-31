@@ -346,6 +346,16 @@ def api_restricted(ctx: ToolContext | None) -> bool:
     return ceiling is not None and ceiling.caller_kind == API_REQUESTER
 
 
+def api_ceiling(ctx: ToolContext | None) -> ToolAuthority | None:
+    """The ceiling a process *ctx* starts takes back to the gateway, or ``None``.
+
+    Only for :func:`api_restricted` work: a message its shell sends with the
+    CLI starts a turn the API turn led to, held to the same limits. Every other
+    turn's shell keeps the rules of an agent's connection alone.
+    """
+    return authority_from_context(ctx) if api_restricted(ctx) else None
+
+
 def _requester_kind(ctx: ToolContext) -> str | None:
     """The caller kind to record for work *ctx* starts.
 
@@ -1117,6 +1127,7 @@ def apply_authority_ceiling(ctx: ToolContext) -> ToolContext:
 
 __all__ = [
     "API_DENIED_TOOLS",
+    "api_ceiling",
     "AUTHORITY_METADATA_KEY",
     "BROWSER_SESSION_REQUESTER",
     "UNLOCK_FIELDS",
