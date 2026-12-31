@@ -325,14 +325,22 @@ describe('parseCron', () => {
     expect(p).not.toBeNull()
     expect(p!.dow.set!.has(0)).toBe(true)
   })
-  it('mirrors the legacy out-of-range guard: a bare 7 (>max 6) yields an empty dow set', () => {
-    // returns early when the token exceeds max, so `7` is never
-    // added — the 7→0 fold is legacy dead code we keep for
-    // 1:1 fidelity but which never fires for a plain `7`.
-    const p = parseCron('0 9 * * 7')
-    expect(p).not.toBeNull()
-    expect(p!.dow.all).toBe(false)
-    expect(p!.dow.set!.size).toBe(0)
+  const days = (dow: string) => [...parseCron(`0 9 * * ${dow}`)!.dow.set!].sort((a, b) => a - b)
+  it('reads Sunday written as 7, alone and in a range, as the scheduler does', () => {
+    expect(days('7')).toEqual([0])
+    expect(days('5-7')).toEqual([0, 5, 6])
+    expect(days('1-7')).toEqual([0, 1, 2, 3, 4, 5, 6])
+    expect(days('sat-sun')).toEqual([0, 6])
+    expect(days('sun-wed')).toEqual([0, 1, 2, 3])
+    expect(days('*/2')).toEqual([0, 2, 4, 6])
+  })
+  it('steps from a single value to the end of the field', () => {
+    expect([...parseCron('5/15 * * * *')!.minute.set!]).toEqual([5, 20, 35, 50])
+    expect([...parseCron('0 8/6 * * *')!.hour.set!]).toEqual([8, 14, 20])
+    expect(days('1/2')).toEqual([1, 3, 5])
+    // The seven days are 0-6: a step from the last one covers the whole week.
+    expect(days('6/2')).toEqual([0, 2, 4, 6])
+    expect(days('7/3')).toEqual([0, 3, 6])
   })
 })
 
@@ -347,6 +355,14 @@ describe('nextRuns', () => {
       expect(runs[i]!.getTime()).toBeGreaterThan(runs[i - 1]!.getTime())
     }
     expect(runs[0]!.getTime()).toBeGreaterThan(NOW)
+  })
+  it('fires on Sunday for a schedule that names it 7', () => {
+    const from = Date.UTC(2026, 8, 10, 12, 0) // Thursday
+    const runs = nextRuns(parseCron('0 9 * * 7'), 2, from, '')
+    expect(runs.map((d) => d.toISOString())).toEqual([
+      '2026-09-13T09:00:00.000Z',
+      '2026-09-20T09:00:00.000Z',
+    ])
   })
   it('returns [] for an unparseable expression', () => {
     expect(nextRuns(parseCron('nope'), 3, NOW)).toEqual([])
