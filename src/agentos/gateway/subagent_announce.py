@@ -37,6 +37,7 @@ from agentos.gateway.subagent_wakes import (
     wake_idempotency_key,
 )
 from agentos.gateway.task_runtime import SubagentCompletionEvent
+from agentos.gateway.turn_recovery_route import envelope_from_task
 from agentos.session import attempts
 from agentos.session.keys import canonicalize_session_key, is_acp_key, is_child_session_key
 from agentos.session.models import AgentTaskStatus, SessionStatus
@@ -383,18 +384,21 @@ async def announce_subagent_completion(
                 payload,
             )
 
-        if (
-            channel_manager is not None
-            and parent is not None
-            and not await _chat_hears_another_way(
-                payload, woken=wake is not None, cancel_source=event.cancel_source
-            )
+        # The route is read first: a turn that yields and ends while it is read
+        # must be seen by the check for who else tells the chat.
+        route = (
+            await _notice_route(parent, parent_task_id, session_manager=session_manager)
+            if channel_manager is not None and parent is not None and wake is None
+            else None
+        )
+        if route is not None and not await _chat_hears_another_way(
+            payload, woken=wake is not None, cancel_source=event.cancel_source
         ):
             await _notify_parent_chat(
                 payload,
                 cancel_source=event.cancel_source,
                 parent_session_id=event.parent_session_id,
-                parent=parent,
+                route=route,
                 channel_manager=channel_manager,
                 session_manager=session_manager,
                 task_runtime=task_runtime,
@@ -1426,7 +1430,28 @@ async def _chat_hears_another_way(
     )
 
 
-def _notice_route(parent: Any) -> NoticeRoute:
+async def _notice_route(
+    parent: Any, parent_task_id: Any, *, session_manager: Any | None
+) -> NoticeRoute:
+    """The chat a child's notice goes to: the one whose message started it.
+
+    On a session shared across chats the parent's ``last_*`` fields name the
+    chat that spoke last, so they are only used when the spawning turn was not
+    a chat message's, or its route is not known.
+    """
+    try:
+        turn = (
+            await _ledger_turn(parent_task_id, session_manager=session_manager)
+            if isinstance(parent_task_id, str) and parent_task_id
+            else None
+        )
+    except Exception:  # noqa: BLE001 - the notice still goes, by the parent's fields
+        log.warning("subagent_announce.notice_route_read_failed", exc_info=True)
+        turn = None
+    if turn is not None and _row_value(turn, "run_kind") == run_kinds.CHANNEL_TURN:
+        target = envelope_from_task(turn, input_provenance={}, metadata={}).reply_target
+        if target is not None and target.kind == "channel" and target.channel_name:
+            return (target.channel_name, target.to, target.thread_id)
     return (
         getattr(parent, "last_channel", None),
         getattr(parent, "last_to", None),
@@ -1583,7 +1608,7 @@ async def _notify_parent_chat(
     *,
     cancel_source: str | None,
     parent_session_id: str | None,
-    parent: Any,
+    route: NoticeRoute,
     channel_manager: Any,
     session_manager: Any | None,
     task_runtime: Any | None,
@@ -1621,7 +1646,7 @@ async def _notify_parent_chat(
                 payload,
                 cancel_source,
                 parent_session_id,
-                _notice_route(parent),
+                route,
                 heard=_run_heard(group[0], parent_task_id, payload.get("task_id")),
             )
             held.append(notice)
@@ -1632,10 +1657,10 @@ async def _notify_parent_chat(
             )
             await record_hold(notice, session_manager=session_manager)
             return
-        if _heard_by_its_turn(payload, _notice_route(parent), task_runtime=task_runtime):
+        if _heard_by_its_turn(payload, route, task_runtime=task_runtime):
             return  # it waited for this child, and ended before this report got here
     await _announce_to_parent_channel(
-        payload, parent=parent, channel_manager=channel_manager, session_manager=session_manager
+        payload, route=route, channel_manager=channel_manager, session_manager=session_manager
     )
 
 
@@ -1748,10 +1773,9 @@ async def _settle_held_notices(
                 continue
             await _announce_to_parent_channel(
                 notice.payload,
-                parent=parent,
+                route=notice.route,
                 channel_manager=channel_manager,
                 session_manager=session_manager,
-                route=notice.route,
             )
     except Exception:  # noqa: BLE001 - a notice is never worth a crash
         log.warning(
@@ -2011,14 +2035,11 @@ async def _group_child_ordinals(
 async def _announce_to_parent_channel(
     payload: dict[str, Any],
     *,
-    parent: Any,
+    route: NoticeRoute,
     channel_manager: Any,
     session_manager: Any | None = None,
-    route: NoticeRoute | None = None,
 ) -> None:
-    # A held notice carries the route from when it was held; only a notice
-    # sent at once reads the parent's current one.
-    channel_name, channel_id, thread_id = route if route is not None else _notice_route(parent)
+    channel_name, channel_id, thread_id = route
     if not channel_name:
         return
     get_channel = getattr(channel_manager, "get", None)
