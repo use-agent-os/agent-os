@@ -700,13 +700,16 @@ yours, and the keyboard goes on where you opened it. Two ways in:
   redeem it for a connection it recognizes as an agent's, but not for an unbound
   process that could read it. `agentos console --lock-all` forgets every remembered
   browser. For a link that was used already, has expired or was opened in a console that is
-  connected to another gateway, the dialog opens by itself, once, and says so.
+  connected to another gateway, the dialog opens by itself on the page the link leads to,
+  once, and says so.
 - Or paste the gateway's owner secret (the file `wallets/operator.secret` in the
   state folder) into the dialog. Once the gateway accepts it, the console trades it for the
   same remembered proof and drops the secret, which changes at every gateway restart. The
   new proof takes the place of an older one, which the gateway then forgets; a secret that
   is refused changes nothing. If the trade fails, only this tab is unlocked, until it is
-  closed or the gateway restarts.
+  closed or the gateway restarts. The same holds for a secret the gateway had not answered,
+  because an agent ran a command, when you reloaded the tab or connected it to another
+  gateway: it can unlock the tab later, but it is not traded then.
 
 Both go only in the WebSocket handshake, and only to the gateway the console is served
 from. Each handshake carries what the browser holds then, also when a tab connects again

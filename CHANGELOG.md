@@ -38,9 +38,9 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 - **Web console: "Unlock approvals" no longer lies across the page.** The form was a bar
   above every page, over the Settings menu too, whenever a page or a setup request
   needed it. It is now one dialog that opens from where you need it: **Unlock** in
-  Settings › Agents, on a setup request and beside **Undo**, **Unlock this browser** in
-  GitHub. It closes by itself once the browser is unlocked. An unlock link that was used
-  or has expired says so on any page. See [`docs/web-ui.md`](docs/web-ui.md#setup-requests).
+  Settings › Agents and Settings › Approvals, on a setup request and beside **Undo**,
+  **Unlock this browser** in GitHub. It closes by itself once the browser is unlocked. An
+  unlock link that was used or has expired opens it on the page the link leads to. See [`docs/web-ui.md`](docs/web-ui.md#setup-requests).
 - **Web console: pasting the owner secret unlocks a browser once, as documented.** The
   console kept the secret for the tab and never traded it, so the next tab was locked
   again. It now trades it for the remembered proof that an unlock link gives, and drops it.
