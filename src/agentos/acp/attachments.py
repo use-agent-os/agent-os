@@ -57,6 +57,7 @@ from agentos.attachment_refs import (
     transcript_material_path,
     truncate_filename,
 )
+from agentos.util.checked_open import open_checked
 
 _log = structlog.get_logger("agentos.acp.attachments")
 
@@ -105,14 +106,18 @@ def _safe_name(name: Any, mime: str | None) -> str:
     return truncate_filename(cleaned, _MAX_NAME)
 
 
-def read_regular_file(path: str | os.PathLike[str], limit: int) -> bytes | None:
+def read_regular_file(
+    path: str | os.PathLike[str], limit: int, *, checked: bool = False
+) -> bytes | None:
     """The bytes of the regular file at *path*, or ``None``.
 
     A link in the last place is not followed, and the open does not wait (a
     FIFO or device opens at once and is then refused, never read). The type
     and size are read from the open file before any byte is: anything but a
     regular file, or a file over *limit* (or one that grows past it), is never
-    read in. Blocking file IO: call it off the event loop.
+    read in. *checked*: the path was resolved and checked, so a link anywhere
+    on it is refused too (``util.checked_open``). Blocking file IO: call it off
+    the event loop.
     """
     flags = (
         os.O_RDONLY
@@ -121,7 +126,7 @@ def read_regular_file(path: str | os.PathLike[str], limit: int) -> bytes | None:
         | getattr(os, "O_BINARY", 0)
     )
     try:
-        fd = os.open(path, flags)
+        fd = open_checked(Path(path)) if checked else os.open(path, flags)
     except OSError:
         return None
     try:
