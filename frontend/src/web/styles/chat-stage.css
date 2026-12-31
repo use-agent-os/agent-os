@@ -816,6 +816,9 @@
     .chat-composer .chat-toolbar {
       gap: 0;
     }
+    .chat-queue-send {
+      padding-inline: 4px !important; /* over the button's own utility */
+    }
   }
 
   /* Toolbar icon button (capabilities): a circle. */

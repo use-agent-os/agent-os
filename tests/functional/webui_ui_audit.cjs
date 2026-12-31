@@ -1444,7 +1444,7 @@ const CRAMPED = [
       );
       await open.click();
       await page.waitForTimeout(500);
-      const buttons = ".approval-tray .tray-body button";
+      const buttons = ".approval-tray .req-list button";
       if ((await page.locator(buttons).count()) < 3) wrong.push("no decisions");
       return wrong.concat(await hidden(page, buttons));
     },

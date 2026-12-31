@@ -608,7 +608,7 @@ export function Composer(props: ComposerProps) {
               aria-label={t('webChat.queue')}
               onClick={() => void submit()}
               disabled={Boolean(sendReason)}
-              className="anim-scale-in h-8 origin-right"
+              className="chat-queue-send anim-scale-in h-8 origin-right"
             >
               {t('webChat.queue')}
             </Button>
