@@ -277,6 +277,11 @@ change up.
 - **Sign-in.** The gateway waits up to 10 minutes for the browser to come back
   from the provider. After that, or as soon as the provider refuses (for
   example, access denied), the sign-in ends: start it again from Settings › MCP.
+  Until then the server's row in `mcp.status` has `signInError`: `refused` (the
+  browser came back without access), `expired` (nobody came back in time) or
+  `failed` (any other error before the sign-in was saved). It is `null`
+  otherwise, also after a sign-in the user cancelled in the app, and after a
+  gateway restart.
 - **What is left alone.** OAuth servers that are not signed in wait for the
   user. Disabled servers are never retried. `mcp.connect`, `mcp.disconnect` and
   `mcp.oauth.clear` take a server over from the background retry, and a
@@ -291,7 +296,8 @@ While a retry is pending, `mcp.status` reports it on the server's row:
 `reason` is `boot` or `exited`; `nextRetryAt` is a Unix timestamp. `lastError`
 is one line of at most 300 characters, partly in the server's own words. URLs
 in it are cut to their host, and configured header and environment values are
-masked. **Settings › MCP** in the Web UI and the desktop app shows such a server
+masked. The error of `mcp.connect` or of a sign-in, and the gateway's log line
+for a failed connection, are shortened the same way. **Settings › MCP** in the Web UI and the desktop app shows such a server
 as **Reconnecting**, with the last error and the time of the next attempt.
 
 ## Troubleshooting

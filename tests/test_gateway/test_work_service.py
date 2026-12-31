@@ -607,16 +607,28 @@ async def test_a_failure_after_the_turn_was_queued_leaves_no_second_turn(
         finally:
             live -= 1
 
+    run_waiting, looks, looked = gateway.service.run_waiting, 0, asyncio.Event()
+
+    async def _look() -> float:
+        nonlocal looks
+        looks += 1
+        pause = await run_waiting()
+        looked.set()
+        return pause
+
     gateway.during = _count
     gateway.hub.say(7, ALICE, "@helper-bot hi")
     await gateway.service.poll_once()
     monkeypatch.setattr(gateway.service.store, "ticket", _fails_once)
+    monkeypatch.setattr(gateway.service, "run_waiting", _look)
     loop = asyncio.create_task(gateway.service._run_loop())
+    await asyncio.wait_for(looked.wait(), 60)
     for _ in range(100):
         await asyncio.sleep(0.001)
     loop.cancel()
     await asyncio.gather(loop, return_exceptions=True)
-    assert (await gateway.tickets())[0]["attempt"] == 1  # it waits before it tries again
+    assert asked >= 2 and looks == 1  # it failed, and waits before it tries again
+    assert (await gateway.tickets())[0]["attempt"] == 1
     await gateway.settle()
     assert most <= 1 and len(gateway.replies()) == 1
 

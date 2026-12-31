@@ -1424,6 +1424,10 @@ async def edit_file(
             f"edit_file blocked: {path} changed while it was being read; nothing was written."
             " Read it again with read_file, then retry."
         ) from exc
+    except UnicodeDecodeError as exc:
+        raise SafeToolError(
+            f"Cannot edit {path}: it is not valid UTF-8 text. Nothing was written."
+        ) from exc
     # Match against LF-only text — old_text from a model is LF-separated and
     # would miss every multi-line edit on a CRLF file — then splice the result
     # back into the raw text so the file's own endings survive.

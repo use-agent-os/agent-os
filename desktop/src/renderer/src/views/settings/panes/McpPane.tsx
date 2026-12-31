@@ -88,6 +88,12 @@ const STATE_HELP: Partial<Record<McpState, MessageKey>> = {
   disconnected: 'settings.mcp.state.disconnected.help',
 }
 
+const SIGN_IN_FAILED: Record<string, MessageKey> & { failed: MessageKey } = {
+  refused: 'settings.mcp.signIn.refused',
+  expired: 'settings.mcp.signIn.expired',
+  failed: 'settings.mcp.signIn.failed',
+}
+
 function fill(key: MessageKey, vars: Record<string, string | number>): string {
   return Object.entries(vars).reduce(
     (text, [name, value]) => text.replace(`{${name}}`, () => String(value)),
@@ -194,14 +200,14 @@ function McpBody({
   const waiting = Object.keys(waits ?? {}).length > 0
 
   /** End the sign-ins that the gateway's answer, or the clock, says are over. */
-  function settle(res: StatusResponse | null) {
+  function settle(res: StatusResponse | null, asked: typeof waits) {
     if (gatewayNow() !== url) return
-    const over = settleSignIns(url, (name) => res?.servers?.find((s) => s.name === name))
+    const over = settleSignIns(url, (name) => res?.servers?.find((s) => s.name === name), asked)
     for (const name of over.done) {
       toast.success(fill('settings.mcp.toast.signedIn', { name }))
     }
-    for (const name of over.expired) {
-      setErrors((all) => ({ ...all, [name]: t('settings.mcp.signIn.expired') }))
+    for (const [name, reason] of Object.entries(over.failed)) {
+      setErrors((all) => ({ ...all, [name]: t(SIGN_IN_FAILED[reason] ?? SIGN_IN_FAILED.failed) }))
     }
   }
 
@@ -215,11 +221,12 @@ function McpBody({
     refetchIntervalInBackground: true,
     queryFn: async () => {
       let res: StatusResponse | null = null
+      const asked = useSignIns.getState().waits[url]
       try {
         res = await rpc.call<StatusResponse | null>('mcp.status')
       } finally {
         // On a failure too: the wait has an end either way.
-        settle(res)
+        settle(res, asked)
       }
       return res ?? {}
     },

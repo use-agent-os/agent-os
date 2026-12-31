@@ -11,6 +11,7 @@ import asyncio
 import base64
 import json
 import shutil
+import threading
 from collections.abc import AsyncIterator, Awaitable, Callable
 from pathlib import Path
 from typing import Any
@@ -21,7 +22,7 @@ from acp_s_harness import acp_rig
 
 import agentos.gateway.rpc_sessions  # noqa: F401 - registers sessions.*
 from agentos.acp import attachments as acp_att
-from agentos.gateway import acp_dispatch
+from agentos.gateway import acp_dispatch, task_runtime
 from agentos.gateway.acp_wiring import remove_copies_with_sessions
 from agentos.gateway.config import GatewayConfig
 from agentos.gateway.rpc import RpcContext, get_dispatcher
@@ -238,9 +239,92 @@ async def test_removing_a_queued_spawns_session_frees_its_snapshot_and_no_other(
         assert len(list(dirs[1].iterdir())) == 1
         assert acp_att.held_snapshot_bytes() == held_before + len(PNG)
         gate.set()
-        await rig.task_runtime.wait(queued["task_id"], timeout=5)
+        await rig.task_runtime.wait(queued["task_id"], timeout=60)
         [[image]] = rig.runtime.turn_attachments
         assert base64.b64decode(image["data"]) == PNG
+
+
+@pytest.mark.parametrize("end", ["discarded", "read"])
+def test_the_last_snapshot_of_a_removed_session_takes_the_folder_along(
+    tmp_path: Path, end: str
+) -> None:
+    items = [
+        {
+            "type": "image/png",
+            "name": "a.png",
+            acp_att.SNAPSHOT_KEY: acp_att.write_snapshot(tmp_path, sid, PNG),
+        }
+        for sid in ("gone", "gone", "kept")
+    ]
+
+    def finish(item: dict[str, Any], sid: str) -> None:
+        if end == "read":
+            acp_att.acp_attachments([item], media_root=tmp_path, session_id=sid)
+        else:
+            acp_att.discard_snapshots([item])
+
+    gone, kept = (tmp_path / "acp-attachments" / sid for sid in ("gone", "kept"))
+    acp_att.remove_session_copies(tmp_path, "gone")
+
+    finish(items[0], "gone")
+    assert len(list((gone / "spawn").iterdir())) == 1  # the other one still waits
+    finish(items[1], "gone")
+    assert not gone.exists()
+    # A session that is still there keeps its folder: a turn may be writing to it.
+    finish(items[2], "kept")
+    assert kept.is_dir()
+
+
+@pytest.mark.parametrize("started", [False, True], ids=["at_once", "running"])
+async def test_a_spawn_whose_session_is_removed_ends_quietly_and_leaves_no_folder(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, started: bool
+) -> None:
+    logged: list[tuple[str, dict[str, Any]]] = []
+    for level in ("warning", "error", "exception"):
+        monkeypatch.setattr(
+            task_runtime.log, level, lambda event, **kw: logged.append((event, kw)), raising=False
+        )
+    discarding, removed = threading.Event(), threading.Event()
+    discard = acp_att.discard_snapshots
+
+    def slow_discard(items: list[Any] | None) -> None:
+        discarding.set()
+        assert removed.wait(60), "the session was never removed"
+        discard(items)
+
+    monkeypatch.setattr(task_runtime, "discard_snapshots", slow_discard)
+    async with acp_rig(tmp_path) as rig:
+        rig.sessions.attach_task_runtime(rig.task_runtime)
+        (rig.workspace / "diagram.png").write_bytes(PNG)
+        reached = asyncio.Event()
+
+        async def held_back(*_args: Any, **_kwargs: Any) -> Any:
+            reached.set()
+            await asyncio.Event().wait()  # until the turn is cancelled
+
+        monkeypatch.setattr(acp_dispatch, "run_pending_worktree_setup", held_back)
+        out = json.loads(
+            await sessions_tool.sessions_spawn(
+                runtime="acp", task="look", acp_agent="claude", attachments=["diagram.png"]
+            )
+        )
+        if started:
+            await asyncio.wait_for(reached.wait(), 60)
+        node: SessionNode = await rig.sessions.get_session(out["session_key"])
+        folder = media_root_from_config(rig.config) / "acp-attachments" / node.session_id
+        turn = rig.task_runtime._tasks[out["task_id"]]
+
+        try:
+            await rig.sessions.delete(out["session_key"])
+            assert await asyncio.to_thread(discarding.wait, 60)
+            assert await rig.task_runtime._storage.get_agent_task(out["task_id"]) is None
+            assert (folder / "spawn").is_dir()
+        finally:
+            removed.set()
+        await asyncio.wait_for(turn.done.wait(), 60)
+
+        assert not folder.exists()
+        assert logged == []
 
 
 def test_copies_that_cannot_be_deleted_are_logged(

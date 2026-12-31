@@ -2652,7 +2652,7 @@ async def _discover_configured_mcp_servers(
 
     from agentos.mcp import discovery
     from agentos.mcp.streamable_http import FileOAuthStorage, MCPAuthorizationRequiredError
-    from agentos.mcp.supervisor import INITIAL_BACKOFF_SECONDS, install_supervisor
+    from agentos.mcp.supervisor import INITIAL_BACKOFF_SECONDS, install_supervisor, shown_error
     from agentos.mcp.types import MCPServerConfig
 
     supervisor = install_supervisor(
@@ -2747,7 +2747,7 @@ async def _discover_configured_mcp_servers(
             log.warning(
                 "build_services.mcp_server_failed",
                 server=mcp_cfg.name,
-                error=str(outcome),
+                error=shown_error(mcp_cfg, str(outcome)),
                 retry_in_seconds=INITIAL_BACKOFF_SECONDS,
             )
             supervisor.schedule_retry(mcp_cfg, error=str(outcome), reason="boot")

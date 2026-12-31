@@ -50,6 +50,7 @@ async def test_mcp_status_reports_configured_oauth_server(tmp_path) -> None:
                 "url": "https://agent.robinhood.com/mcp/trading",
                 "oauth": True,
                 "authenticated": False,
+                "signInError": None,
                 "connected": False,
                 "tools": [],
                 "toolMap": {},

@@ -28,6 +28,8 @@ export interface McpServer extends McpServerConfig {
 export interface McpStatus extends McpServerStatus {
   /** Registered name -> the server's own name for the tool. */
   toolMap?: Record<string, string>
+  /** Why the last sign-in did not succeed. An older gateway does not say. */
+  signInError?: 'refused' | 'expired' | 'failed' | null
 }
 
 export interface McpSettings {

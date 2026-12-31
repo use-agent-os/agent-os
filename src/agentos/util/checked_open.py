@@ -5,6 +5,7 @@ from __future__ import annotations
 import contextlib
 import errno
 import os
+import shutil
 import stat
 from collections.abc import Iterator
 from pathlib import Path
@@ -69,21 +70,22 @@ def open_checked(path: Path) -> int:
     return fd
 
 
-def write_checked(path: Path, data: bytes, *, parents: bool = False) -> None:
+def write_checked(path: Path, data: bytes, *, parents: bool = False, append: bool = False) -> None:
     """Make *data* the content of the file at *path*, reached through no link.
 
     The file is written in place, or created, as ``open(path, "wb")`` does, and
-    *parents* also creates the directories that are missing. *path* and what is
+    *parents* also creates the directories that are missing. With *append* the
+    data goes to the end of what is there, as with ``"ab"``. *path* and what is
     refused are as for :func:`open_checked`; nothing is written then. Where the
     file is opened by path (Windows), a directory swapped within that moment can
     be left with an empty file or directory, never with *data*.
     """
     try:
         if not _HAS_DIR_FD:
-            _write_and_compare(path, data, parents)
+            _write_and_compare(path, data, parents, append)
             return
         with _parent_by_walk(path, create=parents) as directory:
-            flags = _WRITE_FLAGS | os.O_TRUNC
+            flags = _WRITE_FLAGS | (os.O_APPEND if append else os.O_TRUNC)
             with os.fdopen(os.open(path.name, flags, 0o666, dir_fd=directory), "wb") as handle:
                 handle.write(data)
     except PathChangedError as exc:
@@ -94,19 +96,43 @@ def write_checked(path: Path, data: bytes, *, parents: bool = False) -> None:
         raise
 
 
-def remove_checked(path: Path, *, directory: bool = False) -> None:
+def remove_checked(path: Path, *, directory: bool = False, link: bool = False) -> None:
     """Delete the file (or the empty *directory*) at *path*, reached through no link.
 
     As :func:`open_checked`, but on Windows the path is only compared before the
-    delete, so a directory swapped right after that is not caught.
+    delete, so a directory swapped right after that is not caught. With *link*
+    the name itself was a link when it was checked: the link is deleted, never
+    what it leads to.
     """
     remove = os.rmdir if directory else os.unlink
     if _HAS_DIR_FD:
         with _parent_by_walk(path) as parent:
             remove(path.name, dir_fd=parent)
         return
-    _refuse_links(path)
+    _refuse_links(path, last=not link)
     remove(path)
+
+
+def remove_tree_checked(path: Path) -> None:
+    """Delete the directory at *path* and all in it, reached through no link.
+
+    As :func:`remove_checked`. A link in the tree is deleted, not followed.
+    """
+    if _HAS_DIR_FD and shutil.rmtree.avoids_symlink_attacks:
+        with _parent_by_walk(path) as parent:
+            _remove_tree(path, dir_fd=parent)
+        return
+    _refuse_links(path)
+    _remove_tree(path)
+
+
+def _remove_tree(path: Path, dir_fd: int | None = None) -> None:
+    try:
+        shutil.rmtree(path if dir_fd is None else path.name, dir_fd=dir_fd)
+    except OSError as exc:
+        if exc.errno is None:  # how rmtree refuses a link
+            raise PathChangedError(path) from exc
+        raise
 
 
 def _open_by_walk(path: Path) -> int:
@@ -158,19 +184,20 @@ def _open_and_compare(path: Path) -> int:
     return fd
 
 
-def _refuse_links(path: Path) -> None:
+def _refuse_links(path: Path, *, last: bool = True) -> None:
     # A directory made since may be spelled in another case than *path*.
     parent = os.path.normcase(path.parent)
-    if path.is_symlink() or os.path.normcase(os.path.realpath(path.parent)) != parent:
+    if (last and path.is_symlink()) or os.path.normcase(os.path.realpath(path.parent)) != parent:
         raise PathChangedError(path)
 
 
-def _write_and_compare(path: Path, data: bytes, parents: bool) -> None:
+def _write_and_compare(path: Path, data: bytes, parents: bool, append: bool) -> None:
     _refuse_links(path)
     if parents:
         path.parent.mkdir(parents=True, exist_ok=True)
     # Not cut before it is known to be the right file.
-    with os.fdopen(os.open(path, _WRITE_FLAGS, 0o666), "wb") as handle:
+    flags = _WRITE_FLAGS | (os.O_APPEND if append else 0)
+    with os.fdopen(os.open(path, flags, 0o666), "wb") as handle:
         again = os.open(path, _WRITE_FLAGS, 0o666)
         try:
             same = os.path.sameopenfile(handle.fileno(), again)
@@ -179,5 +206,6 @@ def _write_and_compare(path: Path, data: bytes, parents: bool) -> None:
         if not same:
             raise PathChangedError(path)
         _refuse_links(path)
-        handle.truncate(0)
+        if not append:
+            handle.truncate(0)
         handle.write(data)

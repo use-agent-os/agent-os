@@ -53,8 +53,8 @@ from agentos.memory.types import (
 )
 from agentos.safety.injection_guard import classify_injection
 from agentos.tools.registry import tool
-from agentos.tools.types import ToolError, current_tool_context
-from agentos.util.checked_open import PathChangedError, open_checked
+from agentos.tools.types import SafeToolError, ToolError, current_tool_context
+from agentos.util.checked_open import PathChangedError, open_checked, remove_checked, write_checked
 
 if TYPE_CHECKING:
     from agentos.memory.retrieval import MemoryRetriever
@@ -795,9 +795,10 @@ def create_memory_tools(
         return Path(r.workspace_dir)
 
     def _resolve_memory_path(workspace_dir: Path, path: str) -> Path:
-        mem_path = workspace_dir / path
+        # The resolved path is what is used: a link found on it later was not checked.
+        mem_path = (workspace_dir / path).resolve()
         try:
-            mem_path.resolve().relative_to(workspace_dir.resolve())
+            mem_path.relative_to(workspace_dir.resolve())
         except ValueError as exc:
             raise ToolError("path traversal not allowed.") from exc
         return mem_path
@@ -885,21 +886,32 @@ def create_memory_tools(
             seen.add(plan.path)
             abs_path = _resolve_memory_path(workspace_dir, plan.path)
             existed = abs_path.exists()
-            content = abs_path.read_text(encoding="utf-8") if existed else None
+            content = _read_content(abs_path, plan.path) if existed else None
             snapshots.append(
                 FileSnapshot(path=plan.path, abs_path=abs_path, existed=existed, content=content)
             )
         return snapshots
 
-    def _write_content(mem_path: Path, content: str, mode: str) -> None:
-        mem_path.parent.mkdir(parents=True, exist_ok=True)
-        if mode == "replace":
-            mem_path.write_text(content, encoding="utf-8")
-        elif mem_path.exists():
-            with open(mem_path, "a", encoding="utf-8") as handle:
-                handle.write("\n\n" + content)
-        else:
-            mem_path.write_text(content, encoding="utf-8")
+    def _read_content(mem_path: Path, path: str) -> str:
+        try:
+            with os.fdopen(open_checked(mem_path), encoding="utf-8") as handle:
+                return handle.read()
+        except PathChangedError as exc:
+            raise SafeToolError(f"{path} changed while it was being read. Retry.") from exc
+
+    def _write_content(mem_path: Path, content: str, mode: str, path: str) -> None:
+        append = mode != "replace" and mem_path.exists()
+        if append:
+            content = "\n\n" + content
+        # The line endings a file opened in text mode gets.
+        data = content.replace("\n", os.linesep).encode("utf-8")
+        try:
+            write_checked(mem_path, data, parents=True, append=append)
+        except PathChangedError as exc:
+            raise SafeToolError(
+                f"a directory or link on {path} changed while it was being written;"
+                " it was not written. Check the path, then retry."
+            ) from exc
 
     async def _rollback_snapshots(
         r: ResolvedAgent,
@@ -917,10 +929,11 @@ def create_memory_tools(
                 continue
             try:
                 if snapshot.existed:
-                    snapshot.abs_path.parent.mkdir(parents=True, exist_ok=True)
-                    snapshot.abs_path.write_text(snapshot.content or "", encoding="utf-8")
+                    _write_content(
+                        snapshot.abs_path, snapshot.content or "", "replace", snapshot.path
+                    )
                 elif snapshot.abs_path.exists():
-                    snapshot.abs_path.unlink()
+                    remove_checked(snapshot.abs_path)
             except Exception:
                 statuses.append("disk_failed")
                 continue
@@ -991,8 +1004,8 @@ def create_memory_tools(
                 content = _sanitize_memory_content(plan.content)
                 _ensure_clean_memory_content(content, plan.path)
                 await _enforce_size_limits(r, workspace_dir, mem_path, content, plan.mode)
-                _write_content(mem_path, content, plan.mode)
-                written_content = mem_path.read_text(encoding="utf-8")
+                _write_content(mem_path, content, plan.mode, plan.path)
+                written_content = _read_content(mem_path, plan.path)
                 blocks.append(
                     (
                         plan.path,
@@ -1537,22 +1550,30 @@ def create_memory_tools(
 
         workspace_dir = Path(r.workspace_dir)
         file_path = workspace_dir / path
+        # The name itself may be a link: then the link goes, not what it leads to.
+        # A link found later on the directories before it was not checked.
+        entry = file_path.parent.resolve() / file_path.name
+        root = workspace_dir.resolve()
         try:
-            file_path.resolve().relative_to(workspace_dir.resolve())
+            file_path.resolve().relative_to(root)
+            # Workspace-relative, as in the index
+            index_path = entry.relative_to(root).as_posix()
         except ValueError:
             return "Error: path traversal not allowed."
 
         if not _is_memory_source_path(path):
             return f"Error: path is not a memory source file. {_MEMORY_SOURCE_PATH_HINT}"
 
-        if not file_path.exists():
+        if not entry.exists():
             return f"Error: {path} not found."
 
         # Remove from disk
-        file_path.unlink()
+        try:
+            remove_checked(entry, link=entry.is_symlink())
+        except PathChangedError:
+            return f"Error: {path} changed while it was being deleted; it was not deleted."
 
-        # Remove from index (workspace-relative path)
-        index_path = file_path.resolve().relative_to(workspace_dir.resolve()).as_posix()
+        # Remove from index
         await r.store.remove_file(index_path)
 
         # Same contract as memory_save: the frozen per-session snapshot only

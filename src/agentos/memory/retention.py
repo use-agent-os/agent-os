@@ -18,6 +18,7 @@ from typing import Any
 import structlog
 
 from agentos.identity.workspace import BOOTSTRAP_FILENAMES
+from agentos.util.checked_open import remove_checked
 
 logger = structlog.get_logger(__name__)
 
@@ -121,6 +122,8 @@ async def prune_expired_memory_files(
     if not mem_root.is_dir():
         return PruneResult(0, 0, 0, int((time.monotonic() - started) * 1000))
 
+    # Deleted by this path: a link found on it later was not checked.
+    real_root = mem_root.resolve()
     workspace_root = Path(workspace_dir) if workspace_dir is not None else mem_root.parent
     cutoff = time.time() - (ttl_days * 86400) - max(0.0, debounce_seconds)
 
@@ -173,7 +176,7 @@ async def prune_expired_memory_files(
             # Symlink or odd path that escapes workspace — skip.
             continue
         try:
-            path.unlink()
+            remove_checked(real_root / rel_to_memory, link=path.is_symlink())
         except FileNotFoundError:
             # Another writer raced ahead. Skip — they own the cleanup.
             continue
