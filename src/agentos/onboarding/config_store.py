@@ -8,12 +8,13 @@ import logging
 import os
 import tempfile
 import time
-from collections.abc import Iterator
+from collections.abc import Iterator, Set
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
 import tomli_w
+from pydantic import BaseModel
 
 try:
     import tomllib  # py311+
@@ -250,16 +251,84 @@ def _config_to_toml_dict(cfg: GatewayConfig) -> dict[str, Any]:
     return coerced
 
 
+#: Written by every save, default or not: ``version`` tells the migrations which
+#: release saved the file, and the two paths depend on the environment.
+_ALWAYS_WRITTEN = frozenset({"version", "state_dir", "workspace_dir"})
+
+
+def _without_added_defaults(
+    payload: dict[str, Any], before: dict[str, Any], config: GatewayConfig, chosen: set[str]
+) -> dict[str, Any]:
+    """*payload* without the keys a save would add only to spell out a default.
+
+    A key the file (*before*) already has stays, also when it is set back to
+    its default, and so does one in *chosen*. The rest is dropped only if the
+    file still loads as the same config: a default can depend on another key
+    or be overridden by the environment, and then the section is written in
+    full.
+    """
+    slim = _drop_added_defaults(payload, before, config, _ALWAYS_WRITTEN | chosen)
+    try:
+        wanted = GatewayConfig(**payload).model_dump()
+        loaded = GatewayConfig(**slim).model_dump()
+        differs = [key for key, value in wanted.items() if loaded[key] != value]
+        if not differs:
+            return slim
+        for key in differs:
+            if key in payload:
+                slim[key] = payload[key]
+        return slim if GatewayConfig(**slim).model_dump() == wanted else payload
+    except ValueError:
+        return payload
+
+
+def _drop_added_defaults(
+    payload: dict[str, Any],
+    before: dict[str, Any],
+    model: BaseModel,
+    keep: Set[str],
+    prefix: str = "",
+) -> dict[str, Any]:
+    fields = type(model).model_fields
+    kept: dict[str, Any] = {}
+    for key, value in payload.items():
+        path = f"{prefix}{key}"
+        in_file = key in before
+        child = getattr(model, key, None)
+        if isinstance(value, dict) and isinstance(child, BaseModel):
+            old = before.get(key)
+            section = _drop_added_defaults(
+                value, old if isinstance(old, dict) else {}, child, keep, f"{path}."
+            )
+            if section or in_file:
+                kept[key] = section
+        elif (
+            in_file
+            or path in keep
+            or key not in fields
+            or value != _toml_safe(fields[key].get_default(call_default_factory=True))
+        ):
+            kept[key] = value
+    return kept
+
+
 def persist_config(
     config: GatewayConfig,
     *,
     path: str | Path | None = None,
     backup: bool = True,
     restart_required: bool = False,
+    chosen_paths: set[str] | None = None,
 ) -> PersistResult:
+    """Write *config* to its file: validated, atomic, ``0600``, with a backup.
+
+    With *chosen_paths*, the dotted paths the caller was asked to write, an
+    existing file does not gain other keys that only repeat their default.
+    Without it, and in a new file, every setting is written.
+    """
     payload = _config_to_toml_dict(config)
     # Re-validate to catch any invariant breakage that survived model_dump.
-    GatewayConfig.model_validate(payload)
+    validated = GatewayConfig.model_validate(payload)
 
     target = _resolve_path(path)
     target.parent.mkdir(parents=True, exist_ok=True)
@@ -271,6 +340,9 @@ def persist_config(
     except (OSError, ValueError):
         # An unreadable file approves nothing this write did not set itself.
         before = {}
+    else:
+        if chosen_paths is not None and target.is_file():
+            payload = _without_added_defaults(payload, before, validated, chosen_paths)
 
     backup_path: Path | None = None
     if backup and target.exists():

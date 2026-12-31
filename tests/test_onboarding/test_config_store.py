@@ -234,6 +234,101 @@ def test_persist_round_trip_preserves_unrelated(tmp_path):
     assert "18793" in text
 
 
+def _save(target, change, chosen):
+    cfg = load_config(target)
+    change(cfg)
+    before = cfg.model_dump()
+    persist_config(cfg, path=target, chosen_paths=chosen)
+    # Whatever is left out of the file, it still means the same config.
+    after = load_config(target)
+    assert after.model_dump() == before
+    return tomllib.loads(target.read_text(encoding="utf-8"))
+
+
+#: What every save writes, whatever it is about.
+_STAMPS = {"version", "config_path", "state_dir", "workspace_dir"}
+
+
+def test_a_save_adds_no_other_default_to_the_file(tmp_path):
+    target = tmp_path / "config.toml"
+    target.write_text(
+        'log_level = "info"\n[llm]\nmodel = "some/model"\n[memory]\n', encoding="utf-8"
+    )
+
+    def change(cfg):
+        cfg.search_max_results = 7
+
+    saved = _save(target, change, {"search_max_results"})
+
+    assert set(saved) - _STAMPS == {"log_level", "llm", "memory", "search_max_results"}
+    assert saved["llm"] == {"model": "some/model"}
+    assert saved["search_max_results"] == 7
+
+
+def test_a_key_in_the_file_set_back_to_its_default_stays(tmp_path):
+    target = tmp_path / "config.toml"
+    target.write_text("search_max_results = 7\n[scheduler]\n", encoding="utf-8")
+    default = GatewayConfig().search_max_results
+
+    def change(cfg):
+        cfg.search_max_results = default
+
+    saved = _save(target, change, {"search_max_results"})
+
+    assert saved["search_max_results"] == default
+
+
+def test_a_chosen_default_is_written_though_the_file_had_no_such_key(tmp_path):
+    target = tmp_path / "config.toml"
+    target.write_text("", encoding="utf-8")
+
+    saved = _save(target, lambda cfg: None, {"agentos_router.enabled"})
+
+    assert saved["agentos_router"] == {"enabled": True}
+
+
+def test_a_default_the_environment_overrides_is_written(tmp_path, monkeypatch):
+    """Left out, the setting would come back as the environment's at the next start."""
+    monkeypatch.setenv("AGENTOS_GATEWAY_SEARCH_MAX_RESULTS", "9")
+    target = tmp_path / "config.toml"
+    target.write_text("", encoding="utf-8")
+    default = GatewayConfig.model_fields["search_max_results"].default
+
+    def change(cfg):
+        assert cfg.search_max_results == 9
+        cfg.search_max_results = default
+
+    saved = _save(target, change, set())
+
+    assert saved["search_max_results"] == default
+
+
+def test_a_default_that_depends_on_another_key_is_written(tmp_path):
+    """Without its key, ``llm.base_url`` is the provider's own endpoint."""
+    target = tmp_path / "config.toml"
+    target.write_text("", encoding="utf-8")
+    default_url = GatewayConfig().llm.base_url
+
+    def change(cfg):
+        cfg.agentos_router.enabled = False
+        cfg.llm.provider = "anthropic"
+        cfg.llm.base_url = default_url
+
+    saved = _save(target, change, {"llm.provider"})
+
+    assert saved["llm"]["base_url"] == default_url
+
+
+def test_a_new_file_and_a_save_that_names_nothing_write_every_setting(tmp_path):
+    target = tmp_path / "config.toml"
+    persist_config(GatewayConfig(), path=target, chosen_paths={"port"})
+    assert "search_max_results" in tomllib.loads(target.read_text(encoding="utf-8"))
+
+    target.write_text("", encoding="utf-8")
+    persist_config(GatewayConfig(), path=target)
+    assert "search_max_results" in tomllib.loads(target.read_text(encoding="utf-8"))
+
+
 def test_persist_omits_runtime_secret_paths(tmp_path):
     cfg = GatewayConfig()
     cfg.llm.api_key = "from-env"

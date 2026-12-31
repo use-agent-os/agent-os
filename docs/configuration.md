@@ -16,6 +16,13 @@ AgentOS reads configuration in this order:
 Use `--config ./agentos.toml` when you want to write or inspect a
 project-local config file.
 
+Saving settings in the Web UI or desktop app, or with `agentos config set`,
+keeps the keys your file already has and adds the ones you saved. Other
+settings you never wrote are not added while they are at their default, apart
+from a few AgentOS records itself (`version`, `config_path`, `state_dir`,
+`workspace_dir`). A new file, and the terminal setup commands, write every
+setting.
+
 ## Secret Handling
 
 Prefer environment-variable references for secrets:
