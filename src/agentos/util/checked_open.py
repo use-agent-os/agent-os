@@ -69,21 +69,22 @@ def open_checked(path: Path) -> int:
     return fd
 
 
-def write_checked(path: Path, data: bytes, *, parents: bool = False) -> None:
+def write_checked(path: Path, data: bytes, *, parents: bool = False, append: bool = False) -> None:
     """Make *data* the content of the file at *path*, reached through no link.
 
     The file is written in place, or created, as ``open(path, "wb")`` does, and
-    *parents* also creates the directories that are missing. *path* and what is
+    *parents* also creates the directories that are missing. With *append* the
+    data goes to the end of what is there, as with ``"ab"``. *path* and what is
     refused are as for :func:`open_checked`; nothing is written then. Where the
     file is opened by path (Windows), a directory swapped within that moment can
     be left with an empty file or directory, never with *data*.
     """
     try:
         if not _HAS_DIR_FD:
-            _write_and_compare(path, data, parents)
+            _write_and_compare(path, data, parents, append)
             return
         with _parent_by_walk(path, create=parents) as directory:
-            flags = _WRITE_FLAGS | os.O_TRUNC
+            flags = _WRITE_FLAGS | (os.O_APPEND if append else os.O_TRUNC)
             with os.fdopen(os.open(path.name, flags, 0o666, dir_fd=directory), "wb") as handle:
                 handle.write(data)
     except PathChangedError as exc:
@@ -165,12 +166,13 @@ def _refuse_links(path: Path) -> None:
         raise PathChangedError(path)
 
 
-def _write_and_compare(path: Path, data: bytes, parents: bool) -> None:
+def _write_and_compare(path: Path, data: bytes, parents: bool, append: bool) -> None:
     _refuse_links(path)
     if parents:
         path.parent.mkdir(parents=True, exist_ok=True)
     # Not cut before it is known to be the right file.
-    with os.fdopen(os.open(path, _WRITE_FLAGS, 0o666), "wb") as handle:
+    flags = _WRITE_FLAGS | (os.O_APPEND if append else 0)
+    with os.fdopen(os.open(path, flags, 0o666), "wb") as handle:
         again = os.open(path, _WRITE_FLAGS, 0o666)
         try:
             same = os.path.sameopenfile(handle.fileno(), again)
@@ -179,5 +181,6 @@ def _write_and_compare(path: Path, data: bytes, parents: bool) -> None:
         if not same:
             raise PathChangedError(path)
         _refuse_links(path)
-        handle.truncate(0)
+        if not append:
+            handle.truncate(0)
         handle.write(data)
