@@ -67,6 +67,7 @@ export function AgentSwitcher({ row = false }: { row?: boolean }) {
         side={row ? 'bottom' : 'right'}
         align="start"
         sideOffset={8}
+        collisionPadding={8}
         className="chat-menu min-w-56"
       >
         <DropdownMenuLabel>{t('webShell.agentSwitcherLabel')}</DropdownMenuLabel>

@@ -38,9 +38,10 @@ const TONE_CLASS = {
 } as const
 
 /**
- * The status/account menu at the foot of the rail, a row in the phone's More (connection spec "Connection status
- * indicator"): the runtime truth state and its freshness, the reason, exactly
- * one recovery action, plus theme, shortcuts, settings and update status.
+ * The status/account menu at the foot of the rail, a row in the phone's More
+ * (connection spec "Connection status indicator"): the runtime truth state and
+ * its freshness, the reason, exactly one recovery action, plus theme,
+ * shortcuts, settings and update status.
  */
 export function StatusMenu({ row = false }: { row?: boolean }) {
   const truth = useDisplayedTruth()
@@ -107,6 +108,7 @@ export function StatusMenu({ row = false }: { row?: boolean }) {
         side={row ? 'top' : 'right'}
         align={row ? 'start' : 'end'}
         sideOffset={8}
+        collisionPadding={8}
         className="chat-menu w-72"
       >
         <div
