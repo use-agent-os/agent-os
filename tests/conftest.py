@@ -184,6 +184,12 @@ def _restore_process_globals(monkeypatch: pytest.MonkeyPatch):
     """
     import structlog
 
+    from agentos.sandbox import sensitive_paths
+
+    # Paths a gateway puts on the floor. ``execute_code`` hands them all to the
+    # program it starts, and enough of them no longer fit a Windows command line.
+    floors = (sensitive_paths._protected_config_paths, sensitive_paths._protected_secret_paths)
+    kept_floors = [set(paths) for paths in floors]
     config = structlog.get_config()
     config["processors"] = list(config["processors"])
 
@@ -192,6 +198,8 @@ def _restore_process_globals(monkeypatch: pytest.MonkeyPatch):
         monkeypatch.setattr(control, "_channel_manager_ref", control._channel_manager_ref)
 
     yield
+    for paths, kept in zip(floors, kept_floors, strict=True):
+        paths.intersection_update(kept)
 
     structlog.configure(**config)
     wakes = sys.modules.get("agentos.gateway.subagent_wakes")
