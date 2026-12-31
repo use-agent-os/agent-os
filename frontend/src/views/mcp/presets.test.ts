@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
-import { serverFromDraft, type McpServerConfig } from '@/views/mcp/logic'
-import { MCP_PRESETS, presetDraft, presetFor, type McpPreset } from './mcp-presets'
+import { serverFromDraft, type McpServerConfig } from './logic'
+import { MCP_PRESETS, presetDraft, presetFor, type McpPreset } from './presets'
 
 const robinhood = MCP_PRESETS.find((p) => p.id === 'robinhood')!
 

@@ -1,9 +1,12 @@
 import {
+  createServerDraft,
   normalizeWorkspace,
+  serverFromDraft,
   serverPresentation,
   type McpConfigResponse,
   type McpRetry,
   type McpServerConfig,
+  type McpServerDraft,
   type McpServerStatus,
 } from '@/views/mcp/logic'
 import type { SettingsSnapshot } from '@/views/settings/snapshot'
@@ -39,12 +42,26 @@ export interface McpDraft {
   enabled: boolean | null
   /** Server name -> its new switch. */
   switches: Record<string, boolean>
+  /** Server name -> the keys the form changed, a new name among them. */
+  edits: Record<string, Partial<McpServer>>
+  added: McpServer[]
   removed: string[]
   /** The revision the first change was made on. */
   revision: string | null
 }
 
-export const EMPTY_DRAFT: McpDraft = { enabled: null, switches: {}, removed: [], revision: null }
+export const EMPTY_DRAFT: McpDraft = {
+  enabled: null,
+  switches: {},
+  edits: {},
+  added: [],
+  removed: [],
+  revision: null,
+}
+
+function same(a: unknown, b: unknown): boolean {
+  return JSON.stringify(a) === JSON.stringify(b)
+}
 
 export function savedSettings(snapshot: SettingsSnapshot | undefined): McpSettings {
   const { enabled, servers } = normalizeWorkspace(snapshot?.config as McpConfigResponse, null)
@@ -65,44 +82,98 @@ export function pruneDraft(saved: McpSettings, draft: McpDraft): McpDraft {
       return server && !removed.includes(name) && isEnabled(server) !== on
     }),
   )
-  const enabled = draft.enabled === saved.enabled ? null : draft.enabled
-  if (enabled === null && removed.length === 0 && Object.keys(switches).length === 0) {
-    return EMPTY_DRAFT
+  const edits: McpDraft['edits'] = {}
+  for (const [name, edit] of Object.entries(draft.edits)) {
+    const server = byName.get(name)
+    if (!server || removed.includes(name)) continue
+    const left = Object.entries(edit).filter(([key, value]) => !same(server[key as never], value))
+    if (left.length > 0) edits[name] = Object.fromEntries(left)
   }
-  return { enabled, switches, removed, revision: draft.revision }
+  const enabled = draft.enabled === saved.enabled ? null : draft.enabled
+  const next = { ...draft, enabled, switches, edits, removed }
+  return isDirty(next) ? next : EMPTY_DRAFT
 }
 
 export function isDirty(draft: McpDraft): boolean {
+  return draft.enabled !== null || changesServers(draft)
+}
+
+function changesServers(draft: McpDraft): boolean {
   return (
-    draft.enabled !== null || draft.removed.length > 0 || Object.keys(draft.switches).length > 0
+    draft.removed.length > 0 ||
+    draft.added.length > 0 ||
+    Object.keys(draft.switches).length > 0 ||
+    Object.keys(draft.edits).length > 0
   )
+}
+
+/** A saved server with what is staged for it. */
+export function stagedServer(server: McpServer, draft: McpDraft): McpServer {
+  const edit = draft.edits[server.name]
+  const on = draft.switches[server.name]
+  if (!edit && on === undefined) return server
+  return { ...server, ...edit, ...(on === undefined ? {} : { enabled: on }) }
 }
 
 export function applyDraft(saved: McpSettings, draft: McpDraft): McpSettings {
   return {
     enabled: draft.enabled ?? saved.enabled,
-    servers: saved.servers
-      .filter((s) => !draft.removed.includes(s.name))
-      .map((s) => {
-        const on = draft.switches[s.name]
-        return on === undefined ? s : { ...s, enabled: on }
-      }),
+    servers: [
+      ...saved.servers
+        .filter((s) => !draft.removed.includes(s.name))
+        .map((s) => stagedServer(s, draft)),
+      ...draft.added,
+    ],
   }
 }
 
 /**
+ * What a form changed: compared with the entry it was opened on, so it can be
+ * put on top of a newer one. Opened and applied as it was, nothing.
+ */
+export function editFromForm(form: McpServerDraft): Partial<McpServer> {
+  const before = serverFromDraft(createServerDraft(form.source))
+  return Object.fromEntries(
+    Object.entries(serverFromDraft(form)).filter(
+      ([key, value]) => !same(before[key as keyof McpServerConfig], value),
+    ),
+  )
+}
+
+/** The saved servers whose name the draft changes. */
+export function renamed(draft: McpDraft): string[] {
+  return Object.keys(draft.edits).filter((name) => draft.edits[name]?.name !== undefined)
+}
+
+/**
+ * Why a draft cannot be written as it is. Entries are told apart by name, so
+ * one save does not both remove a server and rename another, and a new name is
+ * one that no saved server has, not even one that is given up in the same save.
+ */
+export function draftProblem(saved: McpSettings, draft: McpDraft): 'mixed' | 'name' | null {
+  const renames = renamed(draft)
+  if (renames.length > 0 && draft.removed.length > 0) return 'mixed'
+  const names = [
+    ...renames.map((name) => draft.edits[name]!.name!),
+    ...draft.added.map((s) => s.name),
+  ]
+  const taken = new Set(saved.servers.map((s) => s.name))
+  return new Set(names).size !== names.length || names.some((name) => taken.has(name))
+    ? 'name'
+    : null
+}
+
+/**
  * The `config.patch` of a draft: only the keys it changed. `mcp.servers` is
- * written as a whole, every entry as it was read except for its switch, so a
- * filter, a header or an argument survives (the gateway puts masked values
- * back by server name).
+ * written as a whole, every entry as it was read except for what was changed
+ * in it, so a filter, a header or an argument survives (the gateway puts masked
+ * values back by server name).
  */
 export function draftPatches(saved: McpSettings, draft: McpDraft): Record<string, unknown> {
   const next = applyDraft(saved, draft)
   return {
     ...(draft.enabled === null ? {} : { 'mcp.enabled': next.enabled }),
-    ...(draft.removed.length === 0 && Object.keys(draft.switches).length === 0
-      ? {}
-      : { 'mcp.servers': next.servers }),
+    ...(changesServers(draft) ? { 'mcp.servers': next.servers } : {}),
   }
 }
 
@@ -113,18 +184,26 @@ export function draftPatches(saved: McpSettings, draft: McpDraft): Record<string
 export function followUps(
   saved: McpSettings,
   draft: McpDraft,
-): { disconnect: string[]; connect: string[]; forget: Record<string, string | null> } {
+): { disconnect: string[]; connect: string[]; forget: Record<string, string> } {
   const next = applyDraft(saved, draft)
   const before = saved.servers.filter((s) => saved.enabled && isEnabled(s)).map((s) => s.name)
   const after = next.servers.filter((s) => next.enabled && isEnabled(s)).map((s) => s.name)
+  // Under its new name where it has one: that is what the gateway knows it by then.
+  const edited = Object.entries(draft.edits).map(([name, edit]) => edit.name ?? name)
+  const stale = before.filter((name) => draft.edits[name] || !after.includes(name))
+  // The old URLs of servers that are removed, renamed or given another URL: a
+  // sign-in is stored by name and URL, so what was saved for them is of no use.
+  const forget: Record<string, string> = {}
+  for (const { name, url } of saved.servers) {
+    const edit = draft.edits[name]
+    const moved = edit?.name !== undefined || (edit !== undefined && 'url' in edit)
+    if (url && (moved || draft.removed.includes(name))) forget[name] = url
+  }
   return {
     // A removed server is let go of even where it should have been off already.
-    disconnect: [...new Set([...before.filter((name) => !after.includes(name)), ...draft.removed])],
-    connect: after.filter((name) => !before.includes(name)),
-    // The URLs of removed servers: a sign-in is stored by name and URL.
-    forget: Object.fromEntries(
-      saved.servers.filter((s) => draft.removed.includes(s.name)).map((s) => [s.name, s.url]),
-    ),
+    disconnect: [...new Set([...stale, ...draft.removed, ...Object.keys(forget)])],
+    connect: after.filter((name) => !before.includes(name) || edited.includes(name)),
+    forget,
   }
 }
 

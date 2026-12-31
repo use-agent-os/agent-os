@@ -20,6 +20,12 @@ export const mcp = defineNamespace('mcp', {
   transportStdio: 'Local process',
   detailIncomplete: 'Configuration incomplete',
 
+  // Presets (presets.ts).
+  robinhoodTitle: 'Robinhood agentic trading',
+  robinhoodPurpose: "Connect AgentOS to Robinhood's remote MCP server.",
+  robinhoodRisk:
+    'Trading tools act on a real brokerage account. Review every order the agent proposes.',
+
   // Per-server presentation (logic.ts).
   statePaused: 'Paused',
   statePausedDetail: 'Runtime disabled',

@@ -24,8 +24,8 @@ Or use **Settings › MCP** in the Web UI, which also handles OAuth sign-in for
 Streamable HTTP servers. **Add server** there starts from an empty form or from
 a preset, such as Robinhood agentic trading; see
 [MCP in the Web UI guide](web-ui.md#mcp). The [desktop app](desktop-app.md#settings)
-has a page to see, enable, connect and remove servers; it opens the Web UI to
-add, edit or sign in to one.
+has the same page, presets included; it opens the Web UI to sign in to a
+server.
 
 Removing a server also deletes its saved OAuth sign-in from the gateway,
 whether you do it in the Web UI, in the desktop app or with `agentos mcp

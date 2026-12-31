@@ -113,10 +113,6 @@ export const webSetCapabilities = defineNamespace('webSetCapabilities', {
   mcpRuntimeUnknown: 'Unknown',
   mcpOAuthDone: 'Authorization complete. The server status below is refreshed.',
   mcpOAuthError: 'Authorization failed: {message}',
-  mcpRobinhoodTitle: 'Robinhood agentic trading',
-  mcpRobinhoodBody: "Connect AgentOS to Robinhood's remote MCP server.",
-  mcpRobinhoodNotice:
-    'Trading tools act on a real brokerage account. Review every order the agent proposes.',
   mcpServers: 'MCP servers',
   mcpServersTitle: 'Configured servers',
   mcpAdd: 'Add server',

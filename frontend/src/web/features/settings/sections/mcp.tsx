@@ -52,6 +52,7 @@ import {
   type McpStatusResponse,
   type McpTransport,
 } from '@/views/mcp/logic'
+import { MCP_PRESETS, presetDraft, presetFor, type McpPreset } from '@/views/mcp/presets'
 import {
   AlertDialog,
   AlertDialogAction,
@@ -79,7 +80,6 @@ import { Switch } from '@/web/components/ui/switch'
 import { useDisplayedConnection } from '@/web/shell/use-displayed-connection'
 import { useConfigEditor, useConfigSnapshot, type ConfigEditor } from '../config-editor'
 import { ConfigField, useRegisterFields, useReveal } from '../fields'
-import { MCP_PRESETS, presetDraft, presetFor, type McpPreset } from '../mcp-presets'
 import { SaveBar } from '../SaveBar'
 import type { McpOAuthOutcome } from '../McpOAuthCallback'
 import { Notice } from '../ui'

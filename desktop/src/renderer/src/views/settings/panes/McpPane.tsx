@@ -5,7 +5,9 @@ import {
   ChevronRight,
   ExternalLink,
   LoaderCircle,
+  Pencil,
   Plug,
+  Plus,
   RefreshCw,
   Server,
   Terminal,
@@ -16,7 +18,9 @@ import { toast } from 'sonner'
 import { useRpc } from '@/app/providers'
 import { ModalShell } from '@/components/ModalShell'
 import { useConnection } from '@/stores/connection'
-import { transportLabel } from '@/views/mcp/logic'
+import { t as shared } from '@/i18n'
+import { createServerDraft, serverFromDraft, transportLabel } from '@/views/mcp/logic'
+import { presetFor } from '@/views/mcp/presets'
 import { isMethodNotFoundRpcError, type SettingsSnapshot } from '@/views/settings/snapshot'
 import { Button } from '~/components/ui/button'
 import { Switch } from '~/components/ui/switch'
@@ -26,15 +30,19 @@ import { useGateway } from '~/stores/gateway'
 import {
   applyDraft,
   draftPatches,
+  draftProblem,
+  editFromForm,
   EMPTY_DRAFT,
   followUps,
   hasDuplicateNames,
   isDirty,
   isEnabled,
   pruneDraft,
+  renamed,
   savedSettings,
   serverState,
   serverTarget,
+  stagedServer,
   toolRows,
   type McpDraft,
   type McpRetry,
@@ -42,6 +50,7 @@ import {
   type McpState,
   type McpStatus,
 } from '../mcp/logic'
+import { McpSheet, type McpForm } from '../mcp/McpSheet'
 import { useDraft } from '../memory/drafts'
 import { Card, Empty, Head, Notice, Pill, Row, type Tone } from '../parts'
 import { PendingRestartNotice } from '../PendingRestartNotice'
@@ -95,7 +104,7 @@ function openConsole() {
  * Settings › MCP: the servers the gateway connects to. The runtime switch, a
  * server's own switch and Remove are configuration and wait for Save; Connect
  * and Disconnect act on the running gateway at once and last until it stops.
- * Adding, editing and signing in are the web console's.
+ * Signing in is the web console's.
  */
 export function McpPane() {
   useArrivalFocus('mcp')
@@ -167,6 +176,7 @@ function McpBody({
   const [busy, setBusy] = useState<Record<string, Action>>({})
   const [errors, setErrors] = useState<Record<string, string>>({})
   const [removing, setRemoving] = useState<string | null>(null)
+  const [form, setForm] = useState<McpForm | null>(null)
 
   const status = useQuery<StatusResponse>({
     queryKey: ['settings', 'mcp', 'status', url],
@@ -195,15 +205,25 @@ function McpBody({
     return () => window.removeEventListener('focus', onFocus)
   }, [refresh])
 
-  function edit(change: Partial<McpDraft>) {
+  function edit(change: Partial<McpDraft>, readOn = snapshot.revision ?? null) {
     save.reset()
-    setDraft(
-      pruneDraft(saved, {
-        ...draft,
-        ...change,
-        revision: draft.revision ?? snapshot.revision ?? null,
-      }),
-    )
+    setDraft(pruneDraft(saved, { ...draft, ...change, revision: draft.revision ?? readOn }))
+  }
+
+  /** Stage what the form holds; its revision is the one it was opened on. */
+  function applyForm({ draft: filled, target, revision }: McpForm) {
+    setForm(null)
+    if (target?.kind === 'saved') {
+      const { name } = target
+      const edits = { ...draft.edits, [name]: { ...draft.edits[name], ...editFromForm(filled) } }
+      edit({ edits }, revision)
+      return
+    }
+    const server = serverFromDraft(filled)
+    const added = target
+      ? draft.added.map((s, i) => (i === target.index ? server : s))
+      : [...draft.added, server]
+    edit({ added }, revision)
   }
 
   /** Back on a server's row once the control that held focus is gone or greyed out. */
@@ -219,7 +239,7 @@ function McpBody({
   async function act(
     name: string,
     action: Action,
-    { asked, forgetUrl }: { asked: boolean; forgetUrl?: string | null },
+    { asked, forgetUrl }: { asked: boolean; forgetUrl?: string },
   ) {
     const gateway = gatewayNow()
     setBusy((b) => ({ ...b, [name]: action }))
@@ -232,8 +252,9 @@ function McpBody({
         if (asked && res?.connected) toast.success(fill('settings.mcp.toast.connected', { name }))
       } else {
         const disconnect = () => rpc.call('mcp.disconnect', { name })
-        // Removed: its saved sign-in goes too, which disconnects as well. The gateway
-        // has no entry any more to look the URL up in; an older one refuses it.
+        // Removed, renamed or at another URL: its saved sign-in goes too, which
+        // disconnects as well. The gateway no longer has the entry to look the URL
+        // up in; an older one refuses it.
         await (forgetUrl
           ? rpc.call('mcp.oauth.clear', { name, url: forgetUrl }).catch(disconnect)
           : disconnect())
@@ -264,10 +285,15 @@ function McpBody({
       toast.success(t('settings.mcp.saved'), { id: 'stg-mcp' })
       keepFocus(listRef.current)
       // Saved is saved: a server that then fails to connect says so in its row.
-      for (const name of plan.disconnect) {
-        void act(name, 'disconnect', { asked: false, forgetUrl: plan.forget[name] })
-      }
-      for (const name of plan.connect) void act(name, 'connect', { asked: false })
+      // An edited one lets go of its old connection before it opens the new one.
+      void Promise.all(
+        plan.disconnect.map((name) =>
+          act(name, 'disconnect', { asked: false, forgetUrl: plan.forget[name] }),
+        ),
+      ).then(() => {
+        if (gatewayNow() !== gateway) return
+        for (const name of plan.connect) void act(name, 'connect', { asked: false })
+      })
     },
     // Read again: when the file moved on, the page then says that.
     onError: () => void reload(),
@@ -281,7 +307,23 @@ function McpBody({
     !saving &&
     Boolean(draft.revision && snapshot.revision && draft.revision !== snapshot.revision)
   const locked = blocked || saving
+  const problem = saving ? null : draftProblem(saved, draft)
+  const renames = renamed(draft)
   const refreshing = status.isFetching
+
+  function openForm(server?: McpServer, name?: string) {
+    setForm({
+      draft: createServerDraft(server && { ...server, originalName: server.name }),
+      target: name === undefined ? null : { kind: 'saved', name },
+      revision: snapshot.revision ?? null,
+    })
+  }
+  const addButton = (
+    <Button variant="primary" disabled={locked || duplicates} onClick={() => openForm()}>
+      <Plus className="size-3.5" strokeWidth={2} aria-hidden />
+      {t('settings.mcp.add')}
+    </Button>
+  )
 
   return (
     <>
@@ -302,6 +344,7 @@ function McpBody({
         </Notice>
       ) : null}
       {duplicates ? <Notice>{t('settings.mcp.duplicates')}</Notice> : null}
+      {problem ? <Notice tone="danger">{t(`settings.mcp.problem.${problem}`)}</Notice> : null}
       {status.isError ? (
         <Notice tone="danger">
           {isMethodNotFoundRpcError(status.error)
@@ -329,26 +372,31 @@ function McpBody({
         title={t('settings.mcp.servers')}
         blurb={t('settings.mcp.servers.blurb')}
         action={
-          <Button
-            disabled={refreshing}
-            onClick={() => {
-              setErrors({})
-              void refresh()
-            }}
-          >
-            <RefreshCw
-              className={refreshing ? 'size-3.5 stg-spin' : 'size-3.5'}
-              strokeWidth={2}
-              aria-hidden
-            />
-            {t('settings.mcp.refresh')}
-          </Button>
+          <div className="mcp-head">
+            <Button
+              disabled={refreshing}
+              onClick={() => {
+                setErrors({})
+                void refresh()
+              }}
+            >
+              <RefreshCw
+                className={refreshing ? 'size-3.5 stg-spin' : 'size-3.5'}
+                strokeWidth={2}
+                aria-hidden
+              />
+              {t('settings.mcp.refresh')}
+            </Button>
+            {addButton}
+          </div>
         }
         footNote={
           save.isError ? (
             <span className="stg-error" role="alert">
               {`${t('settings.saveFailed')}: ${errorText(save.error)}`}
             </span>
+          ) : renames.length > 0 ? (
+            t('settings.mcp.saveNote.renamed')
           ) : dirty ? (
             t('settings.mcp.saveNote')
           ) : (
@@ -370,7 +418,7 @@ function McpBody({
               </Button>
               <Button
                 variant="primary"
-                disabled={locked || conflict}
+                disabled={locked || conflict || problem !== null}
                 onClick={() => save.mutate({ patches: draftPatches(saved, draft) })}
               >
                 {saving ? t('settings.mcp.saving') : t('settings.save')}
@@ -380,33 +428,44 @@ function McpBody({
         }
       >
         <div ref={listRef}>
-          {saved.servers.length === 0 ? (
+          {saved.servers.length === 0 && draft.added.length === 0 ? (
             <Empty
               icon={<Plug strokeWidth={1.75} />}
               title={t('settings.mcp.empty.title')}
               body={t('settings.mcp.empty.body')}
+              action={addButton}
             />
           ) : (
             <ul className="agt-list" aria-label={t('settings.mcp.servers')}>
               {saved.servers.map((server, index) => (
                 <ServerRow
                   key={duplicates ? `${index}:${server.name}` : server.name}
-                  server={server}
+                  id={server.name}
+                  server={stagedServer(server, draft)}
                   status={statusOf(server.name)}
                   state={serverState(server, statusOf(server.name), {
                     runtimeOn: saved.enabled,
                     statusKnown,
                   })}
-                  staged={
-                    draft.removed.includes(server.name) ? 'remove' : draft.switches[server.name]
-                  }
+                  staged={{
+                    kind: draft.removed.includes(server.name)
+                      ? 'remove'
+                      : draft.edits[server.name]
+                        ? 'edit'
+                        : undefined,
+                    on: draft.switches[server.name],
+                  }}
+                  runtimeOn={next.enabled}
                   // Connect works on what is saved, so a pending change comes first.
                   mayAct={connected && !saving && !duplicates && draft.enabled === null}
                   mayEdit={!locked && !duplicates}
+                  // One save does not both remove a server and rename another.
+                  mayRemove={renames.every((name) => name === server.name)}
                   busy={busy[server.name]}
                   error={errors[server.name]}
                   onSwitch={(on) => edit({ switches: { ...draft.switches, [server.name]: on } })}
                   onAct={(action) => void act(server.name, action, { asked: true })}
+                  onEdit={() => openForm(stagedServer(server, draft), server.name)}
                   onRemove={() => setRemoving(server.name)}
                   onKeep={() => {
                     edit({ removed: draft.removed.filter((name) => name !== server.name) })
@@ -414,10 +473,54 @@ function McpBody({
                   }}
                 />
               ))}
+              {draft.added.map((server, index) => (
+                <ServerRow
+                  key={`new:${index}`}
+                  id={`new:${index}`}
+                  server={server}
+                  status={undefined}
+                  state="unknown"
+                  staged={{ kind: 'add', on: undefined }}
+                  runtimeOn={next.enabled}
+                  mayAct={false}
+                  mayEdit={!locked}
+                  mayRemove
+                  busy={undefined}
+                  error={undefined}
+                  onSwitch={(enabled) =>
+                    edit({
+                      added: draft.added.map((s, i) => (i === index ? { ...s, enabled } : s)),
+                    })
+                  }
+                  onAct={() => {}}
+                  onEdit={() =>
+                    setForm({
+                      draft: createServerDraft({ ...server, originalName: server.name }),
+                      target: { kind: 'added', index },
+                      revision: snapshot.revision ?? null,
+                    })
+                  }
+                  onRemove={() => {
+                    edit({ added: draft.added.filter((_, i) => i !== index) })
+                    keepFocus(listRef.current)
+                  }}
+                  onKeep={() => {}}
+                />
+              ))}
             </ul>
           )}
         </div>
       </Card>
+
+      {form ? (
+        <McpSheet
+          form={form}
+          saved={saved}
+          staged={draft}
+          onClose={() => setForm(null)}
+          onApply={applyForm}
+        />
+      ) : null}
 
       {removing !== null ? (
         <RemoveDialog
@@ -462,40 +565,74 @@ function retryText(retry: McpRetry): string {
     .join(' ')
 }
 
+/** What the change waiting for Save does to this server. */
+function stagedText(server: McpServer, staged: Staged, runtimeOn: boolean): string {
+  const { kind, on } = staged
+  if (kind === 'remove') return t('settings.mcp.unsaved.remove')
+  const connects = isEnabled(server) && runtimeOn
+  return [
+    kind ? t(`settings.mcp.unsaved.${kind}`) : '',
+    on === undefined ? '' : t(`settings.mcp.unsaved.${on ? 'enable' : 'disable'}`),
+    kind === 'add' && !runtimeOn ? t('settings.mcp.unsaved.paused') : '',
+    connects && server.transport === 'stdio' ? t('settings.mcp.enable.stdio') : '',
+  ]
+    .filter(Boolean)
+    .join(' ')
+}
+
+interface Staged {
+  kind: 'add' | 'edit' | 'remove' | undefined
+  /** The switch's new value, where it changed. */
+  on: boolean | undefined
+}
+
 function ServerRow({
+  id,
   server,
   status,
   state,
   staged,
+  runtimeOn,
   mayAct,
   mayEdit,
+  mayRemove,
   busy,
   error,
   onSwitch,
   onAct,
+  onEdit,
   onRemove,
   onKeep,
 }: {
+  /** The name it is saved under, which a staged new name does not change. */
+  id: string
+  /** As it will be saved. */
   server: McpServer
   status: McpStatus | undefined
   state: McpState
-  /** The change waiting for Save: the switch's new value, or its removal. */
-  staged: boolean | 'remove' | undefined
+  staged: Staged
+  /** The switch for all servers, as it will be saved. */
+  runtimeOn: boolean
   mayAct: boolean
   mayEdit: boolean
+  mayRemove: boolean
   busy: Action | undefined
   error: string | undefined
   onSwitch: (on: boolean) => void
   onAct: (action: Action) => void
+  onEdit: () => void
   onRemove: () => void
   onKeep: () => void
 }) {
   const { name } = server
-  const removed = staged === 'remove'
-  const on = typeof staged === 'boolean' ? staged : isEnabled(server)
+  const removed = staged.kind === 'remove'
+  const added = staged.kind === 'add'
+  const changed = staged.kind !== undefined || staged.on !== undefined
+  const on = isEnabled(server)
   const target = serverTarget(server)
   const tools = toolRows(status)
-  const actOff = !mayAct || staged !== undefined || busy !== undefined
+  const actOff = !mayAct || changed || busy !== undefined
+  const riskKey = state === 'connected' ? undefined : presetFor(server)?.riskKey
   const Icon = server.transport === 'stdio' ? Terminal : Server
   const meta = [
     target?.args === 1
@@ -512,30 +649,18 @@ function ServerRow({
       ? t(status.authenticated ? 'settings.mcp.signedIn' : 'settings.mcp.signedOut')
       : '',
   ].filter(Boolean)
-  const help =
-    staged === undefined
-      ? state === 'retrying' && status?.retry
-        ? retryText(status.retry)
-        : STATE_HELP[state]
-          ? t(STATE_HELP[state])
-          : ''
-      : [
-          t(
-            removed
-              ? 'settings.mcp.unsaved.remove'
-              : staged
-                ? 'settings.mcp.unsaved.enable'
-                : 'settings.mcp.unsaved.disable',
-          ),
-          staged === true && server.transport === 'stdio' ? t('settings.mcp.enable.stdio') : '',
-        ]
-          .filter(Boolean)
-          .join(' ')
+  const help = changed
+    ? stagedText(server, staged, runtimeOn)
+    : state === 'retrying' && status?.retry
+      ? retryText(status.retry)
+      : STATE_HELP[state]
+        ? t(STATE_HELP[state])
+        : ''
 
   return (
     <li
       className="agt-row mcp-row"
-      data-server={name}
+      data-server={id}
       data-off={on ? undefined : 'true'}
       data-removed={removed ? 'true' : undefined}
     >
@@ -545,10 +670,8 @@ function ServerRow({
       <div className="agt-row__text">
         <div className="agt-row__title">
           <span className="agt-row__name">{name}</span>
-          <Pill tone={TONE[state]}>{t(`settings.mcp.state.${state}`)}</Pill>
-          {staged !== undefined ? (
-            <span className="mac-chip">{t('settings.mcp.unsaved')}</span>
-          ) : null}
+          {added ? null : <Pill tone={TONE[state]}>{t(`settings.mcp.state.${state}`)}</Pill>}
+          {changed ? <span className="mac-chip">{t('settings.mcp.unsaved')}</span> : null}
         </div>
         <div className="agt-row__meta">
           <code>{target ? target.text : t('settings.mcp.incomplete')}</code>
@@ -558,6 +681,7 @@ function ServerRow({
           ))}
         </div>
         {help ? <p className="mcp-row__help">{help}</p> : null}
+        {riskKey && !removed ? <p className="mcp-row__help">{shared(riskKey)}</p> : null}
         {error ? (
           <p className="stg-error" role="alert">
             {error}
@@ -605,6 +729,7 @@ function ServerRow({
               </Button>
             ) : state === 'signIn' ? (
               <Button
+                disabled={changed}
                 aria-label={fill('settings.mcp.signIn.label', { name })}
                 onClick={openConsole}
               >
@@ -629,8 +754,22 @@ function ServerRow({
               variant="ghost"
               size="icon"
               disabled={!mayEdit}
+              aria-label={fill('settings.mcp.edit.label', { name })}
+              title={fill('settings.mcp.edit.label', { name })}
+              onClick={onEdit}
+            >
+              <Pencil className="size-3.5" strokeWidth={2} aria-hidden />
+            </Button>
+            <Button
+              variant="ghost"
+              size="icon"
+              disabled={!mayEdit || !mayRemove}
               aria-label={fill('settings.mcp.remove.label', { name })}
-              title={fill('settings.mcp.remove.label', { name })}
+              title={
+                mayRemove
+                  ? fill('settings.mcp.remove.label', { name })
+                  : t('settings.mcp.saveNote.renamed')
+              }
               onClick={onRemove}
             >
               <Trash2 className="size-3.5" strokeWidth={2} aria-hidden />
