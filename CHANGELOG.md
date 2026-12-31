@@ -39,6 +39,15 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
   its files in the warning of its approval, and one file name of 100,000 Arabic letters
   stopped every page for many seconds before the request could be denied. The whole
   warning is still there, and it is drawn in less than a second.
+- **Image Flows: an approval starts with the real price.** When an agent's run needs your
+  approval, the prompt showed the flow's name and the values the agent changed before the
+  price, so an agent could write a lower price there and you read that one first. The
+  price and the limit, and your earlier "no" if there was one, now come before the name
+  and the values, which are quoted and shortened. The line `flow_run` in the prompt has
+  the price and the limit too, so a prompt in a chat channel, which showed only the name,
+  now says what the run costs. `flow_run` also refuses an override that is longer than 100
+  characters or has a line break or a hidden character in it. What an approval covers and
+  the amount the run is capped at have not changed. See [`docs/flows.md`](docs/flows.md#agent-tools).
 - **Web console: "Unlock approvals" no longer lies across the page.** The form was a bar
   above every page, over the Settings menu too, whenever a page or a setup request
   needed it. It is now one dialog that opens from where you need it: **Unlock** in
