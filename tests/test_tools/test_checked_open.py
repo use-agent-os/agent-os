@@ -6,6 +6,7 @@ import base64
 import io
 import json
 import os
+import re
 import zipfile
 from collections.abc import Callable, Iterator
 from pathlib import Path
@@ -582,8 +583,10 @@ async def test_edits_keep_the_errors_of_a_directory_and_of_bad_text(
     (workspace / "bad.txt").write_bytes(b"\xff inside\n")
     record_file_seen(workspace / "bad.txt")
     record_file_seen(workspace / "docs")
-    with pytest.raises(UnicodeDecodeError):
+    message = "Cannot edit bad.txt: it is not valid UTF-8 text. Nothing was written."
+    with pytest.raises(ToolError, match=re.escape(message)):
         await _edit_file("bad.txt", "inside", "x")
+    assert (workspace / "bad.txt").read_bytes() == b"\xff inside\n"
     with pytest.raises((IsADirectoryError, PermissionError)):
         await _edit_file("docs", "inside", "x")
     with pytest.raises((IsADirectoryError, PermissionError), match="Update File: docs"):
