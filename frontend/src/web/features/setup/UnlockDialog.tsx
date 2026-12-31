@@ -9,8 +9,10 @@ import {
   reauthenticate,
   readOperatorProof,
   readOperatorSecret,
+  storeOperatorProof,
   storeOperatorSecret,
 } from '@/lib/operator-proof'
+import { rememberOnceAccepted } from '@/lib/operator-remember'
 import { Button } from '@/web/components/ui/button'
 import {
   Dialog,
@@ -119,7 +121,10 @@ export function UnlockDialog() {
     e.preventDefault()
     const secret = value.trim()
     if (!secret) return
+    // The gateway just refused what this browser had remembered: it makes room for the new one.
+    if (state === 'rejected' && standing.via === 'unbound') storeOperatorProof(null)
     storeOperatorSecret(secret)
+    rememberOnceAccepted(rpc)
     setValue('')
     // Its button is off now: the next try starts in the field.
     field.current?.focus()

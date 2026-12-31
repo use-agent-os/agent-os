@@ -98,7 +98,7 @@ export function operatorAuthFor(
 
 /**
  * Reconnect this console's socket with the credentials it holds now (after
- * "Unlock approvals" stored a secret, or "Lock again" dropped it): the gateway
+ * "Unlock approvals" stored a secret, or this browser was forgotten): the gateway
  * binds a connection once, at its handshake.
  */
 export function reauthenticate(

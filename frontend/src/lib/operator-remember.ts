@@ -10,6 +10,7 @@ import {
   storeOperatorProof,
   storeOperatorSecret,
 } from '@/lib/operator-proof'
+import { unlockState, useOperatorStanding } from '@/lib/operator-standing'
 import { useDeviceGate } from '@/lib/device-gate'
 import type { WsRpcClient } from '@/lib/ws-rpc'
 
@@ -75,6 +76,25 @@ export async function rememberThisBrowser(rpc: RememberRpc): Promise<boolean> {
   } catch {
     return false
   }
+}
+
+let pasted: (() => void) | null = null
+
+/**
+ * A secret was just pasted: once the gateway accepts it, trade it (`rememberThisBrowser`),
+ * one time. It waits outside of the form, which is gone when the answer is there. A refused
+ * secret is never traded, and nothing is tried again when the trade fails: the browser is
+ * then unlocked for this tab only.
+ */
+export function rememberOnceAccepted(rpc: RememberRpc): void {
+  pasted?.()
+  pasted = useOperatorStanding.subscribe((standing) => {
+    const state = unlockState(standing)
+    if (state !== 'proved' && state !== 'rejected') return
+    pasted?.()
+    pasted = null
+    if (state === 'proved') void rememberThisBrowser(rpc)
+  })
 }
 
 export interface RememberedList {

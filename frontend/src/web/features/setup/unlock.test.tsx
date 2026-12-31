@@ -3,6 +3,13 @@ import { act, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
 import { noteOperatorHello, useOperatorStanding } from '@/lib/operator-standing'
+import {
+  readOperatorProof,
+  readOperatorSecret,
+  storeOperatorProof,
+  storeOperatorSecret,
+} from '@/lib/operator-proof'
+import { NO_DEVICE_GATE, useDeviceGate } from '@/lib/device-gate'
 import { useSetupProposals, type SetupProposal } from '@/lib/setup-proposals-store'
 import { approvalMonitor, useApprovals } from '@/services/approval-monitor'
 import type { FakeRpc } from '@/test/fake-rpc'
@@ -50,6 +57,7 @@ beforeEach(() => {
   resetShellState()
   useSetupProposals.getState().reset()
   useOperatorStanding.setState(useOperatorStanding.getInitialState(), true)
+  useDeviceGate.setState(NO_DEVICE_GATE)
   noteOperatorHello(hello(LOCKED))
 })
 afterEach(() => vi.restoreAllMocks())
@@ -228,6 +236,108 @@ describe('the dialog', () => {
     const approve = await screen.findByRole('button', { name: 'Approve' })
     await waitFor(() => expect(approve.closest('.sp-card')).toHaveFocus())
     expect(approve).toBeEnabled()
+  })
+})
+
+describe('a pasted secret', () => {
+  const paste = async (at: FakeRpc, secret = 's3cret') => {
+    const view = renderShell('/settings/agents', at)
+    await userEvent.click(await unlock())
+    await dialog()
+    await userEvent.type(screen.getByLabelText('Owner secret'), `${secret}{Enter}`)
+    return view
+  }
+  const remembers = (answer: unknown = { proof: 'p-1' }) =>
+    rpc().handle('operator.session.remember', answer)
+  const settled = () => act(() => new Promise((done) => setTimeout(done, 50)))
+  const toRemember = (at: FakeRpc) => at.callsTo('operator.session.remember')
+
+  it('is traded for a proof once it is accepted, one time, and dropped', async () => {
+    const at = remembers()
+    await paste(at)
+    expect(toRemember(at)).toEqual([])
+    say(PROVED)
+    await closed()
+    await waitFor(() => expect(readOperatorProof()).toBe('p-1'))
+    expect(readOperatorSecret()).toBeNull()
+    // It names the browser, and no secret.
+    expect(toRemember(at)).toEqual([{ label: expect.any(String) }])
+    expect(JSON.stringify(at.calls)).not.toContain('s3cret')
+    say(LOCKED)
+    say(PROVED)
+    await settled()
+    expect(toRemember(at)).toHaveLength(1)
+  })
+
+  it('is traded too when the gateway accepts it only at the next try', async () => {
+    const at = remembers()
+    await paste(at)
+    say(BUSY)
+    await userEvent.click(await screen.findByRole('button', { name: 'Try again' }))
+    expect(toRemember(at)).toEqual([])
+    say(PROVED)
+    await waitFor(() => expect(readOperatorProof()).toBe('p-1'))
+    expect(toRemember(at)).toHaveLength(1)
+  })
+
+  it('stays for this tab when the trade fails, and nothing asks again', async () => {
+    const at = remembers(() => {
+      throw Object.assign(new Error('no such method'), { code: 'METHOD_NOT_FOUND' })
+    })
+    await paste(at)
+    say(PROVED)
+    await closed()
+    await settled()
+    say(LOCKED)
+    say(PROVED)
+    await settled()
+    expect(toRemember(at)).toHaveLength(1)
+    expect(readOperatorSecret()).toBe('s3cret')
+    expect(readOperatorProof()).toBeNull()
+    expect(screen.queryByText(/remembered/)).toBeNull()
+    expect(screen.getByRole('button', { name: 'New agent' })).toBeEnabled()
+  })
+
+  it('is not traded when it is refused', async () => {
+    const at = remembers()
+    await paste(at, 'wrong')
+    say(REFUSED)
+    await screen.findByRole('alert')
+    await settled()
+    expect(toRemember(at)).toEqual([])
+    expect(readOperatorProof()).toBeNull()
+  })
+
+  it('is not traded by a tab that held one when it was loaded', async () => {
+    storeOperatorSecret('s3cret')
+    const at = remembers()
+    renderShell('/settings/agents', at)
+    say(PROVED)
+    await screen.findByRole('button', { name: 'New agent' })
+    await settled()
+    expect(toRemember(at)).toEqual([])
+    expect(readOperatorSecret()).toBe('s3cret')
+  })
+
+  it('is not traded in a paired browser, which would have to sign that', async () => {
+    const at = remembers()
+    await paste(at)
+    act(() => useDeviceGate.setState({ via: 'device_session' }))
+    say(PROVED)
+    await closed()
+    await settled()
+    expect(toRemember(at)).toEqual([])
+    expect(at.signedCalls).toEqual([])
+  })
+
+  it('takes the place of a proof that the gateway refused', async () => {
+    storeOperatorProof('old')
+    noteOperatorHello(hello(REFUSED))
+    const at = remembers()
+    await paste(at)
+    expect(at.reauthCalls).toEqual([{ operatorSecret: 's3cret' }])
+    say(PROVED)
+    await waitFor(() => expect(readOperatorProof()).toBe('p-1'))
   })
 })
 
