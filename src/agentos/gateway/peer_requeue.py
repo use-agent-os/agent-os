@@ -312,6 +312,7 @@ async def _requeue_one(
             str(details[PEER_MESSAGE_TEXT_KEY]),
             mode="followup",
             run_kind=str(record.run_kind or "default"),
+            no_memory_capture=details.get("no_memory_capture") is True,
             update_envelope_cache=False,
             idempotency_key=details.get("idempotency_key") or None,
             **({"harness_binding": binding} if (binding := harness_binding_of(record)) else {}),
