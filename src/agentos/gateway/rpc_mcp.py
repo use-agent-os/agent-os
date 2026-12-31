@@ -110,6 +110,15 @@ def _forget_supervision(name: str) -> None:
         supervisor.forget(name)
 
 
+def _connect_error(config: MCPServerConfig, exc: Exception) -> Exception:
+    """*exc* as a client may show it: an HTTP error quotes the URL with its keys."""
+    from agentos.mcp.supervisor import shown_error
+
+    error = "timed out" if isinstance(exc, TimeoutError) else str(exc)
+    text = shown_error(config, error) or type(exc).__name__
+    return ValueError(text) if isinstance(exc, ValueError) else RuntimeError(text)
+
+
 async def _activate(ctx: RpcContext, config: MCPServerConfig) -> list[str]:
     _require_mcp_enabled(ctx)
     if ctx.tool_registry is None:
@@ -119,10 +128,15 @@ async def _activate(ctx: RpcContext, config: MCPServerConfig) -> list[str]:
     _forget_supervision(config.name)
     await mcp_discovery.disconnect_and_unregister(config.name, ctx.tool_registry)
     timeout = config.effective_connect_timeout(float(ctx.config.mcp.connect_timeout_seconds))
-    tools = await asyncio.wait_for(
-        mcp_discovery.discover_and_register(config, ctx.tool_registry, owner=config.name),
-        timeout=max(timeout, config.tool_timeout_seconds),
-    )
+    try:
+        tools = await asyncio.wait_for(
+            mcp_discovery.discover_and_register(config, ctx.tool_registry, owner=config.name),
+            timeout=max(timeout, config.tool_timeout_seconds),
+        )
+    except MCPAuthorizationRequiredError:
+        raise
+    except Exception as exc:
+        raise _connect_error(config, exc) from exc
     from agentos.mcp.supervisor import get_supervisor
 
     supervisor = get_supervisor()
@@ -164,6 +178,10 @@ async def _authenticate_and_activate(ctx: RpcContext, flow: _PendingOAuth) -> li
         finally:
             await client.close()
         return await _activate(ctx, flow.config)
+    except MCPAuthorizationRequiredError:
+        raise
+    except Exception as exc:
+        raise _connect_error(flow.config, exc) from exc
     finally:
         if flow.state and _pending_by_state.get(flow.state) is flow:
             _pending_by_state.pop(flow.state, None)
