@@ -82,6 +82,16 @@ def test_custom_base_path_serves_deep_link_and_assets(dist_dir: Path) -> None:
     assert asset.status_code == 200
 
 
+def test_a_client_finds_the_bootstrap_at_the_path_in_the_public_config(dist_dir: Path) -> None:
+    # The desktop app is not served by the gateway: it reads the path from config.snapshot.
+    config = GatewayConfig(control_ui={"base_path": "/ops/console"})
+    client = _client(config)
+    base_path = config.to_public_dict()["control_ui"]["base_path"]
+
+    assert client.get("/control/api/bootstrap").status_code == 404
+    assert client.get(f"{base_path}/api/bootstrap").json()["base_path"] == "/ops/console"
+
+
 @pytest.mark.parametrize("base_path", ["/control", "/console"])
 @pytest.mark.parametrize(
     "route",
