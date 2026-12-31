@@ -75,7 +75,11 @@ program: `VAR=x`, `env` (its `-S` text split by GNU `env`'s own rules),
 `stdbuf`, `chrt`, `taskset`, `flock` (its `-c` text too), `strace`, `watch`
 (whose words are text for `sh -c`, unless `-x`), `setarch`, `prlimit`,
 `unshare`, `systemd-run`, `xargs`, `busybox`, `sudo` and `doas` (the last
-two still count as running as root), `function NAME` and `coproc`. It reads
+two still count as running as root), `function NAME` and `coproc`. It also
+looks past `caffeinate`, macOS's `arch -arm64` and `toybox`, unless a variable or
+a shell stands after them (`caffeinate -i $PY x.py` runs unasked). GNU tools under
+their `g` names (`grm`, `gfind`, `gxargs`, `gtimeout`, `gdd`, …) are read as the
+tool they are. It reads
 the commands inside `$(…)`, backticks and `<(…)`, after a `case` pattern's
 `)` (the patterns themselves are matched, never run, so
 `case "$r" in ""|*queued*) sleep 15;; *) break;; esac` is not taken for a
@@ -129,9 +133,11 @@ the command line:
   (`shutil.rmtree`, `os.remove`, `Path.unlink`, `fs.rmSync`, `fs.rm`,
   `FileUtils.rm_rf`, `File.delete`, `unlink`, `rmdir`, or `"rm"` handed to a
   subprocess). `python -c 'print(1)'` runs unasked.
-- **Throwing away work in git:** `git reset --hard`, `git clean -f`,
-  `git checkout -- …` / `git restore`, `git stash drop|clear`, `git branch -D`,
-  `git push --force`, deleting a remote branch. The flag must be in that
+- **Throwing away work in git:** `git reset --hard`, `git clean -f` or
+  `--force`, `git checkout -- …` / `git restore`, `git stash drop|clear`,
+  `git branch -D` (also `-d -f`, `--delete --force`), `git update-ref -d`,
+  `git worktree remove --force`, `git reflog expire --expire=now`,
+  `git push --force` or `--mirror`, deleting a remote branch. The flag must be in that
   `git` command itself: in `git push origin main && git branch -d x` the
   `-d` is `git branch`'s, and the line runs unasked.
 - **Running as root, or running a download:** `sudo`, `curl … | sh`,
@@ -370,6 +376,7 @@ no pattern for or does not read into:
   run the command if `V` holds `a[$(…)]`;
 - deletions with no pattern: `rmdir`, `truncate`, `tar --remove-files`,
   `sed -i`, `mv` or `cp` over an existing file, `git checkout -f`,
+  `git switch -f` or `--discard-changes`,
   abbreviated long options (`git reset --ha`), and a redirect that
   overwrites a file (`> file`). A plain `git push` is not on it either.
 
@@ -436,10 +443,10 @@ Details worth knowing:
   a system file or the gateway's own git repositories. Up to 2,000 files are
   looked at in each folder. `exec_command` reads the text of a command only, so
   it does not notice a hard link.
-- `read_file`, `read_spreadsheet`, `memory_get`, the media tools, the images a
-  flow loads from the workspace and the images attached to a coding harness are
-  read from the path that was checked: when a directory on it is replaced by a
-  link after the check, the read is refused. A link that is there before the
+- `read_file`, `read_spreadsheet`, `memory_get`, `publish_artifact`, the media
+  tools, the images a flow loads from the workspace and the images attached to a
+  coding harness are read from the path that was checked: when a directory on it
+  is replaced by a link after the check, the read is refused. A link that is there before the
   check works as always, and what is checked is where it leads. On Windows the
   file is compared after it is opened, so a directory swapped more than once in
   that moment is not caught.
@@ -543,6 +550,9 @@ mode = "auto"   # "ask" | "auto" | "bypass"
 agentos config set permissions.mode ask
 agentos gateway restart
 ```
+
+Settings › Approvals in the web console and in the desktop app holds the same
+setting.
 
 For one run, or one session:
 

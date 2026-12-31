@@ -44,7 +44,7 @@ from agentos.compat.install_method import (
 from agentos.safe_python import launch_env, python_argv
 
 if TYPE_CHECKING:
-    from agentos.cli.gateway_lifecycle import GatewayLifecycleManager
+    from agentos.cli.gateway_lifecycle import GatewayLifecycleManager, GatewayLifecycleResult
 
 # Default upgrade-subprocess timeout (seconds). Overridable via --timeout.
 _DEFAULT_TIMEOUT_S = 600.0
@@ -255,6 +255,66 @@ def _query_gateway_version(config_path: str | None, gateway_url: str) -> str | N
     return gateway_handshake_version(gateway_url=gateway_url, config_path=config_path)
 
 
+def _recorded_gateway_runs(
+    manager: GatewayLifecycleManager, status: GatewayLifecycleResult
+) -> bool:
+    """Whether the live pid in the ``gateway start`` record is still a gateway.
+
+    For the states where it did not answer or is not this command's target:
+    after a crash or a reboot the pid may belong to another program. A gateway
+    holds the lock of its state directory, which its config may set. When that
+    config cannot be read there is no telling, and the pid counts as a gateway.
+    """
+
+    from agentos.gateway.config_approval import read_file_payload
+    from agentos.gateway.pidlock import live_gateway_pid
+    from agentos.paths import default_agentos_home
+
+    recorded = manager.recorded_config_path()
+    if recorded is not None and not Path(recorded).is_file():
+        return True
+    state_dirs = {str(default_agentos_home() / "state")}
+    try:
+        for path in (recorded, manager.config_path):
+            state_dirs.add(str(read_file_payload(path).get("state_dir") or ""))
+    except (OSError, ValueError):
+        return True
+    holders = {live_gateway_pid(Path(path).expanduser()) for path in state_dirs if path} - {None}
+    # On Windows the record has the pid of the venv's launcher, not the gateway's.
+    return bool(holders) if _ON_WINDOWS else status.pid in holders
+
+
+def _gateway_status(manager: GatewayLifecycleManager) -> GatewayLifecycleResult:
+    """``manager.status()``, with a pid another program has by now taken as stale."""
+
+    status = manager.status()
+    if status.state in ("unhealthy", "target_mismatch") and not _recorded_gateway_runs(
+        manager, status
+    ):
+        status.state = "stale"
+    return status
+
+
+def _other_gateway_message(status: GatewayLifecycleResult) -> tuple[str, str]:
+    """What runs instead of this command's target, and the ``--config`` that names it."""
+
+    from agentos.cli_quoting import config_cli_arg
+
+    config = status.details.get("recordedConfigPath")
+    where = f"{status.details.get('recordedHost')}:{status.details.get('recordedPort')}"
+    uses = f"with --config {config}" if config else "without --config"
+    note = (
+        " That path is relative to the folder it was started in, so run the command below there."
+        if config and not os.path.isabs(str(config))
+        else ""
+    )
+    return (
+        f"The running gateway (pid {status.pid}, {where}) was started {uses}, "
+        f"which is not the one this command targets.{note}",
+        config_cli_arg(config),
+    )
+
+
 def _stop_gateway_before_upgrade(config_path: str | None) -> GatewayLifecycleManager | None:
     """Stop the managed gateway so Windows can replace the files it holds open.
 
@@ -264,6 +324,9 @@ def _stop_gateway_before_upgrade(config_path: str | None) -> GatewayLifecycleMan
     half-replaced ``Scripts`` directory afterwards with ``agentos`` no longer on
     PATH. POSIX replaces files under a running process happily, so it keeps the
     lower-downtime restart-afterwards path.
+
+    A gateway of another config is not stopped: the command ends before it
+    changes anything and says how to name that gateway.
 
     Returns the manager of a gateway that was stopped and has to be started
     again. Its record is gone by then, so the manager is what still knows the
@@ -275,8 +338,19 @@ def _stop_gateway_before_upgrade(config_path: str | None) -> GatewayLifecycleMan
     manager = _lifecycle_manager(
         port=None, bind=None, listen="", config_path=config_path, follow_port=True
     )
-    status = manager.status()
-    if not (status.state == "running" and status.managed):
+    status = _gateway_status(manager)
+    if status.state == "target_mismatch":
+        message, config_arg = _other_gateway_message(status)
+        console.print(
+            f"[red]Nothing was installed.[/red] {markup_escape(message)}\n"
+            "Windows cannot replace the files it holds open. To upgrade and restart it, run:\n"
+            f"    {markup_escape(f'agentos upgrade{config_arg}')}\n"
+            "Or stop it first, then run this upgrade again:\n"
+            f"    {markup_escape(f'agentos gateway stop{config_arg}')}",
+            soft_wrap=True,
+        )
+        raise typer.Exit(1)
+    if not (status.state in ("running", "unhealthy") and status.managed):
         return None
     missing_config = manager.adopt_recorded_config()
     if missing_config is not None:
@@ -375,7 +449,7 @@ def _restart_and_verify(
         result = manager.start()
         action = "start"
     else:
-        status = manager.status()
+        status = _gateway_status(manager)
         if status.state == "unmanaged":
             # Started by the desktop app, launchd, systemd or a terminal: the
             # pidfile path cannot touch it, but it can restart itself in
@@ -390,7 +464,16 @@ def _restart_and_verify(
             # Not found, but alive: it still runs the old code.
             result = elsewhere
             action = "restart"
-        elif not (status.state == "running" and status.managed):
+        elif status.state == "target_mismatch":
+            message, config_arg = _other_gateway_message(status)
+            console.print(
+                f"[red]The gateway was not restarted.[/red] {markup_escape(message)}\n"
+                "It still runs the old version. Restart it with:\n"
+                f"    {markup_escape(f'agentos gateway restart{config_arg}')}",
+                soft_wrap=True,
+            )
+            return False
+        elif not (status.state in ("running", "unhealthy") and status.managed):
             console.print(
                 "[dim]Gateway is not running — nothing to restart. "
                 "It will pick up the new version on next start.[/dim]"
@@ -434,6 +517,8 @@ def _gateway_answering(config_path: str | None) -> bool:
         port=None, bind=None, listen="", config_path=config_path, follow_port=True
     )
     status = manager.status()
+    if status.state == "target_mismatch":
+        return _recorded_gateway_runs(manager, status)
     return status.state in ("running", "unmanaged", "unhealthy")
 
 

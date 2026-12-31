@@ -38,4 +38,11 @@ export const mcp = defineNamespace('mcp', {
   stateAuthorizationDetail: 'Sign in before tools can load',
   stateOffline: 'Disconnected',
   stateOfflineDetail: 'Ready to connect',
+  stateRetrying: 'Reconnecting',
+  retryBoot: 'The server did not connect.',
+  retryExited: 'The server stopped.',
+  retryAttempts_one: '{count} failed attempt.',
+  retryAttempts_other: '{count} failed attempts.',
+  retryNext: 'Next attempt at {time}.',
+  retryError: 'Last error: {message}',
 } as const)

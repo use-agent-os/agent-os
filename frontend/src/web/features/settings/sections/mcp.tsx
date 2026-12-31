@@ -668,6 +668,9 @@ function ServerRow({
           </Button>
         </div>
       </div>
+      {state.tone === 'offline' && status?.retry ? (
+        <p className="pl-12 text-small break-words text-text-muted">{state.detail}</p>
+      ) : null}
       {riskKey ? (
         <p id={riskId} className="flex items-start gap-1.5 pl-12 text-small text-text-muted">
           <TriangleAlert className="mt-0.5 size-3.5 shrink-0 text-warn" aria-hidden />

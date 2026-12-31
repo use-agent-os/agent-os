@@ -717,7 +717,7 @@ switched on that cannot work, such as a missing key.
 | Group | Sections |
 | --- | --- |
 | (top) | Overview |
-| Agent | Providers, Pilot Router, Memory, Capabilities, Skills, MCP, Agents, Channels, Environment, Trading |
+| Agent | Providers, Pilot Router, Memory, Capabilities, Skills, MCP, Agents, Approvals, Channels, Environment, Trading |
 | App | Gateway, Appearance, Notifications, Security, Behaviour, Shortcuts |
 | More | Advanced, About |
 
@@ -801,6 +801,15 @@ when Settings closes.
   with that agent and closes Settings. Agents are yours to change: connected
   to a gateway the app did not start, the page is read-only and says how to
   change that. A search field appears once there are six agents or more.
+- **Approvals** sets the default [permission mode](approvals-and-permissions.md#permission-modes)
+  of the connected gateway (`permissions.mode`): Ask, Auto or Bypass
+  permissions, the same setting as in the Web UI. Nothing is written before
+  **Save**, and making Bypass permissions the default asks once more. Chats set
+  to Default follow it; a chat or scheduled job with its own mode keeps it. The
+  gateway needs a restart to apply it, and the page says so until then. If the
+  configuration changed while you were choosing, nothing is written until you
+  confirm. Requests that wait for your answer are not on this page: they stay
+  in their chat and in **Needs you**.
 - **Trading** carries its on/off switch in the page head and opens on a
   summary strip: the wallets, the amount above which the agent asks you, and
   the daily cap. Below: the swap route (the AgentOS DEX, with **Test

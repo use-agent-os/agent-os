@@ -157,6 +157,43 @@ async def test_retry_state_reports_next_retry_time(monkeypatch) -> None:
 
 
 @pytest.mark.asyncio
+async def test_retry_state_shows_the_error_without_credentials(monkeypatch) -> None:
+    config = MCPServerConfig(
+        name="s",
+        transport="streamable_http",
+        url="https://user:pass-word@mcp.example.com/s/path-secret/mcp?key=query-secret",
+        headers={"Authorization": "Bearer header-secret"},
+        env={"SERVICE_KEY": "env-secret"},
+    )
+    shown: list[str | None] = []
+
+    async def discover(*_: Any, **__: Any) -> list[str]:
+        shown.append(sup._state["s"].last_error)
+        if len(shown) == 1:
+            raise RuntimeError(
+                f"header-secret env-secret\n\x1b[31mis\u202e bad, ghp_{'a' * 30} too " + "x" * 5000
+            )
+        return []
+
+    monkeypatch.setattr(discovery, "discover_and_register", discover)
+    sup = MCPSupervisor(ToolRegistry(), default_connect_timeout=5.0, sleep=FakeSleep())
+    # As httpx words it.
+    error = f"Server error '503 Service Unavailable' for url '{config.url}'"
+    more = "\nFor more information check: https://developer.mozilla.org/en-US/docs/503"
+    sup.schedule_retry(config, error=error + more, reason="boot")
+    await _until(lambda: len(shown) == 2)
+    await sup.aclose()
+
+    assert shown[0] == (
+        "Server error '503 Service Unavailable' for url 'https://mcp.example.com/…'"
+    )
+    assert shown[1] is not None
+    assert shown[1].startswith("[redacted] [redacted] [31mis bad, ghp_")
+    assert "a" * 30 not in shown[1]
+    assert shown[1].endswith("x…") and len(shown[1]) == supervisor_mod.MAX_SHOWN_ERROR_CHARS
+
+
+@pytest.mark.asyncio
 async def test_forget_and_close_cancel_pending_retries() -> None:
     gate = asyncio.Event()
 
