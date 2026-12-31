@@ -181,6 +181,9 @@ ROOT_COMMANDS: dict[str, LazyCommand | None] = {
 }
 
 
+_JSON_WANTED = "agentos.json_wanted"
+
+
 class LazyRootGroup(TyperGroup):
     """The ``agentos`` group: lists :data:`ROOT_COMMANDS`, imports on resolution."""
 
@@ -210,6 +213,28 @@ class LazyRootGroup(TyperGroup):
             super().format_help(ctx, formatter)
         finally:
             self._rendering_help = False
+
+    def parse_args(self, ctx: click.Context, args: list[str]) -> list[str]:
+        ctx.meta[_JSON_WANTED] = "--json" in args
+        return super().parse_args(ctx, args)
+
+    def invoke(self, ctx: click.Context) -> Any:
+        """Run the command; a config that does not load is said in a line, not a traceback.
+
+        Most commands read the config, and any of them can be the first one run
+        after a slip in a hand edit. Those with an answer of their own keep it.
+        """
+        try:
+            return super().invoke(ctx)
+        except ValueError as exc:  # both the TOML and the validation error are one
+            from agentos.cli.config_errors import config_error_lines
+            from agentos.cli.output import emit_error
+
+            lines = config_error_lines(exc)
+            if lines is None:
+                raise
+            emit_error("\n".join(lines), json_output=ctx.meta[_JSON_WANTED], code="CONFIG_ERROR")
+            raise typer.Exit(2) from exc
 
     def get_command(self, ctx: click.Context, cmd_name: str) -> click.Command | None:
         spec = self._lazy.get(cmd_name)
