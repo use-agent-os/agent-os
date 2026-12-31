@@ -272,7 +272,10 @@ async def start_acp(config: Any, *, session_manager: Any) -> AcpSessionManager |
 
 
 def remove_copies_with_sessions(config: Any, storage: Any) -> None:
-    """Delete the files copied out for a harness session when the session is removed.
+    """Delete a session's files when the session is removed.
+
+    The files copied out for a harness session, and the attachments stored for
+    the session's transcript (:func:`_remove_transcript_material`).
 
     Wired once to the session storage, where every removal ends
     (``SessionStorage.attach_removal_listener``), whether ACP is available now
@@ -292,9 +295,32 @@ def remove_copies_with_sessions(config: Any, storage: Any) -> None:
 
     async def removed(node: Any) -> None:
         earlier = (node.origin or {}).get(EARLIER_SESSION_IDS_ORIGIN_KEY) or []
-        await asyncio.to_thread(remove, [node.session_id, *earlier])
+        try:
+            await asyncio.to_thread(remove, [node.session_id, *earlier])
+        finally:
+            await _remove_transcript_material(config, storage, node)
 
     attach(removed)
+
+
+async def _remove_transcript_material(config: Any, storage: Any, node: Any) -> None:
+    """Delete the attachments stored for the removed session *node*, if nothing needs them.
+
+    Only those of its last ``session_id``: what it had before a reset stays,
+    because the archive written at the reset refers to it.
+    """
+    from agentos.attachment_refs import remove_session_material, session_material_dir
+    from agentos.paths import media_root_from_config
+
+    folder = await asyncio.to_thread(
+        session_material_dir, media_root_from_config(config), node.session_id
+    )
+    if folder is None:
+        return
+    if await storage.removed_session_in_use(node.session_key, node.session_id):
+        log.info("session.attachments_kept", session_id=node.session_id)
+    elif not await asyncio.to_thread(remove_session_material, folder):
+        log.warning("session.attachments_not_removed", session_id=node.session_id)
 
 
 async def _sweep_spawn_snapshots(config: Any) -> None:

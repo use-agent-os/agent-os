@@ -26,7 +26,8 @@ The outbox makes it durable:
   failure keeps it ``pending`` with a backoff (1 s, 5 s, 30 s, then every 60 s)
   and the :class:`SubagentWakeWorker` retries it, giving up (``dropped``) after
   :data:`MAX_PENDING_AGE_S` from when the wake was written (checked on every
-  pass, not only after a failure);
+  pass, not only after a failure). A wake being enqueued right then is left to
+  its sender (:meth:`SubagentWakeOutbox.begin_send`);
 * the wake is enqueued with a key derived from the group
   (:func:`wake_idempotency_key`), so a row whose ``delivered`` write was lost
   does not wake the parent a second time;
@@ -187,6 +188,9 @@ class SubagentWakeOutbox:
         #: Groups a sender in this process is delivering right now: the
         #: attempt's token and when it began (ms).
         self._in_flight: dict[str, tuple[int, int]] = {}
+        #: Groups whose wake is being enqueued: from the sender's last look at
+        #: the row until its outcome is recorded.
+        self._sending: set[str] = set()
         self._tokens = 0
 
     def set_drop_listener(self, listener: DropListener | None) -> None:
@@ -348,6 +352,21 @@ class SubagentWakeOutbox:
 
         self._in_flight.pop(group_key(parent_session_key, parent_task_id), None)
 
+    def begin_send(self, parent_session_key: str, parent_task_id: str) -> None:
+        """The wake is about to be enqueued: until its outcome is in, it is not given up on.
+
+        Call it *before* the last look at the row. A give-up that came first
+        is then seen by that look, and one that comes later finds this mark.
+        However old the wake looks: the clock jumps when the computer slept.
+        """
+
+        self._sending.add(group_key(parent_session_key, parent_task_id))
+
+    def end_send(self, parent_session_key: str, parent_task_id: str) -> None:
+        """Nothing was enqueued after :meth:`begin_send` (else the outcome ends it)."""
+
+        self._sending.discard(group_key(parent_session_key, parent_task_id))
+
     def reporter(self, parent_session_key: str, parent_task_id: str | None) -> Report:
         """A once-only callback that records a delivery's outcome.
 
@@ -394,6 +413,7 @@ class SubagentWakeOutbox:
             # Only once the row is written: until then the worker must not
             # take it for a retry. Should the write fail, the retry finds the
             # wake turn by its idempotency key and does not enqueue another.
+            self._sending.discard(key)
             self._leave(key, token)
 
     async def failed(
@@ -410,11 +430,17 @@ class SubagentWakeOutbox:
         try:
             await self._outbox.failed(subagent_wake_delivery_id(key), error)
         finally:
+            self._sending.discard(key)
             self._leave(key, token)
 
     async def expire(self, row: dict[str, Any]) -> bool:
-        """Drop *row* when it is past :data:`MAX_PENDING_AGE_S`; ``True`` if it was."""
+        """Drop *row* when it is past :data:`MAX_PENDING_AGE_S`; ``True`` if it was.
 
+        Not while it is being enqueued (:meth:`begin_send`).
+        """
+
+        if row["group_key"] in self._sending:
+            return False
         dropped = await self._outbox.expire(
             {**row, "delivery_id": subagent_wake_delivery_id(row["group_key"])}
         )
@@ -426,7 +452,7 @@ class SubagentWakeOutbox:
         """Pending rows to hand off now: due, and not being delivered right now.
 
         A hand-off in flight for longer than :data:`IN_FLIGHT_STALE_S` no
-        longer keeps the worker off its row.
+        longer keeps the worker off its row, unless it is being enqueued.
         """
 
         now = self._clock()
@@ -434,6 +460,8 @@ class SubagentWakeOutbox:
         due: list[dict[str, Any]] = []
         for delivery in await self._outbox.due(limit):
             row = subagent_wake_from_delivery(delivery)
+            if row["group_key"] in self._sending:
+                continue
             entry = self._in_flight.get(row["group_key"])
             if entry is not None and now - entry[1] < stale_ms:
                 continue

@@ -92,7 +92,7 @@ export function useAttentionInbox(host?: AttentionHost): AttentionInbox {
   const hidden = useActivityInbox((s) => s.hidden)
   const pairingItems = usePairingRequests((s) => s.items)
   const pairingHidden = usePairingRequests((s) => s.hidden)
-  const { tickets, more } = useWaitingTickets()
+  const { tickets, more, held } = useWaitingTickets()
   return useMemo(() => {
     const activity = readableActivity({ items: activityItems, hidden })
     const pairings = waitingPairingRequests({ items: pairingItems, hidden: pairingHidden })
@@ -106,6 +106,7 @@ export function useAttentionInbox(host?: AttentionHost): AttentionInbox {
       activity,
       pairings,
       tickets,
+      held,
     })
     return { items, count: attentionCount(items), more, issues }
   }, [
@@ -120,6 +121,7 @@ export function useAttentionInbox(host?: AttentionHost): AttentionInbox {
     pairingItems,
     pairingHidden,
     tickets,
+    held,
     more,
   ])
 }

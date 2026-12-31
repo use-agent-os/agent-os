@@ -1112,6 +1112,7 @@ async def _handle_usage_daily(params: dict | None, ctx: RpcContext) -> dict[str,
     cost sums, ``modelCalls``, ``sessions``), costliest first; usage recorded
     with no agent id is grouped under ``agentId`` ``""``. Coding-agent
     harness turns are not recorded per call yet, so they are in none of these.
+    A day whose ``missedCalls`` is true had calls that could not be recorded.
     """
     from agentos.gateway.agent_surface import recognized_agent
 

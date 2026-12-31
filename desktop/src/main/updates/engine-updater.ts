@@ -11,6 +11,7 @@ import {
   type EngineUpdateResult,
   type EngineUpdateState,
 } from '@shared/updates'
+import { outputRead } from '../child-output'
 import { DEFAULT_FALLBACK_DIRS, locateCli } from '../gateway/cli-locator'
 
 type Listener = (state: EngineUpdateState) => void
@@ -315,16 +316,20 @@ export class EngineUpdater {
         this.kill(child)
       }, timeoutMs)
 
-      const finish = (code: number | null) => {
+      const ended = () => {
         clearTimeout(timer)
         if (this.child === child) this.child = null
-        resolve({ code, timedOut, stdout, stderr })
       }
       child.once('error', (err) => {
         stderr += `\n${err.message}`
-        finish(null)
+        ended()
+        resolve({ code: null, timedOut, stdout, stderr })
       })
-      child.once('exit', (code) => finish(code))
+      child.once('exit', async (code) => {
+        ended()
+        await outputRead(child)
+        resolve({ code, timedOut, stdout, stderr })
+      })
     })
   }
 

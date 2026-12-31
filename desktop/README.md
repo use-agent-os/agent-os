@@ -78,6 +78,7 @@ desktop/
     │   ├── context-menu.ts   #   native right-click menu (Copy / Paste …)
     │   ├── security.ts       #   Touch ID prompt; clipboard-scrub.ts blanks a copied key
     │   ├── app-version.ts    #   the CalVer the packaged app carries (appCalver)
+    │   ├── child-output.ts   #   a child process's output read to its end, in bounded time
     │   ├── tray/             #   menu bar status item: pure menu builder, summary validation, Tray
     │   ├── ipc/              #   one file per IPC domain, registered in index.ts
     │   ├── settings/store.ts #   atomic JSON settings in userData/

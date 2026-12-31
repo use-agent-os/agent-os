@@ -225,7 +225,9 @@ approval tray at the bottom right of every page. It can collapse to a count but
 stays until every request is resolved. It starts collapsed on phones and on
 chat pages (the open session has its own approval card above the composer, and
 the expanded tray would cover the newest lines); once you expand or collapse
-it, that choice holds as you move between pages.
+it, that choice holds as you move between pages. In a window at least 1440 px
+wide the expanded tray stands beside the page, which gets narrower to make
+room; in a smaller window it floats over the page's lower right corner.
 
 A coding agent's question (a harness asking in the middle of its turn, see
 [ACP harnesses](acp-agents.md#permission-modes)) comes through the same card,
@@ -299,7 +301,7 @@ Chat is the center of the console; everything else is a page in the rail's
 | Page | Route | Use it for |
 | --- | --- | --- |
 | Chat | `/chat/…` | Run and resume sessions, follow tool activity, read artifacts and cards, compact. |
-| Home | `/home` | Under a greeting and one status pill, three regions. **Needs you** lists up to five items (three on a phone) from the Inbox, each a link to where it is dealt with: first what waits on you (approvals, trades, setup and pairing requests, questions, GitHub tickets that need you, runtime errors), then what is only to review (finished children, failed or held-back scheduled runs, warnings), then **Open Inbox** with the total. It reads "All clear" only while the page is connected, the doctor report and every list the Inbox is made of (approvals, questions, finished work and scheduled runs, trades, setup and pairing requests, MCP sign-ins, GitHub tickets) have been read on that connection, the report has nothing to fix and nothing waits. A list the gateway does not offer, or trading being off, counts as read, and so do GitHub tickets when the gateway takes the connection for an agent’s. A gateway that is stopping, or too busy to answer, does not. Otherwise it says that it is checking, is not connected, or cannot confirm because a read failed; approvals and questions known to wait that could not be loaded are counted. **Refresh**, beside Health, reads all of them again. **Health**: readiness (checks passing as a ring; when not ready, the findings that Needs you does not already show, each leading to Health), provider and route, uptime and version. **Activity**: sessions (how many run, how many are stored, by channel, and when they were last active over the past day), a countdown to the next scheduled job run, usage (today's tokens and spend, plus how many sessions were active today) with a chart of tokens per session, and last a live event feed. Each figure loads on its own and links to its detail. |
+| Home | `/home` | Under a greeting and one status pill, three regions. **Needs you** lists up to five items (three on a phone) from the Inbox, each a link to where it is dealt with: first what waits on you (approvals, trades, setup and pairing requests, questions, requested changes that wait for your setup, GitHub tickets that need you, runtime errors), then what is only to review (finished children, failed or held-back scheduled runs, warnings), then **Open Inbox** with the total. It reads "All clear" only while the page is connected, the doctor report and every list the Inbox is made of (approvals, questions, finished work and scheduled runs, trades, setup and pairing requests, MCP sign-ins, GitHub tickets and what holds changes for them) have been read on that connection, the report has nothing to fix and nothing waits. A list the gateway does not offer, or trading being off, counts as read, and so do GitHub tickets when the gateway takes the connection for an agent’s. A gateway that is stopping, or too busy to answer, does not. Otherwise it says that it is checking, is not connected, or cannot confirm because a read failed; approvals and questions known to wait that could not be loaded are counted. **Refresh**, beside Health, reads all of them again. **Health**: readiness (checks passing as a ring; when not ready, the findings that Needs you does not already show, each leading to Health), provider and route, uptime and version. **Activity**: sessions (how many run, how many are stored, by channel, and when they were last active over the past day), a countdown to the next scheduled job run, usage (today's tokens and spend, plus how many sessions were active today) with a chart of tokens per session, and last a live event feed. Each figure loads on its own and links to its detail. |
 | Sessions | `/sessions` | Every session in one list: a summary line (the total, an open/completed/failed/aborted breakdown and how many are executing now), search and filter menus for agent and status, a lifecycle chip per row, inline rename, a row menu with Open chat and Open in new tab, bulk delete, a new-session dialog that can create an agent, orphan flags. |
 | Task Manager | `/tasks` | Every turn, subagent, coding agent and scheduled run that is waiting or running in any session, what it is doing (the tool it is in, or a coding agent's step kind), how long it has run, its session's tokens and cost, the session that started it, and Stop; then what just finished. See [Task Manager](#task-manager). |
 | Usage | `/usage` | Spend in a range as the lead figure, with sessions, the average and the token mix (input, output, cache read, cache write) as one stacked bar; spend by day for a dated range; the top sessions charted beside spend by model (a ring and a ranked list); spend by agent; the sessions table; CSV export. The sessions table fits its card: a narrower one drops the cache columns, a phone-width one shows each session as a card of labelled values. |
@@ -324,7 +326,8 @@ dated range the lead figure, the token mix and the model rollup count only the
 usage inside the range, summed from the per-call records per local day, and a
 spend-by-day chart shows each day. Usage from before the first record has no
 time of its own: those days are drawn as "Not recorded" and a note says when
-the records start. Before any record exists, and for All time, the page uses
+the records start. A later day whose calls could not be recorded is drawn the
+same way; a day without calls shows $0. Before any record exists, and for All time, the page uses
 the sessions' lifetime totals. The page leads with the spend in range and
 where its cost comes from; the model rollup shows each model's share of spend
 as a ring and a ranked list. A **By agent** panel splits the same spend per
@@ -539,7 +542,10 @@ announced to screen readers:
   ready for review", `/github?review=<ticketId>`), else to the ticket
   (`/github?ticket=<id>`). One whose run, change or reply failed has the cross of a
   failure in place of the raised hand. The title is text from GitHub, shown as plain text with a
-  mark for characters that show nothing or turn the text around.
+  mark for characters that show nothing or turn the text around. Before them, one
+  entry says that requested changes wait for your setup, whatever their number, with
+  the reason (see [Changing code](github-work.md#when-no-change-is-made)). It leads to
+  the GitHub page.
 - **Finished work**: subagent and coding-agent runs that ended (done or
   failed) in the last 7 days and that you have not read, newest first, each
   with the start of its last reply (shown as plain text: it is the agent's
@@ -850,20 +856,26 @@ the steps and an example. The page cannot save the setup.
 
 - **The source**: one line with the repository, the agent's account, the agent,
   the mode, the last read and the next one. It says "Reading" only when the
-  gateway answered, read GitHub within the last 10 minutes and reads it again
-  within 10; else "Waiting to read" (GitHub asked for a pause, or
-  `poll_seconds` is long), "Starting to read" or "Last known:". When it is
+  gateway answered and reads GitHub about every 10 minutes or more often; else
+  "Waiting to read" (GitHub asked for a pause, `poll_seconds` is over 10
+  minutes, or a read is overdue), "Starting to read" or "Last known:". When it is
   held back or the last read failed, the page gives the reason in plain words,
   what to do about it and the setting, with the commands that approve and apply
   an edit of it.
-- **Needs you**: tickets that wait for you, with why and the next step. "Nothing
+- **Needs you**: tickets that wait for you, with why and the next step. While
+  changes are held for a reason that you have to end, and a ticket waits for that,
+  it says so first, once for all of them: why, what to do and the setting. Not so
+  when you switched changes off. "Nothing
   needs you" is said only when the source line says "Reading" and the gateway
-  answered that no ticket is in that stage; else it is "No ticket needs you".
+  answered that neither is the case; else it is "No ticket needs you".
 - **Tickets**: all others: working, answered and stopped ones, newest first, with
   a filter (`?show=`). Each has its thread, who asked, its stage and its age, with
   links to the thread, the reply and the session of the latest run. Opening one
   (`?ticket=<id>`) lists its comments with what was decided and why; the page
-  says so when the linked ticket is not in the lists shown.
+  says so when the linked ticket is not in the lists shown. That, and that there
+  are no tickets yet, is said only once every list was read. The keyboard follows
+  a ticket that moves to another list, also while the command palette or another
+  dialog is open: it is at the ticket when that closes.
 - **Decisions**: every comment that was decided, the latest first. **Would
   accept** is marked "not run": nothing happened for that comment.
 - **Stop ticket** says what it does to a ticket in its present stage and asks
@@ -874,9 +886,9 @@ the steps and an example. The page cannot save the setup.
 
 ### Reviewing a change
 
-**Not available yet:** this release makes no change of the code (see
-[GitHub work](github-work.md#changing-code-not-available-yet)), so no ticket has
-one and nothing leads to this page, also not from Home or the Inbox.
+An allowed person can ask for a change of the code in an issue once you have switched
+that on: see [Changing code](github-work.md#changing-code). While changes are held, a
+ticket with such a request names the reason, and what to do about it when it is opened.
 
 A ticket with a change has **Review change**. While the change is ready, the entry of
 its ticket on Home and in the [Inbox](#attention-inbox) leads to it as well. Both open

@@ -386,7 +386,7 @@ def test_where_the_files_of_a_git_directory_can_be(ws: Path, state: Path) -> Non
 
 
 async def _confine(repo: Path, ws: Path) -> confined_git.ConfinedGit:
-    async def git(*args: str, cwd: Path, env: object = None) -> bytes:
+    async def git(*args: str, cwd: Path, **_: object) -> bytes:
         return subprocess.run(["git", *args], cwd=cwd, check=True, capture_output=True).stdout
 
     found = await confined_git.find(repo, (ws,), ProtectedPlaces.of((ws,), workspace=ws))

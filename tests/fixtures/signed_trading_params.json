@@ -1,0 +1,239 @@
+{
+  "params": {
+    "trading.allowances.revoke": [
+      "chain",
+      "chainId",
+      "initiator",
+      "note",
+      "sessionKey",
+      "spender",
+      "token",
+      "wait",
+      "wallet"
+    ],
+    "trading.bracket.approve": [
+      "approvalDigest",
+      "bracketId"
+    ],
+    "trading.bracket.create": [
+      "amount",
+      "amountPct",
+      "amountUsd",
+      "chain",
+      "chainId",
+      "initiator",
+      "kind",
+      "name",
+      "quote",
+      "sessionKey",
+      "slippagePct",
+      "stopLoss",
+      "takeProfit",
+      "token",
+      "tpPct",
+      "trailPct",
+      "validForSeconds",
+      "wallet"
+    ],
+    "trading.bracket.fire": [
+      "bracketId",
+      "leg",
+      "wait"
+    ],
+    "trading.bracket.resume": [
+      "bracketId"
+    ],
+    "trading.bridge.create": [
+      "amount",
+      "amountPct",
+      "amountUsd",
+      "chain",
+      "chainId",
+      "clientOrderId",
+      "expectedOutRaw",
+      "initiator",
+      "minOutRaw",
+      "note",
+      "sessionKey",
+      "toChain",
+      "toChainId",
+      "token",
+      "wait",
+      "wallet"
+    ],
+    "trading.dca.approve": [
+      "approvalDigest",
+      "mandateId"
+    ],
+    "trading.dca.create": [
+      "capUsd",
+      "chain",
+      "chainId",
+      "everySeconds",
+      "initiator",
+      "maxPriceUsd",
+      "name",
+      "quote",
+      "runsMax",
+      "sessionKey",
+      "slippagePct",
+      "startNow",
+      "token",
+      "usdPerRun",
+      "wallet"
+    ],
+    "trading.dca.resume": [
+      "mandateId"
+    ],
+    "trading.dca.run": [
+      "mandateId",
+      "wait"
+    ],
+    "trading.dca.update": [
+      "capUsd",
+      "everySeconds",
+      "mandateId",
+      "maxPriceUsd",
+      "name",
+      "runsMax",
+      "usdPerRun"
+    ],
+    "trading.lot.setCost": [
+      "costUsdPerToken",
+      "entryId"
+    ],
+    "trading.lp.add": [
+      "amountBase",
+      "amountQuote",
+      "chain",
+      "chainId",
+      "clientOrderId",
+      "feePct",
+      "initiator",
+      "note",
+      "poolId",
+      "quote",
+      "range",
+      "sessionKey",
+      "slippagePct",
+      "target",
+      "toPosition",
+      "token",
+      "usd",
+      "wallet"
+    ],
+    "trading.lp.collect": [
+      "allowEmpty",
+      "chain",
+      "chainId",
+      "clientOrderId",
+      "initiator",
+      "note",
+      "sessionKey",
+      "tokenId"
+    ],
+    "trading.lp.remove": [
+      "chain",
+      "chainId",
+      "clientOrderId",
+      "initiator",
+      "note",
+      "pct",
+      "sessionKey",
+      "slippagePct",
+      "tokenId"
+    ],
+    "trading.orders.approve": [
+      "approvalDigest",
+      "orderId",
+      "wait"
+    ],
+    "trading.probe": [],
+    "trading.send": [
+      "amount",
+      "amountUsd",
+      "chain",
+      "chainId",
+      "clientOrderId",
+      "initiator",
+      "note",
+      "recipients",
+      "sessionKey",
+      "to",
+      "token",
+      "wait",
+      "wallet"
+    ],
+    "trading.swap": [
+      "amountIn",
+      "amountPct",
+      "amountUsd",
+      "chain",
+      "chainId",
+      "clientOrderId",
+      "expectedOutRaw",
+      "initiator",
+      "minOutRaw",
+      "note",
+      "quoteId",
+      "sessionKey",
+      "slippagePct",
+      "tokenIn",
+      "tokenOut",
+      "wait",
+      "wallet",
+      "wallets"
+    ],
+    "trading.sync": [
+      "full",
+      "wallet"
+    ],
+    "trading.tokens.hide": [
+      "address",
+      "chain",
+      "chainId",
+      "hidden"
+    ],
+    "trading.trigger.approve": [
+      "approvalDigest",
+      "triggerId"
+    ],
+    "trading.trigger.create": [
+      "amount",
+      "amountPct",
+      "amountUsd",
+      "chain",
+      "chainId",
+      "direction",
+      "initiator",
+      "kind",
+      "name",
+      "price",
+      "quote",
+      "sessionKey",
+      "slippagePct",
+      "token",
+      "trailPct",
+      "validForSeconds",
+      "wallet"
+    ],
+    "trading.trigger.fire": [
+      "triggerId",
+      "wait"
+    ],
+    "trading.trigger.resume": [
+      "triggerId"
+    ],
+    "trading.unwrap": [
+      "amount",
+      "chain",
+      "chainId",
+      "wallet"
+    ]
+  },
+  "recipient": [
+    "amount",
+    "amountUsd",
+    "to"
+  ]
+}

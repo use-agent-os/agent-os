@@ -53,8 +53,8 @@
   @container hm-bento (min-width: 52rem) {
     .hm-grid {
       gap: 2.25rem 2rem;
-      /* The rail is as wide as the approval tray, which floats over its foot
-         and so leaves Needs you clear. */
+      /* The rail is about as wide as the approval tray, so where the tray floats
+         over the page (shell.css) it covers the rail's foot, not Needs you. */
       grid-template-columns: 18rem minmax(0, 1fr) 22.5rem;
       grid-template-rows: auto auto 1fr;
       grid-template-areas:

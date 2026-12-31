@@ -45,6 +45,7 @@ from agentos.tools.types import (
     current_tool_context,
 )
 from agentos.tools.write_tracking import record_workspace_file_write
+from agentos.util.checked_open import PathChangedError, open_checked
 
 if TYPE_CHECKING:
     from agentos.sandbox.sensitive_paths import ProtectedPlaces
@@ -219,7 +220,7 @@ def _looks_binary(raw: bytes, p: Path) -> str | None:
 
 
 def _read_binary_sample(p: Path, size: int = 8192) -> bytes:
-    with p.open("rb") as fh:
+    with os.fdopen(open_checked(p), "rb") as fh:
         return fh.read(size)
 
 
@@ -255,7 +256,7 @@ def _stream_numbered_lines_from_file(
     total = 0
     cut_lines = 0
     try:
-        with p.open("rb") as fh:
+        with os.fdopen(open_checked(p), "rb") as fh:
             for lineno, raw_line in enumerate(fh, start=1):
                 total = lineno
                 if lineno >= start_line + max_lines:
@@ -434,13 +435,16 @@ def _protected_path(
 
     ``(None, None, ALLOW)`` for an ordinary path. AgentOS's own vault, operator
     proof and config are ``protected`` (refused in every mode); any other
-    protected path is a ``secret`` (``agentos.permission_modes``).
+    protected path is a ``secret`` (``agentos.permission_modes``). A hard link
+    to a protected file counts as that file.
     """
-    from agentos.sandbox.sensitive_paths import sensitive_path_marker
+    from agentos.sandbox.sensitive_paths import hard_link_marker, sensitive_path_marker
     from agentos.tools.builtin.shell import _permission_mode, secret_action
 
     root = workspace if workspace is not None else _workspace_root()
-    marker, action = secret_action(lambda: sensitive_path_marker(str(resolved), workspace=root))
+    marker, action = secret_action(
+        lambda: sensitive_path_marker(str(resolved), workspace=root) or hard_link_marker(resolved)
+    )
     if marker is None or action is None:
         return None, None, Verdict.ALLOW
     return marker, action, decide(action, _permission_mode())
@@ -691,7 +695,8 @@ async def read_file(
     limit: int | None = None,
     approval_id: str | None = None,
 ) -> str:
-    p = _resolve_path(path)
+    # Resolved before the checks: a link found on it later is not the one checked.
+    p = _resolve_path(path).resolve()
     blocked = await _gate_secret_read("read_file", p, path, approval_id)
     if blocked is not None:
         return json.dumps(blocked)
@@ -701,6 +706,15 @@ async def read_file(
     if not p.is_file():
         raise IsADirectoryError(f"Path is a directory: {path}")
 
+    try:
+        return await _read_checked_file(p, path, offset=offset, limit=limit)
+    except PathChangedError as exc:
+        raise SafeToolError(
+            f"read_file blocked: {path} changed while it was being read; read it again"
+        ) from exc
+
+
+async def _read_checked_file(p: Path, path: str, *, offset: int | None, limit: int | None) -> str:
     loop = asyncio.get_running_loop()
     sample: bytes = await loop.run_in_executor(None, _read_binary_sample, p)
     if not sample:

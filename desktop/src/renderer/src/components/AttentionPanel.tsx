@@ -162,7 +162,7 @@ function AttentionPopover({ id, onClose }: { id: string; onClose: () => void }) 
                 <SetupProposalCard proposal={item.setup} />
               ) : item.kind === 'question' ? (
                 <QuestionRow item={item} answer={answer} onNavigate={onClose} />
-              ) : item.ticket && TicketRow ? (
+              ) : item.kind === 'github' && TicketRow ? (
                 <TicketRow item={item} onNavigate={onClose} />
               ) : item.activity ? (
                 <ActivityRow item={item} onNavigate={onClose} />
@@ -228,7 +228,7 @@ function MarkAllRead() {
 
 /** Reads the tickets once more, and the way to the page that says what is wrong. */
 function TicketsAgain({ onNavigate }: { onNavigate: () => void }) {
-  const read = useAttentionReads((s) => s.github)
+  const read = useAttentionReads((s) => (s.held?.failed ? s.held : s.github))
   // Until an answer of any kind takes the place of the one that failed.
   const [asked, setAsked] = useState<AttentionRead | null>(null)
   const busy = !!read && asked === read

@@ -1,17 +1,19 @@
 import { act, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import type { WorkEvent } from '@/lib/protocol/work.generated'
+import type { WorkEvent, WorkStatusResult, WorkTicket } from '@/lib/protocol/work.generated'
 import { ADD_AGENT, SIGN_IN } from '@/lib/github/setup-example'
 import {
   approvalFor,
+  CHANGE_HOLD_WORDS,
+  changeHoldText,
   ERROR_WORDS,
   errorText,
   HOLD_WORDS,
   holdText,
   ticketWhy,
 } from '@/lib/github/words'
-import { coded, event, move, status, T0, ticket } from '@/test/github-work'
+import { coded, event, type FakeWork, move, status, T0, ticket } from '@/test/github-work'
 import { useOperatorStanding } from '@/lib/operator-standing'
 import { useAttentionPanel } from '~/stores/attention'
 import { useDeviceAccess } from '~/stores/device-access'
@@ -41,7 +43,7 @@ describe('the source', () => {
     await open((work) => {
       work.status = status({
         lastOkAt: Date.now() - 3.5 * 60_000,
-        nextPollAt: Date.now() + 8 * 60_000,
+        nextPollAt: Date.now() + 6 * 60_000,
       })
     })
     expect(source()).toHaveAttribute('data-source', 'ready')
@@ -52,7 +54,7 @@ describe('the source', () => {
       'agent helper',
       'mode observe',
       'read 3m ago',
-      'next in 8m',
+      'next in 6m',
     ])
       expect(source()).toHaveTextContent(text)
     expect(within(source()!).queryByRole('heading')).toBeNull()
@@ -236,6 +238,22 @@ describe('tickets', () => {
     expect(await screen.findByText('No run is waiting or going')).toBeVisible()
   })
 
+  it('say of a change that waits why changes are held, and what to do', async () => {
+    await open((work) => {
+      work.tickets = [ticket(7, { stage: 'queued', stageReason: 'change_held' })]
+      work.status = status({ change: { state: 'blocked', reason: 'check_command_missing' } })
+    }, '/github?ticket=t7')
+    const detail = await screen.findByRole('region', { name: 'Details of #7' })
+    const { title, fix } = changeHoldText('check_command_missing')
+    expect(within(detail).getByText(`${title}. ${fix}`)).toBeVisible()
+    expect(detail).toHaveTextContent('It goes on by itself once changes are not held any more.')
+    expect(within(detail).getByText('work.change.check_command').tagName).toBe('CODE')
+    expect([...detail.querySelectorAll('.wsp-cmd__text')].map((c) => c.textContent)).toEqual([
+      'agentos config reload',
+      'agentos gateway restart',
+    ])
+  })
+
   it('say of a failed answer that a change of its thread goes on by itself', async () => {
     await open((work) => {
       work.tickets = [ticket(7, { stage: 'needs_you', stageReason: 'run_failed' })]
@@ -315,6 +333,37 @@ describe('tickets', () => {
   it('say when the opened one is in no list shown, once every list answered', async () => {
     await open(undefined, '/github?ticket=t99')
     expect(await screen.findByText(/The opened ticket is not in the lists shown/)).toBeVisible()
+  })
+
+  it('do not say so, nor that there are none, while those that need you cannot be read', async () => {
+    await open((work) => {
+      const real = work.rpc.handlers.get('work.tickets')!
+      work.rpc.handle('work.tickets', (params: Record<string, unknown>) => {
+        if (params.stage === 'needs_you') throw coded('INTERNAL', 'the database is locked')
+        return real(params)
+      })
+    }, '/github?ticket=t99')
+    expect(await screen.findByText(/Could not check what needs you/)).toBeVisible()
+    expect(within(area('tickets')!).getByText('No other tickets.')).toBeVisible()
+    expect(screen.queryByText('No tickets yet')).toBeNull()
+    expect(screen.queryByText(/is not in the lists shown/)).toBeNull()
+  })
+
+  it('are said to be none only once those that need you were read', async () => {
+    let release = () => {}
+    const gate = new Promise<void>((done) => (release = done))
+    await open((work) => {
+      const real = work.rpc.handlers.get('work.tickets')!
+      work.rpc.handle('work.tickets', async (params: Record<string, unknown>) => {
+        if (params.stage === 'needs_you') await gate
+        return real(params)
+      })
+    })
+    await screen.findByText('No comment has been decided yet.')
+    expect(await within(area('tickets')!).findByText('Loading tickets…')).toBeInTheDocument()
+    expect(screen.queryByText('No tickets yet')).toBeNull()
+    release()
+    expect(await screen.findByText('No tickets yet')).toBeVisible()
   })
 
   it('load older ones on request', async () => {
@@ -400,10 +449,10 @@ describe('a ticket with an approved change', () => {
   ])(
     'speaks of the change and not of an answer until it is published: %s',
     async (_name, stageReason, trouble, fix, setting) => {
-      const { work } = await open(
-        (it) => void (it.tickets = [ticket(7, { ...approved, stageReason })]),
-        '/github?ticket=t7',
-      )
+      const { work } = await open((it) => {
+        it.status = status({ change: { state: 'ready', reason: null } })
+        it.tickets = [ticket(7, { ...approved, stageReason })]
+      }, '/github?ticket=t7')
       const detail = await screen.findByRole('region', { name: 'Details of #7' })
       expect(why(7)).toBe(
         trouble && `Publishing the change. The last try failed: ${trouble}. It is tried again.`,
@@ -421,6 +470,36 @@ describe('a ticket with an approved change', () => {
       expect(item(7)).not.toHaveTextContent('Publishing the change')
     },
   )
+
+  it.each([null, 'unreachable', 'not_signed_in (HTTP 401)'])(
+    'says that it waits while changes are held, and why, not what the last try met: %s',
+    async (stageReason) => {
+      await open((work) => {
+        work.status = status({ change: { state: 'off', reason: 'disabled' } })
+        work.tickets = [ticket(7, { ...approved, stageReason })]
+      }, '/github?ticket=t7')
+      const detail = await screen.findByRole('region', { name: 'Details of #7' })
+      expect(why(7)).toBeNull()
+      expect(item(7)).toHaveTextContent('The approved change waits')
+      expect(item(7)).not.toHaveTextContent(/Publishing the change|tried|gh auth login|the network/)
+      expect(detail).toHaveTextContent('Changing code on request is turned off. Set it to true.')
+      expect(detail).toHaveTextContent('more than 7 days from your approval, you decide again')
+      const settings = [...detail.querySelectorAll('.ghv-setting p code')]
+      expect(settings.map((code) => code.textContent)).toEqual(['work.change.enabled'])
+    },
+  )
+
+  it('says so too while all of GitHub work is held, and why only once', async () => {
+    const all = { state: 'blocked', reason: 'tools_reduced' } as const
+    await open((work) => {
+      work.status = status({ ...all, nextPollAt: null, change: all })
+      work.tickets = [ticket(7, { ...approved, stageReason: 'not_signed_in' })]
+    }, '/github?ticket=t7')
+    const detail = await screen.findByRole('region', { name: 'Details of #7' })
+    expect(item(7)).toHaveTextContent('The approved change waits')
+    expect(item(7)).not.toHaveTextContent(/Publishing the change|is tried/)
+    expect(detail.querySelector('.ghv-setting')).toBeNull()
+  })
 
   it('says that it waits while the config names another repository', async () => {
     await open((work) => {
@@ -500,6 +579,116 @@ describe('text nobody here wrote', () => {
     expect([...page.querySelectorAll('a')].map((a) => a.getAttribute('href'))).toEqual([
       'https://github.com/acme/site',
     ])
+  })
+})
+
+describe('a hold of changes that only the owner can end', () => {
+  /** The holds that ask nothing of the owner (`lib/github/hold.ts`). */
+  const QUIET = ['disabled', 'not_available', 'repository_changed']
+  const queued = (number: number, extra: Partial<WorkTicket> = {}) =>
+    ticket(number, { stage: 'queued', stageReason: 'change_held', ...extra })
+  const approved = (number: number) =>
+    ticket(number, { stage: 'replying', change: { attempt: 1, state: 'approved' } })
+  const holds = (reason: string, extra = {}) =>
+    status({ change: { state: reason === 'disabled' ? 'off' : 'blocked', reason }, ...extra })
+  async function show(
+    now: WorkStatusResult,
+    tickets: WorkTicket[],
+    path = '/github',
+    fails = false,
+  ) {
+    const { work } = await open((work) => {
+      Object.assign(work, { status: now, tickets, fails })
+      const list = work.rpc.handlers.get('work.tickets')!
+      work.rpc.handle('work.tickets', (params: Record<string, unknown>) => {
+        // The page's own list of them is shorter.
+        const busy = (work as FakeWork & { fails: boolean }).fails
+        if (busy && params.stage === 'queued' && params.limit === 100) {
+          throw coded('UNAVAILABLE', 'busy')
+        }
+        return list(params)
+      })
+    }, path)
+    return work as FakeWork & { fails: boolean }
+  }
+  const notice = () => document.querySelector<HTMLElement>('[data-hold]')
+
+  it.each(Object.keys(CHANGE_HOLD_WORDS))('%s: what the page says of it', async (reason) => {
+    await show(holds(reason), [queued(7)])
+    const { title, fix, setting } = changeHoldText(reason)
+    await waitFor(() => expect(row(7)).toBeTruthy())
+    const why = row(7)!.closest('li')!.querySelector('.ghv-why')!
+    expect(why).toHaveTextContent(`Waiting for a run. Held: ${title}.`)
+    if (QUIET.includes(reason)) {
+      expect(await screen.findByText('Nothing needs you')).toBeVisible()
+      expect(notice()).toBeNull()
+      return
+    }
+    await waitFor(() => expect(notice()).toBeTruthy())
+    expect(area('needs')).toContainElement(notice())
+    expect(within(notice()!).getByRole('heading', { name: title })).toBeVisible()
+    expect(notice()).toHaveTextContent('1 requested change waits for your setup')
+    expect(within(notice()!).getByText(fix)).toBeVisible()
+    if (setting) expect(within(notice()!).getByText(setting).tagName).toBe('CODE')
+    expect(screen.queryByText(/Nothing needs you|No ticket needs you/)).toBeNull()
+    expect(screen.getByText('1 needs you')).toBeVisible()
+  })
+
+  it('is said once, above the tickets that need the owner', async () => {
+    const failed = ticket(5, { stage: 'needs_you', stageReason: 'run_failed' })
+    await show(holds('cannot_confine'), [failed, queued(7), queued(8), approved(9)])
+    await waitFor(() => expect(notice()).toBeTruthy())
+    expect(document.querySelectorAll('[data-hold]')).toHaveLength(1)
+    expect(notice()).toHaveTextContent('3 requested changes wait for your setup')
+    expect(within(area('needs')!).getAllByRole('listitem')).toHaveLength(1)
+    expect(screen.getByText('2 need you')).toBeVisible()
+    const waiting = row(9)!.closest('li')!
+    expect(waiting).toHaveTextContent('The approved change waits. Held: This machine cannot')
+    expect(waiting.textContent!.match(/The approved change waits/g)).toHaveLength(1)
+  })
+
+  it('is said also where the filter leaves those tickets out', async () => {
+    await show(holds('git_not_found'), [queued(7), ticket(1)], '/github?show=answered')
+    await waitFor(() => expect(notice()).toBeTruthy())
+    expect(listed()).toEqual(['t1'])
+    expect(screen.queryByText('Nothing needs you')).toBeNull()
+  })
+
+  it.each([
+    ['nothing waits for it', holds('git_not_found'), {}],
+    ['the ticket is of another repository', holds('git_not_found'), { repo: 'acme/old' }],
+  ])('is not said while %s', async (_name, now, extra) => {
+    const other = 'repo' in extra ? queued(7, extra) : ticket(7, { stage: 'queued' })
+    await show(now, [other])
+    expect(await screen.findByText('Nothing needs you')).toBeVisible()
+    expect(notice()).toBeNull()
+  })
+
+  it('is not said beside a hold of all GitHub work, which the page has already', async () => {
+    const all = { state: 'held', reason: 'safe_mode', nextPollAt: null } as const
+    await show(holds('check_command_missing', all), [queued(7)])
+    expect(await screen.findByText('No ticket needs you')).toBeVisible()
+    expect(notice()).toBeNull()
+    expect(source()).toHaveTextContent('The gateway is in safe mode')
+  })
+
+  it('keeps "Nothing needs you" back while what waits cannot be read', async () => {
+    const work = await show(holds('git_not_found'), [queued(7)], '/github', true)
+    expect(await screen.findByText(/^Could not check what needs you/)).toBeVisible()
+    expect(row(7)).toBeTruthy()
+    expect(screen.queryByText(/Nothing needs you|No ticket needs you/)).toBeNull()
+    work.fails = false
+    await userEvent.setup().click(within(area('needs')!).getByRole('button'))
+    await waitFor(() => expect(notice()).toBeTruthy())
+  })
+
+  it('goes once the gateway says that changes are not held any more', async () => {
+    const work = await show(holds('git_not_found'), [queued(7)])
+    await waitFor(() => expect(notice()).toBeTruthy())
+    work.status = status({ change: { state: 'ready', reason: null } })
+    act(() => work.change('source'))
+    expect(await screen.findByText('Nothing needs you')).toBeVisible()
+    expect(notice()).toBeNull()
   })
 })
 
@@ -760,6 +949,29 @@ describe('the keyboard', () => {
     await settle()
     expect(row(7)).toBeNull()
     expect(screen.getByRole('heading', { name: 'Tickets' })).toHaveFocus()
+  })
+
+  it('comes back from a dialog over the page when its ticket moved meanwhile', async () => {
+    const { work } = await open((it) => {
+      it.tickets = [ticket(7, { stage: 'running' }), ticket(8)]
+    })
+    act(() => row(7)!.focus())
+    const dialog = document.createElement('div')
+    dialog.setAttribute('role', 'dialog')
+    const field = document.createElement('input')
+    dialog.append(field)
+    document.body.append(dialog)
+    act(() => field.focus())
+    await settle()
+    move(work.tickets[0]!, 'needs_you', { stageReason: 'run_failed' })
+    act(() => work.change('tickets'))
+    await settle()
+    expect(field).toHaveFocus()
+    act(() => dialog.remove())
+    // Sooner than the next tick of the page's clock.
+    await act(async () => void (await vi.advanceTimersByTimeAsync(50)))
+    expect(area('needs')).toContainElement(row(7))
+    expect(row(7)).toHaveFocus()
   })
 
   it('is not taken back from outside the page', async () => {

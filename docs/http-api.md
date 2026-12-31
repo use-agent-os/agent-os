@@ -365,11 +365,42 @@ chat_completions = true
 > root password. Do not paste it into a client or service you do not trust,
 > and keep it out of client config files an agent can read (an editor's
 > settings, `~/.continue/config.yaml`, an Open WebUI data directory): an
-> agent whose shell reads the token can use it like you can. There is no
-> separate chat-only key yet (see *Not covered* below).
+> agent whose shell reads the token can use it like you can. Give a client an
+> API key instead (below).
 
-Auth is the gateway's own (`Authorization: Bearer <token>`); the OpenAI SDKs
-send their `api_key` that way. With `auth.mode = "none"` the endpoints are
+**API keys.** A key opens `GET /v1/models` and `POST /v1/chat/completions`
+and nothing else: not the RPCs, the WebSocket, the console or any other
+route, where it is a wrong token like any other. Make one per client:
+
+```sh
+agentos gateway api-key laptop
+```
+
+The command prints the key once and writes nothing. It also prints the entry
+to add to the gateway's config, which holds only the key's SHA-256:
+
+```toml
+[[gateway.http.api_keys]]
+name = "laptop"
+key_hash = "sha256:<64 hex digits>"
+```
+
+Then run `agentos config reload`; no restart is needed. To revoke a key,
+remove its entry and reload again: its next request is refused, and a turn
+already running finishes. Until the reload the edit is held and the old list
+stays in force. The list is an owner-only setting, and config reads show each
+hash as `[redacted]`.
+
+A turn started with a key has the same limits as one started with the token,
+so a key still runs any agent's turns with that agent's tools and your
+provider credentials: keep it as private as a password. Every key reaches the
+same sessions; it does not separate one client's conversations from
+another's. Wrong keys count against the same lockout as wrong tokens
+(`[auth.rate_limit]`), and a correct key does not clear that count. Keys work
+with `auth.mode = "token"` only; the other modes ignore them.
+
+Auth is the gateway's own (`Authorization: Bearer <token or API key>`); the
+OpenAI SDKs send their `api_key` that way. With `auth.mode = "none"` the endpoints are
 only allowed on a loopback bind with no `[gateway] public_origin`; any other
 posture is refused at startup
 ([Configuration → OpenAI-compatible endpoints](configuration.md#openai-compatible-endpoints)).
@@ -386,7 +417,7 @@ curl -X POST -H "Authorization: Bearer $AGENTOS_TOKEN" \
 ```python
 from openai import OpenAI
 
-client = OpenAI(base_url="http://127.0.0.1:18791/v1", api_key=AGENTOS_TOKEN)
+client = OpenAI(base_url="http://127.0.0.1:18791/v1", api_key=AGENTOS_API_KEY)
 reply = client.chat.completions.create(
     model="agentos/researcher",
     messages=[{"role": "user", "content": "Summarise today's notes"}],
@@ -459,7 +490,9 @@ requests without the header and the agent's normal routing unchanged.
 1. `X-AgentOS-Session-Key: agent:<agent_id>:openai-<name>` — a session this
    API keeps for that agent, created on first use. The header can only name
    such sessions: the key must start with the requested agent's
-   `agent:<agent_id>:openai-`, and an existing session must be one this API
+   `agent:<agent_id>:openai-`, `<name>` may hold only ASCII letters, digits,
+   `.`, `_` and `-` (or be the `user:<hash>` of a key from point 2, sent back
+   as the response gave it), and an existing session must be one this API
    created. Anything else — the operator's own chats, a console chat, an
    owner DM, a channel, a subagent or a cron session, another agent's
    session — is `400` (`code: "invalid_session_key"`), so an API request
@@ -493,7 +526,8 @@ requests without the header and the agent's normal routing unchanged.
 
    **What outlives it.** A throwaway turn cannot write long-term memory (the
    `memory` write tools are not offered, and automatic memory capture is
-   off), schedules no cron job (no API turn does, see below), and its
+   off, also for a turn a finished subagent or background command wakes on
+   the session), schedules no cron job (no API turn does, see below), and its
    subagents and the background processes it started end with it. What its
    tools did outside the session stays: files written in the workspace,
    commands run, messages sent, anything changed through another service.
@@ -533,7 +567,8 @@ the API's route too, unattended, and also records `api` as who asked.
   operator's chats, an owner DM, a channel or another agent's sessions.
   `session_search` and the transcript hits of
   `memory_search(source="sessions")` (or `"all"`) are held to the same
-  sessions.
+  sessions. So is a turn its shell starts with the `agentos` CLI: a message
+  sent from there, or a goal set there, runs under the API turn's limits.
 - **Subagents** of another agent only where the agent's own
   `subagents.allow_agents` names it; every subagent keeps the same ceiling.
 - **No cron jobs, ACP harnesses, gateway control or node commands.** The
@@ -544,8 +579,14 @@ the API's route too, unattended, and also records `api` as who asked.
   the `gateway` tool could restart the gateway (when
   `[gateway_control] chat_restart` is on) or read configuration with
   `config_get`. Existing jobs cannot be listed, cloned, run or changed from
-  here.
+  here. `agentos cron add` and `cron update` from the turn's own shell are
+  refused too.
 - **Artifacts** are delivered without local paths in the reply.
+- **No skill changes.** `skill_create`, `skill_edit`, `skill_delete`,
+  `skill_install_community` and `install_skill_deps` are not offered: skills
+  are shared by every agent and their instructions reach your own later turns,
+  and the last one installs packages on the host. `skill_list`, `skill_view`
+  and `skill_search_community` still work.
 - Approvals, setup and config changes, and trades still wait for you in the
   console or the desktop app, as they do for an agent. The turn runs
   unattended, like a cron job: `ask_user`, `agents_list`,
@@ -627,11 +668,11 @@ with credentials and local paths removed from `message`:
 | --- | --- | --- |
 | `400` | `unsupported_parameter` | A parameter this API cannot honour (`n > 1`, JSON `response_format`, `logprobs`, …) or one of the wrong type (*Parameters* below). |
 | `400` | `invalid_session_key`, `unsupported_content`, … | A bad body, header or message. |
-| `401` | — | Missing or wrong token (the gateway's own `{"error", "code"}` body). |
+| `401` | — | Missing or wrong token or API key (the gateway's own `{"error", "code"}` body). |
 | `403` | `agent_caller` | The caller is an agent (above). |
 | `404` | `model_not_found` | `model` names no enabled agent. |
 | `408` | `request_timeout` | The body did not arrive within `read_timeout_s` (60 s). |
-| `413` | `request_too_large` | The body is over `max_body_bytes` (20 MiB), declared or streamed. |
+| `413` | `request_too_large` | The body is over `[gateway.http] max_body_bytes` (4 MiB), declared or streamed. |
 | `429` | `rate_limit_exceeded` | More than `max_concurrent_completions` (8) completion requests in flight at once. A request counts once its body has arrived and parsed, not while it is still uploading; bodies being uploaded have a cap of their own of the same size (`429` past it too). |
 | `429` | `queue_full` | The session's queue is full. The shared rate limit (`[rate_limit]`, by transport peer, never by `X-Forwarded-For` from an untrusted peer) answers `429` too, with the gateway's own body. |
 | `500` | `turn_failed`, … | The agent's turn failed or was cancelled. |
@@ -680,10 +721,7 @@ public_origin`). Server-side clients send no `Origin` and are unaffected.
 
 - Several choices (`n`), JSON mode, log-probabilities, and choosing
   sampling settings per request.
-- A separate, scoped API key for these endpoints (for example
-  `[gateway.http] api_keys`, stored hashed, good for chat completions only),
-  so a client never needs the full gateway token. Until then the gateway
-  token is the only credential.
+- Limits per API key: one agent only, its own sessions, or its own rate.
 
 ## Inbound webhooks
 
@@ -786,6 +824,19 @@ Event frames carry a per-connection `seq`. When more than
 reading, periodic refreshes (`tick`, `presence`, `health`) are dropped and
 their `seq` still consumed, so the client sees a gap and resynchronizes;
 anything else closes the socket with `1008` `slow consumer`.
+
+`channel.status` `{name, state}` says that a messaging channel's state
+changed. `state` is one of the `state` values of `channels.status`
+(`connected`, `disconnected`, `retrying`, `start_failed`, `stuck`, `stopped`,
+`terminal`, `blocked`); a channel waiting for its next automatic restart is
+sent as `retrying`. The event carries no reason: read `channels.status` for the
+rest. It goes to Control connections only (not to one opened with an agent's
+token), once per change and not once per retry. Slack in Socket Mode, Discord and
+email also report a connection that drops or returns by itself: the first change
+is sent at once, and further ones within 5 seconds are sent as one. A Discord
+channel counts as disconnected when its reconnect attempts have run out. For the
+other channels, and for a plugin's channel that does not report it, such a
+change is noticed at the next `channels.status` read or health sweep.
 
 `sessions.list` returns `count` (rows returned) and `total` (all sessions before the limit).
 `sessions.list` also takes an optional `agentId` (alias `agent_id`, a non-empty string; `default` means `main`): only that agent's sessions, newest first, filtered before `limit`, with `total` counting that agent only and `includePinned` adding only that agent's pins. Without it nothing changes; a non-string or empty value is `INVALID_REQUEST`. A gateway older than this ignores the param and returns every agent's rows, so a client should still check each row's `agentId`.
@@ -1302,7 +1353,7 @@ passkey session. Times are epoch milliseconds.
 
 | Method | Params | Answer |
 | --- | --- | --- |
-| `work.status` | none | `{state, reason, repo, agentId, acceptMode, accountLogin, lastOkAt, lastError, failures, nextPollAt, change}`. `state` is `off`, `blocked` (see `reason`), `held` (safe mode), `failing` or `ready`. `change` is `{state, reason}` for changes of the code: `off`, `blocked` or `ready`. In this release never `ready`: with `[work.change] enabled = true` it is `blocked`, `not_available`. |
+| `work.status` | none | `{state, reason, repo, agentId, acceptMode, accountLogin, lastOkAt, lastError, failures, nextPollAt, change}`. `state` is `off`, `blocked` (see `reason`), `held` (safe mode), `failing` or `ready`. `change` is `{state, reason}` for changes of the code: `off` (`disabled`, the default), `blocked` (see [the reasons](github-work.md#when-no-change-is-made)) or `ready`. |
 | `work.tickets` | `limit` (1 to 100, default 50), `cursor`, `stage` | `{tickets, nextCursor}`, newest first. `stage` keeps one stage (`queued`, `running`, `replying`, `answered`, `needs_you`, `stopped`; anything else is `INVALID_PARAMS`), and a cursor belongs to the `stage` it was read with. A ticket is `{ticketId, repo, number, isPull, title, url, stage, stageReason, openedBy, agentId, sessionKey, attempt, replyUrl, change, createdAt, updatedAt, endedAt}`. `sessionKey` is the session of the latest run, `null` before the first. `change` is `{attempt, state}` of the latest change of the code, `null` without one. |
 | `work.events` | `limit`, `cursor`, `ticketId` | `{events, nextCursor}`: comments that were decided, newest first, each with its `decision` and `reason`. |
 | `work.stop` | `ticketId` | `{ticket, stopped}`. `stopped` is `false` when the ticket had ended before. |
@@ -1316,13 +1367,16 @@ opened with an agent's token: `reasons` is a sorted subset of `source`,
 `work.status`, `changes` for `work.change.get`. A
 read that finds nothing sends none, so `lastOkAt` and `nextPollAt` move on
 without one; nor does a `[work]` that is switched on while it is off, because
-nothing of it runs before the restart.
+nothing of it runs before the restart. `lastOkAt` is the last read of `repo`:
+`null` until a newly configured repository was read once.
 
 #### Changes of the code (`work.change.*`)
 
-For a later release: **nothing makes a change yet**, so in this one there is
-none to read, and the two methods that would start something answer
-`work.change_held`. They are Control connections' only, like the others.
+What the agent wrote when somebody asked for
+[a change of the code](github-work.md#changing-code), and your decision on it. While
+changes are held or switched off, the two methods that would start something answer
+`work.change_held`. The others work: a change that is there can be read and
+discarded. They are Control connections' only, like those above.
 
 | Method | Params | Answer |
 | --- | --- | --- |

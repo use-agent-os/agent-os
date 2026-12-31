@@ -280,11 +280,27 @@ def resolve_http_auth(config: GatewayConfig, request: Request) -> AccessContext 
 
     Routes that do their own admission call this instead of re-implementing a
     mode-specific check, so every auth mode (token, trusted-proxy, none) is
-    enforced the same way it is for RPC and the WebSocket handshake.
+    enforced the same way it is for RPC and the WebSocket handshake. An API key
+    (``gateway.api_keys``) is admitted here, on its own two paths, and nowhere
+    else: ``resolve_auth``, which the WebSocket uses, does not know about them.
     """
+
+    from agentos.gateway.api_keys import api_key_admits
 
     token = extract_http_token(request)
     server = request.scope.get("server")
+    if api_key_admits(config, request, token):
+        # Not ``credential_verified``: that says the gateway token was proved.
+        return AccessContext(
+            surface=ConnectionSurface.CONTROL,
+            admitted=True,
+            credential_verified=False,
+            private_transport=transport_is_private(
+                config,
+                peer_ip=request.client.host if request.client else None,
+                server_host=str(server[0]) if server else None,
+            ),
+        )
     return resolve_auth(
         config,
         auth_params={"token": token} if token else {},

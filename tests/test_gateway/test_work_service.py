@@ -621,6 +621,38 @@ async def test_a_failure_after_the_turn_was_queued_leaves_no_second_turn(
     assert most <= 1 and len(gateway.replies()) == 1
 
 
+async def test_a_turn_is_cancelled_although_its_ticket_cannot_be_looked_up(
+    gateway: Gateway, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Else it goes on by itself, next to the run that takes its place."""
+    ended = asyncio.Event()
+
+    async def _forever() -> None:
+        try:
+            await asyncio.Event().wait()
+        finally:
+            ended.set()
+
+    async def _fails(_ticket_id: str) -> Any:
+        raise sqlite3.OperationalError("disk I/O error")
+
+    real = gateway.runtime.enqueue
+
+    async def _then_the_database_fails(*args: Any, **kwargs: Any) -> Any:
+        handle = await real(*args, **kwargs)
+        while not gateway.messages:  # the turn runs
+            await asyncio.sleep(0.001)
+        monkeypatch.setattr(gateway.service.store, "ticket", _fails)
+        return handle
+
+    gateway.during = _forever
+    gateway.runtime.enqueue = _then_the_database_fails  # type: ignore[method-assign]
+    gateway.hub.say(7, ALICE, "@helper-bot hi")
+    await gateway.service.poll_once()
+    await gateway.service.run_waiting()
+    await asyncio.wait_for(ended.wait(), 10)
+
+
 async def test_a_stop_before_the_turn_has_a_task_still_cancels_it(gateway: Gateway) -> None:
     real = gateway.runtime.enqueue
 
@@ -699,6 +731,49 @@ async def test_github_being_down_is_recorded_and_backed_off(gateway: Gateway) ->
     assert await gateway.service.poll_once() == 60.0
     status = await gateway.service.status()
     assert (status["state"], status["failures"], status["lastError"]) == ("ready", 0, None)
+
+
+async def test_each_repository_has_its_own_time_of_the_last_read(tmp_path: Path) -> None:
+    path, hub, other = tmp_path / "sessions.db", FakeGitHub(), FakeGitHub(repo="acme/other")
+
+    async def _last(gateway: Gateway) -> int | None:
+        return (await gateway.service.status())["lastOkAt"]
+
+    first = await Gateway(_config(tmp_path), hub, path).open()
+    assert await _last(first) is None
+    await first.service.poll_once()
+    read = await _last(first)
+    assert read is not None
+    await first.close()
+
+    other.tick(3600)
+    there = _config(tmp_path, github={"repo": "acme/other"})
+    second = await Gateway(there, other, path).open()
+    assert await _last(second) is None  # that was the other one
+    other.before = lambda _args: (1, b"", b"gh: Bad Gateway (HTTP 502)")
+    await second.service.poll_once()
+    assert await _last(second) is None
+    other.before = lambda _args: None
+    await second.service.poll_once()
+    assert (await _last(second) or 0) > read
+    await second.close()
+
+    third = await Gateway(_config(tmp_path, github={"repo": "ACME/Site"}), hub, path).open()
+    assert await _last(third) == read
+    await third.close()
+
+
+@pytest.mark.parametrize(("repo", "last"), [("ACME/Site", 7), ("acme/other", None)])
+async def test_a_time_written_before_each_repository_had_its_own_counts_for_that_one(
+    tmp_path: Path, repo: str, last: int | None
+) -> None:
+    gateway = await Gateway(_config(tmp_path), FakeGitHub(), tmp_path / "sessions.db").open()
+    old = '{"acme/site": {"started": "2026-01-01T00:00:00Z", "comments": "2026-01-01T00:00:00Z"}}'
+    await gateway.service.store.set_source(
+        "github", now_ms=7, repo=repo, last_ok_ms=7, cursors_json=old
+    )
+    assert (await gateway.service.status())["lastOkAt"] == last
+    await gateway.close()
 
 
 async def test_an_unexpected_error_does_not_leave_the_loop(
@@ -1040,7 +1115,7 @@ async def test_the_loops_answer_a_mention_by_themselves(
         async with asyncio.timeout(10):
             while not gateway.replies():
                 await asyncio.sleep(0.001)
-        assert len(gateway.service._tasks) == 3
+        assert len(gateway.service._tasks) == 4
     finally:
         await gateway.close()
     assert gateway.service._tasks == []
@@ -1361,7 +1436,7 @@ async def _with_a_run(gateway: Gateway) -> list[int]:
 async def _closes(gateway: Gateway) -> bool:
     """Whether ``close()`` returns and leaves no loop behind."""
     loops = list(gateway.service._tasks)
-    assert len(loops) == 3
+    assert len(loops) == 4
     async with asyncio.timeout(10):
         await gateway.service.close()
     return all(task.done() for task in loops)
@@ -1500,6 +1575,49 @@ async def test_a_mistake_that_is_corrected_loses_nothing(
     hub.say(7, ALICE, "@helper-bot and again")
     await right.service.poll_once()
     assert len(await right.tickets()) == 3  # the old thread still has its ticket
+
+
+async def test_setting_aside_is_tried_again_before_anything_runs_or_is_posted(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Else the new agent would post what another one wrote, and run its tickets."""
+    hub, path = FakeGitHub(), tmp_path / "sessions.db"
+    first = await Gateway(_config(tmp_path), hub, path).open()
+    await first.settle()
+    hub.say(7, ALICE, "@helper-bot saved, not posted")
+    await first.service.poll_once()
+    await first.service.run_waiting()
+    hub.say(8, ALICE, "@helper-bot still waiting")
+    await first.service.poll_once()
+    await first.close()
+    hub.tick(3600)
+
+    fresh = {"agent": {"id": "fresh"}, "work": {"agent_id": "fresh"}}
+    second = await Gateway(_config(tmp_path, **fresh), hub, path).open()
+    real, tries = second.service.store.retire, 0
+
+    async def _fails(**kwargs: Any) -> int:
+        nonlocal tries
+        tries += 1
+        if tries <= 3:
+            raise sqlite3.OperationalError("database is locked")
+        return await real(**kwargs)
+
+    monkeypatch.setattr(second.service.store, "retire", _fails)
+    calls = len(hub.calls)
+    # Each loop meets the failure once: none may take it as done.
+    await second.service.post_waiting()
+    await second.service.run_waiting()
+    await second.service.poll_once()
+    assert tries == 3 and len(hub.calls) == calls and second.messages == []
+    assert {t["ended_at_ms"] for t in await second.tickets()} == {None}
+
+    await second.settle()
+    assert tries == 4  # and once it worked, not again
+    assert {(t["stage"], t["stage_reason"]) for t in await second.tickets()} == {
+        ("stopped", "agent_changed")
+    }
+    assert second.messages == [] and second.replies(7) == second.replies(8) == []
 
 
 # ── what the loops meet for hours ────────────────────────────────────────────

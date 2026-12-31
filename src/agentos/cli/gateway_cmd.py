@@ -31,7 +31,7 @@ from agentos.gateway.bind_modes import (
     CommandRunner,
     resolve_bind,
 )
-from agentos.gateway.boot import start_gateway_server
+from agentos.gateway.boot import GatewayListenError, start_gateway_server
 from agentos.gateway.config import (
     GatewayConfig,
     GatewayConfigError,
@@ -302,6 +302,13 @@ def run_gateway(
         console.print("Inspect: agentos doctor")
         _service_config_backoff()
         raise typer.Exit(code=EX_CONFIG) from exc
+    except GatewayListenError as exc:
+        console.print(f"[red]Gateway could not start:[/red] {escape(str(exc))}", soft_wrap=True)
+        console.print(
+            "If another program uses the port, stop it or choose another one with --port.",
+            soft_wrap=True,
+        )
+        raise typer.Exit(code=1) from exc
     except ValueError as exc:
         from agentos.onboarding.next_steps import env_recovery_commands
         from agentos.onboarding.status import get_onboarding_status
@@ -422,7 +429,14 @@ def _lifecycle_manager(
     health_timeout: float = 60.0,
     shutdown_timeout: float = 10.0,
     bind_mode: str | None = None,
+    follow_port: bool = False,
 ) -> GatewayLifecycleManager:
+    """The lifecycle manager for one command's target.
+
+    ``follow_port`` (status, stop, restart): without ``--port`` the target is
+    the port the running gateway listens on, and the config's only when none
+    runs. ``start`` leaves it off: it says where the new gateway goes.
+    """
     config = _load_config_or_exit(config_path)
     host = _resolve_lifecycle_host(bind=bind or "127.0.0.1", listen=listen)
     run_bind_mode: str | None = None
@@ -442,7 +456,7 @@ def _lifecycle_manager(
             run_bind_mode = resolution.mode
     resolved_port = port if port is not None else config.port
     explicit_target = bool(listen) or (bind is not None and bind != "127.0.0.1") or bool(bind_mode)
-    return GatewayLifecycleManager(
+    manager = GatewayLifecycleManager(
         host=host,
         port=resolved_port,
         config_path=config_path or os.environ.get("AGENTOS_GATEWAY_CONFIG_PATH") or None,
@@ -451,6 +465,9 @@ def _lifecycle_manager(
         bind_mode=run_bind_mode,
         follow_record=not explicit_target,
     )
+    if follow_port and port is None:
+        manager.follow_running_port(_live_gateway_record(config))
+    return manager
 
 
 def _emit_lifecycle_result(result: GatewayLifecycleResult, *, json_output: bool) -> None:
@@ -731,6 +748,7 @@ def status_gateway(
         listen=listen,
         config_path=config_path,
         bind_mode=bind_mode if isinstance(bind_mode, str) else None,
+        follow_port=True,
     )
     result = manager.status()
     version = None
@@ -775,6 +793,7 @@ def stop_gateway(
         config_path=config_path,
         shutdown_timeout=shutdown_timeout,
         bind_mode=bind_mode if isinstance(bind_mode, str) else None,
+        follow_port=True,
     )
     _emit_lifecycle_result(_with_service_hint(manager.stop()), json_output=json_output)
 
@@ -789,7 +808,7 @@ class _RestartRpcRefusedError(Exception):
 
 
 def _gateway_pid_record(config: GatewayConfig) -> dict[str, Any] | None:
-    """The ``gateway.pid`` record every ``gateway run`` writes: ``pid`` + ``start_ts``.
+    """The ``gateway.pid`` record every ``gateway run`` writes: ``pid``, ``start_ts``, ``port``.
 
     ``start_ts`` is what tells a re-executed gateway (same pid) apart from
     the one that accepted the restart.
@@ -800,6 +819,35 @@ def _gateway_pid_record(config: GatewayConfig) -> dict[str, Any] | None:
     except (OSError, ValueError):
         return None
     return payload if isinstance(payload, dict) else None
+
+
+def _live_gateway_record(config: GatewayConfig) -> dict[str, Any] | None:
+    """The ``gateway.pid`` record if its gateway still runs, else ``None``.
+
+    Judged by the lock the gateway holds, so a record left by a crash, or one
+    whose pid another program has by now, does not count.
+    """
+    from agentos.gateway.pidlock import live_gateway_pid
+
+    state_dir = config.state_dir or default_agentos_home() / "state"
+    return _gateway_pid_record(config) if live_gateway_pid(state_dir) is not None else None
+
+
+def _running_elsewhere(
+    manager: GatewayLifecycleManager,
+    status: GatewayLifecycleResult,
+    *,
+    config_path: str | None,
+) -> GatewayLifecycleResult | None:
+    """The refusal to restart when ``status`` found nothing but a gateway runs.
+
+    It holds the state directory, so a gateway started here would only exit
+    again while the command waits for it.
+    """
+    if status.state not in ("not_started", "stale"):
+        return None
+    live = _live_gateway_record(_load_config_or_exit(config_path))
+    return manager.running_elsewhere_result("restart", live) if live else None
 
 
 def _call_gateway_restart(
@@ -934,12 +982,43 @@ def restart_gateway(
         health_timeout=health_timeout,
         shutdown_timeout=shutdown_timeout,
         bind_mode=bind_mode if isinstance(bind_mode, str) else None,
+        follow_port=True,
     )
     status = manager.status()
     if status.state == "unmanaged":
         result = restart_gateway_in_place(
             manager, config_path=config_path, mode="force" if force else "safe"
         )
+    elif elsewhere := _running_elsewhere(manager, status, config_path=config_path):
+        result = elsewhere
     else:
         result = manager.restart()
     _emit_lifecycle_result(result, json_output=json_output)
+
+
+def make_api_key(*, name: str, json_output: bool) -> None:
+    """Print a new API key, once, and the entry that lets it in. Writes nothing."""
+    from pydantic import ValidationError
+
+    from agentos.gateway.api_keys import new_api_key
+    from agentos.gateway.config import GatewayApiKeyConfig
+
+    key, key_hash = new_api_key()
+    try:
+        GatewayApiKeyConfig(name=name, key_hash=key_hash)
+    except ValidationError as exc:
+        typer.echo(
+            "Error: the name takes up to 64 letters, digits, dots, dashes and underscores",
+            err=True,
+        )
+        raise typer.Exit(2) from exc
+    if json_output:
+        typer.echo(json.dumps({"name": name, "key": key, "key_hash": key_hash}))
+        return
+    typer.echo(f"API key (shown once, give it to the client): {key}")
+    typer.echo("")
+    typer.echo("Add this to the gateway's config file, then run: agentos config reload")
+    typer.echo("")
+    typer.echo("[[gateway.http.api_keys]]")
+    typer.echo(f'name = "{name}"')
+    typer.echo(f'key_hash = "{key_hash}"')

@@ -166,7 +166,7 @@ export function ConnectScreen({ reason }: { reason: ConnectReason }) {
             value={url}
             onChange={(e) => setUrl(e.target.value)}
             disabled={rateLimited}
-            className="font-mono text-[13px]"
+            className="font-mono text-[0.8125rem]"
           />
           <span id="connect-url-help" className="text-small text-text-muted">
             {t('webConnection.connectUrlHelp')}

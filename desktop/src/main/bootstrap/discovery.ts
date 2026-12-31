@@ -4,6 +4,7 @@ import path from 'node:path'
 import type { GatewaySettings } from '@shared/settings'
 import type { EngineDiscovery } from '@shared/bootstrap'
 import { compareVersions } from '@shared/updates'
+import { outputRead } from '../child-output'
 import { locateCli } from '../gateway/cli-locator'
 import { hardenedEnv } from '../updates/engine-updater'
 
@@ -73,8 +74,9 @@ function runMetadataVersion(python: string, spawn: typeof nodeSpawn): Promise<st
       clearTimeout(timer)
       resolve(null)
     })
-    child.once('exit', (code) => {
+    child.once('exit', async (code) => {
       clearTimeout(timer)
+      await outputRead(child)
       const version = stdout.trim().split(/\s+/).pop() ?? ''
       resolve(code === 0 && /^\d+\.\d+/.test(version) ? version : null)
     })
@@ -102,8 +104,9 @@ function runVersionFlag(cli: string, spawn: typeof nodeSpawn): Promise<ProbeResu
       clearTimeout(timer)
       resolve({ ok: false, version: null, detail: err.message })
     })
-    child.once('exit', (code) => {
+    child.once('exit', async (code) => {
       clearTimeout(timer)
+      await outputRead(child)
       const version = stdout.trim().split(/\s+/).pop() ?? ''
       if (code === 0 && /^\d+\.\d+/.test(version)) {
         resolve({ ok: true, version, detail: '' })

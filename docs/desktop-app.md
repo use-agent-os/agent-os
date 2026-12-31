@@ -282,7 +282,8 @@ while the gateway has it, switched on or off; an older gateway has neither.
 
 - **The source**: whether GitHub is being read. When it is not, the page gives
   the reason, what to do about it, the setting and the commands to copy.
-- **Needs you**: the tickets that wait for you, with why and the next step.
+- **Needs you**: the tickets that wait for you, with why and the next step. First, once
+  for all of them, that requested changes wait for your setup, with why and what to do.
 - **Tickets**: all others, working, answered and stopped, with a filter. Open one
   to see its comments, what was decided on each and why. Its links lead to the
   thread and the reply on GitHub, and to the session of the latest run.
@@ -332,9 +333,11 @@ finish, then press **Reconnect**.
 
 A ticket that waits for you is also in **Needs you** in the toolbar, with why, and in
 the count on its icon. A click opens it here, or its change when one is ready for
-review. The app reads this list on every connection and again when the gateway says that
+review. While changes are held for a reason that you have to end, and a ticket waits for
+that, one row says so for all of them and leads to the page (see
+[When no change is made](github-work.md#when-no-change-is-made)). The app reads this list on every connection and again when the gateway says that
 something changed, never on a timer. "Nothing needs you" is said only once the gateway
-has answered for the tickets on the connection there is now. If they could not be read,
+has answered for both on the connection there is now. If they could not be read,
 the list says so and offers **Try again**. The gateway lists at most 100 tickets at a
 time, the ones opened last. If it has more, the counts say "at least", and the GitHub
 page has the rest.
@@ -344,6 +347,11 @@ The app notifies you once for each ticket and reason:
 - Only for a ticket that is new since the app knows the list. Neither a start of the app
   nor a new connection announces what waited before. What the same gateway has new after
   a reconnect is still told. Several new ones at once are one notification.
+- Requested changes that wait for your setup are one notification for each reason, however
+  many there are and whatever joins them, also when the gateway restarts and finds the
+  same. A ticket that waits for the same reason after none of the others does is told
+  again, and so is the same ticket after a run. If the app connects before a gateway that
+  just started has looked at its machine, it can tell you of one that waited before.
 - **The agent needs approval** in Settings › Notifications switches it on and off, and Do
   not disturb and the choice for a window in front apply as for the others.
 - It says what it is first, then the repository, the number and why. The title comes
@@ -367,10 +375,10 @@ announced; the GitHub page has it.
 
 ### Reviewing a change
 
-**Not available yet:** this release makes no change of the code (see
-[GitHub work](github-work.md#changing-code-not-available-yet)), so no ticket has one
-and nothing leads to this page. A gateway on a Mac will not write any later either, as
-the check of a change needs Linux. It answers questions.
+An allowed person can ask for a change of the code in an issue once you have switched
+that on: see [Changing code](github-work.md#changing-code). Only a gateway on Linux
+writes one, as its check needs Linux. One on a Mac answers questions, and a ticket with
+such a request says why it waits. This page is for the app on a gateway elsewhere.
 
 A ticket with a change has **Review change**. It opens the change in place of the
 page, in this order:
@@ -807,8 +815,9 @@ when Settings closes.
 - **Security** holds **Confirm with Touch ID**: Off, high-risk approvals, or
   every approval (and every click that trades or may spend). With it on, the
   desk asks for a fingerprint before it approves, trades or fires anything,
-  and cancelling the prompt sends nothing. It shows whether this Mac's sensor
-  is ready and has **Try the prompt**.
+  and cancelling the prompt sends nothing. Approving
+  [a change for GitHub](#reviewing-a-change) counts as high-risk. It shows whether
+  this Mac's sensor is ready and has **Try the prompt**.
 - **Behaviour** holds open at login, what to open at launch (Home or the last
   session), stopping the gateway on quit, Show in menu bar, Quick Ask (its
   global shortcut on or off, and which keys), Return vs ⌘Return to send, and

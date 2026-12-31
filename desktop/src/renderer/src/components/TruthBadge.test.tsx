@@ -98,7 +98,7 @@ describe('TruthBadge (desktop)', () => {
       expect(facts()).toHaveTextContent('At least 2 waiting on you')
     })
 
-    it('none only once the gateway has answered for the tickets on this connection', () => {
+    it('none only once the gateway has answered for the tickets, and for holds, on this connection', () => {
       rpc.methods = ['work.status']
       useAttentionReads.setState({ github: { at: 999, failed: false } })
       const pop = facts()
@@ -106,6 +106,9 @@ describe('TruthBadge (desktop)', () => {
       act(() => useAttentionReads.setState({ github: { at: 1_001, failed: true } }))
       expect(pop).toHaveTextContent('Can’t tell what needs you')
       act(() => useAttentionReads.setState({ github: { at: 1_002, failed: false } }))
+      // Others may wait for a hold of changes: that is read beside them.
+      expect(pop).toHaveTextContent('Can’t tell what needs you')
+      act(() => useAttentionReads.setState({ held: { at: 1_003, failed: false } }))
       expect(pop).toHaveTextContent('Nothing is waiting on you')
     })
 

@@ -42,13 +42,8 @@ def _serialized_write[**P, R](
 
     @wraps(method)
     async def wrapped(self: SessionStorage, /, *args: P.args, **kwargs: P.kwargs) -> R:
-        async with self._write_lock:
-            try:
-                return await method(self, *args, **kwargs)
-            except BaseException:
-                if self.conn.in_transaction:
-                    await self.conn.rollback()
-                raise
+        async with self._exclusive_write():
+            return await method(self, *args, **kwargs)
 
     return wrapped
 
@@ -1238,22 +1233,62 @@ class SessionStorage:
         return self._conn
 
     @asynccontextmanager
+    async def _exclusive_write(self) -> AsyncIterator[None]:
+        """Hold the write lock for one write; undo what it left when it does not end.
+
+        Every write goes through here (:func:`_serialized_write` and
+        :meth:`transaction`), so the connection is outside a transaction
+        whenever the lock is free.
+        """
+        async with self._write_lock:
+            try:
+                yield
+            except BaseException:
+                await self._discard_open_write()
+                raise
+
+    async def _discard_open_write(self) -> None:
+        """Roll back, and return only once the database has done it.
+
+        Not guarded by ``in_transaction``: a cancelled writer leaves its
+        statement with the database thread, and when that thread has not run
+        it yet the connection still reads as idle -- the transaction opens a
+        moment later, with nobody left to end it. The connection runs its calls
+        in order, so the rollback comes after that statement whatever it did,
+        and with no transaction open it does nothing.
+
+        A cancellation that arrives meanwhile does not cut the rollback short:
+        the caller still holds the write lock, and the next writer must not get
+        it before the connection is clean. It is raised once the rollback ended.
+        A rollback that fails is logged, so the write's own error is the one
+        that is raised.
+        """
+        if self._conn is None:
+            return
+        rollback = asyncio.ensure_future(self._conn.rollback())
+        cancelled: asyncio.CancelledError | None = None
+        while not rollback.done():
+            try:
+                await asyncio.wait({rollback})
+            except asyncio.CancelledError as exc:
+                cancelled = exc
+        if not rollback.cancelled() and (error := rollback.exception()) is not None:
+            log.warning("Rollback of an unfinished session write failed: %s", error)
+        if cancelled is not None:
+            raise cancelled
+
+    @asynccontextmanager
     async def transaction(self) -> AsyncIterator[Any]:
         """Several statements as one write: all of them, or none when the block raises.
 
         Holds the lock every write of this class holds, so nothing else commits
         in between. For stores kept in modules of their own.
         """
-        async with self._write_lock:
-            try:
-                if not self.conn.in_transaction:
-                    await self.conn.execute("BEGIN IMMEDIATE")
-                yield self.conn
-                await self.conn.commit()
-            except BaseException:
-                if self.conn.in_transaction:
-                    await self.conn.rollback()
-                raise
+        async with self._exclusive_write():
+            if not self.conn.in_transaction:
+                await self.conn.execute("BEGIN IMMEDIATE")
+            yield self.conn
+            await self.conn.commit()
 
     # ── Session CRUD ────────────────────────────────────────────────────────
 
@@ -1642,6 +1677,33 @@ class SessionStorage:
             log.warning(
                 "Cleanup after removing session %s failed", session.session_key, exc_info=True
             )
+
+    async def removed_session_in_use(self, session_key: str, session_id: str) -> bool:
+        """Whether a remaining session may still need the files of a removed one.
+
+        True when the id is a session's again, when a session forked from it or
+        spawned by it remains (it has the parent's rows, or was given its files),
+        and when any stored conversation names its attachment directory
+        (``transcripts/<session_id>``). Reads every transcript: ask only when
+        there are files to delete.
+        """
+        path = f"%transcripts%{session_id}%"  # "/", "\\" or a JSON-escaped "\\"
+        async with self.conn.execute(
+            """
+            SELECT EXISTS (SELECT 1 FROM sessions
+                           WHERE session_id = ? OR parent_session_key = ? OR spawned_by = ?)
+                OR EXISTS (SELECT 1 FROM transcript_entries
+                           WHERE content LIKE ? OR tool_calls LIKE ? OR provider_messages LIKE ?)
+                OR EXISTS (SELECT 1 FROM compacted_transcript_entries
+                           WHERE content LIKE ? OR tool_calls LIKE ? OR provider_messages LIKE ?)
+                OR EXISTS (SELECT 1 FROM session_summaries
+                           WHERE summary_text LIKE ? OR summary_payload LIKE ?)
+                OR EXISTS (SELECT 1 FROM session_context_states WHERE payload LIKE ?)
+            """,
+            (session_id, session_key, session_key, *[path] * 9),
+        ) as cur:
+            row = await cur.fetchone()
+        return row is None or bool(row[0])
 
     @_serialized_write
     async def _delete_session_rows(self, session_key: str) -> SessionNode | None:

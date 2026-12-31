@@ -194,6 +194,8 @@ UNREADABLE_SETTINGS = (
     "git cannot read the settings of this repository, or they include a file outside the workspace"
 )
 _NOT_UNDERSTOOD = "a path in the repository cannot be understood"
+UNREADABLE_INDEX = "git cannot read the index of this repository"
+UNREADABLE_TREE = "git cannot read all folders of a commit in this repository"
 
 
 # ── Names ───────────────────────────────────────────────────────────────────
@@ -260,7 +262,36 @@ def _is_head(path: Path) -> bool:
     return commit or (head.startswith(b"ref: refs/heads/") and head.isascii())
 
 
+def _index_head(data: bytes) -> tuple[int, int]:
+    """The version of an index file and how many entries it says it has; version 0 if it is none."""
+    if len(data) < _INDEX_HEAD_BYTES or not data.startswith(b"DIRC"):
+        return 0, 0
+    return int.from_bytes(data[4:8]), int.from_bytes(data[8:12])
+
+
+def _number(data: bytes, at: int) -> tuple[int, int]:
+    """The number at *at*, seven bits in each byte as git writes a length, and where it ends."""
+    value: int = data[at] & 0x7F
+    while data[at] & 0x80:
+        at += 1
+        value = (value + 1 << 7) + (data[at] & 0x7F)
+        if value >> 32:
+            raise ValueError
+    return value, at + 1
+
+
+def _bitmap(data: bytes, at: int, end: int) -> int:
+    """Where the bitmap at *at* ends: it says itself how many words it has."""
+    at += 12 + 8 * int.from_bytes(data[at + 4 : at + 8])
+    if at > end:
+        raise ValueError
+    return at
+
+
 # ── Looking a repository over ───────────────────────────────────────────────
+
+#: Said of a commit, or of what an index has from trees.
+_TOO_MANY_NAMES = "a commit of the repository has too many files and folders, or too long paths"
 
 #: Files and folders looked at for one tool call, half a second's worth, in git
 #: directories and working trees together. More is refused, not looked at in part.
@@ -270,6 +301,30 @@ MAX_ENTRIES = 500_000
 _PATH_COST, _REPOSITORY_COST = 20, 1000
 #: So many folders around a folder make it count for one more.
 _DEEP = 20
+#: What the folders named in the index may take in git's memory for one tool call,
+#: and what one takes besides its path, about. Those of an ordinary repository
+#: come to less than half of it when it has as many files as are looked at.
+MAX_FOLDER_BYTES, _FOLDER_BYTES = 128 * 1024 * 1024, 64
+#: How large the files of the index may be for one tool call, and how long the
+#: names in them written out: twice as much as paths of 250 characters come to.
+#: As much is read of the names in a commit.
+MAX_INDEX_BYTES = 128 * 1024 * 1024
+#: How many things git may make of the parts of an index behind its entries, of
+#: up to 0.2 KB each: some three for a folder, and one for a file it does not track.
+MAX_INDEX_PARTS = 2_000_000
+#: Of how many kinds these parts may be. git has eight, and passes over any other.
+_MAX_PART_KINDS = 100
+#: How many files and folders a commit may have, and those in the index together
+#: that stand for a folder with all that is in it.
+MAX_TREE_NAMES = 500_000
+#: The least an entry takes in an index file, and its head: the signature, the
+#: version and how many entries there are.
+_INDEX_ENTRY_BYTES, _INDEX_HEAD_BYTES = 62, 12
+#: A folder in the part of an index that says which trees it was made of: its name,
+#: how many entries it has (-1 if it is not known any more) and how many folders.
+_SAVED_TREE = re.compile(rb"([^\0]*)\0(-1|\d{1,9}) (\d{1,9})\n")
+#: A folder in what :func:`list_tree` returns, after the end of the name before it.
+_FOLDER = re.compile(rb"(?:\A|\0)040000 tree ([0-9a-f]+)\t([^\0]*)")
 _MAX_POINTER_BYTES = 64 * 1024
 _MAX_SETTINGS_BYTES = 1024 * 1024
 #: What can be ``core.worktree`` in a settings file, wherever git would see it.
@@ -292,6 +347,20 @@ class _Settings:
     hook_events: set[bytes]
 
 
+@dataclass(slots=True)
+class _Index:
+    """What git takes from trees when it reads an index: of each its id, a tab and its path."""
+
+    entries: int = 0
+    #: The entries that stand for a folder outside a sparse checkout.
+    folders: list[bytes] = field(default_factory=list)
+    #: These, and before them what each file says of the trees it was made of, if that is
+    #: still true for all of it. git folds the files outside a sparse checkout into such
+    #: trees, so they are kept for no other.
+    trees: dict[bytes, None] = field(default_factory=dict)
+    is_sparse: bool = False
+
+
 class _Look:
     """What one tool call looks at, and how much of it, before git runs."""
 
@@ -299,6 +368,10 @@ class _Look:
         self._roots = roots
         self.protected = protected
         self._left = MAX_ENTRIES
+        self._folder_bytes = 0
+        self._index_bytes = 0
+        self._name_bytes = 0
+        self._index_parts = 0
         self._given_up = False
         self._seen: set[str] = set()
         #: The git directories whose objects are borrowed.
@@ -620,13 +693,28 @@ class _Look:
         out is what git ignores, and what is below a repository. But git goes to
         each path in the index, whatever is around it, and so does this.
         """
-        listed = (*_location(repo, repo.top), *options, "ls-files", "-z")
+        where = (*_location(repo, repo.top), *options)
+        listed = (*where, "ls-files", "-z")
         ignoring = ("--others", "--ignored", "--exclude-standard", "--directory")
-        index, ignored = await both(
-            git(*listed, "--stage", "-t", cwd=repo.top, env=repo.env),
-            git(*listed, *ignoring, cwd=repo.top, env=repo.env),
-        )
-        names, submodules, recorded = await self.beside(self._index, index)
+        files = await self._index_files(repo, git)
+        commit = None
+        if files.is_sparse:
+            commit = await list_tree(where, repo.top, "HEAD", git)
+            how = ("rev-parse", "--verify", "--quiet", "HEAD^{tree}")
+            whole = (await git(*where, *how, cwd=repo.top, may_fail=True)).strip()
+            files.trees.pop(whole + b"\t", None)
+            await self.beside(self._leave_out, files.trees, commit, b"")
+            commit = b""  # it can be long, and is not needed any more
+            await self._require_small_folders(files.trees, where, repo.top, git)
+        index = await git(*listed, "--stage", "-t", cwd=repo.top, env=repo.env)
+        names, submodules, recorded = await self.beside(self._index, index, files.entries)
+        del index  # nor is this
+        # Not before the names were looked at: from here on git needs memory for their folders.
+        others = git(*listed, *ignoring, cwd=repo.top, env=repo.env)
+        if commit is None:
+            ignored, _ = await both(others, list_tree(where, repo.top, "HEAD", git, keep=False))
+        else:
+            ignored = await others
         found, folders = await self.beside(self._tree, repo, names, ignored)
         # One that is not checked out is an empty folder, or gone. That it was not
         # found is no answer yet: git may know it by a name that is read otherwise.
@@ -640,21 +728,271 @@ class _Look:
         children = [(name, child, name in submodules) for name, child in found.items()]
         return children, recorded
 
+    async def _index_files(self, repo: Repository, git: GitReader) -> _Index:
+        """Look at the files git reads for the index of *repo*, before git does.
+
+        It has all of an index in memory before it prints a word.
+        """
+        found, path = _Index(), repo.index or repo.git_dir / "index"
+        data = await self.beside(self._index_file, path)
+        if data is not None:
+            # Asked, not read in the settings: git takes this from one file of them only.
+            how = ("rev-parse", "--show-object-format")
+            said = await git(*_location(repo, repo.top), *how, cwd=repo.top)
+            width = 32 if said.strip() == b"sha256" else 20
+            await self.beside(self._read_index, path, data, width, found)
+        return found
+
+    async def _require_small_folders(
+        self,
+        trees: dict[bytes, None],
+        where: tuple[str, ...],
+        top: Path,
+        git: GitReader,
+    ) -> None:
+        """Refuse when the index of a sparse checkout stands for too much.
+
+        git fills it up with all that is in its folders. *trees* are those that
+        are not in the last commit with the same name, and were not counted there.
+        """
+        names = size = 0
+        while trees:
+            one = next(iter(trees))
+            tree, _, name = one.partition(b"\t")
+            self.spend(_REPOSITORY_COST)
+            listed = await list_tree(where, top, tree.decode(), git)
+            count = listed.count(b"\0")
+            names, size = names + count, size + len(listed) + count * len(name)
+            if names > MAX_TREE_NAMES or size > MAX_INDEX_BYTES:
+                raise refused(_TOO_MANY_NAMES)
+            del trees[one]
+            await self.beside(self._leave_out, trees, listed, name)
+
+    def _leave_out(self, trees: dict[bytes, None], listed: bytes, path: bytes) -> None:
+        """Take from *trees* what is in *listed*, which :func:`list_tree` returned for *path*."""
+        before = b"\t" + path + b"/" if path else b"\t"
+        for folder in _FOLDER.finditer(listed):
+            self.spend(0)
+            trees.pop(folder[1] + before + folder[2], None)
+
+    def _read_index(self, path: Path, data: bytes, width: int, found: _Index) -> None:
+        """Go through the index *data* in the file *path*, and the one it can be changes to.
+
+        By the rules git reads it with, and only to its end. *width* is that of an
+        object id. What it has of trees is noted in *found*.
+        """
+        try:
+            files = [(data, self._kinds(data, self._entries(data, width, found), width))]
+            if (link := files[0][1].get(b"link")) is not None:
+                base = data[link[0] : link[0] + width].hex()
+                other = self._index_file(path.parent / f"sharedindex.{base}")
+                if other is not None:
+                    parts = self._kinds(other, self._entries(other, width, found), width)
+                    files.append((other, parts))
+            # After the entries of both, which say whether it is sparse.
+            for one, parts in files:
+                self._parts(one, parts, width, found)
+            # In this order what is in a folder comes right after it. Both would be filled in.
+            names = sorted(one.partition(b"\t")[2] + b"/" for one in found.folders)
+            if any(after.startswith(one) for one, after in itertools.pairwise(names)):
+                raise ValueError
+            found.trees |= dict.fromkeys(found.folders)
+        except (IndexError, ValueError):
+            raise refused(UNREADABLE_INDEX) from None
+
+    def _index_file(self, path: Path) -> bytes | None:
+        """What is in the index file *path*; ``None`` if there is none, which is an empty index."""
+        try:
+            place = self.follow(path, strict=True)
+        except FileNotFoundError:
+            return None
+        except OSError:
+            raise refused(UNREADABLE_INDEX) from None
+        if not self.inside(place):
+            raise refused("the repository leads outside the workspace")
+        try:
+            about = os.lstat(place)
+            if not stat.S_ISREG(about.st_mode):
+                raise refused(UNREADABLE_INDEX)
+            left = MAX_INDEX_BYTES - self._index_bytes
+            with open(place, "rb") as handle:
+                data = handle.read(min(about.st_size, left) + 1)
+        except OSError:
+            raise refused(UNREADABLE_INDEX) from None
+        self._index_bytes += len(data)
+        if len(data) > left:
+            raise refused("the index of the repository is too large")
+        version, count = _index_head(data)
+        if version not in {2, 3, 4} or count * _INDEX_ENTRY_BYTES > len(data):
+            raise refused(UNREADABLE_INDEX)
+        self.spend(count)
+        return data
+
+    def _entries(self, data: bytes, width: int, found: _Index) -> int:
+        """Where the entries of the index *data* end. Refused if their names are too long.
+
+        In version 4 a name is how much of the one before it is not in it, and
+        what comes then. So a small file can hold any number of long ones. The
+        other versions have each name as it is, and fill the entry up to eight
+        bytes. In all of them a name is as long as the entry says, and git keeps
+        what comes after a zero byte in it, but never prints that. So a name has
+        to end there.
+        """
+        version, count = _index_head(data)
+        found.entries += count
+        at, name = _INDEX_HEAD_BYTES, b""
+        for _ in range(count):
+            start, at = at, at + 40 + width
+            flags = data[at] << 8 | data[at + 1]
+            at += 2
+            if flags & 0x4000:
+                found.is_sparse |= data[at] & 0x40 != 0
+                at += 2
+            kept = 0
+            if version == 4:
+                gone, at = _number(data, at)
+                kept = len(name) - gone
+            end = data.index(b"\0", at)
+            length = kept + end - at
+            # git goes by the length it is told, up to what fits in there.
+            if kept < 0 or flags & 0xFFF not in {length, 0xFFF}:
+                raise ValueError
+            if length > _MAX_PATH_BYTES:
+                raise refused(_NOT_UNDERSTOOD)
+            self._make(0, length)
+            name = name[:kept] + data[at:end]
+            at = end + 1
+            if version != 4:
+                at += (start - at) % 8
+            if data[start + 24 : start + 28] == b"\0\0\x40\0":
+                found.is_sparse = True
+                tree = data[start + 40 : start + 40 + width].hex().encode()
+                found.folders.append(tree + b"\t" + name.removesuffix(b"/"))
+        return at
+
+    def _kinds(self, data: bytes, at: int, width: int) -> dict[bytes, tuple[int, int]]:
+        """Where each part behind the entries of the index *data* begins and ends, from *at* on."""
+        parts: dict[bytes, tuple[int, int]] = {}
+        last = len(data) - width
+        while at + 8 <= last:
+            self.spend(0)
+            kind, end = data[at : at + 4], at + 8 + int.from_bytes(data[at + 4 : at + 8])
+            if end > last or kind in parts or len(parts) == _MAX_PART_KINDS:
+                raise ValueError
+            parts[kind] = at + 8, end
+            at = end
+        return parts
+
+    def _parts(
+        self, data: bytes, parts: dict[bytes, tuple[int, int]], width: int, found: _Index
+    ) -> None:
+        """Go through the *parts* behind the entries of the index *data*.
+
+        git reads all of it, also where the setting that uses it is off, and
+        takes many times the memory that some of it has in the file.
+        """
+        for kind, (at, end) in parts.items():
+            if kind == b"TREE":
+                self._saved_trees(data, at, end, width, found)
+            elif kind == b"UNTR":
+                self._untracked(data, at, end, width)
+            elif kind == b"REUC":  # solved conflicts: a name and three modes each
+                self._make(data.count(b"\0", at, end))
+            elif kind == b"FSMN":  # a time or a name, and the size of the bitmap
+                version = int.from_bytes(data[at : at + 4])
+                begin = at + 12 if version == 1 else data.index(b"\0", at + 4, end) + 1
+                _bitmap(data, begin + 4, end)
+            elif kind == b"link" and at + width != end:  # the file it is changes to
+                _bitmap(data, _bitmap(data, at + width, end), end)
+
+    def _make(self, count: int, length: int = 0) -> None:
+        """Count *count* things that git makes of the parts behind the entries.
+
+        And *length* bytes of a name that is written out.
+        """
+        self.spend(0)
+        self._index_parts += count
+        self._name_bytes += length
+        if self._index_parts > MAX_INDEX_PARTS:
+            raise refused("the index of the repository is too large")
+        if self._name_bytes > MAX_INDEX_BYTES:
+            raise refused("the names in the index of the repository are too long")
+
+    def _saved_trees(self, data: bytes, at: int, end: int, width: int, found: _Index) -> None:
+        """Note the trees an index was made of, unless it was changed since.
+
+        Each folder comes before those in it. git goes into them by calling
+        itself, and takes room for as many as there should be.
+        """
+        saved: dict[bytes, None] = {}
+        whole, around = True, [(b"", 1)]
+        while around:
+            before, left = around.pop()
+            if not left:
+                continue
+            around.append((before, left - 1))
+            one = _SAVED_TREE.match(data, at, end)
+            if one is None:
+                raise ValueError
+            folder, at, folders = before + one[1], one.end(), int(one[3])
+            self._make(1 + folders, len(folder))
+            if len(folder) > _MAX_PATH_BYTES:
+                raise refused(_NOT_UNDERSTOOD)
+            if one[2] == b"-1":
+                whole = False
+            else:
+                if found.is_sparse:
+                    saved[data[at : at + width].hex().encode() + b"\t" + folder[1:]] = None
+                if len(found.trees) + len(saved) > MAX_TREE_NAMES:
+                    raise refused(_TOO_MANY_NAMES)
+                at += width
+                if at > end:
+                    raise ValueError
+            around.append((folder + b"/", folders))
+        if whole:
+            found.trees = saved | found.trees if found.trees else saved
+
+    def _untracked(self, data: bytes, at: int, end: int, width: int) -> None:
+        """Count what an index says of the files git does not track: folders and names."""
+        size, at = _number(data, at)
+        # Which system it is of, two files with patterns, and what such a file is called.
+        at = data.index(b"\0", at + size + 76 + 2 * width, end) + 1
+        count, at = _number(data, at)
+        self._make(count)
+        left = min(count, 1)
+        while left:
+            files, at = _number(data, at)
+            folders, at = _number(data, at)
+            self._make(1 + files + folders)
+            for _ in range(files + 1):
+                self.spend(0)
+                at = data.index(b"\0", at, end) + 1
+            left, count = left - 1 + folders, count - 1
+        if count:
+            raise ValueError
+        for _ in range(3 if at < end - 1 else 0):
+            at = _bitmap(data, at, end)
+
     def _index(
-        self, listing: bytes
+        self, listing: bytes, counted: int = 0
     ) -> tuple[list[bytes], dict[bytes, bool], frozenset[tuple[bytes, bytes]]]:
         """The names in the index, sorted; its submodules, and whether git leaves them alone;
         and the commits these are at.
 
         git takes the names of an index file as they are and opens them, and can
-        run out of memory over one that is far too long for a file. The first
-        ones are in small letters, for :meth:`_tree`.
+        run out of memory over one that is far too long for a file, or over many
+        that have thousands of folders each: where it ignores case it keeps every
+        folder with its whole path, and a commit makes a tree of each, by its exact
+        spelling. The names returned are in small letters, for :meth:`_tree`.
+        *counted* entries were counted when the files were read.
         """
-        self.spend(listing.count(b"\0"))
+        self.spend(max(0, listing.count(b"\0") - counted))
         names: list[bytes] = []
         submodules: dict[bytes, bool] = {}
         recorded: set[tuple[bytes, bytes]] = set()
+        folders = {b""}
         for entry in filter(None, listing.split(b"\0")):
+            self.spend(0)
             about, _, name = entry.partition(b"\t")
             if len(name) > _MAX_PATH_BYTES:
                 raise refused(_NOT_UNDERSTOOD)
@@ -662,6 +1000,13 @@ class _Look:
             if b".." in steps or not steps[0] or _means_another(steps):
                 raise refused("the index of the repository names files outside it")
             names.append(name.lower())
+            folder = b"/".join(steps[:-1])
+            while folder not in folders:
+                folders.add(folder)
+                self._folder_bytes += _FOLDER_BYTES + len(folder)
+                folder = folder.rpartition(b"/")[0]
+            if self._folder_bytes > MAX_FOLDER_BYTES:
+                raise refused("the index of the repository names too many folders with long paths")
             tag, mode, commit, _stage = about.split(b" ")
             if mode == _SUBMODULE_MODE:
                 submodules[name] = tag == b"S"  # outside a sparse checkout
@@ -783,13 +1128,18 @@ _KNOWN_EXTENSIONS = frozenset(
 #: places in files of their own: the index over several packs the packs, the
 #: untracked cache in the index the folders to look in, and the memory for
 #: resolved conflicts the files a commit copies into it. An index in two files
-#: would leave the second behind when a commit is refused.
+#: would leave the second behind when a commit is refused. Several threads read an
+#: index by a list of places in it, which need not be those of its entries. And the
+#: list of commits that makes some questions faster can have another tree for a
+#: commit than the commit itself, which some commands go by and others do not.
 _OFF_OPTIONS = (
     *("-c", "core.fsmonitor=false"),
     *("-c", f"core.hooksPath={os.devnull}"),
     *("-c", "core.multiPackIndex=false"),
+    *("-c", "core.commitGraph=false"),
     *("-c", "core.untrackedCache=false"),
     *("-c", "core.splitIndex=false"),
+    *("-c", "index.threads=1"),
     *("-c", "rerere.enabled=false"),
     *("-c", "protocol.allow=never"),
     *("-c", "maintenance.auto=false"),
@@ -1135,6 +1485,23 @@ async def confine(
         look.protected,
         trees,
     )
+
+
+async def list_tree(
+    options: tuple[str, ...], top: Path, tree: str, git: GitReader, *, keep: bool = True
+) -> bytes:
+    """What is in the commit or tree *tree*, folders too. Refused if that is too much.
+
+    Nothing if there is no such thing. Without *keep* it is only counted. Trees
+    that hold the same tree again have any number of names in a few bytes. git
+    makes something of each of them for a comparison, but only prints them here,
+    and is stopped when it has gone too far.
+    """
+    how = ("ls-tree", "-r", "-t", "-z", tree)
+    listed = await git(*options, *how, cwd=top, most=MAX_INDEX_BYTES, may_fail=True, keep=keep)
+    if listed.count(b"\0") > MAX_TREE_NAMES:
+        raise refused(_TOO_MANY_NAMES)
+    return listed
 
 
 def top_options(repo: Repository) -> tuple[str, ...]:

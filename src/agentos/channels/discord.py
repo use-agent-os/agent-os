@@ -51,6 +51,7 @@ from agentos.channels.types import (
     NOT_TYPED_METADATA_KEY,
     Attachment,
     ChannelHealth,
+    ConnectionReporter,
     IncomingMessage,
     OutgoingMessage,
 )
@@ -172,7 +173,7 @@ def _command_content_from_options(command_name: str, options: object) -> str:
 
 
 @dataclass
-class DiscordChannel:
+class DiscordChannel(ConnectionReporter):
     """Channel adapter for Discord via Gateway WebSocket and REST API.
 
     Uses the ``websockets`` library for the gateway connection
@@ -521,7 +522,7 @@ class DiscordChannel:
                             attempts=self._reconnect_failures,
                             max_retries=self.config.reconnect_max_retries,
                         )
-                        self._connected = False
+                        self._set_connected(False)
                         if self._heartbeat_task is not None and not self._heartbeat_task.done():
                             self._heartbeat_task.cancel()
                         raise
@@ -1242,7 +1243,7 @@ class DiscordChannel:
         def _on_dispatch_done(task: asyncio.Task[None]) -> None:
             if not self._connected:
                 return
-            self._connected = False
+            self._set_connected(False)
             if self._heartbeat_task is not None and not self._heartbeat_task.done():
                 self._heartbeat_task.cancel()
             if task.cancelled():

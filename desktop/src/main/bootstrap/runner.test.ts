@@ -39,12 +39,17 @@ function fakeSpawner(scripts: Record<string, Script>, calls: string[][] = []) {
     child.stderr = new PassThrough()
     child.kill = () => {
       child.emit('exit', null)
+      child.emit('close', null)
       return true
     }
     queueMicrotask(() => {
       for (const line of script.stdout ?? []) child.stdout.write(`${line}\n`)
       for (const line of script.stderr ?? []) child.stderr.write(`${line}\n`)
-      if (!script.hang) setTimeout(() => child.emit('exit', script.code ?? 0), 0)
+      if (script.hang) return
+      setTimeout(() => {
+        child.emit('exit', script.code ?? 0)
+        child.emit('close', script.code ?? 0)
+      }, 0)
     })
     return child as unknown as ReturnType<RunnerSpawner>
   }

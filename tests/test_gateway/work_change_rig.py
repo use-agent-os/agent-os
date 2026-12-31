@@ -1,8 +1,7 @@
 """A gateway that writes changes: the real turn runner, tools, git and database.
 
-The lock of ``CHANGES_AVAILABLE`` is taken off by the constructor. The model follows a
-script, GitHub is in memory, and the repository and its fork are bare ones on this disk.
-Checks run on a stand-in unless a test asks for the real ones.
+The model follows a script, GitHub is in memory, and the repository and its fork are bare
+ones on this disk. Checks run on a stand-in unless a test asks for the real ones.
 """
 
 from __future__ import annotations
@@ -18,6 +17,7 @@ from agentos.gateway.work_checks import CheckRunner
 from agentos.gateway.work_wiring import WorkService
 from agentos.sandbox.backend.base import Backend
 from agentos.sandbox.types import SandboxRequest, SandboxResult
+from agentos.work.change import CHANGES_AVAILABLE
 from agentos.work.repository import Repository
 from tests.fakes.fake_github import FakeGitHub
 from tests.test_gateway.test_work_end_to_end import ALICE, Gateway
@@ -44,6 +44,9 @@ class Stand(Backend):
         self.seen: list[dict[str, bytes]] = []
         self.folders: list[Path] = []
         self.probed = 0
+        #: What bubblewrap says when a probe fails. Awaited in the middle of every probe.
+        self.complaint = ""
+        self.while_probing: Callable[[], Awaitable[None]] | None = None
         #: Awaited in the middle of the next check.
         self.during: Callable[[], Awaitable[None]] | None = None
 
@@ -58,6 +61,8 @@ class Stand(Backend):
         probing = request.argv[-3:] == work_checks._PROBE
         if probing:
             self.probed += 1
+            if self.while_probing is not None:
+                await self.while_probing()
             code = 37 if self._next(self.probes) else 1
         else:
             self.folders.append(request.cwd)
@@ -69,7 +74,7 @@ class Stand(Backend):
         return SandboxResult(
             returncode=code,
             stdout="" if probing else self.output,
-            stderr="" if probing else f"{work_checks._STARTED}\n",
+            stderr=self.complaint if probing else f"{work_checks._STARTED}\n",
             wall_time_s=0.5,
             backend_used=self.name,
             **({} if probing else self.result),
@@ -101,7 +106,7 @@ class ChangeGateway(Gateway):
                 **settings,
             }
         )
-        self.available = True
+        self.available = CHANGES_AVAILABLE
         #: ``None``: the real ones, on this machine.
         self.new_checks: Callable[[], CheckRunner] | None = lambda: CheckRunner(
             ["make", "test"], timeout_s=5, backend=self.stand

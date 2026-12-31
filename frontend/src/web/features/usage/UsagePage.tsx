@@ -1024,13 +1024,13 @@ function shortDate(iso: string): string {
 
 /**
  * Spend per local day of the range, oldest on the left. A day before the
- * first per-call record is drawn as an outline: it was not recorded, which
- * is not the same as nothing spent.
+ * first per-call record, or whose calls could not be recorded, is drawn as an
+ * outline: that is not the same as nothing spent.
  */
 function DailyChart({ daily, coverage }: { daily: DailyUsage; coverage: DailyCoverage }) {
   const peak = Math.max(0, ...daily.days.map((d) => d.costUsd))
   const peakTokens = Math.max(1, ...daily.days.map((d) => d.totalTokens))
-  const anyUnrecorded = daily.days.some((d) => dayUnrecorded(d.date, coverage))
+  const anyUnrecorded = daily.days.some((d) => dayUnrecorded(d, coverage))
   const first = daily.days[0]
   const last = daily.days[daily.days.length - 1]
   return (
@@ -1045,7 +1045,7 @@ function DailyChart({ daily, coverage }: { daily: DailyUsage; coverage: DailyCov
       </header>
       <ol role="list" className="us-days">
         {daily.days.map((day, i) => {
-          const unrecorded = dayUnrecorded(day.date, coverage)
+          const unrecorded = dayUnrecorded(day, coverage)
           // Height by cost; by tokens when nothing in range was priced.
           const h = peak > 0 ? (day.costUsd / peak) * 100 : (day.totalTokens / peakTokens) * 100
           const label = unrecorded

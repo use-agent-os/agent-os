@@ -1,6 +1,7 @@
 // Fake trading engine answers for the web console's Trading page tests: a
 // FakeRpc that answers every read of the page's allow-list with small,
 // realistic figures, each overridable per test.
+import { readFileSync } from 'node:fs'
 import type { TradeApproval } from '@/lib/trade-approvals'
 import type {
   Bracket,
@@ -537,9 +538,30 @@ export function tradeApproval<K extends TradeApproval['kind']>(
   } as TradeApproval
 }
 
+/** Per signed trading write, the params the gateway accepts (`signed_requests.py`). */
+const ACCEPTED: { params: Record<string, string[]>; recipient: string[] } = JSON.parse(
+  readFileSync('../tests/fixtures/signed_trading_params.json', 'utf8'),
+)
+
+/** Refuses, as the gateway does, a signed trading write with a param no handler reads. */
+class TradingRpc extends FakeRpc {
+  override callSigned<T = unknown>(
+    method: string,
+    params: Record<string, unknown> = {},
+  ): Promise<T> {
+    const accepted = ACCEPTED.params[method]
+    if (method.startsWith('trading.') && !accepted) throw new Error(`${method} is not signed`)
+    const unread = accepted ? Object.keys(params).filter((name) => !accepted.includes(name)) : []
+    for (const row of accepted && Array.isArray(params.recipients) ? params.recipients : [])
+      unread.push(...Object.keys(row).filter((name) => !ACCEPTED.recipient.includes(name)))
+    if (unread.length) throw new Error(`${method} does not read ${unread.join(', ')}`)
+    return super.callSigned<T>(method, params)
+  }
+}
+
 /** A FakeRpc answering every read of the Trading page with a healthy engine. */
 export function tradingRpc(): FakeRpc {
-  return new FakeRpc()
+  return new TradingRpc()
     .handle('trading.status', tradingStatus())
     .handle('wallet.status', vaultStatus())
     .handle('wallet.list', { wallets: [wallet(WALLET_A, 'Main', true)], primary: WALLET_A })

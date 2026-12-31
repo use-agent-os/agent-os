@@ -301,6 +301,15 @@ def test_quota_defer_pct_is_the_owners() -> None:
     assert "usage.quota_defer_pct" in UNBOUND_REFUSED_CONFIG_ROOTS
 
 
+def test_usage_retention_is_the_owners() -> None:
+    from agentos.config_roots import AGENT_REFUSED_CONFIG_ROOTS, UNBOUND_REFUSED_CONFIG_ROOTS
+    from agentos.gateway.config import GatewayConfig
+
+    assert GatewayConfig().usage.retention_days == 0  # nothing is deleted unless asked for
+    assert "usage.retention_days" in AGENT_REFUSED_CONFIG_ROOTS
+    assert "usage.retention_days" in UNBOUND_REFUSED_CONFIG_ROOTS
+
+
 def test_a_reading_from_the_future_does_not_freeze_the_store(
     store: sq.QuotaStore, tmp_path: Path
 ) -> None:

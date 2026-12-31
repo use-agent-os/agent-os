@@ -2041,7 +2041,7 @@ async def sessions_history(
             page = await _answer_page(mgr, session_key, answer_offset, acp=row_is_acp(session))
             read = json.loads(page)
             if ended_run and read["answer"] and read["next_offset"] is None:
-                _note_answer_read(ctx, ended_run)
+                await _note_answer_read(ctx, ended_run, mgr)
             return page
         messages = await mgr.read_recent_transcript(session_key, limit)
         if row_is_acp(session):
@@ -2059,7 +2059,7 @@ async def sessions_history(
         )
         result = json.dumps(history)
         if ended_run and _shows_final_answer(messages, result):
-            _note_answer_read(ctx, ended_run)
+            await _note_answer_read(ctx, ended_run, mgr)
         return result
     except ToolError:
         raise
@@ -2092,17 +2092,18 @@ def _shows_final_answer(messages: Any, result: str) -> bool:
     return last.get("role") == "assistant" and bool(last.get("content"))
 
 
-def _note_answer_read(ctx: ToolContext | None, child_task_id: str) -> None:
+async def _note_answer_read(ctx: ToolContext | None, child_task_id: str, mgr: Any) -> None:
     """The calling turn has the child's answer: the chat needs no notice of it."""
     if ctx is None:
         return
-    from agentos.gateway.subagent_announce import note_child_heard
+    from agentos.gateway.subagent_announce import record_child_heard
 
-    note_child_heard(
+    await record_child_heard(
         ctx.session_key,
         ctx.task_id,
         child_task_id=child_task_id,
         status=AgentTaskStatus.SUCCEEDED,
+        session_manager=mgr,
     )
 
 
@@ -2331,13 +2332,14 @@ async def sessions_yield(
                 timeout=timeout_seconds,
             )
         if ctx is not None:
-            from agentos.gateway.subagent_announce import note_child_heard
+            from agentos.gateway.subagent_announce import record_child_heard
 
-            note_child_heard(
+            await record_child_heard(
                 ctx.session_key,
                 ctx.task_id,
                 child_task_id=result.task_id,
                 status=result.status,
+                session_manager=mgr,
             )
         waited: dict[str, object] = {
             "session_key": session_key,
