@@ -21,7 +21,7 @@ import {
   AlertDialogTitle,
 } from '@/web/components/ui/alert-dialog'
 import { Button } from '@/web/components/ui/button'
-import { UNLOCK_COMMAND } from './use-unlock'
+import { UNLOCK_COMMAND } from '@/web/features/setup/unlock'
 
 // Stopping a ticket: what it does is said first, by the stage the ticket is in
 // now. The gateway takes it only from a connection that proved it is the

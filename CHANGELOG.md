@@ -40,6 +40,18 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
   stopped every page for many seconds before the request could be denied. Such a
   warning is now cut after 10,000 characters and says how long it is; **Show all**
   opens the rest.
+- **Web console: "Unlock approvals" no longer lies across the page.** The form was a bar
+  above every page, over the Settings menu too, whenever a page or a setup request
+  needed it. It is now one dialog that opens from where you need it: **Unlock** in
+  Settings › Agents and Settings › Approvals, on a setup request and beside **Undo**,
+  **Unlock this browser** in GitHub. It closes by itself once the browser is unlocked. An
+  unlock link that was used or has expired opens it on the page the link leads to. See [`docs/web-ui.md`](docs/web-ui.md#setup-requests).
+- **Web console: pasting the owner secret unlocks a browser once, as documented.** The
+  console kept the secret for the tab and never traded it, so the next tab was locked
+  again. It now trades it for the remembered proof that an unlock link gives, and drops it.
+- **Web console: an open tab stays unlocked when the gateway restarts.** It connected
+  again with what it had when it was loaded, so a tab that was unlocked since then, by a
+  link or a secret, was locked. It now presents what the browser holds at that moment.
 - **Trading: bridges through Across work again.** Across replaced the contract that
   takes its deposits, and the AgentOS DEX now names it by a new id. The engine still
   expected the old one, so a bridge that Across served was refused before anything was

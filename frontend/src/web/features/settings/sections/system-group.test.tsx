@@ -2,6 +2,7 @@ import '@/test/web'
 import { screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { operatorAuthFor } from '@/lib/operator-proof'
 import { readStoredToken } from '@/lib/credentials'
 import { RpcError } from '@/lib/ws-rpc'
 import { useTheme } from '@/stores/theme'
@@ -76,7 +77,7 @@ describe('Gateway', () => {
     expect(token).toHaveAttribute('type', 'password')
     await user.type(token, 'secret-token')
     await user.click(screen.getByRole('button', { name: 'Connect' }))
-    expect(connect).toHaveBeenCalledWith('ws://127.0.0.1:18791/ws', 'secret-token')
+    expect(connect).toHaveBeenCalledWith('ws://127.0.0.1:18791/ws', 'secret-token', operatorAuthFor)
     expect(readStoredToken()).toBe('secret-token')
   })
 })

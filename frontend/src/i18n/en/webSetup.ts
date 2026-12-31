@@ -117,24 +117,26 @@ export const webSetup = defineNamespace('webSetup', {
 
   // Proof that this browser is you, the gateway owner
   lockedTitle: 'Approvals are locked in this browser',
-  lockedBody:
-    'You can read the request, but only you, the gateway owner, can decide it. Unlock approvals with the gateway’s owner secret.',
-  unlock: 'Unlock approvals',
+  lockedBody: 'You can read the request, but only you, the gateway owner, can decide it.',
+  unlock: 'Unlock',
   unlockTitle: 'Unlock approvals',
   unlockBody:
-    'Run agentos console --unlock in your terminal and open the single-use link it prints, or paste the gateway’s owner secret. You unlock once: this browser is remembered, and the secret is sent only over the WebSocket.',
-  unlockWhere:
-    'The secret is the file wallets/operator.secret in the AgentOS state folder. A link works once and for two minutes.',
-  unlockLink: 'Unlock approvals to decide this',
-  unlockHere: 'Unlock approvals above',
+    'Show the gateway that you are its owner. You do it once: this browser is remembered.',
+  unlockLinkStep: 'With a link',
+  unlockLinkBody:
+    'Run this in your terminal and open the link it prints. It works once and for two minutes.',
+  unlockCopy: 'Copy the command',
+  unlockCopied: 'Command copied',
+  unlockCopyFailed: 'Couldn’t copy the command',
   unlockLinkInvalidTitle: 'That unlock link was already used or has expired',
   unlockLinkInvalidBody: 'Run agentos console --unlock again for a new one.',
   unlockLinkUnusableTitle: 'That unlock link can’t be used here',
   unlockLinkUnusableBody:
     'This console is connected to a remote gateway, and an unlock link only works for the gateway that serves the page. Open the link on the gateway’s own machine, or paste the owner secret.',
   unlockField: 'Owner secret',
+  unlockWhere: 'Or paste it here. It is in this file of the AgentOS state folder:',
+  unlockFile: 'wallets/operator.secret',
   unlockSubmit: 'Unlock',
-  unlockWorking: 'Unlocking…',
   unlockRejectedTitle: 'That secret was not accepted',
   unlockRejectedBody:
     'The secret changes every time the gateway restarts. Copy the current one, or run agentos console --unlock again.',
@@ -142,11 +144,6 @@ export const webSetup = defineNamespace('webSetup', {
   unlockBusyBody:
     'While an agent runs a command the gateway will not trust this browser as you, the gateway owner. Try again when it finishes.',
   unlockRetry: 'Try again',
-  unlockedTitle: 'Approvals are unlocked',
-  lock: 'Lock again',
-  rememberedTitle: 'This browser is remembered',
-  rememberedBody:
-    'It stays unlocked across gateway restarts, until you forget it or leave it unused for the remembered period (Settings › Approvals). Anything running as your user on this computer can read this browser’s storage.',
   forget: 'Forget',
   forgetting: 'Forgetting…',
   forgetFailed: "Couldn't forget it: {message}",
