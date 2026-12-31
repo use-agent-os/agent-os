@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import io
 import json
 from pathlib import Path
 from types import SimpleNamespace
@@ -14,6 +15,7 @@ from agentos.artifacts import (
     ArtifactStore,
     artifact_payload,
 )
+from agentos.tools.builtin import artifacts as artifacts_module
 from agentos.tools.builtin.artifacts import publish_artifact
 from agentos.tools.types import CallerKind, ToolContext, ToolError, current_tool_context
 
@@ -235,7 +237,7 @@ async def test_publish_artifact_tool_allows_workspace_file_only(tmp_path: Path) 
     output = workspace / "report.txt"
     output.write_text("ready", encoding="utf-8")
     ctx = ToolContext(
-                caller_kind=CallerKind.WEB,
+        caller_kind=CallerKind.WEB,
         workspace_dir=str(workspace),
         artifact_media_root=str(tmp_path / "media"),
         artifact_session_id="session-1",
@@ -269,9 +271,7 @@ async def test_publish_artifact_tool_allows_workspace_file_only(tmp_path: Path) 
     full_artifact = ctx.published_artifacts[0]
     assert full_artifact["download_url"] == f"/api/v1/artifacts/{full_artifact['id']}"
     llm_artifact = {
-        k: v
-        for k, v in payload["artifact"].items()
-        if k not in {"workspace_path", "local_path"}
+        k: v for k, v in payload["artifact"].items() if k not in {"workspace_path", "local_path"}
     }
     assert {k: v for k, v in full_artifact.items() if k != "download_url"} == llm_artifact
 
@@ -285,7 +285,7 @@ async def test_publish_artifact_tool_preserves_source_extension_for_display_name
     output = workspace / "generated-chart.png"
     output.write_bytes(b"\x89PNG\r\n\x1a\nimage bytes")
     ctx = ToolContext(
-                caller_kind=CallerKind.WEB,
+        caller_kind=CallerKind.WEB,
         workspace_dir=str(workspace),
         artifact_media_root=str(tmp_path / "media"),
         artifact_session_id="session-1",
@@ -319,7 +319,7 @@ async def test_publish_artifact_tool_keeps_download_name_mime_when_source_is_gen
     output = workspace / "payload.bin"
     output.write_bytes(b"image bytes")
     ctx = ToolContext(
-                caller_kind=CallerKind.WEB,
+        caller_kind=CallerKind.WEB,
         workspace_dir=str(workspace),
         artifact_media_root=str(tmp_path / "media"),
         artifact_session_id="session-1",
@@ -350,7 +350,7 @@ async def test_publish_artifact_tool_hides_local_path_from_non_owner_channel(
     output = workspace / "report.txt"
     output.write_text("ready", encoding="utf-8")
     ctx = ToolContext(
-                caller_kind=CallerKind.CHANNEL,
+        caller_kind=CallerKind.CHANNEL,
         channel_kind="feishu",
         workspace_dir=str(workspace),
         artifact_media_root=str(tmp_path / "media"),
@@ -572,7 +572,7 @@ async def test_publish_artifact_tool_reports_storage_write_failure(
     def fail_publish_file(*args: object, **kwargs: object) -> None:
         raise FileNotFoundError("media temp path unavailable")
 
-    monkeypatch.setattr(ArtifactStore, "publish_file", fail_publish_file)
+    monkeypatch.setattr(ArtifactStore, "publish_bytes", fail_publish_file)
     token = current_tool_context.set(ctx)
     try:
         with pytest.raises(ToolError, match="artifact storage path is unavailable"):
@@ -754,6 +754,12 @@ async def test_publish_artifact_tool_rejects_oversize_file_without_reading_it(
     )
     _forbid_whole_file_reads(monkeypatch)
 
+    class _Unreadable(io.FileIO):
+        def read(self, *_: object) -> bytes:
+            raise AssertionError("an oversize file must not be read")
+
+    monkeypatch.setattr(artifacts_module.os, "fdopen", _Unreadable)
+
     token = current_tool_context.set(ctx)
     try:
         with pytest.raises(ToolError, match=r"artifact exceeds per-file budget \(64 > 32\)"):
@@ -782,16 +788,16 @@ async def test_publish_artifact_tool_reads_the_file_once_after_the_budget_check(
         artifact_session_id="session-1",
         session_key="agent:main:webchat:session-1",
     )
-    # The only whole-file read left is the store's, after the budget check;
-    # hashing no longer adds a second copy of the file in memory.
+    # Opened once: the bytes that are hashed are the ones that are stored.
+    _forbid_whole_file_reads(monkeypatch)
     reads: list[str] = []
-    real_read_bytes = Path.read_bytes
+    real_open_checked = artifacts_module.open_checked
 
-    def _counting_read_bytes(self: Path) -> bytes:
-        reads.append(self.name)
-        return real_read_bytes(self)
+    def _counting_open(path: Path) -> int:
+        reads.append(path.name)
+        return real_open_checked(path)
 
-    monkeypatch.setattr(Path, "read_bytes", _counting_read_bytes)
+    monkeypatch.setattr(artifacts_module, "open_checked", _counting_open)
 
     token = current_tool_context.set(ctx)
     try:
