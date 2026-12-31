@@ -490,6 +490,11 @@ class SlackChannel(ConnectionReporter):
             kwargs["thread_ts"] = thread_ts
         return kwargs
 
+    def file_reply_kwargs(self, inbound: IncomingMessage) -> dict[str, Any]:
+        """Send files into the thread the text reply goes to."""
+        thread_ts = self._reply_thread_ts(inbound)
+        return {"thread_id": thread_ts} if thread_ts else {}
+
     def _reply_thread_ts(self, inbound: IncomingMessage) -> str | None:
         """Resolve the Slack thread target for a reply to ``inbound``."""
         if not self.reply_in_thread:
@@ -584,6 +589,8 @@ class SlackChannel(ConnectionReporter):
         channel_id: str,
         file_path: str,
         content: str = "",
+        *,
+        thread_id: str | None = None,
     ) -> ChannelSendResult:
         """Upload a local file to Slack using the external upload flow."""
         target_channel, sep, thread_ts = (channel_id or "").partition("|")
@@ -593,6 +600,7 @@ class SlackChannel(ConnectionReporter):
             elif target_channel:
                 target_channel, thread_ts = "", target_channel
         target_channel = target_channel or self.slack_channel_id
+        thread_ts = thread_id or thread_ts
         if not target_channel:
             raise RuntimeError("Slack file upload has no target channel")
 
