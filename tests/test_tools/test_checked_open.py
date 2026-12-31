@@ -877,6 +877,118 @@ async def test_a_note_that_cannot_be_indexed_is_rolled_back(
     assert _tree(written_in / "memory") == before
 
 
+#: What deletes, the workspace directory it deletes in, and the delete it uses.
+_DELETERS = {
+    "memory_delete": ("memory", "agentos.tools.builtin.memory_tools.remove_checked"),
+    "old notes": ("memory", "agentos.memory.retention.remove_checked"),
+    "skill_delete": ("skills", "agentos.tools.builtin.skill_tools.remove_tree_checked"),
+}
+
+
+async def _delete_with(workspace: Path, deleter: str) -> str:
+    """Have *deleter* delete ``deep/a.md`` (``deep`` for a skill) in its directory."""
+    if deleter == "skill_delete":
+        await _skill_tool(deleter, name="deep")
+        return ""
+    if deleter == "old notes":
+        from agentos.memory import retention
+
+        os.utime(workspace / "memory" / "deep" / "a.md", (1, 1))
+        await retention.prune_expired_memory_files(
+            memory_dir=workspace / "memory", store=_MemoryStore(), ttl_days=1
+        )
+        return ""
+    registry = ToolRegistry()
+    memory_tools.create_memory_tools(
+        stores=cast(Any, _MemoryStore()),
+        retrievers=cast(Any, SimpleNamespace()),
+        memory_dir=str(workspace / "memory"),
+        registry=registry,
+        memory_source="workspace",
+    )
+    delete = registry.get("memory_delete")
+    assert delete is not None
+    return str(await delete.handler(path="memory/deep/a.md"))
+
+
+@pytest.mark.parametrize("deleter", _DELETERS)
+async def test_nothing_is_deleted_through_a_directory_swapped_after_the_check(
+    written_in: Path, monkeypatch: pytest.MonkeyPatch, way: str, deleter: str
+) -> None:
+    from importlib import import_module
+
+    name, remove = _DELETERS[deleter]
+    module, _, function = remove.rpartition(".")
+    before = _tree(written_in.parent / "outside")
+    _swap_before(
+        monkeypatch,
+        import_module(module),
+        function,
+        lambda: _swap_for_outside(written_in / name, written_in),
+    )
+    if deleter == "skill_delete":
+        with pytest.raises(ToolError, match="changed while it was being deleted"):
+            await _delete_with(written_in, deleter)
+    else:
+        answer = await _delete_with(written_in, deleter)
+        assert ("it was not deleted" in answer) == (deleter == "memory_delete")
+    assert (written_in / "moved" / "deep").is_dir()
+    assert _tree(written_in.parent / "outside") == before
+
+
+@pytest.mark.parametrize("deleter", _DELETERS)
+async def test_a_delete_in_a_directory_that_was_a_link_before_works(
+    written_in: Path, way: str, deleter: str
+) -> None:
+    name = _DELETERS[deleter][0]
+    (written_in / name).rename(written_in / "real")
+    (written_in / name).symlink_to(written_in / "real", target_is_directory=True)
+    await _delete_with(written_in, deleter)
+    assert _tree(written_in / "real") == {}
+
+
+@pytest.mark.parametrize("deleter", ["memory_delete", "old notes"])
+async def test_deleting_a_note_that_is_a_link_keeps_what_it_leads_to(
+    written_in: Path, way: str, deleter: str
+) -> None:
+    note = written_in / "memory" / "deep" / "a.md"
+    target = written_in / "docs" / "note.md"
+    note.rename(target)
+    note.symlink_to(target)
+    await _delete_with(written_in, deleter)
+    assert not note.is_symlink()
+    assert target.read_text(encoding="utf-8") == "old"
+
+
+async def test_a_link_in_a_deleted_skill_is_not_followed(written_in: Path, way: str) -> None:
+    outside = written_in.parent / "outside"
+    before = _tree(outside)
+    skill = written_in / "skills" / "deep"
+    (skill / "sub").mkdir()
+    (skill / "sub" / "dir-link").symlink_to(outside, target_is_directory=True)
+    (skill / "file-link").symlink_to(outside / "deep" / "a.txt")
+    await _delete_with(written_in, "skill_delete")
+    assert not skill.exists()
+    assert _tree(outside) == before
+
+
+async def test_a_skill_directory_replaced_by_a_link_is_not_deleted(
+    written_in: Path, monkeypatch: pytest.MonkeyPatch, way: str
+) -> None:
+    outside = written_in.parent / "outside"
+    before = _tree(outside)
+    skill = written_in / "skills" / "deep"
+
+    def swap() -> None:
+        skill.rename(written_in / "moved")
+        skill.symlink_to(outside / "deep", target_is_directory=True)
+
+    _swap_before(monkeypatch, skill_tool, "remove_tree_checked", swap)
+    with pytest.raises(ToolError, match="changed while it was being deleted"):
+        await _delete_with(written_in, "skill_delete")
+    assert _tree(outside) == before
+
+
 @pytest.fixture
 def published(workspace: Path) -> Callable[[], list[bytes]]:
     """Gives the turn an artifact store; the call returns what is in it."""

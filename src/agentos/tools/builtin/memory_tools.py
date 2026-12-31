@@ -1550,22 +1550,30 @@ def create_memory_tools(
 
         workspace_dir = Path(r.workspace_dir)
         file_path = workspace_dir / path
+        # The name itself may be a link: then the link goes, not what it leads to.
+        # A link found later on the directories before it was not checked.
+        entry = file_path.parent.resolve() / file_path.name
+        root = workspace_dir.resolve()
         try:
-            file_path.resolve().relative_to(workspace_dir.resolve())
+            file_path.resolve().relative_to(root)
+            # Workspace-relative, as in the index
+            index_path = entry.relative_to(root).as_posix()
         except ValueError:
             return "Error: path traversal not allowed."
 
         if not _is_memory_source_path(path):
             return f"Error: path is not a memory source file. {_MEMORY_SOURCE_PATH_HINT}"
 
-        if not file_path.exists():
+        if not entry.exists():
             return f"Error: {path} not found."
 
         # Remove from disk
-        file_path.unlink()
+        try:
+            remove_checked(entry, link=entry.is_symlink())
+        except PathChangedError:
+            return f"Error: {path} changed while it was being deleted; it was not deleted."
 
-        # Remove from index (workspace-relative path)
-        index_path = file_path.resolve().relative_to(workspace_dir.resolve()).as_posix()
+        # Remove from index
         await r.store.remove_file(index_path)
 
         # Same contract as memory_save: the frozen per-session snapshot only

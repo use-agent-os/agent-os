@@ -5,6 +5,7 @@ from __future__ import annotations
 import contextlib
 import errno
 import os
+import shutil
 import stat
 from collections.abc import Iterator
 from pathlib import Path
@@ -95,19 +96,43 @@ def write_checked(path: Path, data: bytes, *, parents: bool = False, append: boo
         raise
 
 
-def remove_checked(path: Path, *, directory: bool = False) -> None:
+def remove_checked(path: Path, *, directory: bool = False, link: bool = False) -> None:
     """Delete the file (or the empty *directory*) at *path*, reached through no link.
 
     As :func:`open_checked`, but on Windows the path is only compared before the
-    delete, so a directory swapped right after that is not caught.
+    delete, so a directory swapped right after that is not caught. With *link*
+    the name itself was a link when it was checked: the link is deleted, never
+    what it leads to.
     """
     remove = os.rmdir if directory else os.unlink
     if _HAS_DIR_FD:
         with _parent_by_walk(path) as parent:
             remove(path.name, dir_fd=parent)
         return
-    _refuse_links(path)
+    _refuse_links(path, last=not link)
     remove(path)
+
+
+def remove_tree_checked(path: Path) -> None:
+    """Delete the directory at *path* and all in it, reached through no link.
+
+    As :func:`remove_checked`. A link in the tree is deleted, not followed.
+    """
+    if _HAS_DIR_FD and shutil.rmtree.avoids_symlink_attacks:
+        with _parent_by_walk(path) as parent:
+            _remove_tree(path, dir_fd=parent)
+        return
+    _refuse_links(path)
+    _remove_tree(path)
+
+
+def _remove_tree(path: Path, dir_fd: int | None = None) -> None:
+    try:
+        shutil.rmtree(path if dir_fd is None else path.name, dir_fd=dir_fd)
+    except OSError as exc:
+        if exc.errno is None:  # how rmtree refuses a link
+            raise PathChangedError(path) from exc
+        raise
 
 
 def _open_by_walk(path: Path) -> int:
@@ -159,10 +184,10 @@ def _open_and_compare(path: Path) -> int:
     return fd
 
 
-def _refuse_links(path: Path) -> None:
+def _refuse_links(path: Path, *, last: bool = True) -> None:
     # A directory made since may be spelled in another case than *path*.
     parent = os.path.normcase(path.parent)
-    if path.is_symlink() or os.path.normcase(os.path.realpath(path.parent)) != parent:
+    if (last and path.is_symlink()) or os.path.normcase(os.path.realpath(path.parent)) != parent:
         raise PathChangedError(path)
 
 
