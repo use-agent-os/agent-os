@@ -28,6 +28,26 @@ function phone() {
   stubMatchMedia((q) => q === PHONE_QUERY || q.includes('prefers-reduced-motion'))
 }
 
+/** A window that starts as a phone's and changes. */
+function resizable() {
+  let narrow = true
+  const heard = new Set<() => void>()
+  window.matchMedia = (media: string) =>
+    ({
+      get matches() {
+        return media === PHONE_QUERY && narrow
+      },
+      media,
+      addEventListener: (_: string, fn: () => void) => heard.add(fn),
+      removeEventListener: (_: string, fn: () => void) => heard.delete(fn),
+    }) as unknown as MediaQueryList
+  return (to: 'phone' | 'wide') =>
+    act(() => {
+      narrow = to === 'phone'
+      heard.forEach((fn) => fn())
+    })
+}
+
 const menu = () => screen.getByRole('navigation', { name: 'Main navigation' })
 const barItem = (name: string | RegExp, role = 'button') => within(menu()).getByRole(role, { name })
 const main = () => document.getElementById('main-content')!
@@ -378,6 +398,10 @@ describe('the page’s name on a phone', () => {
 })
 
 describe('the on-screen keyboard', () => {
+  const innerHeight = window.innerHeight
+  afterEach(() => {
+    window.innerHeight = innerHeight
+  })
   /** A visual viewport the test sizes, as a keyboard over the page does. */
   function viewport() {
     const vv = Object.assign(new EventTarget(), {
@@ -386,11 +410,16 @@ describe('the on-screen keyboard', () => {
       scale: 1,
     })
     vi.stubGlobal('visualViewport', vv)
-    return (height: number, extra: { scale?: number } = {}) =>
+    return (height: number, extra: { scale?: number; offsetTop?: number } = {}) =>
       act(() => {
-        Object.assign(vv, { height, scale: 1, ...extra })
+        Object.assign(vv, { height, scale: 1, offsetTop: 0, ...extra })
         vv.dispatchEvent(new Event('resize'))
       })
+  }
+  /** The window itself gets another height, and the visual viewport with it. */
+  const windowHeight = (resize: ReturnType<typeof viewport>, height: number) => {
+    window.innerHeight = height
+    resize(height)
   }
   const bar = () => document.querySelector<HTMLElement>('.phone-bar')!
   const shellHeight = () => document.documentElement.style.getPropertyValue('--shell-height')
@@ -447,5 +476,80 @@ describe('the on-screen keyboard', () => {
     expect(bar()).not.toBeVisible()
     // And does not wait for a viewport that never grows back.
     await waitFor(() => expect(bar()).toBeVisible())
+  })
+
+  it('does not take a window made lower with the mouse for one, now or for the next field', async () => {
+    phone()
+    const resize = viewport()
+    const full = window.innerHeight
+    const user = userEvent.setup()
+    renderShell('/home')
+    const list = await openPage(user, 'Sessions')
+    const field = within(list).getByRole('searchbox', { name: 'Filter sessions' })
+    await user.click(field)
+    windowHeight(resize, full - 250)
+    expect(bar()).toBeVisible()
+    act(() => field.blur())
+    await user.click(field)
+    expect(bar()).toBeVisible()
+  })
+
+  it('with a finger a lower window is one, until the field has lost the focus', async () => {
+    stubMatchMedia((q) => q === PHONE_QUERY || q.includes('pointer: coarse'))
+    const resize = viewport()
+    const full = window.innerHeight
+    const user = userEvent.setup()
+    renderShell('/home')
+    const list = await openPage(user, 'Sessions')
+    const field = within(list).getByRole('searchbox', { name: 'Filter sessions' })
+    await user.click(field)
+    windowHeight(resize, full - 250)
+    expect(bar()).not.toBeVisible()
+    act(() => field.blur())
+    await waitFor(() => expect(bar()).toBeVisible())
+    // It stayed low without a field: then it is the window, for the next one too.
+    await user.click(field)
+    expect(bar()).toBeVisible()
+    windowHeight(resize, full)
+    windowHeight(resize, full - 250)
+    expect(bar()).not.toBeVisible()
+  })
+
+  it('moves with the part that is seen, and brings the field into it', async () => {
+    phone()
+    const resize = viewport()
+    const full = window.innerHeight
+    const user = userEvent.setup()
+    renderShell('/home')
+    const list = await openPage(user, 'Sessions')
+    const field = within(list).getByRole('searchbox', { name: 'Filter sessions' })
+    const box = list.querySelector<HTMLElement>('.session-list')!
+    box.style.overflowY = 'auto'
+    vi.spyOn(box, 'scrollHeight', 'get').mockReturnValue(900)
+    vi.spyOn(box, 'clientHeight', 'get').mockReturnValue(400)
+    vi.spyOn(box, 'getBoundingClientRect').mockReturnValue(new DOMRect(0, 0, 390, 400))
+    vi.spyOn(field, 'getBoundingClientRect').mockReturnValue(new DOMRect(0, 500, 200, 40))
+    await user.click(field)
+    resize(full - 300, { offsetTop: 90 })
+    const root = document.documentElement.style
+    expect(root.getPropertyValue('--shell-top')).toBe('90px')
+    expect(root.getPropertyValue('--shell-bottom')).toBe('210px')
+    // 540 is its foot, 388 the lowest it may have.
+    await waitFor(() => expect(box.scrollTop).toBe(152))
+  })
+
+  it('leaves nothing on the root when the window gets wide with the keyboard open', async () => {
+    const width = resizable()
+    const resize = viewport()
+    const user = userEvent.setup()
+    renderShell('/home')
+    const list = await openPage(user, 'Sessions')
+    await user.click(within(list).getByRole('searchbox', { name: 'Filter sessions' }))
+    resize(window.innerHeight - 300)
+    const names = ['--shell-height', '--shell-top', '--shell-bottom']
+    const set = () => names.filter((n) => document.documentElement.style.getPropertyValue(n))
+    expect(set()).toEqual(names)
+    width('wide')
+    expect(set()).toEqual([])
   })
 })
