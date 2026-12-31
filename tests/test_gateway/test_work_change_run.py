@@ -24,6 +24,7 @@ from agentos.gateway.boot import _state_path
 from agentos.gateway.work_checks import CannotConfineError, CheckRunner, read_path_allowed
 from agentos.gateway.work_store import session_key_for
 from agentos.sandbox.sensitive_paths import sensitive_path_in_text, sensitive_path_marker
+from agentos.tools.builtin import filesystem
 from agentos.work import change, repository
 from agentos.work.engine import RunSpoiledError
 from agentos.work.repository import RepositoryError, work_ref
@@ -729,15 +730,15 @@ async def test_the_commit_waits_for_a_tool_that_was_given_up_on(
     """The write is over its time limit, the model is told so and ends, the thread goes on."""
     gateway = await _open(tmp_path, hub)
     gateway.config.agent_tool_timeout_seconds = 0.2
-    real, ended = Path.write_bytes, threading.Event()
+    real, ended = filesystem.write_checked, threading.Event()
 
-    def _slow(path: Path, data: bytes) -> int:
+    def _slow(path: Path, data: bytes, **options: bool) -> None:
         if path.name == "port.py" and "trees" in path.parts:
             threading.Event().wait(1.5)
             ended.set()
-        return real(path, data)
+        real(path, data, **options)
 
-    monkeypatch.setattr(Path, "write_bytes", _slow)
+    monkeypatch.setattr(filesystem, "write_checked", _slow)
     seen: list[bool] = []
 
     async def _look() -> None:
