@@ -1101,6 +1101,10 @@ def _plan_ops(
                     raise FileNotFoundError(f"File not found for deletion: {op.path}")
                 content = None
                 deleted += 1
+        except UnicodeDecodeError as exc:
+            raise PatchError(
+                f"{label}: Cannot patch the file: it is not valid UTF-8 text. Nothing was written."
+            ) from exc
         except PatchError as exc:
             # Say which op failed, and mask the message the way every file-read
             # surface is masked: a context mismatch quotes the line the file

@@ -205,6 +205,26 @@ async def test_a_missing_update_target_keeps_its_file_not_found_shape(tmp_path: 
     assert envelope["error_class"] == "FileNotFoundError"
 
 
+@pytest.mark.asyncio
+async def test_a_file_that_is_not_utf8_is_named_and_nothing_is_written(tmp_path: Path) -> None:
+    target = tmp_path / "legacy.txt"
+    target.write_bytes(b"caf\xe9\n")
+    patch = (
+        "*** Begin Patch\n*** Add File: new.txt\n+hello\n"
+        "*** Update File: legacy.txt\n@@\n-caf\n+tea\n*** End Patch\n"
+    )
+
+    envelope = await _failure(tmp_path, patch)
+
+    assert envelope["user_message"] == (
+        "Update File: legacy.txt: Cannot patch the file: it is not valid UTF-8 text."
+        " Nothing was written."
+    )
+    assert envelope["error_class"] == "PatchError"
+    assert target.read_bytes() == b"caf\xe9\n"
+    assert not (tmp_path / "new.txt").exists()
+
+
 # ── the type keeps every existing contract ────────────────────────────────
 
 
