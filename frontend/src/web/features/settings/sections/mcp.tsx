@@ -1025,13 +1025,17 @@ function ServerForm({
             id={`${id}-args`}
             label={t('webSetCapabilities.mcpFieldArgs')}
             help={t('webSetCapabilities.mcpFieldArgsHelp')}
+            error={errors.args}
           >
-            <Input
+            {/* A text area, because an argument may hold a line break. */}
+            <Textarea
               id={`${id}-args`}
+              rows={2}
+              spellCheck={false}
               className="font-mono"
               value={draft.args}
-              autoComplete="off"
-              aria-describedby={`${id}-args-help`}
+              aria-invalid={errors.args ? true : undefined}
+              aria-describedby={described('args', true, errors.args)}
               onChange={(e) => update('args', e.target.value)}
             />
           </Field>

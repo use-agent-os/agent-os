@@ -6,6 +6,7 @@ export const mcp = defineNamespace('mcp', {
   errorNameCharset: 'Use letters, numbers, dots, underscores, or hyphens.',
   errorNameTaken: 'This server name already exists.',
   errorCommand: 'Enter a command.',
+  errorArgs: 'Close the open quote.',
   errorUrlScheme: 'Use an HTTP or HTTPS URL.',
   errorUrl: 'Enter a valid absolute URL.',
   errorHeadersObject: 'Headers must be a JSON object.',
