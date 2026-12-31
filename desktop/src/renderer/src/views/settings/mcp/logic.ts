@@ -113,7 +113,7 @@ export function draftPatches(saved: McpSettings, draft: McpDraft): Record<string
 export function followUps(
   saved: McpSettings,
   draft: McpDraft,
-): { disconnect: string[]; connect: string[] } {
+): { disconnect: string[]; connect: string[]; forget: Record<string, string | null> } {
   const next = applyDraft(saved, draft)
   const before = saved.servers.filter((s) => saved.enabled && isEnabled(s)).map((s) => s.name)
   const after = next.servers.filter((s) => next.enabled && isEnabled(s)).map((s) => s.name)
@@ -121,6 +121,10 @@ export function followUps(
     // A removed server is let go of even where it should have been off already.
     disconnect: [...new Set([...before.filter((name) => !after.includes(name)), ...draft.removed])],
     connect: after.filter((name) => !before.includes(name)),
+    // The URLs of removed servers: a sign-in is stored by name and URL.
+    forget: Object.fromEntries(
+      saved.servers.filter((s) => draft.removed.includes(s.name)).map((s) => [s.name, s.url]),
+    ),
   }
 }
 

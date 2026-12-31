@@ -314,13 +314,17 @@ async def _handle_mcp_oauth_complete(params: dict | None, ctx: RpcContext) -> di
 @_d.method("mcp.oauth.clear")
 async def _handle_mcp_oauth_clear(params: dict | None, ctx: RpcContext) -> dict[str, Any]:
     _require_operator(ctx, "mcp.oauth.clear")
-    name = str((params or {}).get("name") or "").strip()
+    values = params or {}
+    name = str(values.get("name") or "").strip()
     if not name:
         raise ValueError("params.name is required")
-    entry = _server_entry(ctx, name)
-    config = _runtime_config(ctx, entry)
-    if config.url:
-        FileOAuthStorage(config.name, config.url, config.state_dir).clear()
+    # A sign-in is stored by name and URL. A client that removed, renamed or
+    # re-pointed a server passes the URL it had, as the entry is gone by now.
+    url = str(values.get("url") or "") or _server_entry(ctx, name).url
+    if ctx.config is None:
+        raise ValueError("No config available")
+    if url:
+        FileOAuthStorage(name, url, ctx.config.state_dir).clear()
     _forget_supervision(name)
     if ctx.tool_registry is not None:
         await mcp_discovery.disconnect_and_unregister(name, ctx.tool_registry)

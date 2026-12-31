@@ -216,7 +216,11 @@ function McpBody({
   }
 
   /** Connect or disconnect now. *asked*: by a button, so it says how it went. */
-  async function act(name: string, action: Action, { asked }: { asked: boolean }) {
+  async function act(
+    name: string,
+    action: Action,
+    { asked, forgetUrl }: { asked: boolean; forgetUrl?: string | null },
+  ) {
     const gateway = gatewayNow()
     setBusy((b) => ({ ...b, [name]: action }))
     setErrors((all) => without(all, name))
@@ -227,7 +231,12 @@ function McpBody({
         // Without a sign-in it does not connect; the row says so once read again.
         if (asked && res?.connected) toast.success(fill('settings.mcp.toast.connected', { name }))
       } else {
-        await rpc.call('mcp.disconnect', { name })
+        const disconnect = () => rpc.call('mcp.disconnect', { name })
+        // Removed: its saved sign-in goes too, which disconnects as well. The gateway
+        // has no entry any more to look the URL up in; an older one refuses it.
+        await (forgetUrl
+          ? rpc.call('mcp.oauth.clear', { name, url: forgetUrl }).catch(disconnect)
+          : disconnect())
         if (asked) toast.success(fill('settings.mcp.toast.disconnected', { name }))
       }
     } catch (error) {
@@ -255,7 +264,9 @@ function McpBody({
       toast.success(t('settings.mcp.saved'), { id: 'stg-mcp' })
       keepFocus(listRef.current)
       // Saved is saved: a server that then fails to connect says so in its row.
-      for (const name of plan.disconnect) void act(name, 'disconnect', { asked: false })
+      for (const name of plan.disconnect) {
+        void act(name, 'disconnect', { asked: false, forgetUrl: plan.forget[name] })
+      }
       for (const name of plan.connect) void act(name, 'connect', { asked: false })
     },
     // Read again: when the file moved on, the page then says that.

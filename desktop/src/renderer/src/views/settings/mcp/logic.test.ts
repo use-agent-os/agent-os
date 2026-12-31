@@ -83,12 +83,22 @@ describe('the staged draft', () => {
     expect(plan({ switches: { files: false, docs: true } })).toEqual({
       disconnect: ['files'],
       connect: ['docs'],
+      forget: {},
     })
-    expect(plan({ enabled: false })).toEqual({ disconnect: ['files'], connect: [] })
-    expect(plan({ removed: ['docs'] })).toEqual({ disconnect: ['docs'], connect: [] })
+    expect(plan({ enabled: false })).toEqual({
+      disconnect: ['files'],
+      connect: [],
+      forget: {},
+    })
+    expect(plan({ removed: ['docs'] })).toEqual({
+      disconnect: ['docs'],
+      connect: [],
+      forget: { docs: DOCS.url },
+    })
     expect(followUps({ ...SAVED, enabled: false }, { ...EMPTY_DRAFT, enabled: true })).toEqual({
       disconnect: [],
       connect: ['files'],
+      forget: {},
     })
   })
 

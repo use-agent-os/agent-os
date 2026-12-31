@@ -1177,7 +1177,8 @@ OAuth access and refresh tokens are not written to `config.toml`. AgentOS keeps
 them in a server-scoped JSON file under the configured state directory with
 file mode `0600` inside a `0700` directory on POSIX systems. On Windows, the
 credential file inherits the current user's state-directory ACL. Removing the
-server from the MCP screen also clears that credential file.
+server, or giving it another name or URL, from the MCP screen also deletes that
+credential file, and so does `agentos mcp remove`.
 
 The file also records when the access token expires and the authorization
 server's metadata found at sign-in (its token endpoint may be on another host),
