@@ -1037,7 +1037,8 @@ Press `g`, then a destination key within **1.5 seconds**:
 > [!NOTE]
 > Single-key shortcuts and chords are ignored while focus is in a text field
 > and while a dialog is open. `Mod+` shortcuts (the palette, the sidebar, the
-> overview, New session, the workspace panel, Switch agent) also work from the composer.
+> overview, New session, the workspace panel, Switch agent) also work from the
+> composer.
 
 ## Settings
 
