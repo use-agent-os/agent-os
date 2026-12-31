@@ -833,6 +833,23 @@ def _live_gateway_record(config: GatewayConfig) -> dict[str, Any] | None:
     return _gateway_pid_record(config) if live_gateway_pid(state_dir) is not None else None
 
 
+def _running_elsewhere(
+    manager: GatewayLifecycleManager,
+    status: GatewayLifecycleResult,
+    *,
+    config_path: str | None,
+) -> GatewayLifecycleResult | None:
+    """The refusal to restart when ``status`` found nothing but a gateway runs.
+
+    It holds the state directory, so a gateway started here would only exit
+    again while the command waits for it.
+    """
+    if status.state not in ("not_started", "stale"):
+        return None
+    live = _live_gateway_record(_load_config_or_exit(config_path))
+    return manager.running_elsewhere_result("restart", live) if live else None
+
+
 def _call_gateway_restart(
     *, gateway_url: str, config_path: str | None, mode: str
 ) -> dict[str, Any]:
@@ -972,12 +989,8 @@ def restart_gateway(
         result = restart_gateway_in_place(
             manager, config_path=config_path, mode="force" if force else "safe"
         )
-    elif status.state in ("not_started", "stale") and (
-        live := _live_gateway_record(_load_config_or_exit(config_path))
-    ):
-        # It holds the state directory, so a gateway started here would only
-        # exit again while this command waits for it.
-        result = manager.running_elsewhere_result("restart", live)
+    elif elsewhere := _running_elsewhere(manager, status, config_path=config_path):
+        result = elsewhere
     else:
         result = manager.restart()
     _emit_lifecycle_result(result, json_output=json_output)

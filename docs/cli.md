@@ -396,7 +396,10 @@ installed, installs the **published PyPI release** of
 `use-agent-os[recommended]`, and — by default — restarts the managed gateway and
 **verifies** the running gateway reports the new version before declaring
 success (a "successful" upgrade that leaves the daemon on old code is the
-common upgrade regret).
+common upgrade regret). Like `agentos gateway restart`, it looks at the port the
+running gateway listens on, and keeps that port. When a gateway runs but does
+not answer there, the upgrade is installed and the command exits 1 instead of
+saying that there is nothing to restart.
 
 The restart, version check and data check run in a fresh interpreter on the
 newly installed code: the `agentos upgrade` process itself still holds the old
@@ -429,7 +432,7 @@ agentos upgrade --restore-snapshot latest   # put the last snapshot back
 | `--no-restart` | Upgrade the package but do not restart the gateway. Prints an unmissable warning that it still runs the old version; run `agentos gateway restart` yourself. The data check is skipped too — only a restarted gateway has migrated anything. Without the flag, a gateway the CLI does not manage (desktop app, launchd, systemd, a terminal) is restarted in place over `gateway.restart` rather than skipped. |
 | `--timeout` | Upgrade-subprocess timeout in seconds (default 600). On timeout the tool's process group is killed with recovery guidance — never a half-state. |
 | `--verify-data` | Run `PRAGMA quick_check` on every SQLite file under `~/.agentos/state/` and exit; nothing else happens. Exit 1 on a problem, naming the last snapshot. |
-| `--restore-snapshot DIR\|latest` | Copy a pre-upgrade snapshot back file for file. Refuses while a gateway answers on the configured endpoint (a live database would replay its journal over the restored file). |
+| `--restore-snapshot DIR\|latest` | Copy a pre-upgrade snapshot back file for file. Refuses while a gateway answers on the port the running gateway listens on (a live database would replay its journal over the restored file). |
 | `--config` | Target a specific config file for the gateway restart. |
 | `--json` | Machine-readable output. |
 

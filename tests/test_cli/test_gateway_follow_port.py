@@ -1,8 +1,9 @@
-"""``gateway restart`` / ``stop`` / ``status`` without ``--port`` find the running gateway.
+"""``gateway restart`` / ``stop`` / ``status`` and ``upgrade`` find the running gateway's port.
 
 They looked at the config's port only. With the gateway on another one,
 ``restart`` started a second gateway in the same state directory, which could
-not run, and waited a minute for it.
+not run, and waited a minute for it. ``upgrade`` said that no gateway ran and
+left the old version running.
 """
 
 from __future__ import annotations
@@ -17,7 +18,7 @@ import pytest
 from typer.testing import CliRunner
 
 from agentos.application.gateway_pidlock import LOCK_FILENAME, PID_FILENAME, try_lock
-from agentos.cli import gateway_cmd, gateway_lifecycle
+from agentos.cli import gateway_cmd, gateway_lifecycle, upgrade_cmd
 from agentos.cli.main import app
 from agentos.gateway.pidlock import GatewayPidLock
 from agentos.paths import default_agentos_home
@@ -261,3 +262,138 @@ def test_restart_refuses_at_once_when_the_running_gateway_does_not_answer(
     assert (code, payload["code"]) == (3, "GATEWAY_RUNNING_ELSEWHERE")
     assert str(GATEWAY_PID) in payload["message"]
     assert payload["details"]["recordedPort"] == recorded
+
+
+NEW_VERSION = "99999.2.0"
+
+
+def _versions(monkeypatch: pytest.MonkeyPatch) -> list[dict[str, Any]]:
+    asked: list[dict[str, Any]] = []
+
+    def _version(**kwargs: Any) -> str | None:
+        asked.append(kwargs)
+        reached = f":{OTHER_PORT}/" in (kwargs.get("gateway_url") or "")
+        return NEW_VERSION if reached else None
+
+    monkeypatch.setattr(gateway_cmd, "gateway_handshake_version", _version)
+    monkeypatch.setattr(upgrade_cmd, "_VERIFY_TIMEOUT_S", 0.2)
+    monkeypatch.setattr(upgrade_cmd, "_VERIFY_POLL_S", 0.05)
+    return asked
+
+
+def _finish(**kwargs: Any) -> bool:
+    return upgrade_cmd._restart_and_verify(
+        config_path=None, expected_version=NEW_VERSION, json_output=False, **kwargs
+    )
+
+
+def _record_spawns(monkeypatch: pytest.MonkeyPatch) -> list[list[str]]:
+    spawned: list[list[str]] = []
+
+    def _popen(argv: list[str], **_kwargs: Any) -> Any:
+        spawned.append(argv)
+        return SimpleNamespace(pid=5555)
+
+    def _terminate(self: Any, pid: int) -> bool:
+        _answering(monkeypatch)
+        return True
+
+    monkeypatch.setattr(gateway_lifecycle.subprocess, "Popen", _popen)
+    monkeypatch.setattr(Manager, "_terminate_pid", _terminate)
+    monkeypatch.setattr(Manager, "_wait_for_health", lambda self: True)
+    return spawned
+
+
+def test_upgrade_restarts_and_verifies_a_gateway_run_on_another_port(
+    monkeypatch, hold_lock
+) -> None:
+    hold_lock(port=OTHER_PORT)
+    _answering(monkeypatch, OTHER_PORT)
+    urls = _rpc(monkeypatch)
+    asked = _versions(monkeypatch)
+
+    assert _finish() is True
+    assert urls == [f"ws://127.0.0.1:{OTHER_PORT}/ws"]
+    assert asked[0]["gateway_url"] == f"ws://127.0.0.1:{OTHER_PORT}/ws"
+
+
+def test_upgrade_restarts_a_managed_gateway_on_its_own_port_and_config(
+    monkeypatch, tmp_path: Path
+) -> None:
+    config = tmp_path / "own.toml"
+    config.write_text("", encoding="utf-8")
+    _managed_record(OTHER_PORT, config_path=str(config))
+    _pids(monkeypatch, GATEWAY_PID)
+    _answering(monkeypatch, OTHER_PORT)
+    asked = _versions(monkeypatch)
+    spawned = _record_spawns(monkeypatch)
+
+    assert _finish() is True
+    argv = spawned[0]
+    assert argv[argv.index("--port") + 1] == str(OTHER_PORT)
+    # The version is asked with the token of the config the gateway runs with.
+    assert asked[0]["config_path"] == str(config)
+
+
+def test_upgrade_fails_when_the_running_gateway_cannot_be_reached(monkeypatch, hold_lock) -> None:
+    """It still runs the old code, so "nothing to restart" would be wrong."""
+    hold_lock(port=OTHER_PORT)
+    _answering(monkeypatch)
+    _versions(monkeypatch)
+
+    assert _finish() is False
+
+
+def test_restoring_a_snapshot_sees_a_gateway_on_another_port(monkeypatch, hold_lock) -> None:
+    hold_lock(port=OTHER_PORT)
+    _answering(monkeypatch, OTHER_PORT)
+
+    assert upgrade_cmd._gateway_answering(None) is True
+
+
+@pytest.mark.parametrize("installed", [True, False])
+def test_windows_upgrade_starts_the_gateway_where_it_ran(
+    monkeypatch, tmp_path: Path, installed: bool
+) -> None:
+    """Windows stops it before the install, and its record is gone afterwards."""
+    config = tmp_path / "own.toml"
+    config.write_text("", encoding="utf-8")
+    _managed_record(OTHER_PORT, config_path=str(config))
+    _pids(monkeypatch, GATEWAY_PID)
+    _answering(monkeypatch, OTHER_PORT)
+    asked = _versions(monkeypatch)
+    spawned = _record_spawns(monkeypatch)
+
+    manager = upgrade_cmd._stop_gateway_before_upgrade(None)
+
+    assert manager is not None
+    assert not manager.pidfile.exists()
+    if installed:
+        argv = upgrade_cmd._finish_argv(
+            config_path=manager.config_path,
+            expected_version=NEW_VERSION,
+            json_output=False,
+            start_only=True,
+            snapshot_dir=None,
+            result_file=str(tmp_path / "result.json"),
+            gateway_port=manager.port,
+            gateway_bind_mode="loopback",
+        )
+        result = runner.invoke(app, argv[argv.index("upgrade") :])
+        assert result.exit_code == 0, result.output
+        assert asked[0]["gateway_url"] == f"ws://127.0.0.1:{OTHER_PORT}/ws"
+        assert spawned[0][spawned[0].index("--bind-mode") + 1] == "loopback"
+    else:
+        upgrade_cmd._start_gateway_after_failed_upgrade(manager)
+    (argv,) = spawned
+    assert argv[argv.index("--port") + 1] == str(OTHER_PORT)
+    assert argv[argv.index("--config") + 1] == str(config)
+
+
+def test_windows_upgrade_keeps_a_gateway_whose_config_is_not_found(monkeypatch) -> None:
+    _managed_record(OTHER_PORT, config_path="relative-and-gone.toml")
+    _pids(monkeypatch, GATEWAY_PID)
+    _answering(monkeypatch, OTHER_PORT)
+
+    assert upgrade_cmd._stop_gateway_before_upgrade(None) is None
+    assert gateway_lifecycle.gateway_pidfile_path().exists()
