@@ -4,6 +4,7 @@ import { useId, useRef, useState } from 'react'
 import { toast } from 'sonner'
 import { useRpc } from '@/app/providers'
 import { ModalShell } from '@/components/ModalShell'
+import { maxChildrenText, parseMaxChildren, withMaxChildren } from '@/views/agents/children'
 import {
   buildUpdatePayload,
   isFormDirty,
@@ -40,6 +41,7 @@ function Field({
   disabled,
   mono,
   wide,
+  numeric,
   error,
   inputRef,
 }: {
@@ -52,6 +54,8 @@ function Field({
   mono?: boolean
   /** Spans both columns of the form. */
   wide?: boolean
+  /** Digits on a touch keyboard. */
+  numeric?: boolean
   error?: string | null
   inputRef?: React.Ref<HTMLInputElement>
 }) {
@@ -73,6 +77,7 @@ function Field({
         disabled={disabled}
         aria-invalid={error ? true : undefined}
         aria-describedby={note ? `${id}-note` : undefined}
+        inputMode={numeric ? 'numeric' : undefined}
         autoComplete="off"
         spellCheck={false}
         onChange={(e) => onChange(e.target.value)}
@@ -125,17 +130,25 @@ export function AgentSheet({
   const [form, setForm] = useState<AgentForm>(seed)
   const [toolsText, setToolsText] = useState(seed.tools.join(', '))
   const [idError, setIdError] = useState<string | null>(null)
+  // Kept from when the sheet opened, as `seed` is: the list may refetch under it.
+  const [maxChildrenSeed] = useState(() =>
+    maxChildrenText(creating ? undefined : agents.find((a) => a.id === seed.id)),
+  )
+  const [maxChildren, setMaxChildren] = useState(maxChildrenSeed)
+  const [maxChildrenError, setMaxChildrenError] = useState<string | null>(null)
   const [problem, setProblem] = useState<string | null>(null)
   const [note, setNote] = useState<string | null>(null)
   const [confirmDiscard, setConfirmDiscard] = useState(false)
   const idRef = useRef<HTMLInputElement>(null)
+  const maxChildrenRef = useRef<HTMLInputElement>(null)
   const frameRef = useRef<HTMLDivElement>(null)
   // Where focus was when the discard question opened: making the form inert
   // drops it to <body>, where Escape reaches no handler.
   const beforeDiscard = useRef<HTMLElement | null>(null)
 
   const current = withTools(form, toolsText)
-  const dirty = isFormDirty(seed, current)
+  const maxChildrenChanged = maxChildren.trim() !== maxChildrenSeed
+  const dirty = isFormDirty(seed, current) || maxChildrenChanged
 
   function set<K extends keyof AgentForm>(key: K, value: AgentForm[K]) {
     setForm((f) => ({ ...f, [key]: value }))
@@ -144,9 +157,26 @@ export function AgentSheet({
   }
 
   const save = useMutation({
-    mutationFn: (payload: Record<string, unknown>) =>
-      rpc.call(creating ? 'agents.create' : 'agents.update', payload),
-    onSuccess: (_data, payload) => {
+    mutationFn: async ({
+      payload,
+      limit,
+    }: {
+      payload: Record<string, unknown>
+      /** The new limit; `undefined` when it was left alone. */
+      limit: number | null | undefined
+    }) => {
+      const method = creating ? 'agents.create' : 'agents.update'
+      if (limit === undefined) return rpc.call(method, payload)
+      if (creating) {
+        return rpc.call(method, { ...payload, subagents: withMaxChildren(undefined, limit) })
+      }
+      // `subagents` is replaced as a whole. Read it again, so a delegate added
+      // to it since this sheet opened is not put back to what it was.
+      const data = await rpc.call<{ agents?: RawAgent[] }>('agents.list', {})
+      const now = data?.agents?.find((a) => a.id === seed.id)
+      return rpc.call(method, { ...payload, subagents: withMaxChildren(now, limit) })
+    },
+    onSuccess: (_data, { payload }) => {
       const id = String(payload.id)
       toast.success(
         fill(creating ? 'settings.agents.toast.created' : 'settings.agents.toast.saved', { id }),
@@ -180,6 +210,12 @@ export function AgentSheet({
     if (saving || lockReason) return
     setProblem(null)
     setNote(null)
+    const limit = parseMaxChildren(maxChildren)
+    if (limit === undefined && maxChildrenChanged) {
+      setMaxChildrenError(t('settings.agents.field.maxChildren.invalid'))
+      maxChildrenRef.current?.focus()
+      return
+    }
     if (creating) {
       // Answered at once for a typo; the gateway stays the authority and its
       // refusal keeps the sheet open with what was typed.
@@ -194,12 +230,12 @@ export function AgentSheet({
         idRef.current?.focus()
         return
       }
-      save.mutate(buildCreatePayload(current))
+      save.mutate({ payload: buildCreatePayload(current), limit: limit ?? undefined })
       return
     }
     const payload = buildUpdatePayload(seed, current)
-    if (isNoOpUpdate(payload)) setNote(t('settings.agents.sheet.nothing'))
-    else save.mutate(payload)
+    if (isNoOpUpdate(payload) && !maxChildrenChanged) setNote(t('settings.agents.sheet.nothing'))
+    else save.mutate({ payload, limit: maxChildrenChanged ? limit : undefined })
   }
 
   function requestClose() {
@@ -314,6 +350,23 @@ export function AgentSheet({
               disabled={saving}
               onChange={(value) => {
                 setToolsText(value)
+                setProblem(null)
+                setNote(null)
+              }}
+            />
+            <Field
+              inputRef={maxChildrenRef}
+              wide
+              numeric
+              label={t('settings.agents.field.maxChildren')}
+              help={t('settings.agents.field.maxChildren.help')}
+              value={maxChildren}
+              placeholder={t('settings.agents.field.gateway')}
+              disabled={saving}
+              error={maxChildrenError}
+              onChange={(value) => {
+                setMaxChildren(value)
+                setMaxChildrenError(null)
                 setProblem(null)
                 setNote(null)
               }}

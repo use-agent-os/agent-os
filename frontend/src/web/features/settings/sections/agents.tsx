@@ -14,6 +14,7 @@ import { useSetupProposals, type SetupProposal } from '@/lib/setup-proposals-sto
 import { useWantUnlock } from '@/lib/useWantUnlock'
 import { denyProposal } from '@/lib/setup-sync'
 import { cn } from '@/lib/utils'
+import { maxChildrenText, parseMaxChildren, withMaxChildren } from '@/views/agents/children'
 import {
   agentDisplay,
   agentToForm,
@@ -57,7 +58,6 @@ import { useUnlock } from '@/web/features/setup/UnlockApprovals'
 import { afterConfigWrite } from '../config-editor'
 import { useRegisterFields } from '../fields'
 import { Disclosure, Notice, SectionActions } from '../ui'
-import { maxChildrenText, parseMaxChildren, withMaxChildren } from './agent-children'
 import { useWriteGate } from './agents-gate'
 
 // Settings › Agents (overhaul-control-ui 7.5, Appendix A "Agents"): cards,
