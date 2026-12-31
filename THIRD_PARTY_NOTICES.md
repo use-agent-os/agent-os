@@ -31,10 +31,10 @@ AgentOS. It covers:
 - The cron prompt-injection scanner was reviewed against Hermes Agent
   reference material; the MIT notice is reproduced below for conservative
   attribution.
-- The production dependencies and font assets bundled into the React Control
+- The production dependencies, fonts and logos bundled into the React Control
   UI. Exact package versions and complete upstream license texts are generated
-  from `frontend/package-lock.json` plus the checked-in font licenses into the shipped
-  `static/dist/THIRD_PARTY_LICENSES.txt`.
+  from `frontend/package-lock.json` plus the checked-in font and logo licenses
+  into the shipped `static/dist/THIRD_PARTY_LICENSES.txt`.
 
 ## OpenCode ACP harness logo
 
@@ -594,7 +594,7 @@ WildChat-derived golden-set rows.
 The browser bundle is built from the lockfile-pinned packages below. The
 release build generates `static/dist/THIRD_PARTY_LICENSES.txt` from the
 installed package metadata, upstream package license files, and the checked-in
-font licenses. That generated file is included in every wheel and source
+font and logo licenses. That generated file is included in every wheel and source
 distribution alongside the minified browser assets, so the exact copyright
 and permission notices shipped by each upstream project remain available even
 when multiple packages use the same license.
@@ -711,3 +711,12 @@ The complete upstream notices and OFL 1.1 texts are kept in
 `frontend/src/assets/fonts/JetBrainsMono-LICENSE.txt`. The shared Control UI
 builder appends both files verbatim to the license ledger shipped beside the
 font binaries.
+
+### React Control UI harness logos
+
+The Anthropic, Gemini and OpenAI marks in `frontend/src/assets/harness/` come
+from Lobe Icons (https://github.com/lobehub/lobe-icons,
+`@lobehub/icons-static-svg@1.95.0`), Copyright (c) 2023 LobeHub, MIT. The
+complete notice is kept in `frontend/src/assets/harness/LICENSE.txt` and is
+appended to the same ledger. A directory of vendored assets without a notice
+fails the Control UI build. The marks remain trademarks of their owners.
