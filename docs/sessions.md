@@ -355,8 +355,12 @@ started it once:
   chat, or in one that cannot be told to be this one. A wake turn that waited
   for a subagent this way and then said nothing sends that line, not the fixed
   words described below.
-  Held lines live in the gateway's memory; a restart in that window drops
-  them (the completion is still recorded on the parent session).
+  A held line survives a restart: the next boot settles it by the same rules.
+  If the interrupted turn is resumed, the line waits for the resumed turn, and
+  is not sent when that turn answers this chat with the subagent's end taken in
+  (by itself or before the restart). A line held more than 24 hours ago is
+  dropped. No line is sent twice: a crash while one is being sent can lose it
+  (the completion is still recorded on the parent session).
 - A scheduled run sends neither: it collects its subagents inside its turn and
   its output goes to the job's delivery target.
 - After `/abort` nothing more arrives. The reply to `/abort` says what was

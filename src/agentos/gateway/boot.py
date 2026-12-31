@@ -745,20 +745,23 @@ def _task_runtime_max_concurrency(config: GatewayConfig) -> int:
     return int(config.task_runtime.max_concurrency)
 
 
-async def _recover_subagent_wakes(svc: Any, *, listener: Any, task_runtime: Any) -> None:
+async def _recover_subagent_wakes(
+    svc: Any, *, listener: Any, task_runtime: Any, channel_manager: Any = None
+) -> None:
     """Boot-time subagent wake recovery, in order; never raises.
 
     After the turn-recovery scan, so a parent whose interrupted turn is being
     resumed is not woken a second time; then the restart announce of
     abandoned children; then the report of subagents the previous process
     left running with no run; then the reconcile of closed groups whose wake
-    was never written.
+    was never written; then the completion notices that process still held.
     """
 
     from agentos.gateway.subagent_announce import (
         announce_restart_abandoned_children,
         reconcile_awaiting_wakes,
         report_sessions_left_running,
+        resume_held_notices,
     )
     from agentos.gateway.turn_recovery import MAX_AGE_MS as _RECOVERY_MAX_AGE_MS
 
@@ -794,6 +797,17 @@ async def _recover_subagent_wakes(svc: Any, *, listener: Any, task_runtime: Any)
         )
     except Exception:  # noqa: BLE001 - boot carries on without it
         log.warning("gateway.subagent_wake_reconcile_failed", exc_info=True)
+    try:
+        await resume_held_notices(
+            session_manager=svc.session_manager,
+            task_runtime=task_runtime,
+            channel_manager=channel_manager,
+            turn_recovery=recovery,
+            started_ms=started_ms,
+            max_age_ms=_RECOVERY_MAX_AGE_MS,
+        )
+    except Exception:  # noqa: BLE001 - boot carries on without it
+        log.warning("gateway.subagent_held_notices_failed", exc_info=True)
 
 
 def _task_runtime_max_nested_concurrency(config: GatewayConfig) -> int:
@@ -4598,6 +4612,7 @@ async def start_gateway_server(
                 svc,
                 listener=_subagent_completion_listener,
                 task_runtime=task_runtime,
+                channel_manager=_cm_holder[0],
             )
         )
         # Parent wakes a failure or a previous process left pending are
