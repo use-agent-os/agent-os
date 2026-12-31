@@ -164,6 +164,17 @@ describe('the head of a request', () => {
   })
 })
 
+describe('the command', () => {
+  it('is shown whole, and never torn at a hyphen', () => {
+    const command = `docker run --rm -v "$PWD":/work node:22 npm ci --no-audit ${'x-'.repeat(40)}`
+    renderWeb(<ApprovalCard item={ask({ command })} />)
+    const shown = document.querySelector('.req-cmd > pre')!
+    expect(shown.textContent).toBe(command)
+    const whole = [...shown.querySelectorAll('.whitespace-nowrap')].map((e) => e.textContent)
+    expect(whole).toEqual(['--rm', '-v', '--no-audit'])
+  })
+})
+
 describe('the answers to a request', () => {
   const css = readFileSync('src/web/styles/request.css', 'utf8')
   const answers = () =>

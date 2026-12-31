@@ -689,24 +689,26 @@ export function EnvironmentSection() {
                 </ul>
               ) : null}
               {rest.length > 0 ? (
-                <Button
-                  size="sm"
-                  variant="ghost"
-                  className="m-1.5 self-start text-text-muted"
-                  aria-expanded={tailOpen}
-                  onClick={() => toggleTail(group.category)}
-                >
-                  <ChevronRight
-                    className={cn(
-                      'transition-transform duration-[var(--duration-base)] ease-[var(--ease-out)]',
-                      tailOpen && 'rotate-90',
-                    )}
-                    aria-hidden
-                  />
-                  {tailOpen
-                    ? t('webSetAccess.envTailHide', { count: rest.length })
-                    : t('webSetAccess.envTailShow', { count: rest.length })}
-                </Button>
+                <div className="p-1.5">
+                  <Button
+                    size="sm"
+                    variant="ghost"
+                    className="text-text-muted"
+                    aria-expanded={tailOpen}
+                    onClick={() => toggleTail(group.category)}
+                  >
+                    <ChevronRight
+                      className={cn(
+                        'transition-transform duration-[var(--duration-base)] ease-[var(--ease-out)]',
+                        tailOpen && 'rotate-90',
+                      )}
+                      aria-hidden
+                    />
+                    {tailOpen
+                      ? t('webSetAccess.envTailHide', { count: rest.length })
+                      : t('webSetAccess.envTailShow', { count: rest.length })}
+                  </Button>
+                </div>
               ) : null}
             </section>
           )

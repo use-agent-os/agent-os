@@ -17,6 +17,15 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
   on-screen keyboard is open. At exactly 768 px the console now has the wide layout.
   Routes and keyboard shortcuts are the same. The macOS app does not change. See
   [`docs/web-ui.md`](docs/web-ui.md#layout-and-routes).
+- **Web console: one flat button style, and requests on the composer's panel.**
+  Buttons on every page are pills, or circles for a lone icon, without gradient,
+  shadow or outline. A request that waits for you is now the upper part of the
+  composer's panel and begins with a sentence that says who wants what, such as
+  "builder wants to run a command". The approval tray, the Inbox and trades show it
+  the same way. On a phone and in the tray the answers stand two by two, with
+  **Deny** first. **Open session** is offered only for a request of another session.
+  What each answer does has not changed. The macOS app does not change. See
+  [`docs/web-ui.md`](docs/web-ui.md#approvals).
 
 ### Fixed
 - **Trading: bridges through Across work again.** Across replaced the contract that

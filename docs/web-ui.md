@@ -243,7 +243,7 @@ Below 768 px a bar at the bottom takes the place of the menu and the pane:
 A pending approval from a session other than the one on screen appears in the
 approval tray at the bottom right of every page. It can collapse to a count but
 stays until every request is resolved. It starts collapsed on phones and on
-chat pages (the open session has its own approval card above the composer, and
+chat pages (the open session has its own requests on the composer's panel, and
 the expanded tray would cover the newest lines); once you expand or collapse
 it, that choice holds as you move between pages. In a window at least 1440 px
 wide the expanded tray stands beside the page, which gets narrower to make
@@ -251,7 +251,7 @@ room; in a smaller window it floats over the page's lower right corner.
 
 A coding agent's question (a harness asking in the middle of its turn, see
 [ACP harnesses](acp-agents.md#permission-modes)) comes through the same card,
-in the tray, the chat's approval card and the Inbox, as a short form: pick or
+in the tray, the chat and the Inbox, as a short form: pick or
 type the answers and choose **Send answer**, or **Decline**. A browser step
 shows its link and **Continue**.
 
@@ -1758,11 +1758,13 @@ tab reads, is drawn in
 
 ### Approvals
 
-When the open session's turn needs an approval, the request docks above the
-composer with the decisions it allows, and the turn shows **Waiting for
-approval**. Requests from other sessions appear in the approval tray.
+When the open session's turn needs an approval, the request is the upper part
+of the composer's panel, with a line between it and the field, and the turn
+shows **Waiting for approval**. Several requests stand below each other, each
+with its own decisions, and scroll when they need more than their share of the
+window. Requests from other sessions appear in the approval tray.
 
-Anything the chat's agent asked the trading engine for that waits for you docks
+Anything the chat's agent asked the trading engine for that waits for you stands
 there too, each with its own terms and the time left to decide:
 
 - **Orders**: a swap over the approval threshold, any send or bridge, with what
@@ -1947,9 +1949,16 @@ browser for every new approval, even with the console closed (HTTPS or
 `localhost` only); see
 [Approvals and Permissions](approvals-and-permissions.md#where-a-prompt-reaches-you).
 
-Every approval card (the tray, the card docked above the composer, Settings ›
-Approvals and the Inbox) names the requesting agent when the request says
-which, and offers **Copy command** for a command. **Allow and switch to Auto** is
+Every approval card (the tray, the chat's own requests, Settings › Approvals and
+the Inbox) begins with a sentence that says who wants what: "**builder** wants to
+run a command", "wants to write a file", "wants to run an Image Flow". A tool the
+console has no sentence for is named. **Details** at the end of that line shows
+the tool's name and the session; **Open session** is there when the request is
+not of the chat on screen. The command stands below, with **Copy command**, and
+scrolls when it is long; the gate's warning follows it. **Allow once** and the
+other ways to allow are at the start of the row, **Add a reason** and **Deny** at
+its end. Where the card is narrow, on a phone and in the tray, they stand in
+columns with **Deny** first. **Allow and switch to Auto** is
 offered only for a request raised under Ask: under Auto or Bypass permissions
 it would change nothing, since Auto still asks before what cannot be undone
 and before secret files. Neither it nor **Always allow** is offered where the

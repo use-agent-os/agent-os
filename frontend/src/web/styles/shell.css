@@ -579,7 +579,7 @@
   background: var(--pane-bg);
   box-shadow:
     0 0 0 1px var(--border-strong),
-    0 12px 32px -12px hsl(var(--shadow-color) / 0.35);
+    0 8px 24px -12px hsl(var(--shadow-color) / 0.25);
   animation: approval-tray-in var(--duration-spring) var(--ease-spring) both;
 }
 @keyframes approval-tray-in {

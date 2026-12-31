@@ -582,7 +582,7 @@ export const webTrading = defineNamespace('webTrading', {
   askLpRemove: '{agent} wants to remove liquidity',
   askLpCollect: '{agent} wants to collect liquidity fees',
   askDca: '{agent} wants to start a DCA plan',
-  askTrigger: '{agent} wants to set a trigger order',
+  askTrigger: '{agent} wants to set a price trigger',
   askAlert: '{agent} wants to set a price alert',
   askBracket: '{agent} wants to set a bracket order',
   askTrade: '{agent} asks for a decision',

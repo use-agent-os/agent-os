@@ -57,7 +57,7 @@ export function FilterMenu({
           <span aria-hidden className="sx-chip-icon">
             {icon}
           </span>
-          <span className="text-text-muted">{label}</span>
+          <span>{label}</span>
           {active ? <span className="sx-chip-value">{chosen?.label}</span> : null}
           <ChevronDown aria-hidden className="sx-chip-caret" />
         </button>

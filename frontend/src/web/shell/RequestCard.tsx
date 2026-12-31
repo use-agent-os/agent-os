@@ -50,6 +50,23 @@ export function RequestTitle({ who, text }: RequestSentence) {
   )
 }
 
+/**
+ * A command that wraps at its spaces: a browser also breaks after a hyphen, which
+ * would tear `-w` in two. One too short to wrap, or a whole script, stays plain text.
+ */
+export function CommandText({ text }: { text: string }) {
+  if (text.length < 24 || text.length > 4000 || !text.includes('-')) return text
+  return text.split(/(\s+)/).map((word, i) =>
+    word.length <= 32 && word.includes('-') ? (
+      <span key={i} className="whitespace-nowrap">
+        {word}
+      </span>
+    ) : (
+      word
+    ),
+  )
+}
+
 /** To the chat that asks, from anywhere else. */
 export function RequestSession({ sessionKey, label }: { sessionKey: string; label: string }) {
   return (

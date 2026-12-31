@@ -369,6 +369,9 @@ input[type='search']::-webkit-search-decoration {
     background-color: var(--danger-soft);
     color: var(--danger-soft-fg);
   }
+  .btn-ghost {
+    color: var(--text);
+  }
   .btn-ghost:hover {
     background-color: var(--btn-soft);
   }

@@ -38,6 +38,7 @@ import {
 import { HarnessQuestionFields } from './HarnessQuestionFields'
 import { useDisplayedConnection } from './use-displayed-connection'
 import {
+  CommandText,
   Decisions,
   RequestCard,
   RequestSession,
@@ -216,8 +217,13 @@ export function ApprovalCard({
         </div>
       ) : command || detail ? (
         <div className="req-cmd">
-          <pre tabIndex={0} className="scroll-contained" data-copy={command ? '' : undefined}>
-            {command || detail}
+          <pre
+            ref={trackScrollEdges}
+            tabIndex={0}
+            className="scroll-contained"
+            data-copy={command ? '' : undefined}
+          >
+            <CommandText text={command || detail} />
           </pre>
           {command ? (
             <Button

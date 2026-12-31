@@ -260,17 +260,17 @@ function PendingRequests({ write }: { write: Gate }) {
           description={t('webSetAccess.apEmptyBody')}
         />
       ) : (
-        <div className="anim-stagger flex flex-col gap-3">
+        <div className="req-panel anim-stagger">
           {pending.map((item) => {
             const full = approvalCardDetail(item)
             return (
-              <div key={item.id} className="flex flex-col gap-1">
+              <div key={item.id}>
                 <ul role="list">
                   <ApprovalCard item={item} />
                 </ul>
                 {full ? (
                   <Disclosure
-                    className="px-2 text-small"
+                    className="req-more-args text-small"
                     summary={t('webSetAccess.apFullArgs')}
                     bodyClassName="pt-1"
                   >

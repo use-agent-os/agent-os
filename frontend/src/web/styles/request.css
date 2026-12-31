@@ -29,6 +29,15 @@
     padding-block: 14px;
   }
 }
+/* In Settings, a panel of their own. */
+.req-panel {
+  border-radius: var(--panel-radius);
+  background: var(--pane-bg);
+}
+.req-more-args {
+  margin-top: -6px;
+  padding: 0 18px 14px;
+}
 /* On the tray, in line with its heading. */
 .req-list > .req {
   --req-pad: 14px;
@@ -48,7 +57,8 @@
 }
 /* Between two of them, in one list or in two after each other. */
 .req + .req::before,
-section + section .req:first-child::before {
+section + section .req:first-child::before,
+.req-panel > * + * .req::before {
   content: '';
   position: absolute;
   inset: 0 var(--req-pad) auto;
@@ -139,7 +149,8 @@ section + section .req:first-child::before {
   margin-top: 10px;
 }
 .req-cmd > pre {
-  max-height: 7.5rem;
+  /* Half a line more than five: a longer one is seen to go on. */
+  max-height: 8.25rem;
   margin: 0;
   color: var(--text);
   font-size: 0.9375rem;
@@ -206,7 +217,7 @@ section + section .req:first-child::before {
   order: calc(var(--req-place) * var(--req-columns, 1));
   height: auto;
   min-height: 36px;
-  padding: 4px var(--req-inline, 6px);
+  padding: 4px var(--req-inline, 4px);
   line-height: 1.2;
   white-space: normal;
 }
@@ -286,7 +297,7 @@ section + section .req:first-child::before {
 }
 /* An edge that hides a request fades (trackScrollEdges), so one cut by the cap
    reads as "more below" rather than as a broken card. */
-[data-scroll-fade]:is(.req-dock, .req-list) {
+[data-scroll-fade]:where(.req-dock, .req-list, .req-cmd > pre) {
   --fade-start: 0px;
   --fade-end: 0px;
   mask-image: linear-gradient(
@@ -302,4 +313,14 @@ section + section .req:first-child::before {
 }
 :is(.req-dock, .req-list):is([data-scroll-fade='end'], [data-scroll-fade='both']) {
   --fade-end: 2.5rem;
+}
+.req-cmd > pre:is([data-scroll-fade='start'], [data-scroll-fade='both']) {
+  --fade-start: 1rem;
+}
+.req-cmd > pre:is([data-scroll-fade='end'], [data-scroll-fade='both']) {
+  --fade-end: 1.25rem;
+}
+/* A mask would take the ring with it. */
+.req-cmd > pre:focus-visible {
+  mask-image: none;
 }

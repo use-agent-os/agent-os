@@ -20,7 +20,7 @@ export const buttonVariants = cva(
         primary: 'bg-accent text-accent-fg hover:bg-accent-hover active:bg-accent-hover',
         secondary: 'btn-soft',
         outline: 'btn-soft',
-        ghost: 'btn-ghost text-text',
+        ghost: 'btn-ghost',
         danger:
           'bg-danger text-danger-fg hover:bg-[color-mix(in_oklab,var(--danger),black_8%)] active:bg-[color-mix(in_oklab,var(--danger),black_8%)]',
         'danger-soft': 'btn-danger-soft',
