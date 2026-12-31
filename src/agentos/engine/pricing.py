@@ -931,9 +931,10 @@ def _lookup_price(
             return cached
         miss_at = _LIVE_PRICE_MISS_AT.get(key, 0.0)
         recently_missed = bool(miss_at) and now - miss_at <= _LIVE_PRICE_MISS_TTL
-
-    if not recently_missed:
-        _schedule_openrouter_refresh(model_id, openrouter_base_url)
+        # Under the lock of the read above: a refresh that finished in between
+        # would no longer be in flight, and this would fetch the model again.
+        if not recently_missed:
+            _schedule_openrouter_refresh(model_id, openrouter_base_url)
     # An expired live price is still closer to the truth than the static table.
     return cached if cached is not None else _lookup_static_price(model_id)
 
