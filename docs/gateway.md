@@ -234,7 +234,7 @@ agentos gateway run --listen 127.0.0.1 --port 18791
 
 `--listen` is an alias for the bind host and wins over `--bind` when both are
 provided; either one means bind mode `custom`. `gateway start` records the
-bind mode it used, so a plain `gateway status`, `gateway stop` or `gateway
+host and bind mode it used, so a plain `gateway status`, `gateway stop` or `gateway
 restart` finds that gateway again (`--bind-mode` is accepted there too). On
 macOS the Tailscale app's bundled CLI is used when `tailscale` is not on PATH. Precedence, highest first:
 `--listen`, `--bind`, `--bind-mode`, `AGENTOS_LISTEN`, `AGENTOS_GATEWAY_HOST`,

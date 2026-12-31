@@ -165,6 +165,9 @@ class GatewayLifecycleManager:
                 return
         except (TypeError, ValueError):
             return
+        self._set_bind(host, mode)
+
+    def _set_bind(self, host: str, mode: str | None) -> None:
         self.host = host
         self.probe_host = _health_probe_host(host)
         self.bind_mode = mode if mode != "custom" else None
@@ -174,21 +177,28 @@ class GatewayLifecycleManager:
         """The WebSocket endpoint of the gateway this manager targets."""
         return f"ws://{_format_url_host(self.probe_host)}:{self.port}/ws"
 
-    def follow_running_port(self, live: dict[str, Any] | None) -> None:
-        """Target the port the running gateway uses; keep ``self.port`` if none runs.
+    def follow_running_gateway(self, live: dict[str, Any] | None, *, follow_host: bool) -> None:
+        """Target the port and host the running gateway uses; keep both if none runs.
 
-        For a command without ``--port``. ``live`` is the ``gateway.pid``
-        record of the gateway that holds the state directory's lock, or
-        ``None``. A gateway of an earlier release has no port in it, so the
-        ``gateway start`` record is asked next. That one counts only when its
-        process is the lock's holder or answers on the recorded port: a pid
-        alone may belong to another program by now.
+        For a command without ``--port``; ``follow_host`` when it names no host
+        or bind mode either. ``live`` is the ``gateway.pid`` record of the
+        gateway that holds the state directory's lock, or ``None``. A gateway
+        of an earlier release has no port in it, so the ``gateway start`` record
+        is asked next. That one counts only when its process is the lock's
+        holder or answers on the recorded port: a pid alone may belong to
+        another program by now. The host is only in that record.
         """
         port = _valid_port((live or {}).get("port"))
-        if port is None:
-            record, _error = self._read_pidfile()
-            if record is not None and self._record_is_live(record, live):
-                port = _valid_port(record.get("port"))
+        record, _error = self._read_pidfile()
+        host = (record or {}).get("host")
+        other_host = follow_host and isinstance(host, str) and host not in ("", self.host)
+        if record is not None and (port is None or other_host):
+            if self._record_is_live(record, live):
+                recorded_port = _valid_port(record.get("port"))
+                port = port or recorded_port
+                # A record with a bind mode is left to ``_adopt_record``.
+                if other_host and port == recorded_port and not record.get("bindMode"):
+                    self._set_bind(str(host), None)
         if port is not None:
             self.port = port
 
