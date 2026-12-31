@@ -28,7 +28,7 @@ three.
    before you save, and the last step tries it for real. **Skip for now**
    leaves a "Choose a provider" card on Home until one is configured.
 
-The managed gateway's output goes to `~/Library/Logs/AgentOS/gateway.log`
+The managed gateway's output goes to `~/Library/Logs/agentos-desktop/gateway.log`
 (Settings › Advanced › App logs). Settings › Advanced also has **Reinstall
 engine** and **Remove engine**; removing the engine keeps `~/.agentos`.
 

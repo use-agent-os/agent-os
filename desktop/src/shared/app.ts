@@ -10,11 +10,11 @@ export interface AppInfo {
   /** Whether this is a packaged .app or `electron-vite dev`. */
   packaged: boolean
   paths: {
-    /** ~/Library/Application Support/AgentOS */
+    /** ~/Library/Application Support/agentos-desktop */
     userData: string
     /** The JSON file settings persist to. */
     settings: string
-    /** ~/Library/Logs/AgentOS */
+    /** ~/Library/Logs/agentos-desktop */
     logs: string
   }
 }
