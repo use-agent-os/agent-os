@@ -679,6 +679,9 @@ If a tool does not run:
    agentos diagnostics on
    ```
 
+If the agent says a tool is restricted but no call was refused, see
+[The Agent Says a Tool Is Restricted](troubleshooting.md#the-agent-says-a-tool-is-restricted).
+
 ## Tool and request hooks (Python API)
 
 Code that embeds AgentOS can hook tool dispatch and provider requests by

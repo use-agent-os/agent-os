@@ -249,6 +249,103 @@ mode asks about fails there instead of waiting. If a script that used
 refusal, that flag changed meaning: pass `--permissions auto` (see
 [Migrating from the older settings](approvals-and-permissions.md#migrating-from-the-older-settings)).
 
+## The Agent Says a Tool Is Restricted
+
+An agent may say that `exec_command` or `apply_patch` is "restricted by session
+instructions". That sentence is the model's own text, not a gateway message.
+Check these in order; none of them needs a change of permission mode.
+
+**1. Did a tool call fail?** Open the turn in the web console and look at its
+tool rows, or export the session. Use JSON, because the Markdown export leaves
+tool calls out:
+
+```sh
+agentos sessions export <session-key> --format json --output session.json
+```
+
+| What the turn shows | What it means |
+| --- | --- |
+| `"error_class": "PolicyDenied"`, "Tool '…' not available in this context." | Tool policy refused the call. The gateway log has a `dispatch.defense_in_depth_block` line with the tool, the reason, the agent and the session. |
+| `"error_class": "ToolNotFound"` | No tool with that name is available. |
+| "requires human approval, but this run is unattended" | The mode wanted to ask and nobody could answer. See [who the mode applies to](approvals-and-permissions.md#who-the-mode-applies-to). |
+| `"status": "approval_denied"` | An approval request was denied, by a person or by the approval settings. |
+| No call to the tool at all | Nothing refused it in that turn. The tool was not offered to the model (step 2), or the model chose not to try (step 3). |
+
+**2. Was the tool offered?** A tool that policy removes is left out of the
+request, so the model never calls it and no denial is recorded. `agentos doctor`
+does not check this. Look at the policy:
+
+```sh
+agentos config get tools
+agentos config get agents
+agentos config get permissions.mode
+```
+
+- `tools.enabled = false` removes every tool.
+- `profile` set to `minimal`, `memory_only` or `messaging` includes neither
+  `exec_command` nor `apply_patch`, unless `allow` or `also_allow` adds them.
+  An agent's own `profile` replaces the global one.
+- `deny` removes a tool by name or by group: `group:runtime` covers
+  `exec_command`, `group:fs` covers `apply_patch`. A global or agent `deny`
+  wins over any `allow`.
+- A channel entry can carry its own `tools` policy, and a
+  [scheduled job](scheduling.md#tools-beyond-the-cron-baseline) starts from a
+  smaller tool set: `exec_command` only when the job is elevated, and no
+  `apply_patch`.
+
+`ask` is not on this list: it keeps both tools available and
+[asks before they run](approvals-and-permissions.md#what-ask-covers).
+
+To see what one turn was really given, turn on raw capture, send one message in
+the affected session, then turn it off:
+
+```sh
+agentos diagnostics on --raw
+# send one message in the affected session
+agentos diagnostics off
+```
+
+The capture is `turn-calls-<date>.jsonl` in `~/.agentos/logs`, or in
+`AGENTOS_TURN_CALL_LOG_DIR` or `AGENTOS_LOG_DIR` when one is set. In the
+`turn_start` record, `tool_names` lists the tools the turn was offered:
+
+```sh
+grep '"kind": "turn_start"' ~/.agentos/logs/turn-calls-*.jsonl | tail -n 1
+```
+
+On Windows PowerShell:
+
+```powershell
+Select-String '"kind": "turn_start"' "$HOME\.agentos\logs\turn-calls-*.jsonl" |
+  Select-Object -Last 1 -ExpandProperty Line
+```
+
+The file holds your prompts and tool output in full. Do not attach it to a
+public issue.
+
+**3. Offered, but not called?** Then the model is following text it read, or is
+mistaken. Look for the wording in:
+
+- the agent's [workspace files](agents.md#where-an-agents-workspace-is), such as
+  `AGENTS.md`, `SOUL.md`, `TOOLS.md` and `MEMORY.md`. They guide the model but
+  cannot grant or remove a tool;
+- the project's own instruction files, if the agent read them;
+- earlier messages in the session: a model may repeat a limit it stated before;
+- the `llm_request` records of the same capture, whose `config.system` is the
+  system prompt AgentOS built.
+
+With the `codex_cli` provider there is one more source, which the capture does
+not show. AgentOS tells Codex that its *built-in* shell and file patches are
+disabled in the session, because the
+[AgentOS tools](providers-and-models.md#subscription-cli-providers) replace
+them. The model can mistake that note for a limit on the AgentOS `exec_command`
+and `apply_patch`. Check with `agentos config get llm.provider`.
+
+After fixing the text, start a new session with `/new`: a running one can keep
+the workspace files it loaded first. Then ask for one harmless call, such as
+"Run `git status` with `exec_command`". A read-only command runs without a
+prompt in `ask`; a file change still asks you first.
+
 ## The Agent Seems to Forget Old Context
 
 Long sessions may compact old history. This is expected under context pressure.
