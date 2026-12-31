@@ -392,7 +392,7 @@ async def test_edit_file_with_no_workspace_may_go_through_a_link(
     token = current_tool_context.set(None)
     try:
         record_file_seen(Path("dir-link/deep/a.txt"))
-        assert "Edited dir-link/deep/a.txt" in await _edit_file(
+        assert f"Edited {Path('dir-link/deep/a.txt')}" in await _edit_file(
             "dir-link/deep/a.txt", "inside", "changed"
         )
     finally:
