@@ -88,7 +88,7 @@ def config_set(
     # the key the operator just set on purpose.
     updated.inherit_runtime_secrets(cfg)
     updated.clear_runtime_secret(key)
-    persist = persist_config(updated, path=target, restart_required=True)
+    persist = persist_config(updated, path=target, restart_required=True, chosen_paths={key})
     label = "" if config_path is not None else f" ({_SOURCE_LABEL[source]})"
     console.print(f"[{ACCENT_MARKUP}]Config:[/] {persist.path}{label}", soft_wrap=True)
     if persist.backup_path:
