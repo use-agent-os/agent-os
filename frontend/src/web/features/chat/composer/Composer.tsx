@@ -114,6 +114,11 @@ function slashLine(text: string): string | null {
   return trimmed.startsWith('/') && !trimmed.startsWith('//') ? trimmed : null
 }
 
+/** Keeps the option the arrow keys chose in sight of a menu that scrolls. */
+function showOption(el: HTMLElement | null) {
+  el?.scrollIntoView?.({ block: 'nearest' })
+}
+
 /** `//text` sends `/text` as a plain message. */
 export function unescapeSlash(text: string): string {
   return text.trimStart().startsWith('//') ? text.replace('//', '/') : text
@@ -516,6 +521,7 @@ export function Composer(props: ComposerProps) {
                 key={cmd.cmd}
                 role="option"
                 aria-selected={i === activeSlash}
+                ref={i === activeSlash ? showOption : undefined}
                 onMouseDown={(e) => {
                   e.preventDefault()
                   void runSlash(cmd)

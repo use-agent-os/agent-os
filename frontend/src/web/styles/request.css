@@ -290,6 +290,10 @@ section + section .req:first-child::before,
     calc(var(--shell-height, 100dvh) * 0.55)
   );
 }
+/* The shell already ends at the keyboard. */
+.app-shell[data-foot='keyboard'] .req-dock {
+  --shell-bottom: 0px;
+}
 .req-rule {
   height: 1px;
   margin-inline: var(--composer-pad);

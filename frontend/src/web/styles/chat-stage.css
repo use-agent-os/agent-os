@@ -495,6 +495,7 @@
   }
   .req-dock:not(:empty) ~ .chat-slash {
     position: static;
+    max-height: min(16rem, 20dvh);
     margin: 8px 8px 0;
   }
   .chat-composer-input {
