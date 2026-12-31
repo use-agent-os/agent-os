@@ -315,7 +315,8 @@ Chat is the center of the console; everything else is a page in the rail's
 gateway's per-call usage records (`usage.daily`, see
 [Usage and Cost](usage-and-cost.md#usage-per-day)), and says how many sessions
 were active today. When the records began part way through today it says
-since when. Before the first record (right after an upgrade), and on a gateway
+since when, and when calls made today could not be recorded it says that the
+figures are too low. Before the first record (right after an upgrade), and on a gateway
 without the records, it shows the all-time per-session totals instead and is
 titled "Usage, all time".
 
@@ -327,7 +328,9 @@ usage inside the range, summed from the per-call records per local day, and a
 spend-by-day chart shows each day. Usage from before the first record has no
 time of its own: those days are drawn as "Not recorded" and a note says when
 the records start. A later day whose calls could not be recorded is drawn the
-same way; a day without calls shows $0. Before any record exists, and for All time, the page uses
+same way; a day without calls shows $0. A day with only some of its calls
+recorded is striped and marked "Incomplete", and a note says on how many days
+calls were lost, because the range's figures are then too low. Before any record exists, and for All time, the page uses
 the sessions' lifetime totals. The page leads with the spend in range and
 where its cost comes from; the model rollup shows each model's share of spend
 as a ring and a ranked list. A **By agent** panel splits the same spend per

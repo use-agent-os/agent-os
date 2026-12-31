@@ -152,7 +152,9 @@ change, the days on the other side of it are cut an hour off.
 
 The answer lists every day of the range (`days`, zero where nothing ran; a day
 with `missedCalls: true` had calls that could not be recorded, so its zeros
-mean "not recorded" and other figures on it are too low), the
+mean "not recorded" and other figures on it are too low; so are the totals
+and splits of a range with such a day, and the pages and `agentos cost` mark
+both as incomplete), the
 range's totals and its split by model (`models`, with the number of sessions
 each served), and `recordedSince`: the time of the first record. Usage from
 before that (an upgrade from a version without this record) exists only as

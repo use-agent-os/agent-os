@@ -106,9 +106,10 @@ def test_daily_tells_an_unrecorded_day_from_a_day_without_usage(
     assert report["totals"]["costUsd"] == 0.5
 
     header, *rows = csv.reader(io.StringIO(_run("--daily", "--csv", *_RANGE)))
-    assert header == ["Date", "Input", "Output", "CacheRead", "CacheWrite", "Calls", "Cost"]
-    assert rows[0] == ["2026-12-01", "", "", "", "", "", ""]
-    assert rows[1] == ["2026-12-02", "10", "1", "0", "0", "1", "0.5"]
+    figures = ["Input", "Output", "CacheRead", "CacheWrite", "Calls", "Cost"]
+    assert header == ["Date", *figures, "MissedCalls"]
+    assert rows[0] == ["2026-12-01", "", "", "", "", "", "", "false"]
+    assert rows[1] == ["2026-12-02", "10", "1", "0", "0", "1", "0.5", "false"]
 
 
 def test_daily_tells_a_day_of_missed_calls_from_a_day_without_usage(
@@ -146,9 +147,52 @@ def test_daily_tells_a_day_of_missed_calls_from_a_day_without_usage(
     ]
     assert report["totals"]["costUsd"] == 0.75
 
+    _, *rows = csv.reader(io.StringIO(_run("--daily", "--csv", *days)))
+    assert [(r[0], r[-2], r[-1]) for r in rows] == [
+        ("2026-12-01", "0.5", "false"),
+        ("2026-12-02", "", "true"),
+        ("2026-12-03", "0.0", "false"),
+        ("2026-12-04", "0.25", "true"),
+    ]
+
     only = ["--start-date", "2026-12-02", "--end-date", "2026-12-02"]
     for flag in ("--daily", "--by-agent"):
         assert "total: not recorded" in _run(flag, *only)
+
+
+def test_figures_that_miss_calls_are_marked_incomplete(
+    gateway: type[_Gateway], tmp_path: Path
+) -> None:
+    gateway.tracker = _tracker(
+        tmp_path,
+        ("s1", "main", "2026-12-01T09:00:00+00:00", 0.5),
+        ("s1", "main", "2026-12-02T09:00:00+00:00", 0.25),
+    )
+    conn = sqlite3.connect(tmp_path / "usage.db")
+    with conn:
+        slot = int(datetime.fromisoformat("2026-12-02T10:00:00+00:00").timestamp()) // 900
+        conn.execute("INSERT INTO missed_usage_records (slot) VALUES (?)", (slot,))
+    conn.close()
+
+    table = _run("--daily", *_RANGE)
+    assert "at least" not in _line(table, "2026-12-01")
+    assert "at least $0.250000" in _line(table, "2026-12-02")
+    for flag in ("--daily", "--by-agent"):
+        table = _run(flag, *_RANGE)
+        assert "total: at least $0.750000" in table and "Incomplete: some calls" in table
+        assert json.loads(_run(flag, "--json", *_RANGE))["missedCalls"] is True
+
+    # The agents' rows cannot say it themselves; stdout stays plain CSV.
+    result = runner.invoke(app, ["cost", "--by-agent", "--csv", *_RANGE])
+    assert "Incomplete: some calls" in result.stderr
+    assert "Incomplete" not in result.stdout
+
+    whole = ["--start-date", "2026-12-01", "--end-date", "2026-12-01"]
+    for flag in ("--daily", "--by-agent"):
+        table = _run(flag, *whole)
+        assert "total: $0.500000" in table and "Incomplete" not in table
+        assert json.loads(_run(flag, "--json", *whole))["missedCalls"] is False
+    assert runner.invoke(app, ["cost", "--by-agent", "--csv", *whole]).stderr == ""
 
 
 @pytest.mark.parametrize("flag", ["--daily", "--by-agent"])
