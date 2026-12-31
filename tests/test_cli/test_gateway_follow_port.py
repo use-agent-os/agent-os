@@ -1,9 +1,10 @@
-"""``gateway restart`` / ``stop`` / ``status`` and ``upgrade`` find the running gateway's port.
+"""``gateway restart`` / ``stop`` / ``status`` and ``upgrade`` find the running gateway.
 
 They looked at the config's port only. With the gateway on another one,
 ``restart`` started a second gateway in the same state directory, which could
 not run, and waited a minute for it. ``upgrade`` said that no gateway ran and
-left the old version running.
+left the old version running. The same goes for a gateway started with
+``--listen``, on another host than the config's.
 """
 
 from __future__ import annotations
@@ -76,10 +77,10 @@ def _pids(monkeypatch: pytest.MonkeyPatch, *pids: int) -> None:
     monkeypatch.setattr(Manager, "_pid_running", lambda self, pid: pid in pids)
 
 
-def _managed_record(port: int, *, config_path: str | None = None) -> None:
+def _managed_record(port: int, *, config_path: str | None = None, host: str = "127.0.0.1") -> None:
     path = gateway_lifecycle.gateway_pidfile_path()
     path.parent.mkdir(parents=True, exist_ok=True)
-    record: dict[str, Any] = {"pid": GATEWAY_PID, "host": "127.0.0.1", "port": port}
+    record: dict[str, Any] = {"pid": GATEWAY_PID, "host": host, "port": port}
     if config_path is not None:
         record["configPath"] = config_path
     path.write_text(json.dumps(record), encoding="utf-8")
@@ -397,3 +398,119 @@ def test_windows_upgrade_keeps_a_gateway_whose_config_is_not_found(monkeypatch) 
 
     assert upgrade_cmd._stop_gateway_before_upgrade(None) is None
     assert gateway_lifecycle.gateway_pidfile_path().exists()
+
+
+# (what the config says, the host the gateway was started on with --listen)
+HOSTS = pytest.mark.parametrize(
+    ("config", "host"),
+    [
+        ("", "0.0.0.0"),
+        ('host = "0.0.0.0"', "127.0.0.1"),
+        ('[gateway]\nbind = "lan"', "127.0.0.1"),
+    ],
+    ids=["wide", "loopback-host", "loopback-bind"],
+)
+
+
+def _host_setup(monkeypatch: pytest.MonkeyPatch, config: str, host: str, *, port: int) -> None:
+    home = default_agentos_home()
+    home.mkdir(parents=True, exist_ok=True)
+    (home / "config.toml").write_text(config, encoding="utf-8")
+    monkeypatch.setenv("AGENTOS_GATEWAY_CONFIG_PATH", str(home / "config.toml"))
+    _managed_record(port, host=host)
+    _pids(monkeypatch, GATEWAY_PID)
+    _answering(monkeypatch, port)
+
+
+def _bind(argv: list[str]) -> list[str]:
+    assert "--bind-mode" not in argv
+    return [argv[argv.index("--listen") + 1], argv[argv.index("--port") + 1]]
+
+
+@HOSTS
+@pytest.mark.parametrize("port", [CONFIG_PORT, OTHER_PORT])
+def test_restart_keeps_the_host_of_the_gateway(
+    monkeypatch, config: str, host: str, port: int
+) -> None:
+    _host_setup(monkeypatch, config, host, port=port)
+    spawned = _record_spawns(monkeypatch)
+
+    code, payload = _invoke("restart")
+
+    assert (code, payload["host"]) == (0, host)
+    assert [_bind(argv) for argv in spawned] == [[host, str(port)]]
+
+
+@HOSTS
+def test_status_and_stop_find_a_gateway_on_another_host(
+    monkeypatch, config: str, host: str
+) -> None:
+    _host_setup(monkeypatch, config, host, port=CONFIG_PORT)
+    _record_spawns(monkeypatch)
+
+    code, payload = _invoke("status")
+    assert (code, payload["state"], payload["host"]) == (0, "running", host)
+
+    code, payload = _invoke("stop")
+    assert (code, payload["state"], payload["pid"]) == (0, "stopped", GATEWAY_PID)
+
+
+@HOSTS
+def test_upgrade_restarts_a_gateway_on_another_host(monkeypatch, config: str, host: str) -> None:
+    _host_setup(monkeypatch, config, host, port=OTHER_PORT)
+    asked = _versions(monkeypatch)
+    spawned = _record_spawns(monkeypatch)
+
+    assert upgrade_cmd._gateway_answering(None) is True
+    assert _finish() is True
+    assert [_bind(argv) for argv in spawned] == [[host, str(OTHER_PORT)]]
+    assert asked[0]["gateway_url"] == f"ws://127.0.0.1:{OTHER_PORT}/ws"
+
+
+@HOSTS
+def test_windows_upgrade_starts_the_gateway_on_the_host_it_ran_on(
+    monkeypatch, tmp_path: Path, config: str, host: str
+) -> None:
+    _host_setup(monkeypatch, config, host, port=OTHER_PORT)
+    _versions(monkeypatch)
+    spawned = _record_spawns(monkeypatch)
+
+    manager = upgrade_cmd._stop_gateway_before_upgrade(None)
+
+    assert manager is not None
+    argv = upgrade_cmd._finish_argv(
+        config_path=manager.config_path,
+        expected_version=NEW_VERSION,
+        json_output=False,
+        start_only=True,
+        snapshot_dir=None,
+        result_file=str(tmp_path / "result.json"),
+        gateway_port=manager.port,
+        gateway_bind_mode=manager.bind_mode,
+        gateway_host=manager.host,
+    )
+    result = runner.invoke(app, argv[argv.index("upgrade") :])
+    assert result.exit_code == 0, result.output
+    assert [_bind(argv) for argv in spawned] == [[host, str(OTHER_PORT)]]
+
+
+@pytest.mark.parametrize("flag", ["--listen", "--bind"])
+def test_an_explicit_host_is_not_replaced_by_the_running_gateways(monkeypatch, flag: str) -> None:
+    _host_setup(monkeypatch, "", "0.0.0.0", port=CONFIG_PORT)
+
+    code, payload = _invoke("restart", flag, "127.0.0.1")
+
+    assert (code, payload["state"]) == (3, "target_mismatch")
+
+
+def test_a_host_left_by_a_crash_is_not_used_again(monkeypatch) -> None:
+    """The config decides then, so an old ``--listen 0.0.0.0`` does not come back."""
+    _host_setup(monkeypatch, "", "0.0.0.0", port=CONFIG_PORT)
+    _pids(monkeypatch)
+    _answering(monkeypatch)
+    spawned = _record_spawns(monkeypatch)
+
+    code, _payload = _invoke("restart")
+
+    assert code == 0
+    assert [_bind(argv) for argv in spawned] == [["127.0.0.1", str(CONFIG_PORT)]]

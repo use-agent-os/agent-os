@@ -435,7 +435,9 @@ def _lifecycle_manager(
 
     ``follow_port`` (status, stop, restart): without ``--port`` the target is
     the port the running gateway listens on, and the config's only when none
-    runs. ``start`` leaves it off: it says where the new gateway goes.
+    runs. Without a host or bind mode too, it is also the host that gateway was
+    started on, so a restart neither widens nor narrows it. ``start`` leaves it
+    off: it says where the new gateway goes.
     """
     config = _load_config_or_exit(config_path)
     host = _resolve_lifecycle_host(bind=bind or "127.0.0.1", listen=listen)
@@ -466,7 +468,10 @@ def _lifecycle_manager(
         follow_record=not explicit_target,
     )
     if follow_port and port is None:
-        manager.follow_running_port(_live_gateway_record(config))
+        manager.follow_running_gateway(
+            _live_gateway_record(config),
+            follow_host=bind is None and not listen and not bind_mode,
+        )
     return manager
 
 

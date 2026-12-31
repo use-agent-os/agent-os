@@ -715,6 +715,7 @@ class _FakeLifecycleManager:
         self._managed = managed
         self.stop_exit_code = 0
         self.start_exit_code = 0
+        self.host = "127.0.0.1"
         self.port = 18791
         self.bind_mode: str | None = None
         self.config_path: str | None = None
@@ -1102,6 +1103,7 @@ def test_fresh_process_windows_start_only_rides_a_flag(monkeypatch: pytest.Monke
     calls: list[str] = []
     manager = _FakeLifecycleManager(calls)
     manager.port, manager.bind_mode, manager.config_path = 19876, "lan", "/own.toml"
+    manager.host = "0.0.0.0"
     _install_fake_lifecycle(monkeypatch, manager)
     monkeypatch.setattr(upgrade_cmd, "_ON_WINDOWS", True)
     children = _use_real_handoff(monkeypatch, outcome={"verified": True})
@@ -1115,6 +1117,7 @@ def test_fresh_process_windows_start_only_rides_a_flag(monkeypatch: pytest.Monke
     # The record is gone after the stop: the child is told where it ran.
     assert argv[argv.index("--gateway-port") + 1] == "19876"
     assert argv[argv.index("--gateway-bind-mode") + 1] == "lan"
+    assert argv[argv.index("--gateway-host") + 1] == "0.0.0.0"
     assert argv[argv.index("--config") + 1] == "/own.toml"
     assert "--snapshot-dir" not in children[0].argv
 

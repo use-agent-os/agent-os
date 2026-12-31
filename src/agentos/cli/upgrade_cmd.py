@@ -267,7 +267,7 @@ def _stop_gateway_before_upgrade(config_path: str | None) -> GatewayLifecycleMan
 
     Returns the manager of a gateway that was stopped and has to be started
     again. Its record is gone by then, so the manager is what still knows the
-    port, bind mode and config the gateway ran with.
+    port, host, bind mode and config the gateway ran with.
     """
 
     from agentos.cli.gateway_cmd import _lifecycle_manager
@@ -347,13 +347,15 @@ def _restart_and_verify(
     start_only: bool = False,
     gateway_port: int | None = None,
     gateway_bind_mode: str | None = None,
+    gateway_host: str | None = None,
 ) -> bool:
     """Restart the managed gateway (if running) and verify the new version.
 
     ``start_only`` is the Windows path: the gateway was already stopped before
     the upgrade so its files could be replaced, so there is nothing to restart —
-    it has to be started, where ``gateway_port`` and ``gateway_bind_mode`` say it
-    ran. Otherwise the running gateway's own port is used.
+    it has to be started, where ``gateway_port`` and ``gateway_bind_mode`` (or,
+    without a mode, ``gateway_host``) say it ran. Otherwise the running gateway's
+    own port and host are used.
 
     Returns True on verified restart (or nothing-to-restart), False on failure.
     """
@@ -363,7 +365,7 @@ def _restart_and_verify(
     manager = _lifecycle_manager(
         port=gateway_port,
         bind=None,
-        listen="",
+        listen="" if gateway_bind_mode else gateway_host or "",
         config_path=config_path,
         bind_mode=gateway_bind_mode,
         follow_port=not start_only,
@@ -565,6 +567,7 @@ def _finish_upgrade(
     snapshot: upgrade_snapshot.SnapshotResult | None,
     gateway_port: int | None = None,
     gateway_bind_mode: str | None = None,
+    gateway_host: str | None = None,
 ) -> dict[str, object]:
     """Restart, verify, then check the data: the work after a successful install.
 
@@ -579,6 +582,7 @@ def _finish_upgrade(
         start_only=start_only,
         gateway_port=gateway_port,
         gateway_bind_mode=gateway_bind_mode,
+        gateway_host=gateway_host,
     )
     outcome: dict[str, object] = {"verified": verified}
     # Only a gateway that verifiably runs the new code has migrated the data;
@@ -600,6 +604,7 @@ def _finish_command(
     result_file: str,
     gateway_port: int | None = None,
     gateway_bind_mode: str | None = None,
+    gateway_host: str | None = None,
 ) -> None:
     """Hidden ``--finish-upgrade`` entry: the child side of the handoff."""
 
@@ -610,6 +615,7 @@ def _finish_command(
         start_only=start_only,
         gateway_port=gateway_port,
         gateway_bind_mode=gateway_bind_mode,
+        gateway_host=gateway_host,
         snapshot=_snapshot_from_path(snapshot_dir),
     )
     target = Path(result_file)
@@ -631,6 +637,7 @@ def _finish_argv(
     result_file: str,
     gateway_port: int | None = None,
     gateway_bind_mode: str | None = None,
+    gateway_host: str | None = None,
 ) -> list[str]:
     argv = [
         *python_argv("-m", "agentos.cli.main"),
@@ -651,6 +658,8 @@ def _finish_argv(
         argv += ["--gateway-port", str(gateway_port)]
     if gateway_bind_mode:
         argv += ["--gateway-bind-mode", gateway_bind_mode]
+    if gateway_host:
+        argv += ["--gateway-host", gateway_host]
     if json_output:
         argv.append("--json")
     return argv
@@ -682,6 +691,7 @@ def _finish_in_fresh_process(
     env: dict[str, str],
     gateway_port: int | None = None,
     gateway_bind_mode: str | None = None,
+    gateway_host: str | None = None,
 ) -> dict[str, object]:
     """Run ``_finish_upgrade`` in a new interpreter on the newly installed code.
 
@@ -702,6 +712,7 @@ def _finish_in_fresh_process(
             start_only=start_only,
             gateway_port=gateway_port,
             gateway_bind_mode=gateway_bind_mode,
+            gateway_host=gateway_host,
             snapshot_dir=snapshot_path,
             result_file=result_file,
         )
@@ -748,6 +759,7 @@ def _finish_in_fresh_process(
             start_only=start_only,
             gateway_port=gateway_port,
             gateway_bind_mode=gateway_bind_mode,
+            gateway_host=gateway_host,
             snapshot_path=snapshot_path,
         )
     if returncode == 0:
@@ -767,6 +779,7 @@ def _finish_in_process_fallback(
     snapshot_path: str | None,
     gateway_port: int | None = None,
     gateway_bind_mode: str | None = None,
+    gateway_host: str | None = None,
 ) -> dict[str, object]:
     """The pre-handoff behaviour, for a target release without ``--finish-upgrade``.
 
@@ -782,6 +795,7 @@ def _finish_in_process_fallback(
             start_only=start_only,
             gateway_port=gateway_port,
             gateway_bind_mode=gateway_bind_mode,
+            gateway_host=gateway_host,
             snapshot=_snapshot_from_path(snapshot_path),
         )
     except Exception as exc:  # mixed old/new modules can fail in any way
@@ -937,6 +951,7 @@ def upgrade_command(
     start_only: bool = typer.Option(False, "--start-only", hidden=True),
     gateway_port: int | None = typer.Option(None, "--gateway-port", hidden=True),
     gateway_bind_mode: str | None = typer.Option(None, "--gateway-bind-mode", hidden=True),
+    gateway_host: str | None = typer.Option(None, "--gateway-host", hidden=True),
 ) -> None:
     """Upgrade AgentOS to the published release and restart the gateway to match.
 
@@ -967,6 +982,7 @@ def upgrade_command(
             start_only=start_only,
             gateway_port=gateway_port,
             gateway_bind_mode=gateway_bind_mode,
+            gateway_host=gateway_host,
             snapshot_dir=snapshot_dir,
             result_file=result_file,
         )
@@ -1148,6 +1164,7 @@ def upgrade_command(
         env=env,
         gateway_port=stopped_for_upgrade.port if stopped_for_upgrade else None,
         gateway_bind_mode=stopped_for_upgrade.bind_mode if stopped_for_upgrade else None,
+        gateway_host=stopped_for_upgrade.host if stopped_for_upgrade else None,
     )
     verified = outcome.get("verified") is True
     data_payload = {key: value for key, value in outcome.items() if key != "verified"}

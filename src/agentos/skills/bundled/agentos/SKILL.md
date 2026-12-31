@@ -373,7 +373,8 @@ Default port **18791**, loopback bind. `--listen HOST` overrides
 `--bind` (use `--port PORT` to specify port, e.g. `--listen 0.0.0.0 --port 18791`).
 `--bind-mode lan|tailnet|loopback|custom` (or `[gateway] bind`) picks a listener
 without naming an address; `tailnet` fails rather than fall back to `0.0.0.0`.
-`status`/`stop`/`restart` follow the mode `start` recorded. When the gateway
+`status`/`stop`/`restart` follow the host and mode `start` recorded; `restart`
+keeps them. When the gateway
 ends before it is ready (port taken, bad config), `start` exits 1 at once with
 `GATEWAY_EXITED`, the reason and the log's path.
 `gateway status` (and `--json`) reports **both**
@@ -457,7 +458,7 @@ install --force --python <running> …` / `pipx install --force …`) — from P
 or with `--source auto` (default) from the GitHub release wheel when GitHub is
 ahead or PyPI is unreachable — then by default restarts the managed gateway and
 verifies it reports the new version before declaring success. It finds the
-gateway on the port it runs on, as `gateway restart` does. It never installs
+gateway on the port and host it runs on, as `gateway restart` does. It never installs
 from a local checkout — even when the current install came from one — because
 only `bash scripts/install_source.sh` rebuilds the React control UI before
 installing, and a release wheel already ships a CI-built one. A checkout-backed
