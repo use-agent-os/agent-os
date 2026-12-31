@@ -514,11 +514,16 @@
   right: var(--float-inset);
   bottom: calc(var(--float-bottom) + var(--tray-clearance, 0px));
   /* Never taller than the room above the docked bar, leaving the top of the
-     page (title, header actions) and a toast's slot clear. */
-  max-height: min(
-    560px,
-    70dvh,
-    calc(100dvh - var(--float-bottom) - var(--tray-clearance, 0px) - var(--toast-slot))
+     page (title, header actions) and a toast's slot clear. In a low window that
+     slot gives way first, down to a card one can read and answer; the closed
+     pill always has its height. */
+  --tray-room: calc(100dvh - var(--float-bottom) - var(--tray-clearance, 0px));
+  max-height: max(
+    58px,
+    min(
+      560px,
+      max(min(70dvh, var(--tray-room) - var(--toast-slot)), min(17rem, var(--tray-room) - 8px))
+    )
   );
 }
 /* On a wide window the expanded tray stands beside the page instead of on it:
