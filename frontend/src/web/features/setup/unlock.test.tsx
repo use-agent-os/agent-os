@@ -189,6 +189,24 @@ describe('the dialog', () => {
     expect(document.body.textContent).not.toContain('wrong')
   })
 
+  it('brings a refusal into view, which a low window hides above the field', async () => {
+    await open()
+    const shown: Element[] = []
+    vi.spyOn(Element.prototype, 'scrollIntoView').mockImplementation(function (this: Element) {
+      shown.push(this)
+      // As newer browsers do.
+      return Promise.resolve()
+    } as () => void)
+    await userEvent.type(screen.getByLabelText('Owner secret'), 'wrong{Enter}')
+    say(REFUSED)
+    expect(shown.at(-1)).toContainElement(await screen.findByRole('alert'))
+    // Again for the next one, though it says the same.
+    shown.length = 0
+    await userEvent.type(screen.getByLabelText('Owner secret'), 'wrong{Enter}')
+    say(REFUSED)
+    expect(shown.at(-1)).toContainElement(screen.getByRole('alert'))
+  })
+
   it('has the keyboard in the field after a press on its button', async () => {
     await open()
     await userEvent.type(screen.getByLabelText('Owner secret'), 'wrong')
@@ -224,6 +242,8 @@ describe('the dialog', () => {
     const onProved = vi.fn()
     act(() => openUnlock({ onProved }))
     await dialog()
+    await userEvent.type(screen.getByLabelText('Owner secret'), 's3cret{Enter}')
+    expect(await dialog()).toHaveAttribute('data-state', 'open')
     say(PROVED)
     await closed()
     await waitFor(() => expect(onProved).toHaveBeenCalledTimes(1))
@@ -368,6 +388,39 @@ describe('a pasted secret', () => {
     say(PROVED)
     await waitFor(() => expect(readOperatorProof()).toBe('p-1'))
     expect(at.callsTo('operator.session.revoke')).toEqual([{ proof: 'of-another-tab' }])
+  })
+})
+
+describe('leaving', () => {
+  it('goes with the page when one goes back, and keeps nothing that was typed', async () => {
+    const { router } = renderShell('/usage', rpc())
+    await act(() => router.navigate('/settings/agents'))
+    await userEvent.click(await unlock())
+    await dialog()
+    await userEvent.type(screen.getByLabelText('Owner secret'), 'half a sec')
+    await act(() => router.navigate(-1))
+    await closed()
+    await act(() => router.navigate('/settings/agents'))
+    await userEvent.click(await unlock())
+    await dialog()
+    expect(screen.getByLabelText('Owner secret')).toHaveValue('')
+  })
+
+  it('leaves the focus with who moved on before the card came back', async () => {
+    hold(waiting())
+    renderShell('/inbox', rpc())
+    await openCard()
+    await userEvent.click(await unlock())
+    await dialog()
+    act(() => useSetupProposals.getState().reset())
+    say(PROVED)
+    await closed()
+    const elsewhere = screen.getByRole('link', { name: 'Home' })
+    act(() => elsewhere.focus())
+    act(() => hold(waiting()))
+    await screen.findByRole('button', { name: 'Approve' })
+    await act(() => new Promise((done) => setTimeout(done, 200)))
+    expect(elsewhere).toHaveFocus()
   })
 })
 

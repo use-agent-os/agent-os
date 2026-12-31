@@ -82,6 +82,7 @@ describe('the remembered browsers list', () => {
     const rpc = new FakeRpc()
     mount(rpc)
     expect(screen.getByText(/Unlock approvals in this browser/)).toBeVisible()
+    expect(screen.getByRole('button', { name: 'Unlock' })).toBeEnabled()
     expect(rpc.callsTo('operator.session.list')).toEqual([])
   })
 })

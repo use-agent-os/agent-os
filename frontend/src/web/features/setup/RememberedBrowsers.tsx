@@ -12,7 +12,7 @@ import {
 import { reauthenticate } from '@/lib/operator-proof'
 import { Button } from '@/web/components/ui/button'
 import '@/web/styles/setup-proposal.css'
-import { useUnlock } from './unlock'
+import { UnlockApprovalsButton, useUnlock } from './unlock'
 
 function when(ms: number, options: Intl.DateTimeFormatOptions): string {
   return new Intl.DateTimeFormat(getLocale(), options).format(new Date(ms))
@@ -78,7 +78,12 @@ export function RememberedBrowsers() {
   }
 
   if (!proved) {
-    return <p className="text-small text-text-muted">{t('webSetup.rememberedUnavailable')}</p>
+    return (
+      <div className="flex flex-wrap items-center gap-x-3 gap-y-2">
+        <p className="text-small text-text-muted">{t('webSetup.rememberedUnavailable')}</p>
+        {state === 'unknown' ? null : <UnlockApprovalsButton />}
+      </div>
+    )
   }
   if (!list) {
     return error ? (

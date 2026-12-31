@@ -20,13 +20,22 @@ function standing(proved: boolean, extra: Record<string, unknown> = {}) {
 
 function mount(proposal: SetupProposal, rpc = new FakeRpc()) {
   const router = createMemoryRouter(
-    [{ path: '*', element: <SetupProposalCard proposal={proposal} /> }],
+    [
+      {
+        path: '*',
+        element: (
+          <>
+            <SetupProposalCard proposal={proposal} />
+            <UnlockDialogHost />
+          </>
+        ),
+      },
+    ],
     { initialEntries: ['/'] },
   )
   const view = render(
     <WebTestProviders rpc={rpc} queryClient={testQueryClient()}>
       <RouterProvider router={router} />
-      <UnlockDialogHost />
     </WebTestProviders>,
   )
   return { rpc, router, ...view }

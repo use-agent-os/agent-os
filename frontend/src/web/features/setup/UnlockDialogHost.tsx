@@ -1,4 +1,5 @@
 import { lazy, Suspense, useEffect, useState } from 'react'
+import { useLocation } from 'react-router'
 import { useOperatorStanding } from '@/lib/operator-standing'
 import { openUnlock, useUnlockDialog } from './unlock'
 
@@ -12,6 +13,10 @@ export function UnlockDialogHost() {
   const open = useUnlockDialog((s) => s.open)
   const [asked, setAsked] = useState(false)
   if (open && !asked) setAsked(true)
+
+  // Back leaves the dialog with the page it was opened on.
+  const { pathname } = useLocation()
+  useEffect(() => () => useUnlockDialog.setState({ open: false }), [pathname])
 
   const refused = useOperatorStanding((s) => s.known && (s.linkInvalid || s.linkUnusable))
   useEffect(() => {

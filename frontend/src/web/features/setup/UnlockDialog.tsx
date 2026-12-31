@@ -1,5 +1,5 @@
 import { Check, Copy, Lock } from 'lucide-react'
-import { useEffect, useId, useRef, useState } from 'react'
+import { useEffect, useId, useRef, useState, type RefObject } from 'react'
 import { useRpc } from '@/app/providers'
 import { t } from '@/i18n'
 import '@/i18n/en/webSetup'
@@ -73,8 +73,14 @@ function Refusals() {
       body: t('webSetup.unlockRejectedBody'),
     },
   ].filter((message) => !!message)
+  // In a low window, over a keyboard, the field has the focus and this is above the fold.
+  const at = useRef<HTMLDivElement>(null)
+  useEffect(() => {
+    // Not returned: newer browsers answer with a promise, which is no cleanup.
+    at.current?.scrollIntoView({ block: 'nearest' })
+  }, [standing])
   return (
-    <>
+    <div ref={at} className="flex flex-col gap-3 empty:hidden">
       {messages.map(({ title, body }) => (
         <p key={title} role="alert" className="sp-unlock-error">
           <strong>{title}.</strong> {body}
@@ -85,36 +91,22 @@ function Refusals() {
           <strong>{t('webSetup.unlockBusyTitle')}.</strong> {t('webSetup.unlockBusyBody')}
         </p>
       ) : null}
-    </>
+    </div>
   )
 }
 
 /**
- * "Unlock approvals": the console's one form for it. The way in is the single-use link
- * `agentos console --unlock` prints (redeemed when it is opened); pasting the operator
- * secret is the alternative. A secret goes into this tab's session storage and the
- * handshake of the next connection, only to the console's own gateway. The gateway answers
- * in its hello whether it accepted it; this shows which of "not accepted" and "an agent
- * command is running" it was, and closes by itself once the browser is proved.
+ * Pasting the operator secret. It goes into this tab's session storage and the handshake
+ * of the next connection, only to the console's own gateway, which answers in its hello
+ * whether it accepted it.
  */
-export function UnlockDialog() {
+function SecretForm({ field }: { field: RefObject<HTMLInputElement | null> }) {
   const rpc = useRpc()
   const { state, standing } = useUnlock()
-  const { open, asked } = useUnlockDialog()
   const [value, setValue] = useState('')
-  const field = useRef<HTMLInputElement>(null)
   const id = useId()
   const where = `${id}-where`
   const held = readOperatorSecret() !== null || readOperatorProof() !== null
-  const proved = state === 'proved' && standing !== asked.standing
-
-  const close = () => {
-    setValue('')
-    useUnlockDialog.setState({ open: false })
-  }
-  useEffect(() => {
-    if (proved && open) useUnlockDialog.setState({ open: false })
-  }, [proved, open])
 
   const submit = (e: React.FormEvent) => {
     e.preventDefault()
@@ -122,7 +114,9 @@ export function UnlockDialog() {
     if (!secret) return
     storeOperatorSecret(secret)
     // What became of a link is over with this.
-    useOperatorStanding.setState({ linkInvalid: false, linkUnusable: false })
+    if (standing.linkInvalid || standing.linkUnusable) {
+      useOperatorStanding.setState({ linkInvalid: false, linkUnusable: false })
+    }
     rememberOnceAccepted(rpc)
     setValue('')
     // Its button is off now: the next try starts in the field.
@@ -130,7 +124,55 @@ export function UnlockDialog() {
     reauthenticate(rpc)
   }
 
-  const retry = () => reauthenticate(rpc)
+  return (
+    <form className="sp-unlock-step" onSubmit={submit}>
+      <h3>
+        <label htmlFor={id}>{t('webSetup.unlockField')}</label>
+      </h3>
+      <p id={where}>
+        {t('webSetup.unlockWhere')} <code>{t('webSetup.unlockFile')}</code>
+      </p>
+      <div className="flex flex-wrap items-center gap-2">
+        <Input
+          id={id}
+          ref={field}
+          type="password"
+          autoComplete="off"
+          spellCheck={false}
+          aria-describedby={where}
+          value={value}
+          onChange={(e) => setValue(e.target.value)}
+          className="min-w-0 flex-[1_1_10rem] font-mono"
+        />
+        <Button type="submit" variant="primary" disabled={!value.trim()}>
+          {t('webSetup.unlockSubmit')}
+        </Button>
+        {state === 'busy' || (state === 'rejected' && held) ? (
+          <Button type="button" variant="outline" onClick={() => reauthenticate(rpc)}>
+            {t('webSetup.unlockRetry')}
+          </Button>
+        ) : null}
+      </div>
+    </form>
+  )
+}
+
+/**
+ * "Unlock approvals": the console's one dialog for it. The way in is the single-use link
+ * `agentos console --unlock` prints (redeemed when it is opened); pasting the operator
+ * secret is the alternative. It closes by itself once the browser is proved.
+ */
+export function UnlockDialog() {
+  const { state, standing } = useUnlock()
+  const { open, asked } = useUnlockDialog()
+  const field = useRef<HTMLInputElement>(null)
+  const linkTitle = useId()
+  const proved = state === 'proved' && standing !== asked.standing
+
+  const close = () => useUnlockDialog.setState({ open: false })
+  useEffect(() => {
+    if (proved && open) useUnlockDialog.setState({ open: false })
+  }, [proved, open])
 
   return (
     <Dialog open={open} onOpenChange={(next) => (next ? undefined : close())}>
@@ -140,7 +182,9 @@ export function UnlockDialog() {
         onPointerDownOutside={(event) => event.preventDefault()}
         onOpenAutoFocus={(event) => {
           event.preventDefault()
-          field.current?.focus()
+          // In a low window the field would hide why it opened, or opens again.
+          const refused = state === 'rejected' || standing.linkInvalid || standing.linkUnusable
+          field.current?.focus({ preventScroll: refused })
         }}
         onCloseAutoFocus={(event) => {
           event.preventDefault()
@@ -155,40 +199,12 @@ export function UnlockDialog() {
           <DialogDescription>{t('webSetup.unlockBody')}</DialogDescription>
         </DialogHeader>
         <Refusals />
-        <section aria-labelledby={`${id}-link`} className="sp-unlock-step">
-          <h3 id={`${id}-link`}>{t('webSetup.unlockLinkStep')}</h3>
+        <section aria-labelledby={linkTitle} className="sp-unlock-step">
+          <h3 id={linkTitle}>{t('webSetup.unlockLinkStep')}</h3>
           <p>{t('webSetup.unlockLinkBody')}</p>
           <Command />
         </section>
-        <form className="sp-unlock-step" onSubmit={submit}>
-          <h3>
-            <label htmlFor={id}>{t('webSetup.unlockField')}</label>
-          </h3>
-          <p id={where}>
-            {t('webSetup.unlockWhere')} <code>{t('webSetup.unlockFile')}</code>
-          </p>
-          <div className="flex flex-wrap items-center gap-2">
-            <Input
-              id={id}
-              ref={field}
-              type="password"
-              autoComplete="off"
-              spellCheck={false}
-              aria-describedby={where}
-              value={value}
-              onChange={(e) => setValue(e.target.value)}
-              className="min-w-0 flex-[1_1_10rem] font-mono"
-            />
-            <Button type="submit" variant="primary" disabled={!value.trim()}>
-              {t('webSetup.unlockSubmit')}
-            </Button>
-            {state === 'busy' || (state === 'rejected' && held) ? (
-              <Button type="button" variant="outline" onClick={retry}>
-                {t('webSetup.unlockRetry')}
-              </Button>
-            ) : null}
-          </div>
-        </form>
+        <SecretForm field={field} />
       </DialogContent>
     </Dialog>
   )
