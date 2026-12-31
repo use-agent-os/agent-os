@@ -32,6 +32,7 @@ from agentos.tools.types import (
     current_tool_context,
 )
 from agentos.tools.write_tracking import record_workspace_file_write
+from agentos.util.checked_open import PathChangedError, open_checked
 
 log = structlog.get_logger(__name__)
 
@@ -1042,6 +1043,13 @@ def _op_label(op: PatchOp) -> str:
     return f"Delete File: {op.path}"
 
 
+def _path_changed_error(label: str) -> SafeToolError:
+    return SafeToolError(
+        f"{label} changed while it was being read; nothing was written."
+        " Read it again with read_file, then retry the patch."
+    )
+
+
 def _plan_ops(
     ops: list[PatchOp], root: Path | None = None
 ) -> tuple[list[_StagedOp], tuple[int, int, int]]:
@@ -1084,7 +1092,7 @@ def _plan_ops(
                     # CRLF file arrives with its \r intact; read_text() would
                     # fold every ending to \n and the write below would then
                     # re-emit os.linesep on every line of the file.
-                    with resolved.open("r", encoding="utf-8", newline="") as handle:
+                    with os.fdopen(open_checked(resolved), encoding="utf-8", newline="") as handle:
                         current = handle.read()
                 content = _updated_text(current, op.hunks)
                 modified += 1
@@ -1100,6 +1108,8 @@ def _plan_ops(
             raise PatchError(f"{label}: {redact_file_output(str(exc), path=op.path)}") from exc
         except ToolError:
             raise
+        except PathChangedError as exc:
+            raise _path_changed_error(label) from exc
         except (OSError, ValueError) as exc:
             # Keep the exception type — callers and tests distinguish
             # FileNotFoundError from ValueError — but say which op failed.
@@ -1121,6 +1131,13 @@ def _missing_ancestors(path: Path) -> list[Path]:
     return created
 
 
+def _read_backup(path: Path) -> bytes | None:
+    if not path.is_file():
+        return None
+    with os.fdopen(open_checked(path), "rb") as handle:
+        return handle.read()
+
+
 def _commit_staged(staged: list[_StagedOp]) -> None:
     """Write every staged op, restoring the originals if any write fails.
 
@@ -1135,7 +1152,7 @@ def _commit_staged(staged: list[_StagedOp]) -> None:
         for item in staged:
             current = item
             if item.path not in backups:
-                backups[item.path] = item.path.read_bytes() if item.path.is_file() else None
+                backups[item.path] = _read_backup(item.path)
             if item.content is None:
                 item.path.unlink()
                 continue
@@ -1149,6 +1166,8 @@ def _commit_staged(staged: list[_StagedOp]) -> None:
     except OSError as exc:
         _restore(backups, new_dirs)
         label = current.label if current is not None else "patch"
+        if isinstance(exc, PathChangedError):
+            raise _path_changed_error(label) from exc
         raise type(exc)(f"{label}: {exc}") from exc
 
 

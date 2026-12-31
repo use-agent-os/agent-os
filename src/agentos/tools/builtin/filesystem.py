@@ -1182,7 +1182,7 @@ def _require_current_view(tool_name: str, p: Path, path: str) -> None:
 
 def _read_raw_text(p: Path) -> str:
     """Read *p* with universal-newline translation off, so CRLF survives."""
-    with p.open("r", encoding="utf-8", newline="") as handle:
+    with os.fdopen(open_checked(p), encoding="utf-8", newline="") as handle:
         return handle.read()
 
 
@@ -1399,6 +1399,8 @@ async def edit_file(
     replace_all: bool = False,
 ) -> str:
     p = _resolve_path(path)
+    # Resolved before the checks: a link found on it later is not the one checked.
+    source = p.resolve()
     approval = await _gate_out_of_workspace_write("edit_file", p, path, approval_id)
     if approval is not None:
         return json.dumps(approval)
@@ -1407,7 +1409,13 @@ async def edit_file(
     _require_current_view("edit_file", p, path)
 
     loop = asyncio.get_running_loop()
-    raw = await loop.run_in_executor(None, _read_raw_text, p)
+    try:
+        raw = await loop.run_in_executor(None, _read_raw_text, source)
+    except PathChangedError as exc:
+        raise SafeToolError(
+            f"edit_file blocked: {path} changed while it was being read; nothing was written."
+            " Read it again with read_file, then retry."
+        ) from exc
     # Match against LF-only text — old_text from a model is LF-separated and
     # would miss every multi-line edit on a CRLF file — then splice the result
     # back into the raw text so the file's own endings survive.
