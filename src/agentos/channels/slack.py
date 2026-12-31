@@ -47,6 +47,7 @@ from agentos.channels.types import (
     DIRECT_1TO1_METADATA_KEY,
     NOT_TYPED_METADATA_KEY,
     ChannelHealth,
+    ConnectionReporter,
     IncomingMessage,
     OutgoingMessage,
 )
@@ -128,8 +129,7 @@ def _slack_event_not_typed(event: Mapping[str, Any]) -> bool:
         return True
     files = event.get("files")
     return isinstance(files, list) and any(
-        isinstance(item, Mapping) and item.get("subtype") in _SLACK_CLIP_SUBTYPES
-        for item in files
+        isinstance(item, Mapping) and item.get("subtype") in _SLACK_CLIP_SUBTYPES for item in files
     )
 
 
@@ -142,7 +142,7 @@ class SlackManifestError(Exception):
 
 
 @dataclass
-class SlackChannel:
+class SlackChannel(ConnectionReporter):
     """Channel adapter for Slack Web API.
 
     Inbound messages are delivered via ``enqueue`` (populated by a Slack
@@ -941,7 +941,7 @@ class SlackChannel:
                 async with websockets.connect(
                     ws_url, ping_interval=30, ping_timeout=20, max_size=None
                 ) as ws:
-                    self._connected = True
+                    self._set_connected(True)
                     backoff = 1.0
                     log.info("slack.socket_mode.connected")
                     async for raw in ws:
@@ -952,7 +952,7 @@ class SlackChannel:
                 raise
             except Exception as exc:
                 next_socket_url = None
-                self._connected = False
+                self._set_connected(False)
                 log.warning("slack.socket_mode.reconnect", error=str(exc), backoff=backoff)
                 if stop is None:
                     break
