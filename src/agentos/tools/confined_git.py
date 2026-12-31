@@ -637,7 +637,7 @@ class _Look:
             value = value if has_value else b"true"
             if key.startswith(b"hook.") and key.endswith(b".event"):
                 found.hook_events.add(value)
-            if scope in {b"system", b"global", b"command"}:
+            if scope in {b"system", b"global", b"command"} or self._came_with_git(scope, origin):
                 found.owner[key] = value
                 continue
             if scope not in {b"local", b"worktree"}:
@@ -655,6 +655,19 @@ class _Look:
             # git leaves them out when it cannot use the repository.
             raise refused(UNREADABLE_SETTINGS)
         return found
+
+    def _came_with_git(self, scope: bytes, origin: bytes) -> bool:
+        """Whether these are the settings that Apple's git brings along, as it lists them.
+
+        git gives a repository's own settings, and what they include, another scope.
+        """
+        path = _text(origin.removeprefix(b"file:"))
+        return (
+            scope == b"unknown"
+            and os.path.isabs(path)
+            and path.endswith("/usr/share/git-core/gitconfig")
+            and not self.inside(_real(Path(path)))
+        )
 
     def _settings_file(self, repo: Repository, cwd: Path, origin: bytes, first: bytes) -> str:
         """The path of the settings file git calls *origin*, known to lead nowhere outside.
