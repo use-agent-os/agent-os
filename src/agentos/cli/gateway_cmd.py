@@ -981,3 +981,31 @@ def restart_gateway(
     else:
         result = manager.restart()
     _emit_lifecycle_result(result, json_output=json_output)
+
+
+def make_api_key(*, name: str, json_output: bool) -> None:
+    """Print a new API key, once, and the entry that lets it in. Writes nothing."""
+    from pydantic import ValidationError
+
+    from agentos.gateway.api_keys import new_api_key
+    from agentos.gateway.config import GatewayApiKeyConfig
+
+    key, key_hash = new_api_key()
+    try:
+        GatewayApiKeyConfig(name=name, key_hash=key_hash)
+    except ValidationError as exc:
+        typer.echo(
+            "Error: the name takes up to 64 letters, digits, dots, dashes and underscores",
+            err=True,
+        )
+        raise typer.Exit(2) from exc
+    if json_output:
+        typer.echo(json.dumps({"name": name, "key": key, "key_hash": key_hash}))
+        return
+    typer.echo(f"API key (shown once, give it to the client): {key}")
+    typer.echo("")
+    typer.echo("Add this to the gateway's config file, then run: agentos config reload")
+    typer.echo("")
+    typer.echo("[[gateway.http.api_keys]]")
+    typer.echo(f'name = "{name}"')
+    typer.echo(f'key_hash = "{key_hash}"')

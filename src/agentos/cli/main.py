@@ -1127,6 +1127,17 @@ def gateway_restart(
     )
 
 
+@gateway_app.command("api-key")
+def gateway_api_key(
+    name: str = typer.Argument(..., help="A name to know the key by, e.g. the client it is for"),
+    json_output: bool = typer.Option(False, "--json", help="Emit machine-readable JSON"),
+) -> None:
+    """Make an API key for the OpenAI-compatible endpoints and print its config entry."""
+    from agentos.cli.gateway_cmd import make_api_key
+
+    make_api_key(name=name, json_output=json_output)
+
+
 # ── top-level commands ────────────────────────────────────────────────────────
 
 

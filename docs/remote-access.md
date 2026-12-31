@@ -318,7 +318,8 @@ half the gateway paired.
   as before.
 - **Outside `/api/`.** `/metrics` answers the gateway token alone. So do the
   OpenAI-compatible endpoints (`/v1/models`, `/v1/chat/completions`) when
-  `[gateway.http] chat_completions` is on (default off): an API client has no
+  `[gateway.http] chat_completions` is on (default off), and they answer an
+  API key (`[[gateway.http.api_keys]]`) too: an API client has no
   device key, and a turn it starts runs without the owner's standing.
   `agentos doctor` warns when both are on (`gateway.devices_chat_completions`).
 - **Turning it off.** `auth.devices` changes only from a connection that
