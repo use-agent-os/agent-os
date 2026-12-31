@@ -24,6 +24,7 @@ from unittest.mock import MagicMock
 
 import pytest
 
+from agentos import run_kinds
 from agentos.gateway.openai_compat import API_TURN_AUTHORITY, STATELESS_TURN_AUTHORITY
 from agentos.gateway.routing import (
     RouteEnvelope,
@@ -75,9 +76,13 @@ def _storage() -> Any:
     async def get(task_id: str) -> AgentTaskRecord | None:
         return rows.get(task_id)
 
+    async def listed(**_kwargs: Any) -> list[AgentTaskRecord]:
+        return list(rows.values())
+
     storage.create_agent_task = create
     storage.update_agent_task = update
     storage.get_agent_task = get
+    storage.list_agent_tasks = listed
     return storage
 
 
@@ -90,6 +95,7 @@ class _Runtime:
     def __init__(self, storage: Any | None = None) -> None:
         self.storage = storage if storage is not None else _storage()
         self.seen: list[RouteEnvelope] = []
+        self.memory_skipped: list[bool] = []
         self.gate = asyncio.Event()
         self.gate.set()
         self.runtime = TaskRuntime(storage=self.storage, turn_handler=self._handler)
@@ -98,9 +104,10 @@ class _Runtime:
         if run.message == _HOLD:
             await self.gate.wait()
         self.seen.append(run.envelope)
+        self.memory_skipped.append(run.no_memory_capture)
 
-    async def finished_turn(self, envelope: RouteEnvelope) -> str:
-        handle = await self.runtime.enqueue(envelope, "turn")
+    async def finished_turn(self, envelope: RouteEnvelope, **kwargs: Any) -> str:
+        handle = await self.runtime.enqueue(envelope, "turn", **kwargs)
         await self.runtime.wait(handle.task_id, timeout=2.0)
         return handle.task_id
 
@@ -166,6 +173,49 @@ async def test_a_wake_keeps_the_api_context_after_a_restart() -> None:
     envelope = await restarted.wake(API_SESSION, origin_task_id=origin)
 
     _assert_api_context(envelope)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("skips", [True, False])
+@pytest.mark.parametrize("restart", [False, True])
+@pytest.mark.parametrize("key", [None, "wake-1"])
+async def test_a_wake_skips_memory_capture_when_the_turn_behind_it_did(
+    skips: bool, restart: bool, key: str | None
+) -> None:
+    rt = _Runtime()
+    origin = await rt.finished_turn(_api_turn_envelope(), no_memory_capture=skips)
+    if restart:
+        rt = _Runtime(rt.storage)
+
+    await rt.wake(
+        API_SESSION,
+        provenance={"kind": "internal_system"},
+        origin_task_id=origin,
+        idempotency_key=key,
+    )
+
+    assert rt.memory_skipped[-1] is skips
+
+
+@pytest.mark.asyncio
+async def test_a_wake_of_a_wake_and_of_a_child_still_skip_memory_capture() -> None:
+    rt = _Runtime()
+    origin = await rt.finished_turn(_api_turn_envelope(), no_memory_capture=True)
+    first = await rt.runtime.send(API_SESSION, "children done", origin_task_id=origin)
+    await rt.runtime.wait(first.task_id, timeout=2.0)
+    await rt.wake(API_SESSION, origin_task_id=first.task_id)
+    assert rt.memory_skipped == [True, True, True]
+
+    # A subagent woken by its own children goes on as the subagent it is.
+    child = build_subagent_route_envelope(
+        session_key="agent:main:subagent:abc",
+        parent_session_key=API_SESSION,
+        agent_id="main",
+        authority=API_TURN_AUTHORITY,
+    )
+    origin = await rt.finished_turn(child, no_memory_capture=True, run_kind=run_kinds.SUBAGENT)
+    await rt.wake("agent:main:subagent:abc", origin_task_id=origin)
+    assert rt.memory_skipped[-1] is True
 
 
 @pytest.mark.asyncio
