@@ -1065,6 +1065,21 @@ describe('answers that just moved, or a hand that was just elsewhere', () => {
     expect(resolve).toHaveBeenCalledTimes(2)
   })
 
+  // A busy page may hand the focus back after a Tab that was meant for what closed.
+  it('take no key where a Tab right after another press brought the focus, but the next', async () => {
+    const user = setup()
+    renderWeb(<ApprovalCard item={five} />)
+    later()
+    await user.keyboard('{Escape}')
+    await goTo(user, button('Allow once'))
+    later()
+    await user.keyboard('{Enter}')
+    expect(resolve).not.toHaveBeenCalled()
+    later()
+    await user.keyboard('{Enter}')
+    expect(resolve).toHaveBeenCalledTimes(1)
+  })
+
   it.each(['let go elsewhere', 'made with the other button', 'under which the answer moved'])(
     'send nothing at Enter after a press %s',
     async (how) => {

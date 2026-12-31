@@ -12,8 +12,8 @@
 //    with Enter, Space or Escape. A press that did not count is one too, so a burst
 //    ends only with a pause. Typing in the request's own field is not a press.
 // 2. The answer stands in the window where it stood HOLD_MS ago.
-// 3. For a key: the hand brought the focus there, with Tab or with a press that
-//    counted. When the focus came by itself (a dialog closed, the window came back, a
+// 3. For a key: the hand brought the focus there, with Tab after such a pause or with a
+//    press that counted. When the focus came by itself (a dialog closed, the window came back, a
 //    card was redrawn, a field took it), the first key press after a pause is not taken.
 //
 // The second is read off the answers themselves, once in each frame while there are
@@ -140,7 +140,8 @@ function onMouseDown(e: MouseEvent): void {
 }
 
 function onKeyDown(e: KeyboardEvent): void {
-  if (e.key === 'Tab') return handMovesFocus()
+  // Right after another press it may be meant for what is going away.
+  if (e.key === 'Tab') return paused(e.timeStamp) ? handMovesFocus() : undefined
   const on = watchedAt(e.target)
   if (e.key !== 'Enter' && e.key !== ' ') {
     // Escape takes away what lay over an answer, and someone who types with the focus
