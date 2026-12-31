@@ -81,7 +81,12 @@ from agentos.session.compaction_lifecycle import (
     durable_receipt_allows_destructive_compaction,
     new_compaction_id,
 )
-from agentos.session.keys import canonicalize_session_key, normalize_agent_id, parse_agent_id
+from agentos.session.keys import (
+    canonicalize_session_key,
+    names_an_agent,
+    normalize_agent_id,
+    parse_agent_id,
+)
 from agentos.session.naming import normalize_session_name
 from agentos.session.runtime_state import evict_session_runtime_state
 from agentos.session.status_notes import status_note_of
@@ -1215,17 +1220,23 @@ def _visible_session_rows(visible: list[Any], agent_id: str | None, limit: Any) 
 
 
 def _sessions_list_agent_filter(params: dict | None) -> str | None:
-    """The normalized ``agentId`` / ``agent_id`` filter, or None when absent."""
-    raw = None
+    """The normalized ``agentId`` / ``agent_id`` filter, or None when absent.
+
+    Both names may be given when they mean the same agent.
+    """
+    wanted: set[str] = set()
     for name in ("agentId", "agent_id"):
-        if params and params.get(name) is not None:
-            raw = params[name]
-            break
-    if raw is None:
-        return None
-    if not isinstance(raw, str) or not raw.strip():
-        raise ValueError("agentId must be a non-empty string")
-    return normalize_agent_id(raw)
+        raw = (params or {}).get(name)
+        if raw is None:
+            continue
+        if not isinstance(raw, str) or not raw.strip():
+            raise ValueError(f"{name} must be a non-empty string")
+        if not names_an_agent(raw):
+            raise ValueError(f"{name} is not a valid agent id")
+        wanted.add(normalize_agent_id(raw))
+    if len(wanted) > 1:
+        raise ValueError("agentId and agent_id name different agents")
+    return wanted.pop() if wanted else None
 
 
 async def _with_pinned_sessions(
