@@ -336,11 +336,13 @@ mistaken. Look for the wording in:
   system prompt AgentOS built.
 
 With the `codex_cli` provider there is one more source, which the capture does
-not show. AgentOS tells Codex that its *built-in* shell and file patches are
-disabled in the session, because the
+not show. AgentOS tells Codex not to call its *built-in* shell and file patch
+tools, because the
 [AgentOS tools](providers-and-models.md#subscription-cli-providers) replace
-them. The model can mistake that note for a limit on the AgentOS `exec_command`
-and `apply_patch`. Check with `agentos config get llm.provider`.
+them. The note says that it does not limit the AgentOS tools, but releases up to
+2026.12.31 only said that shell commands and file patches are disabled. A model
+can mistake that for a limit on the AgentOS `exec_command` and `apply_patch`.
+Check with `agentos config get llm.provider`.
 
 After fixing the text, start a new session with `/new`: a running one can keep
 the workspace files it loaded first. Then ask for one harmless call, such as
