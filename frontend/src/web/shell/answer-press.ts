@@ -1,19 +1,27 @@
-// When an answer to a request takes a press. Something that goes away or comes can
-// bring "Allow once" under a hand that was busy with something else: the second click
-// of a double click on an attachment's X, a tap that was already on its way. So a
-// press counts only when both hold:
+// When an answer to a request takes a press. The rule:
 //
-// 1. The hand was not just somewhere else: no other press began less than HOLD_MS
-//    before it on anything but this same answer.
-// 2. The answer was not just moved under the hand: it stands in the window where it
-//    stood HOLD_MS ago.
+//   An answer is given only by a press that was meant for it. A press that does not
+//   count leaves NOTHING behind: no answer, no focus, no exemption for the next press.
+//
+// Something that goes away or comes can bring "Allow once" under a hand that was busy
+// with something else: the second click of a double click on an attachment's X, a tap
+// that was already on its way, the Enter that follows the one that closed a dialog. So
+// a press counts only when all of these hold:
+//
+// 1. The hand paused: HOLD_MS went by since the last press on anything, by pointer or
+//    with Enter, Space or Escape. A press that did not count is one too, so a burst
+//    ends only with a pause. Typing in the request's own field is not a press.
+// 2. The answer stands in the window where it stood HOLD_MS ago.
+// 3. For a key: the hand brought the focus there, with Tab or with a press that
+//    counted. When the focus came by itself (a dialog closed, the window came back, a
+//    card was redrawn, a field took it), the first key press after a pause is not taken.
 //
 // The second is read off the answers themselves, once in each frame while there are
-// any, and again at the press. Nothing has to say what may move them (a card, the
-// field, the slash menu, the window, a scroll), so nothing can be forgotten.
+// any, and again at the press; the third off where the focus goes. Nothing has to say
+// what may move them, so nothing can be forgotten.
 //
-// A press that does not count is only not taken: the button looks the same, keeps the
-// focus and is not announced as disabled.
+// A press that does not count is only not taken: the button looks the same, is not
+// announced as disabled, and the focus stays where it was.
 
 /** Longer than a double click takes by any system's default. */
 export const HOLD_MS = 500
@@ -37,12 +45,14 @@ const fields = new Set<HTMLElement>()
 const places = new WeakMap<Element, Place>()
 let frame = 0
 
-/** The presses of the last HOLD_MS, on whatever they were. */
-let recent: { on: EventTarget | null; at: number }[] = []
-/** The last press that counted: a double click on an answer is one press. */
-let taken: { on: Element; at: number } | null = null
-/** The press on an answer that has not become a click yet. */
+/** When a press on anything last began or ended. */
+let last = -Infinity
+/** The press on an answer, or in a field, that has not become a click yet. */
 let press: { on: Element; by: 'pointer' | 'key'; counts: boolean } | null = null
+/** The answer or field that the hand itself brought the focus to. */
+let meant: Element | null = null
+/** During a Tab or a press that counted: the focus that moves now is moved by the hand. */
+let byHand = false
 
 function look(el: HTMLElement): void {
   const box = el.getBoundingClientRect()
@@ -76,16 +86,16 @@ function watchFrames(): void {
   frame = requestAnimationFrame(watchFrames)
 }
 
-function counts(el: Element, at: number): boolean {
+function stands(el: Element, at: number): boolean {
   lookAtAll()
   const place = places.get(el)
-  return (
-    place !== undefined &&
-    at - place.since >= HOLD_MS &&
-    !(taken?.on === el && at - taken.at < HOLD_MS) &&
-    recent.every(({ on, at: then }) => at - then >= HOLD_MS || el.contains(on as Node | null))
-  )
+  return place !== undefined && at - place.since >= HOLD_MS
 }
+
+const paused = (at: number) => at - last >= HOLD_MS
+
+/** Whether a press that begins now finds the hand paused and the answer in its place. */
+const counts = (el: Element, at: number) => paused(at) && stands(el, at)
 
 function answerAt(target: EventTarget | null): Element | null {
   if (!(target instanceof Element)) return null
@@ -98,37 +108,87 @@ function answerAt(target: EventTarget | null): Element | null {
   return null
 }
 
+const isField = (el: unknown): el is HTMLElement => fields.has(el as HTMLElement)
+
+const watchedAt = (target: EventTarget | null) => (isField(target) ? target : answerAt(target))
+
+/** The browser moves the focus before this event is over. */
+function handMovesFocus(): void {
+  byHand = true
+  setTimeout(() => (byHand = false))
+}
+
+function onFocusIn(e: FocusEvent): void {
+  meant = byHand ? watchedAt(e.target) : null
+}
+
 function onPointerDown(e: PointerEvent): void {
-  const on = answerAt(e.target)
-  press = on && { on, by: 'pointer', counts: counts(on, e.timeStamp) }
-  recent = recent.filter(({ at }) => e.timeStamp - at < HOLD_MS)
-  recent.push({ on: e.target, at: e.timeStamp })
+  const on = watchedAt(e.target)
+  // Another button of the mouse opens a menu, it does not answer.
+  press = on && { on, by: 'pointer', counts: e.button === 0 && counts(on, e.timeStamp) }
+  last = e.timeStamp
+}
+
+/** After a pointerdown, for a touch only once it was let go. It takes the focus along. */
+function onMouseDown(e: MouseEvent): void {
+  const on = watchedAt(e.target)
+  if (!on) return
+  if (press?.on === on ? press.counts : counts(on, e.timeStamp)) {
+    meant = on
+    handMovesFocus()
+  } else if (!isField(on)) e.preventDefault()
 }
 
 function onKeyDown(e: KeyboardEvent): void {
-  if (e.key !== 'Enter' && e.key !== ' ') return
-  const on = answerAt(e.target)
+  if (e.key === 'Tab') return handMovesFocus()
+  const on = watchedAt(e.target)
+  if (e.key !== 'Enter' && e.key !== ' ') {
+    // Escape takes away what lay over an answer, and someone who types with the focus
+    // on an answer means a field.
+    if (e.key === 'Escape' || (on && !isField(on) && e.key.length === 1)) last = e.timeStamp
+    return
+  }
+  // Typing: a space between words, the Enter that takes an input method's suggestion.
+  if (isField(on) && (e.isComposing || e.key === ' ')) {
+    press = null
+    return
+  }
   // Space answers when it is let go, so keeping it down is still the one press.
   if (e.repeat && e.key === ' ' && press && press.on === on) return
-  press = on && { on, by: 'key', counts: !e.repeat && counts(on, e.timeStamp) }
+  const ready = on !== null && !e.repeat && counts(on, e.timeStamp)
+  press = on && { on, by: 'key', counts: ready && meant === on }
+  if (ready) meant = on
+  last = e.timeStamp
 }
 
-/** Let go on something else: that press will not become a click. */
+/** A letter in a field, or something pasted: the hand is there. */
+function onInput(e: Event): void {
+  if (isField(e.target) && (e as InputEvent).data !== ' ') meant = e.target
+}
+
+/** Not what the hand meant after all, though the focus may have gone there with it. */
+function forget(on: Element): void {
+  if (meant === on) meant = null
+}
+
 function onRelease(e: Event): void {
-  if (press && !press.on.contains(e.target as Node | null)) press = null
+  if (e.type === 'pointerup') last = e.timeStamp
+  // Let go on something else: that press will not become a click.
+  if (!press || press.on.contains(e.target as Node | null)) return
+  if (press.by === 'pointer') forget(press.on)
+  press = null
 }
 
 function onClick(e: MouseEvent): void {
   const on = answerAt(e.target)
-  if (!on) return
-  // A click without a press of its own comes from assistive technology or a script.
   const by = e.detail > 0 ? 'pointer' : 'key'
-  const began = press?.on === on && press.by === by ? press.counts : true
+  // A click without a press of its own comes from assistive technology or a script.
+  const began = press?.on === on && press?.by === by ? press.counts : paused(e.timeStamp)
   press = null
-  if (began && counts(on, e.timeStamp)) {
-    taken = { on, at: e.timeStamp }
-    return
-  }
+  if (!on) return
+  last = e.timeStamp
+  if (began && stands(on, e.timeStamp)) return
+  if (by === 'pointer') forget(on)
   e.preventDefault()
   e.stopImmediatePropagation()
 }
@@ -136,8 +196,11 @@ function onClick(e: MouseEvent): void {
 // On the window and in the capture phase: before anything on the page can stop them.
 const LISTENERS = [
   ['pointerdown', onPointerDown],
+  ['mousedown', onMouseDown],
   ['pointerup', onRelease],
+  ['focusin', onFocusIn],
   ['keydown', onKeyDown],
+  ['input', onInput],
   ['keyup', onRelease],
   ['click', onClick],
 ] as const
@@ -159,9 +222,9 @@ function keep(set: Set<HTMLElement>, el: HTMLElement | null) {
       window.removeEventListener(type, listener as EventListener, true)
     }
     cancelAnimationFrame(frame)
-    recent = []
+    last = -Infinity
     press = null
-    taken = null
+    meant = null
   }
 }
 
@@ -171,10 +234,9 @@ export const answerRow = (el: HTMLElement | null) => keep(rows, el)
 /** The ref of a field whose Enter answers (`enterAnswers`). */
 export const answerField = (el: HTMLElement | null) => keep(fields, el)
 
-/** Whether this key in an `answerField` answers: Enter, under the same two conditions. */
-export function enterAnswers(e: { nativeEvent: KeyboardEvent; currentTarget: Element }): boolean {
-  const { key, repeat, timeStamp } = e.nativeEvent
-  return key === 'Enter' && !repeat && counts(e.currentTarget, timeStamp)
+/** Whether this key in an `answerField` answers: an Enter that counts. */
+export function enterAnswers(e: { key: string; currentTarget: Element }): boolean {
+  return e.key === 'Enter' && press?.on === e.currentTarget && press.counts
 }
 
 /** Whether every answer there is takes a press now. */

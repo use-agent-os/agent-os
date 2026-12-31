@@ -1,11 +1,12 @@
 import { readFileSync } from 'node:fs'
 import { act, fireEvent, screen, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
-import { useState, type ReactNode } from 'react'
+import { useState, type ReactElement, type ReactNode } from 'react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { approvalMonitor, type Approval } from '@/services/approval-monitor'
 import { useConnection } from '@/stores/connection'
 import { answersFree, renderWeb, testQueryClient } from '@/test/render-web'
+import { Dialog, DialogContent } from '@/web/components/ui/dialog'
 import { HOLD_MS } from './answer-press'
 import { ApprovalCard } from './ApprovalTray'
 import { SESSIONS_QUERY_KEY } from './session-data'
@@ -571,15 +572,20 @@ describe('answers that just moved, or a hand that was just elsewhere', () => {
   const setup = () => userEvent.setup({ advanceTimers: (ms) => void vi.advanceTimersByTime(ms) })
   const later = (ms = HOLD_MS) => act(() => void vi.advanceTimersByTime(ms))
   const ANSWERS = ['Deny', 'Allow once', 'Always allow', 'Allow and switch to Auto']
+  /** With Tab, as the hand brings the focus there. */
+  const goTo = async (user: ReturnType<typeof setup>, el: HTMLElement) => {
+    for (let i = 0; i < 40 && document.activeElement !== el; i += 1) await user.tab()
+    expect(el).toHaveFocus()
+  }
   const PRESS = {
     click: (user: ReturnType<typeof setup>, el: HTMLElement) => user.click(el),
     'double click': (user: ReturnType<typeof setup>, el: HTMLElement) => user.dblClick(el),
     Enter: async (user: ReturnType<typeof setup>, el: HTMLElement) => {
-      el.focus()
+      await goTo(user, el)
       await user.keyboard('{Enter}')
     },
     Space: async (user: ReturnType<typeof setup>, el: HTMLElement) => {
-      el.focus()
+      await goTo(user, el)
       await user.keyboard(' ')
     },
   }
@@ -596,9 +602,10 @@ describe('answers that just moved, or a hand that was just elsewhere', () => {
         await user.click(button('Add a reason'))
         await press(user, button(name))
         expect(resolve).not.toHaveBeenCalled()
-        // Neither greyed nor announced as disabled meanwhile, and the focus is where it went.
+        // Neither greyed nor announced as disabled meanwhile; a pointer leaves the focus alone.
         expect(button(name)).toBeEnabled()
-        expect(button(name)).toHaveFocus()
+        const byKey = how === 'Enter' || how === 'Space'
+        expect(byKey ? button(name) : screen.getByRole('textbox')).toHaveFocus()
         later()
         expect(resolve).not.toHaveBeenCalled()
         await press(user, button(name))
@@ -744,10 +751,12 @@ describe('answers that just moved, or a hand that was just elsewhere', () => {
     await user.pointer({ keys: '[/MouseLeft]', target: button('Allow once') })
     expect(resolve).not.toHaveBeenCalled()
     // Nor a key that is kept down until it is over: a browser clicks at each repeat.
+    await goTo(user, button('Allow once'))
+    later()
     fireEvent.keyDown(button('Allow once'), { key: 'Enter', repeat: true })
     fireEvent.click(button('Allow once'))
     expect(resolve).not.toHaveBeenCalled()
-    button('Allow once').focus()
+    later()
     await user.keyboard('{Enter}')
     expect(resolve).toHaveBeenCalledTimes(1)
   })
@@ -776,9 +785,272 @@ describe('answers that just moved, or a hand that was just elsewhere', () => {
     // Opened again it is still there.
     await user.click(button('Add a reason'))
     expect(screen.getByRole('textbox')).toHaveValue('keep it')
+    // The field took the focus by itself, so the first Enter is not taken.
+    expect(screen.getByRole('textbox')).toHaveFocus()
     later()
-    screen.getByRole('textbox').focus()
+    resolve.mockClear()
+    await user.keyboard('{Enter}')
+    expect(resolve).not.toHaveBeenCalled()
+    later()
     await user.keyboard('{Enter}')
     expect(resolve).toHaveBeenLastCalledWith(five, 'deny', 'keep it')
+  })
+
+  // What is pressed first, and what the next presses of the same burst meet: for a
+  // pointer the answer that lies there now, for a key whatever has the focus.
+  const FIRST: Record<string, { ui: () => ReactElement; name: string }> = {
+    'something that goes away and hands the focus on': {
+      ui: () => {
+        function Away() {
+          const [there, setThere] = useState(true)
+          const gone = () => {
+            setThere(false)
+            button('Always allow').focus()
+          }
+          return there ? <button onClick={gone}>First</button> : null
+        }
+        return <Away />
+      },
+      name: 'First',
+    },
+    'the X of a dialog opened from an answer': {
+      ui: () => {
+        function Sheet() {
+          const [open, setOpen] = useState(false)
+          return (
+            <>
+              <i
+                onClick={() => {
+                  button('Always allow').focus()
+                  setOpen(true)
+                }}
+              />
+              <Dialog open={open} onOpenChange={setOpen}>
+                <DialogContent title="Sheet">Text</DialogContent>
+              </Dialog>
+            </>
+          )
+        }
+        return <Sheet />
+      },
+      name: 'Close',
+    },
+    'Add a reason': { ui: () => <i />, name: 'Add a reason' },
+  }
+  const HAND = {
+    mouse: (user: ReturnType<typeof setup>, el: HTMLElement) => user.click(el),
+    touch: (user: ReturnType<typeof setup>, el: HTMLElement) =>
+      user.pointer({ keys: '[TouchA]', target: el }),
+    Enter: (user: ReturnType<typeof setup>) => user.keyboard('{Enter}'),
+    Space: (user: ReturnType<typeof setup>) => user.keyboard(' '),
+  }
+  const BURSTS = Object.keys(FIRST).flatMap((first) =>
+    Object.keys(HAND).flatMap((hand) => [2, 3, 5].map((times) => [first, hand, times] as const)),
+  )
+  it.each(BURSTS)('send nothing after %s by %s, %i times', async (first, hand, times) => {
+    const { ui, name } = FIRST[first]!
+    const press = HAND[hand as keyof typeof HAND]
+    const pointer = hand === 'mouse' || hand === 'touch'
+    for (const gap of [80, 260, 450]) {
+      const user = setup()
+      const view = renderWeb(
+        <>
+          <ApprovalCard item={five} />
+          {ui()}
+        </>,
+      )
+      act(() => view.container.querySelector('i')?.click())
+      later()
+      const target = button(name)
+      if (!pointer) {
+        if (document.activeElement !== target) await goTo(user, target)
+        later()
+      }
+      await press(user, target)
+      later(gap)
+      const after = document.activeElement
+      for (let i = 1; i < times; i += 1) {
+        await press(user, button('Always allow'))
+        later(gap)
+      }
+      // The focus is where one press leaves it.
+      expect(document.activeElement).toBe(after)
+      later(600 - gap)
+      await user.keyboard('{Enter}')
+      expect(resolve, `${gap} ms apart`).not.toHaveBeenCalled()
+      view.unmount()
+    }
+  })
+
+  it('take the second key press, or a click, when the focus came by itself', async () => {
+    const user = setup()
+    renderWeb(<ApprovalCard item={five} />)
+    later()
+    act(() => button('Allow once').focus())
+    later(5000)
+    await user.keyboard('{Enter}')
+    expect(resolve).not.toHaveBeenCalled()
+    later()
+    await user.keyboard('{Enter}')
+    expect(resolve).toHaveBeenCalledTimes(1)
+    // The window that comes back gives the focus back to the same button.
+    later()
+    await goTo(user, button('Deny'))
+    fireEvent.focusIn(button('Deny'))
+    later()
+    await user.keyboard('{Enter}')
+    expect(resolve).toHaveBeenCalledTimes(1)
+    later()
+    await user.click(button('Deny'))
+    expect(resolve).toHaveBeenCalledTimes(2)
+  })
+
+  it.each(['let go elsewhere', 'made with the other button', 'under which the answer moved'])(
+    'send nothing at Enter after a press %s',
+    async (how) => {
+      const user = setup()
+      renderWeb(<ApprovalCard item={five} />)
+      later()
+      const target = button('Allow once')
+      if (how === 'let go elsewhere') {
+        await user.pointer({ keys: '[MouseLeft>]', target })
+        await user.pointer({ keys: '[/MouseLeft]', target: document.body })
+      } else if (how === 'made with the other button') {
+        await user.pointer({ keys: '[MouseRight]', target })
+      } else {
+        await user.pointer({ keys: '[MouseLeft>]', target })
+        shifted = 20
+        await user.pointer({ keys: '[/MouseLeft]', target })
+      }
+      later()
+      await user.keyboard('{Enter}')
+      expect(resolve).not.toHaveBeenCalled()
+    },
+  )
+
+  it('send nothing for a text typed with the focus on an answer', async () => {
+    const user = setup()
+    renderWeb(<ApprovalCard item={five} />)
+    later()
+    await goTo(user, button('Always allow'))
+    later()
+    for (const key of 'please go on with it') {
+      await user.keyboard(key)
+      later(130)
+    }
+    expect(resolve).not.toHaveBeenCalled()
+  })
+
+  it('take a Space that was kept down as one press', async () => {
+    const user = setup()
+    renderWeb(<ApprovalCard item={five} />)
+    later()
+    await goTo(user, button('Deny'))
+    fireEvent.keyDown(button('Deny'), { key: ' ' })
+    fireEvent.keyDown(button('Deny'), { key: ' ', repeat: true })
+    fireEvent.keyUp(button('Deny'), { key: ' ' })
+    fireEvent.click(button('Deny'))
+    expect(resolve).toHaveBeenCalledTimes(1)
+  })
+
+  it('take a key where a click brought the focus', async () => {
+    const user = setup()
+    renderWeb(<ApprovalCard item={five} />)
+    later()
+    for (const open of [true, false]) {
+      await user.click(button('Add a reason'))
+      later()
+      expect(screen.queryAllByRole('textbox')).toHaveLength(open ? 1 : 0)
+    }
+    // Closed by a click: the focus is on the button, and Enter opens it again.
+    await user.keyboard('{Enter}')
+    later()
+    await user.click(screen.getByRole('textbox'))
+    later()
+    await user.keyboard('{Enter}')
+    expect(resolve).toHaveBeenCalledExactlyOnceWith(five, 'deny')
+  })
+
+  it.each([
+    [
+      'held elsewhere and let go',
+      () => {
+        fireEvent.pointerDown(document.body)
+        later()
+        fireEvent.pointerUp(document.body)
+      },
+    ],
+    [
+      'taken over by a scroll',
+      () => {
+        fireEvent.pointerDown(document.body)
+        fireEvent.pointerCancel(document.body)
+      },
+    ],
+  ])('take no click right after a press that was %s', async (_, press) => {
+    const user = setup()
+    renderWeb(<ApprovalCard item={five} />)
+    later()
+    press()
+    await user.click(button('Allow once'))
+    expect(resolve).not.toHaveBeenCalled()
+  })
+
+  it('take two clicks of assistive technology in a row as one', () => {
+    renderWeb(<ApprovalCard item={five} />)
+    later()
+    act(() => button('Add a reason').click())
+    act(() => button('Add a reason').click())
+    expect(screen.getByRole('textbox')).toBeInTheDocument()
+  })
+
+  it('take no click where a phone’s window was just shifted', async () => {
+    const shift = { offsetLeft: 0, offsetTop: 0, scale: 1 }
+    vi.stubGlobal('visualViewport', shift)
+    const user = setup()
+    renderWeb(<ApprovalCard item={five} />)
+    later()
+    shift.offsetTop = 80
+    await user.click(button('Allow once'))
+    vi.unstubAllGlobals()
+    expect(resolve).not.toHaveBeenCalled()
+  })
+
+  it('are looked at only while there are any', () => {
+    const { unmount } = renderWeb(<ApprovalCard item={five} />)
+    const frames = vi.spyOn(window, 'requestAnimationFrame')
+    later()
+    expect(frames).toHaveBeenCalled()
+    unmount()
+    later()
+    frames.mockClear()
+    later()
+    expect(frames).not.toHaveBeenCalled()
+  })
+
+  it('take no click right after an Escape', async () => {
+    const user = setup()
+    renderWeb(<ApprovalCard item={five} />)
+    later()
+    await user.keyboard('{Escape}')
+    await user.click(button('Allow once'))
+    expect(resolve).not.toHaveBeenCalled()
+  })
+
+  it('send a reason with the Enter right after its last word', async () => {
+    const user = setup()
+    renderWeb(<ApprovalCard item={five} />)
+    later()
+    await user.click(button('Add a reason'))
+    for (const key of 'not on this one') {
+      later(100)
+      await user.keyboard(key)
+    }
+    const field = screen.getByRole('textbox')
+    // An input method's Enter takes its suggestion.
+    fireEvent.keyDown(field, { key: 'Enter', isComposing: true })
+    expect(resolve).not.toHaveBeenCalled()
+    await user.keyboard('{Enter}')
+    expect(resolve).toHaveBeenCalledExactlyOnceWith(five, 'deny', 'not on this one')
   })
 })

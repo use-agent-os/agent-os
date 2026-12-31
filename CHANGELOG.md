@@ -25,8 +25,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
   the same way. On a phone and in the tray the answers stand two by two, with
   **Deny** first. **Open session** is offered only for a request of another session.
   What each answer does has not changed; for half a second after an answer has moved, or
-  after a press on something else, it takes no press, so a double click cannot approve
-  what slid under it. While an
+  after any other press, it takes no press, so a double click cannot approve what slid
+  under it, and does not leave the focus there for the next Enter. While an
   agent has nothing to show yet, the chat says **Working on it** beside eight dots with a light that runs round them.
   The macOS app does not change. See
   [`docs/web-ui.md`](docs/web-ui.md#approvals).

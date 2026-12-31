@@ -83,10 +83,16 @@ describe('a double click with a request waiting', () => {
     const target = await test.target()
     await answersFree()
     await user.click(target)
+    const focus = document.activeElement
     // What lies there now, for every answer that it could be.
     for (const answer of within(allow.parentElement!).getAllByRole('button')) {
       if (answer.dataset.act !== 'reason') await user.click(answer)
     }
+    expect(resolve).not.toHaveBeenCalled()
+    // Nor is the focus left on an answer, for the next Enter to send it.
+    expect(focus?.isConnected ? focus : document.body).toBe(document.activeElement)
+    await answersFree()
+    await user.keyboard('{Enter}')
     expect(resolve).not.toHaveBeenCalled()
     await answersFree()
     await user.click(allow)
