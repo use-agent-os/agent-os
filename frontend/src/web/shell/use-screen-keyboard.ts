@@ -25,6 +25,8 @@ function reveal(field: Element | null): void {
     if (!/auto|scroll/.test(getComputedStyle(box).overflowY)) continue
     const { top, bottom } = field.getBoundingClientRect()
     const seen = box.getBoundingClientRect()
+    // Higher than the box: bringing its foot in could push the tapped line out.
+    if (bottom - top > seen.height - 2 * REVEAL_PX) continue
     if (bottom > seen.bottom - REVEAL_PX) box.scrollTop += bottom - seen.bottom + REVEAL_PX
     else if (top < seen.top + REVEAL_PX) box.scrollTop -= seen.top + REVEAL_PX - top
   }

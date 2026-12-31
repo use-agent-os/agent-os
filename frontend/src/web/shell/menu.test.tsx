@@ -484,6 +484,18 @@ describe('the phone’s pages', () => {
     expect(await screen.findByRole('region', region('Sessions'))).toBeInTheDocument()
   })
 
+  it('does not open under the chat’s workspace sheet', async () => {
+    phone()
+    const { router } = renderShell('/home')
+    const sheet = document.createElement('aside')
+    sheet.dataset.presentation = 'sheet'
+    main().append(sheet)
+    fireEvent.touchStart(sheet, { touches: [{ clientX: 5, clientY: 300 }] })
+    fireEvent.touchMove(sheet, { touches: [{ clientX: 90, clientY: 305 }] })
+    await act(async () => {})
+    expect(router.state.location.state).toBeNull()
+  })
+
   it('does not open behind a dialog', async () => {
     phone()
     const user = userEvent.setup()
@@ -656,10 +668,10 @@ describe('the on-screen keyboard', () => {
     expect(bar()).not.toBeVisible()
   })
 
-  it('moves with the part that is seen, and brings the field into it', async () => {
+  /** The filter of Sessions as a field at `top`, `height` px high, in a box of 400 that scrolls. */
+  async function fieldInBox(top: number, height: number) {
     phone()
     const resize = viewport()
-    const full = window.innerHeight
     const user = userEvent.setup()
     renderShell('/home')
     const list = await openPage(user, 'Sessions')
@@ -669,14 +681,57 @@ describe('the on-screen keyboard', () => {
     vi.spyOn(box, 'scrollHeight', 'get').mockReturnValue(900)
     vi.spyOn(box, 'clientHeight', 'get').mockReturnValue(400)
     vi.spyOn(box, 'getBoundingClientRect').mockReturnValue(new DOMRect(0, 0, 390, 400))
-    vi.spyOn(field, 'getBoundingClientRect').mockReturnValue(new DOMRect(0, 500, 200, 40))
+    vi.spyOn(field, 'getBoundingClientRect').mockImplementation(
+      () => new DOMRect(0, top - box.scrollTop, 200, height),
+    )
     await user.click(field)
+    return { resize, box, full: window.innerHeight }
+  }
+  const drawn = () => act(() => new Promise<void>((done) => requestAnimationFrame(() => done())))
+
+  it('moves with the part that is seen, and brings the field into it', async () => {
+    const { resize, box, full } = await fieldInBox(500, 40)
     resize(full - 300, { offsetTop: 90 })
     const root = document.documentElement.style
     expect(root.getPropertyValue('--shell-top')).toBe('90px')
     expect(root.getPropertyValue('--shell-bottom')).toBe('210px')
     // 540 is its foot, 388 the lowest it may have.
     await waitFor(() => expect(box.scrollTop).toBe(152))
+    // Once: from then on the user scrolls, also while the page is panned.
+    box.scrollTop = 40
+    resize(full - 300, { offsetTop: 60 })
+    await drawn()
+    expect(box.scrollTop).toBe(40)
+    // The keyboard got its bar of words: again.
+    resize(full - 340)
+    await drawn()
+    expect(box.scrollTop).toBe(152)
+  })
+
+  it.each([
+    ['fits just so: all of it', 376, 288],
+    ['does not fit: nothing moves, the tapped line stays', 377, 0],
+  ])('a field that %s', async (_, height, scrolled) => {
+    const { resize, box, full } = await fieldInBox(300, height)
+    resize(full - 300)
+    await drawn()
+    expect(box.scrollTop).toBe(scrolled)
+    resize(full - 340)
+    await drawn()
+    expect(box.scrollTop).toBe(scrolled)
+  })
+
+  it('is seen when a phone is turned upright with it open', async () => {
+    const width = resizable()
+    const resize = viewport()
+    renderShell('/home')
+    width('wide')
+    const field = document.body.appendChild(document.createElement('textarea'))
+    act(() => field.focus())
+    resize(window.innerHeight - 300)
+    width('phone')
+    expect(bar()).not.toBeVisible()
+    field.remove()
   })
 
   it('leaves nothing on the root when the window gets wide with the keyboard open', async () => {
