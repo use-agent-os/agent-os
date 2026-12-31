@@ -4,6 +4,7 @@ import { ModalShell } from '@/components/ModalShell'
 import { PERMISSION_CHOICES, type PermissionChoice } from '@/services/approval-monitor'
 import {
   buildSavePayload,
+  deliveryFormFromJob,
   parseCron,
   resolveTarget,
   seedForm,
@@ -26,6 +27,7 @@ import { DEFAULT_AGENT } from '~/views/chat/home-targets'
 import {
   agentChoices,
   DEFAULT_NATURAL,
+  defaultEverySeconds,
   localTimeZone,
   naturalToCron,
   seedBuilder,
@@ -82,13 +84,19 @@ export function JobSheet({
   const job = state.kind === 'edit' ? state.job : null
   const isEdit = job !== null
   const [form, setForm] = useState<CronForm>(() => {
-    const seeded = seedForm(job, state.kind === 'create' ? state.template : null, '')
+    const template = state.kind === 'create' ? state.template : null
+    const seeded = seedForm(job, template, '')
+    // A duplicate goes where its original goes. A webhook token is never read
+    // back, so it has to be typed again.
+    if (template?.delivery) Object.assign(seeded, deliveryFormFromJob(template))
     if (!isEdit && !seeded.tz) seeded.tz = localTimeZone()
     // The builder opens on "every day at 09:00"; the expression must say so
     // too, or a job saved untouched would have no schedule at all.
     if (!isEdit && seeded.scheduleKind === 'cron' && !seeded.cron.trim()) {
       seeded.cron = naturalToCron(DEFAULT_NATURAL)
     }
+    // Same for Interval, which opens on 15 minutes for a job that has none.
+    if (!seeded.every.trim()) seeded.every = defaultEverySeconds()
     return seeded
   })
   const [builder, setBuilder] = useState<BuilderState>(() => seedBuilder(form, isEdit))
