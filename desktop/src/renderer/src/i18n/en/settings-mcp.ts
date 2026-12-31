@@ -57,6 +57,9 @@ export const mcp = {
   'settings.mcp.signIn.notOpened':
     'The browser did not open. Try again, or sign in from the web console.',
   'settings.mcp.signIn.expired': 'The sign-in was not finished in time. Start it again.',
+  'settings.mcp.signIn.refused':
+    'The sign-in was refused in the browser. Start it again to allow access.',
+  'settings.mcp.signIn.failed': 'The gateway could not finish the sign-in. Start it again.',
   'settings.mcp.signOut': 'Sign out',
   'settings.mcp.signOut.label': 'Sign out of {name}',
   'settings.mcp.signingOut': 'Signing out…',

@@ -277,6 +277,11 @@ change up.
 - **Sign-in.** The gateway waits up to 10 minutes for the browser to come back
   from the provider. After that, or as soon as the provider refuses (for
   example, access denied), the sign-in ends: start it again from Settings › MCP.
+  Until then the server's row in `mcp.status` has `signInError`: `refused` (the
+  browser came back without access), `expired` (nobody came back in time) or
+  `failed` (any other error before the sign-in was saved). It is `null`
+  otherwise, also after a sign-in the user cancelled in the app, and after a
+  gateway restart.
 - **What is left alone.** OAuth servers that are not signed in wait for the
   user. Disabled servers are never retried. `mcp.connect`, `mcp.disconnect` and
   `mcp.oauth.clear` take a server over from the background retry, and a

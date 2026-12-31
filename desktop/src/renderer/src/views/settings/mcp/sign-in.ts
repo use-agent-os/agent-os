@@ -3,6 +3,7 @@ import { fetchBootstrap, type Bootstrap } from '@/lib/bootstrap'
 import { t } from '~/i18n'
 import { desktopApi } from '~/lib/desktop-api'
 import { useGateway } from '~/stores/gateway'
+import type { McpStatus } from './logic'
 
 /**
  * Settings › MCP: signing in to a server. The provider sends the system
@@ -120,22 +121,30 @@ export async function cancelSignIn(rpc: Rpc, gateway: string, name: string): Pro
   await rpc.call('mcp.oauth.complete', { state: wait.state, error: 'cancelled' }).catch(() => {})
 }
 
-/** Compare the waiting sign-ins with what the gateway last said, and end those that are over. */
+/**
+ * Compare the waiting sign-ins with what the gateway last said, and end those
+ * that are over. *asked*: the ones that waited when it was asked, as the answer
+ * may still hold the failure of the one before a sign-in that began since.
+ */
 export function settleSignIns(
   gateway: string,
-  statusOf: (name: string) => { connected?: boolean; authenticated?: boolean } | undefined,
-): { done: string[]; expired: string[] } {
+  statusOf: (name: string) => McpStatus | undefined,
+  asked: Record<string, SignIn> | undefined,
+): { done: string[]; failed: Record<string, 'refused' | 'expired' | 'failed'> } {
   const { waits, put } = useSignIns.getState()
-  const over = { done: [] as string[], expired: [] as string[] }
+  const over: ReturnType<typeof settleSignIns> = { done: [], failed: {} }
   const now = Date.now()
   for (const [name, wait] of Object.entries(waits[gateway] ?? {})) {
     const status = statusOf(name)
     if (status?.connected) {
       over.done.push(name)
       put(gateway, name, null)
+    } else if (status?.signInError && asked?.[name]?.state === wait.state) {
+      over.failed[name] = status.signInError
+      put(gateway, name, null)
     } else if (now >= wait.until) {
       // Signed in without a connection is the row's to say.
-      if (!status?.authenticated) over.expired.push(name)
+      if (!status?.authenticated) over.failed[name] = 'expired'
       put(gateway, name, null)
     } else if (status?.authenticated && wait.until > now + CONNECT_MS) {
       put(gateway, name, { ...wait, until: now + CONNECT_MS })
