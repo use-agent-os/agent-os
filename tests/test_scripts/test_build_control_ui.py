@@ -7,6 +7,7 @@ import subprocess
 import sys
 import tarfile
 import tomllib
+import zipfile
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -198,6 +199,83 @@ def test_every_vendored_license_in_the_repo_exists_and_carries_a_copyright() -> 
         text = (vendored_dir / filename).read_text(encoding="utf-8")
         assert "Copyright" in text, f"{package_name} vendored license has no copyright line"
         assert "Permission is hereby granted" in text
+
+
+def add_vendored_logo(frontend: Path) -> Path:
+    logo_dir = frontend / "src" / "assets" / "logos"
+    logo_dir.mkdir()
+    (logo_dir / "mark.svg").write_text("<svg/>\n", encoding="utf-8")
+    license_path = logo_dir / "LICENSE.txt"
+    license_path.write_text("Logo license fixture.\n", encoding="utf-8")
+    return license_path
+
+
+def test_license_bundle_carries_the_notices_of_vendored_assets(tmp_path: Path) -> None:
+    module = load_script()
+    frontend, _ = write_frontend_fixture(tmp_path)
+    add_vendored_logo(frontend)
+
+    bundle = module.render_third_party_licenses(frontend)
+
+    assert b"Bundled asset license: logos/LICENSE.txt\n" in bundle
+    assert b"Logo license fixture.\n" in bundle
+
+
+def test_vendored_assets_without_a_notice_fail_the_build(tmp_path: Path) -> None:
+    module = load_script()
+    frontend, _ = write_frontend_fixture(tmp_path)
+    add_vendored_logo(frontend).unlink()
+
+    with pytest.raises(module.ControlUIError, match="have no license file"):
+        module.render_third_party_licenses(frontend)
+
+
+def test_repository_logos_keep_their_notice() -> None:
+    module = load_script()
+    frontend = REPO_ROOT / "frontend"
+
+    notices = module.bundled_asset_licenses(frontend)
+
+    harness = frontend / "src" / "assets" / "harness" / "LICENSE.txt"
+    assert harness in notices
+    assert "Copyright (c) 2023 LobeHub" in harness.read_text(encoding="utf-8")
+
+
+def test_verify_rejects_a_bundle_without_an_asset_notice(tmp_path: Path) -> None:
+    module = load_script()
+    frontend, _ = write_frontend_fixture(tmp_path)
+    dist = write_dist_fixture(tmp_path)
+    module.generate_third_party_licenses(frontend, dist)
+    add_vendored_logo(frontend)
+
+    with pytest.raises(module.ControlUIError, match="logos/LICENSE.txt"):
+        module.verify_control_ui(tmp_path)
+
+    module.generate_third_party_licenses(frontend, dist)
+    module.verify_control_ui(tmp_path)
+
+
+def test_verify_archive_rejects_a_wheel_without_an_asset_notice(tmp_path: Path) -> None:
+    module = load_script()
+    frontend, _ = write_frontend_fixture(tmp_path)
+    dist = write_dist_fixture(tmp_path)
+    module.generate_third_party_licenses(frontend, dist)
+
+    def write_wheel(name: str) -> Path:
+        wheel = tmp_path / name
+        with zipfile.ZipFile(wheel, "w") as archive:
+            for path in sorted(dist.rglob("*")):
+                if path.is_file():
+                    archive.write(path, path.relative_to(tmp_path / "src").as_posix())
+        return wheel
+
+    stale = write_wheel("stale.whl")
+    add_vendored_logo(frontend)
+    with pytest.raises(module.ControlUIError, match="logos/LICENSE.txt"):
+        module.verify_archive(stale, frontend)
+
+    module.generate_third_party_licenses(frontend, dist)
+    module.verify_archive(write_wheel("current.whl"), frontend)
 
 
 def test_verify_requires_license_bundle_and_runtime_relative_assets(tmp_path: Path) -> None:
