@@ -660,14 +660,16 @@ def _approval_params(
 ) -> dict[str, Any]:
     """The approval row. ``estimateUsd`` is the upper bound the run is capped at.
 
-    An agent can choose the flow's name and the overrides, so the warning states
-    the price, the limit and an earlier "no" before it shows any of them.
+    An agent can choose the flow's name and the overrides, so the warning and
+    the command line (all a chat channel shows) state the price, the limit and an
+    earlier "no" before any of them.
     """
     from agentos.flows.types import price_upper_usd
 
     estimate_usd = price_upper_usd(total) if total else None
     limit = _usd(limit_usd)
     if estimate_usd is None:
+        shown = "cost unknown"
         cost = (
             "the cost of this run cannot be estimated; agents may spend up to "
             f"{limit} per run without asking"
@@ -677,19 +679,23 @@ def _approval_params(
         costs = "is free" if shown == "free" else f"costs an estimated {shown}"
         side = "above" if estimate_usd > limit_usd else "within"
         cost = f"this run {costs}, {side} the {limit} agents may spend per run without asking"
+    facts = f"{shown}, limit {limit}"
     if declined_minutes_ago is None:
         said = f"{cost[0].upper()}{cost[1:]}."
     else:
         when = "just now" if declined_minutes_ago < 1 else f"{declined_minutes_ago} min ago"
+        facts += f", declined {when}"
         said = (
             f"You declined a run of this Image Flow {when} and the agent asks again: {cost}. "
             "Approve only if you want it run now."
         )
     name = _quoted(str(doc.get("name") or doc["id"]))
     warning = f"{said} Image Flow {name}{_override_text(overrides)}."
+    # Channels put the command between backticks: the name must not close them.
+    in_code = name.replace("`", "\\x60")
     return {
         "toolName": _APPROVAL_TOOL,
-        "command": f"flow_run {doc.get('name') or doc['id']}",
+        "command": f"flow_run ({facts}) {in_code}",
         "args": _approval_args(doc, inputs, overrides),
         "estimateUsd": estimate_usd,
         "limitUsd": limit_usd,

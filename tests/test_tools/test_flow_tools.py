@@ -20,7 +20,9 @@ from agentos.flows import reset_flow_service, set_flow_service
 from agentos.flows.models import REGISTRY, ModelRegistry
 from agentos.flows.service import FlowService
 from agentos.flows.surplus import SNAPSHOT_ENTRIES
+from agentos.gateway.approval_channel_relay import prompt_fields
 from agentos.gateway.approval_queue import get_approval_queue, reset_approval_queue
+from agentos.gateway.channel_dispatch import _channel_approval_prompt_text
 from agentos.gateway.tools_invoke import is_hard_denied
 from agentos.tools.builtin import control
 from agentos.tools.builtin import flows as flow_tools
@@ -612,6 +614,14 @@ _SAID = {
 }
 
 
+#: What each form of the command line says before it shows the name.
+_LINE = {
+    "above": "flow_run (~$0.27, limit $0.10) ",
+    "unknown": "flow_run (cost unknown, limit $0.10) ",
+    "declined": "flow_run (~$0.27, limit $0.10, declined just now) ",
+}
+
+
 async def _ask(
     make_service, form: str, *, name: str = "Poster", **fields: Any
 ) -> tuple[dict[str, Any], dict[str, Any], dict[str, Any]]:
@@ -649,6 +659,10 @@ async def test_a_forged_price_never_stands_before_the_real_one(
     quoted = "'Poster', this run" if forged == "size" else "\"Poster' for an estimated $0.004,"
     assert agent_text.startswith(quoted)
     assert "$0.004" in agent_text
+    # The command line stands above the warning, and is all a chat channel shows.
+    assert asked["command"].startswith(_LINE[form] + quoted.removesuffix(", this run"))
+    entry = get_approval_queue().get(asked["approval_id"])
+    assert entry.params["command"] == asked["command"]
 
 
 @pytest.mark.parametrize("form", list(_SAID))
@@ -658,6 +672,24 @@ async def test_an_ordinary_warning_reads_in_full(make_service, ctx, form: str) -
     assert asked["warning"] == (
         f"{_SAID[form]} Image Flow \"Key's poster\", this run only: node 'i': count 4, size 'auto'."
     )
+    assert asked["command"] == f'{_LINE[form]}"Key\'s poster"'
+
+
+async def test_a_chat_channel_shows_the_real_price_and_the_name_stays_in_its_quotes(
+    make_service, ctx
+) -> None:
+    asked, _flow, _one_off = await _ask(make_service, "above", name=f"Po`ster``` {_FORGED}")
+
+    text = _channel_approval_prompt_text(
+        prompt_fields(get_approval_queue().get(asked["approval_id"]))
+    )
+
+    head, line, tail = text.split("`")  # no backtick but the channel's own two
+    assert head == "⚠️ Tool 'flow_run' requires human approval:\n\n" and tail == ""
+    assert line.startswith(
+        r"flow_run (~$0.27, limit $0.10) 'Po\x60ster\x60\x60\x60 for an estimated $0.004, "
+    )
+    assert line.endswith("…'")
 
 
 async def test_a_run_under_the_limit_after_a_no_says_it_is_within_it(make_service, ctx) -> None:
@@ -672,6 +704,12 @@ async def test_a_run_under_the_limit_after_a_no_says_it_is_within_it(make_servic
         "costs an estimated ~$0.067, within the $0.10 agents may spend per run without asking. "
         "Approve only if you want it run now. Image Flow 'Test'."
     )
+    assert asked["command"] == "flow_run (~$0.067, limit $0.10, declined just now) 'Test'"
+    # Minutes later both say how long ago that was.
+    flow_tools._denials[flow_tools._denial_key(ctx, flow["id"])] -= 200
+    later = json.loads(await flow_tools.flow_run(flow=flow["id"]))
+    assert later["command"] == "flow_run (~$0.067, limit $0.10, declined 3 min ago) 'Test'"
+    assert later["warning"].startswith("You declined a run of this Image Flow 3 min ago and")
 
 
 @pytest.mark.parametrize(
