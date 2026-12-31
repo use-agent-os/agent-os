@@ -14,6 +14,7 @@ from agentos.trading.chains import BASE, NATIVE_ADDRESS, ROBINHOOD
 from tests.test_trading.fakes import (
     AGENTOS_BRIDGE,
     BRIDGE_NATIVE,
+    BRIDGE_SOURCE_IDS,
     FakeDexBridge,
     bridge_calldata,
     bridge_fixture,
@@ -53,7 +54,7 @@ def _recode(quote: bridge.BridgeQuote, route: bridge.BridgeRoute, **change: Any)
     """Re-encode the quote's calldata with one field of ``BridgeParams`` changed."""
     assert quote.transaction is not None and quote.order_id and quote.expires_at
     fields: dict[str, Any] = {
-        "source": quote.source,
+        "source": BRIDGE_SOURCE_IDS[quote.source],
         "token": bridge.token_param(route.token_in.address),
         "amount": quote.amount_raw,
         "net": quote.net_raw,
@@ -308,6 +309,27 @@ def test_calldata_for_any_other_order_is_refused(
     with pytest.raises(bridge.BridgeError, match=fragment) as info:
         _sign(quote, ETH_ROUTE, ETH_RAW)
     assert info.value.code == code
+
+
+def test_an_across_quote_deposits_under_the_id_of_its_current_contract() -> None:
+    quote = _parse("quote_eth_base_to_rh", ETH_ROUTE, ETH_RAW)
+    quote.source = "across"
+    _recode(quote, ETH_ROUTE)
+
+    tx = _sign(quote, ETH_ROUTE, ETH_RAW)
+
+    assert bytes.fromhex(tx["data"][10:74]).rstrip(b"\0") == b"across-v5"
+
+
+def test_the_id_of_the_contract_across_has_replaced_is_refused() -> None:
+    """``across`` still names the old deposit contract on AgentOSBridge."""
+    quote = _parse("quote_eth_base_to_rh", ETH_ROUTE, ETH_RAW)
+    quote.source = "across"
+    _recode(quote, ETH_ROUTE, source="across")
+
+    with pytest.raises(bridge.BridgeError, match="does not deposit into across") as info:
+        _sign(quote, ETH_ROUTE, ETH_RAW)
+    assert info.value.code == "trading.tx_failed"
 
 
 def test_the_deadline_must_be_ahead_and_not_far_ahead() -> None:

@@ -714,7 +714,7 @@ class TestExecute:
         assert done["provider"] == "across" and done["bridge"]["sourceLabel"] == "Across"
         # The signed call deposits into Across, and the fill is asked of Across.
         call = decode_fake_raw(base_chain.sent[-1])
-        assert call["data"][10:74] == b"across".hex().ljust(64, "0")
+        assert call["data"][10:74] == b"across-v5".hex().ljust(64, "0")
         polls = [c["params"] for c in fake_bridge.calls if c["path"] == "/v1/bridge/status"]
         assert polls and {p["source"] for p in polls} == {"across"}
         withdraw = service.ledger.list_entries(wallet=wallet.lower(), kind="withdraw")[0]
