@@ -72,18 +72,47 @@ describe('where the user is', () => {
     expect(marked()).toEqual([expected])
   })
 
-  it('the rail brings the marked item into sight, for a window too low for all of them', async () => {
-    const shown: (string | null)[] = []
-    vi.spyOn(Element.prototype, 'scrollIntoView').mockImplementation(function (this: Element) {
-      shown.push(this.getAttribute('aria-label'))
+  // jsdom lays nothing out: items of 40 px in a box of the given height, scrolled as it is.
+  function lay(boxHeight: number) {
+    vi.spyOn(Element.prototype, 'getBoundingClientRect').mockImplementation(function (
+      this: Element,
+    ) {
+      const box = this.closest('.rail-pages')
+      if (!box) return new DOMRect()
+      if (box === this) return new DOMRect(0, 100, 60, boxHeight)
+      const at = [...box.children].indexOf(this)
+      return new DOMRect(0, 108 + at * 40 - box.scrollTop, 44, 40)
     })
-    const { router } = renderShell('/usage')
+  }
+  const pagesBox = () => document.querySelector<HTMLElement>('.rail-pages')!
+
+  it('a low window shows the marked item, by moving only the pages of the rail', async () => {
+    const elsewhere = vi.spyOn(Element.prototype, 'scrollIntoView')
+    lay(136)
+    const { router } = renderShell('/home')
+    await screen.findByRole('navigation', { name: 'Main navigation' })
+    // Home is in sight as it is.
+    expect(pagesBox().scrollTop).toBe(0)
+    await act(() => router.navigate('/timeline'))
+    // Eight pixels of the box fade out at either end.
+    await waitFor(() => {
+      const { top, bottom } = barItem('Timeline', 'link').getBoundingClientRect()
+      expect([top >= 108, bottom <= 228]).toEqual([true, true])
+    })
+    await act(() => router.navigate('/home'))
+    await waitFor(() => {
+      const { top, bottom } = barItem('Home', 'link').getBoundingClientRect()
+      expect([top >= 108, bottom <= 228]).toEqual([true, true])
+    })
+    expect(elsewhere.mock.contexts.filter((el) => menu().contains(el as Node))).toEqual([])
+  })
+
+  it('a window with room for every item never moves them', async () => {
+    lay(600)
+    const { router } = renderShell('/home')
     await screen.findByRole('navigation', { name: 'Main navigation' })
     await act(() => router.navigate('/timeline'))
-    expect(shown.filter((name) => name === 'Usage' || name === 'Timeline')).toEqual([
-      'Usage',
-      'Timeline',
-    ])
+    expect(pagesBox().scrollTop).toBe(0)
   })
 
   it('an open pane is no second mark on another page', async () => {

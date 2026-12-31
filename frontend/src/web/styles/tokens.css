@@ -84,7 +84,7 @@
     0 4px 18px -2px rgb(204 255 0 / 0.3);
 
   /* The list pane beside the menu, and the tint of its current row. */
-  --pane-bg: linear-gradient(180deg, #1b1d10 0%, #101210 45%, #181e1c 100%);
+  --pane-bg: linear-gradient(180deg, #1b1d10 0%, #101210 45%, #181e1c 100%) #101210;
   --row-current: rgb(204 255 0 / 0.08);
 
   /* The page atmosphere under a page header (base.css): dot grid, lime wash
@@ -218,7 +218,7 @@
   --radius-overlay: 16px;
 
   /* The menu, the same in both themes. */
-  --rail-bg: linear-gradient(180deg, #23260c 0%, #0b0c06 45%, #232c29 100%);
+  --rail-bg: linear-gradient(180deg, #23260c 0%, #0b0c06 45%, #232c29 100%) #0b0c06;
   --rail-ink: #a3ad74;
   --rail-tip-bg: #ccff00;
   --rail-tip-ink: #0f1400;

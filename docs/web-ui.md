@@ -147,7 +147,8 @@ The console is chat-first. On screens 768 px wide and wider it has three columns
 - **List pane**: the Sessions list. **Sessions** in the menu, or Ctrl+B (⌘B on
   macOS), hides and shows it. **View all** at its head opens the Sessions page.
   Drag its edge (or focus the edge and use the arrow keys) to resize it; the
-  width is remembered by the browser. A fresh load always starts with the pane
+  width is remembered by the browser. In a narrow window the pane is drawn
+  narrower, so the page keeps at least 440 px (the pane at least 240). A fresh load always starts with the pane
   open. Settings has its own section list, so the pane steps aside while a
   Settings page is open (**Sessions** still reopens it) and comes back when you
   leave.

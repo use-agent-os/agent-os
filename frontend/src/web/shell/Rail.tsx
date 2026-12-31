@@ -17,6 +17,9 @@ const AgentSwitcher = lazy(async () => ({
 }))
 const StatusMenu = lazy(async () => ({ default: (await import('./StatusMenu')).StatusMenu }))
 
+/** Where the pages fade out at the ends of their box (shell.css `.rail-pages`), in px. */
+const EDGE_PX = 8
+
 function MenuPlaceholder({ label }: { label: string }) {
   return (
     <Button variant="ghost" size="icon" aria-label={label} aria-busy="true" className="rail-item" />
@@ -37,10 +40,16 @@ export function Rail() {
   const { pathname } = useLocation()
   const sessions = t('webShell.pageSessions')
 
-  // In a window too low for every item the pages scroll: the marked one is in sight.
+  // In a window too low for every item the pages scroll: the marked one is in
+  // sight. Only this box moves: `scrollIntoView` would move what is around it too.
   const pages = useRef<HTMLDivElement>(null)
   useEffect(() => {
-    pages.current?.querySelector('[aria-current]')?.scrollIntoView({ block: 'nearest' })
+    const box = pages.current
+    const item = box?.querySelector('[aria-current]')?.getBoundingClientRect()
+    if (!box || !item) return
+    const { top, bottom } = box.getBoundingClientRect()
+    if (item.top < top + EDGE_PX) box.scrollTop += item.top - top - EDGE_PX
+    else if (item.bottom > bottom - EDGE_PX) box.scrollTop += item.bottom - bottom + EDGE_PX
   }, [pathname])
 
   return (

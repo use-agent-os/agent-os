@@ -126,7 +126,6 @@
     padding-block: 6px;
     overflow-y: auto;
     overscroll-behavior: contain;
-    scroll-padding-block: 10px;
     scrollbar-width: none;
     mask-image: linear-gradient(transparent, #000 8px calc(100% - 8px), transparent);
   }
@@ -291,6 +290,12 @@
   min-height: 0;
   margin-block: var(--panel-gap);
   margin-right: 6px;
+  /* In a narrow window it gives way, down to its smallest width, before the page
+     gets narrower than 440 px. */
+  max-width: max(
+    var(--list-pane-min),
+    calc(100vw - var(--rail-width) - 2 * var(--panel-gap) - 6px - 440px)
+  );
   border-radius: var(--panel-radius);
   background: var(--pane-bg);
 }
@@ -452,6 +457,14 @@
 }
 .app-shell[data-foot='bar'] {
   --shell-bottom: calc(var(--phone-bar) + env(safe-area-inset-bottom));
+}
+/* An approval card and a long message are together taller than what the keyboard
+   leaves: then the card goes under the composer, not Send under the keyboard. */
+.app-shell[data-foot='keyboard'] .chat-column:has(.chat-composer) {
+  position: sticky;
+  bottom: 0;
+  z-index: 1;
+  background: var(--surface-0);
 }
 /* The page under Sessions or More has no docked bar to keep clear. */
 .app-shell[data-phone-page] {
