@@ -1340,6 +1340,8 @@ export function buildSavePayload(
   const deliveryResult = buildDelivery(form)
   if (!deliveryResult.ok) return deliveryResult
   if (deliveryResult.delivery !== null) payload.delivery = deliveryResult.delivery
+  // Left out, the block keeps what the job has: an alert switched off is said.
+  else if (deliveryFormFromJob(editingJob).fdMode) payload.delivery = { failureDestination: null }
 
   if (sessionTarget === 'current') {
     const boundSessionKey = targetSessionKey || activeSessionKey || jobSessionKey(editingJob)

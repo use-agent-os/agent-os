@@ -99,7 +99,8 @@ def _job_to_wire(j: Any) -> dict[str, Any]:
     # Webhook delivery is permitted for any sessionTarget (including main); only
     # channel/announce modes are suppressed for main because the heartbeat
     # pipeline handles routing there. Suppressing webhook for main caused
-    # round-trip data loss on read-back.
+    # round-trip data loss on read-back. A job without a route is shown as it
+    # is too: it may still have a failure destination, which is valid for main.
     if session_target == "main" and raw_delivery is not None:
         if isinstance(raw_delivery, dict):
             mode_value = raw_delivery.get("mode") or ""
@@ -107,7 +108,7 @@ def _job_to_wire(j: Any) -> dict[str, Any]:
             mode_attr = getattr(raw_delivery, "mode", None)
             mode_value = getattr(mode_attr, "value", "") or str(mode_attr or "")
         mode_norm = mode_value.strip().lower() if isinstance(mode_value, str) else ""
-        delivery = raw_delivery if mode_norm == "webhook" else None
+        delivery = raw_delivery if mode_norm in ("webhook", "none") else None
     else:
         delivery = raw_delivery
     text = payload_text(payload, session_target)
@@ -1527,7 +1528,13 @@ async def _handle_cron_update(params: dict | None, ctx: RpcContext) -> dict[str,
         current_delivery = current_job.delivery or DeliveryConfig()
         current_ws_topic = current_delivery.ws_topic
         if isinstance(delivery_raw, dict) and delivery_raw.get("mode") == "none":
-            patch["delivery"] = DeliveryConfig()
+            # No route for the result; the block may still name where failures go.
+            patch["delivery"] = DeliveryConfig(
+                ws_topic=current_ws_topic,
+                failure_destination=_build_failure_destination(
+                    delivery_raw.get("failureDestination")
+                ),
+            )
         elif _is_webhook_delivery(delivery_raw):
             new_delivery = _build_webhook_delivery(delivery_raw)
             new_delivery.ws_topic = current_ws_topic
@@ -1548,9 +1555,10 @@ async def _handle_cron_update(params: dict | None, ctx: RpcContext) -> dict[str,
                     delivery_raw.get("failureDestination")
                 ),
             )
-        elif isinstance(delivery_raw, dict) and delivery_raw.get("failureDestination") is not None:
+        elif isinstance(delivery_raw, dict) and "failureDestination" in delivery_raw:
             # Standalone FD patch: keep the existing primary delivery target,
-            # only update the failure_destination side.
+            # only update the failure_destination side. An explicit null turns
+            # the failure destination off.
             existing = current_delivery
             patch["delivery"] = DeliveryConfig(
                 mode=existing.mode,

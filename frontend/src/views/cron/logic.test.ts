@@ -846,6 +846,23 @@ describe('buildSavePayload', () => {
     )
     expect(res.ok && res.payload.sessionTarget).toBe('main')
   })
+  it('edit: switching the failure alert off is sent when the delivery is the default', () => {
+    const job: RawJob = {
+      id: 'job-9',
+      name: 'X',
+      expression: '* * * * *',
+      delivery: {
+        mode: 'origin',
+        failureDestination: { mode: 'webhook', webhookUrl: 'https://h' },
+      },
+    }
+    const off = buildSavePayload({ ...seedForm(job, null, ''), fdMode: '' }, job, '')
+    expect(off.ok && off.payload.delivery).toEqual({ failureDestination: null })
+    // A job without an alert still sends no delivery block.
+    const plain = { ...job, delivery: { mode: 'origin' } }
+    const none = buildSavePayload(seedForm(plain, null, ''), plain, '')
+    expect(none.ok && none.payload).not.toHaveProperty('delivery')
+  })
   it('propagates a delivery validation error before saving', () => {
     expect(
       buildSavePayload(form({ name: 'X', cron: '* * * * *', deliveryMode: 'webhook' }), null, ''),
