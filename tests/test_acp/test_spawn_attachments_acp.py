@@ -679,12 +679,17 @@ async def test_a_spawn_that_loses_the_race_for_the_last_room_starts_without_the_
 
     from agentos.acp import attachments as acp_att
 
-    both_checked = threading.Barrier(2, timeout=5)
+    both_checked = threading.Barrier(2, timeout=60)
+    both_asked = threading.Barrier(2, timeout=60)
     real_write = acp_att.write_snapshot
 
     def _write_together(*args, **kwargs):
         both_checked.wait()  # both spawns passed the pre-check
-        return real_write(*args, **kwargs)
+        try:
+            return real_write(*args, **kwargs)
+        finally:
+            # Else the first turn may read its image, and so make room, before the other asks.
+            both_asked.wait()
 
     monkeypatch.setattr(acp_att, "write_snapshot", _write_together)
     async with acp_rig(tmp_path) as rig:
@@ -695,7 +700,7 @@ async def test_a_spawn_that_loses_the_race_for_the_last_room_starts_without_the_
             *(_spawn(task="look", acp_agent="claude", attachments=["diagram.png"]) for _ in "ab")
         )
         for out in outs:
-            await rig.task_runtime.wait(out["task_id"], timeout=5)
+            await rig.task_runtime.wait(out["task_id"], timeout=60)
 
         turns = sorted(rig.runtime.turn_attachments, key=lambda items: items[0]["type"])
         [[image], [note]] = turns
