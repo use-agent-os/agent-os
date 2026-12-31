@@ -272,6 +272,19 @@ describe('save bar', () => {
     await waitFor(() => expect(router.state.location.pathname).toBe('/home'))
   })
 
+  it('"Keep editing" stays at the edit, and does not step back from it', async () => {
+    const user = userEvent.setup()
+    const { router } = renderShell('/home', settingsRpc())
+    await act(() => router.navigate('/settings/advanced'))
+    await user.selectOptions(await screen.findByRole('combobox', { name: 'Mode' }), 'b')
+    await act(() => router.navigate('/usage'))
+    await user.click(await screen.findByRole('button', { name: 'Keep editing' }))
+    await act(async () => {})
+    expect(screen.queryByRole('alertdialog')).not.toBeInTheDocument()
+    expect(router.state.location.pathname).toBe('/settings/advanced')
+    expect(screen.getByTestId('unsaved-count')).toHaveTextContent('1 unsaved change')
+  })
+
   it('"Keep editing" goes back to the edit, also from the phone’s More', async () => {
     const real = window.matchMedia
     stubMatchMedia((q) => q === PHONE_QUERY || q.includes('reduced-motion'))
