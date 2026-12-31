@@ -25,6 +25,7 @@ from typing import IO, Any, cast
 
 import structlog
 
+from agentos.display_text import quoted
 from agentos.gateway.agent_surface import AGENT_TOKEN_ENV, get_agent_surface
 from agentos.gateway.approval_queue import (
     REPOSITORY_COMMAND_SOURCE,
@@ -1110,8 +1111,7 @@ async def _input_refusal(
             command=shown,
             workdir=None,
             warning=(
-                f"input to the background process {session.session_id} "
-                f"`{_audit_command(session.command)}`"
+                f"input to the background process {session.session_id}"
                 + (
                     ", with input written before it that the process has not run yet "
                     "(killing and restarting the process resets it)"
@@ -1124,6 +1124,7 @@ async def _input_refusal(
                     if _CONTROL_CHARACTER.search(shown)
                     else ""
                 )
+                + f". The process: {quoted(session.command, _COMMAND_AUDIT_MAX_CHARS)}"
             ),
             approval_id=approval_id,
             background=False,

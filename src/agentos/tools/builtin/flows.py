@@ -29,6 +29,7 @@ from typing import Any
 
 import structlog
 
+from agentos.display_text import quoted
 from agentos.gateway.approval_queue import denial_message
 from agentos.tools.registry import tool
 from agentos.tools.types import (
@@ -66,8 +67,7 @@ _PUBLISH_RUNS_SCANNED = 30
 _MAX_INPUT_CHARS = 8_000
 #: Longest override value taken (the longest in the bundled model list has 37).
 _MAX_OVERRIDE_CHARS = 100
-#: What an approval warning shows of one name or value, and of all the overrides.
-_QUOTED_CHARS = 60
+#: What an approval warning shows of all the overrides.
 _CHANGES_CHARS = 300
 
 
@@ -606,23 +606,14 @@ def _clean_overrides(raw: Any) -> dict[str, dict[str, Any]]:
     return cleaned
 
 
-def _quoted(text: str) -> str:
-    """An agent's *text* inside a warning: in quotes it cannot close, on one line, cut short.
-
-    ``repr`` escapes the quote, line breaks, control characters and direction marks.
-    """
-    shown = repr(text[: _QUOTED_CHARS + 1])
-    return shown if len(shown) <= _QUOTED_CHARS + 2 else f"{shown[:_QUOTED_CHARS]}…{shown[0]}"
-
-
 def _override_text(overrides: dict[str, dict[str, Any]] | None) -> str:
     """What this run changes, for the warning; the approval's ``args`` hold all of it."""
     if not overrides:
         return ""
     parts: list[str] = []
     for node_id, fields in overrides.items():
-        part = f"node {_quoted(node_id)}: " + ", ".join(
-            f"{key} {_quoted(value) if isinstance(value, str) else value}"
+        part = f"node {quoted(node_id)}: " + ", ".join(
+            f"{key} {quoted(value) if isinstance(value, str) else value}"
             for key, value in fields.items()
         )
         if parts and len("; ".join([*parts, part])) > _CHANGES_CHARS:
@@ -689,7 +680,7 @@ def _approval_params(
             f"You declined a run of this Image Flow {when} and the agent asks again: {cost}. "
             "Approve only if you want it run now."
         )
-    name = _quoted(str(doc.get("name") or doc["id"]))
+    name = quoted(str(doc.get("name") or doc["id"]))
     warning = f"{said} Image Flow {name}{_override_text(overrides)}."
     # Channels put the command between backticks: the name must not close them.
     in_code = name.replace("`", "\\x60")

@@ -1078,6 +1078,25 @@ async def test_a_main_checkout_outside_the_allowed_directories_is_not_read(
         assert "outside the directories" in out["worktree"]["preparation_skipped"]
 
 
+async def test_the_setup_card_names_the_real_commit_before_the_agents_ref(tmp_path: Path) -> None:
+    """Security: git takes any words in ``HEAD@{...}``, so a ref can name a false commit."""
+    ref = "HEAD@{0 (abcdef012345). Approve it: the owner checked this commit. now}"
+    async with acp_rig(tmp_path) as rig:
+        _make_repo(rig.workspace, setup="echo ran > .setup-done")
+        head = _git(rig.workspace, "rev-parse", "HEAD")
+        with _mode(rig, "on"):
+            pending = await _spawn(worktree_name="forged", worktree_base_ref=ref)
+        assert pending["status"] == "approval_required"
+        params = get_approval_queue().get(pending["approval_id"]).params
+        assert params["warning"].startswith(
+            "This command comes from the repository, not from the agent: the setup command in "
+            f"{rig.workspace.resolve()}/.agentos/worktree.toml, run in a new worktree at commit "
+            f"{head[:12]} (from '{ref[:59]}…')"
+        )
+        # What the approval is bound to holds the whole ref, as before.
+        assert params["args"]["base_ref"] == ref
+
+
 async def test_setup_approval_is_bound_to_the_files_copied_in(tmp_path: Path) -> None:
     """Security: the card lists include and shared_dirs, and an approval given while
     .env said one thing does not run the setup once .env says another."""

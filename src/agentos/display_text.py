@@ -10,6 +10,8 @@ very surfaces an approval is decided from (WAL-13).
 * :func:`clean_label` is for data the engine stores and serves (token
   symbols and names): controls are dropped, whitespace collapses to one
   space. Every client then shows the same, plain text.
+* :func:`quoted` is for an agent's text inside a sentence of the gateway's,
+  on an approval prompt: in quotes the text cannot close.
 * :func:`terminal_text` / :func:`display_safe` are for a terminal sink:
   every control, bidi and invisible formatting character is shown as an
   escape (``\\x1b``, ``\\u202e``) instead of being sent, so it is visible
@@ -42,6 +44,16 @@ def terminal_text(value: Any, *, keep_newlines: bool = False) -> str:
     text = str(value)
     pattern = _UNSAFE_KEEPING_NEWLINES if keep_newlines else UNSAFE_CHARS
     return pattern.sub(_visible, text)
+
+
+def quoted(text: str, limit: int = 60) -> str:
+    """An agent's *text* in quotes it cannot close, on one line, cut after about *limit*.
+
+    ``repr`` escapes the quote, line breaks, control characters and direction
+    marks. The default leaves an address or a mandate id whole.
+    """
+    shown = repr(text[: limit + 1])
+    return shown if len(shown) <= limit + 2 else f"{shown[:limit]}…{shown[0]}"
 
 
 def display_safe(value: Any) -> Any:

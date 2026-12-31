@@ -37,6 +37,7 @@ from agentos.acp.policy import (
 )
 from agentos.acp.registry import get_harness, normalize_agent_id
 from agentos.acp.types import AcpAgentNotAllowedError, AcpError
+from agentos.display_text import quoted
 from agentos.gateway.acp_wiring import acp_config_of, acp_state_dir
 from agentos.gateway.approval_custody import note_child_requester
 from agentos.gateway.routing import PARENT_COLLECTS_METADATA_KEY
@@ -669,7 +670,7 @@ async def _prepare_worktree(
                     warning=(
                         f"This command comes from the repository, not from the agent: the "
                         f"setup command in {main}/.agentos/worktree.toml, run in a "
-                        f"new worktree of {info.base_ref} ({base_commit[:12]})"
+                        f"new worktree at commit {base_commit[:12]} (from {quoted(info.base_ref)})"
                         + _setup_inputs_note(config, main)
                         + ". Approve it only if you trust this repository at that commit "
                         "and those files."
