@@ -438,6 +438,11 @@ describe('the phone’s pages', () => {
     expect(await screen.findByTestId('list-pane')).toBeInTheDocument()
     expect(screen.queryByRole('region', region('More'))).not.toBeInTheDocument()
     expect(main()).not.toHaveAttribute('inert')
+    // An Escape is the chat's again, which stops its turn on one.
+    const { heard, stop } = below()
+    await user.keyboard('{Escape}')
+    expect(heard).toHaveBeenCalledOnce()
+    stop()
     width('phone')
     expect(await screen.findByRole('region', region('More'))).toBeInTheDocument()
   })
@@ -685,7 +690,10 @@ describe('the on-screen keyboard', () => {
       () => new DOMRect(0, top - box.scrollTop, 200, height),
     )
     await user.click(field)
-    return { resize, box, full: window.innerHeight }
+    /** `y` px below its top. */
+    const tap = (y: number, on: Element = field) =>
+      fireEvent.click(on, { clientY: top - box.scrollTop + y })
+    return { resize, box, field, tap, list, full: window.innerHeight }
   }
   const drawn = () => act(() => new Promise<void>((done) => requestAnimationFrame(() => done())))
 
@@ -708,17 +716,87 @@ describe('the on-screen keyboard', () => {
     expect(box.scrollTop).toBe(152)
   })
 
+  // The box shows 0 to 400: what is brought in ends at 388, a line is 24 px either way.
   it.each([
-    ['fits just so: all of it', 376, 288],
-    ['does not fit: nothing moves, the tapped line stays', 377, 0],
-  ])('a field that %s', async (_, height, scrolled) => {
-    const { resize, box, full } = await fieldInBox(300, height)
+    ['just fits: all of it, wherever the tap was', 376, 20, 288],
+    ['does not fit, tapped high: nothing moves', 377, 20, 0],
+    ['does not fit, tapped low: the tapped line comes in', 377, 200, 136],
+  ])('a field that %s', async (_, height, y, scrolled) => {
+    const { resize, box, tap, full } = await fieldInBox(300, height)
+    tap(y)
     resize(full - 300)
     await drawn()
     expect(box.scrollTop).toBe(scrolled)
+  })
+
+  it('a high field keeps the tapped line in sight when the keyboard grows, until something is typed', async () => {
+    const { resize, box, field, tap, full } = await fieldInBox(300, 600)
+    tap(60)
+    resize(full - 300)
+    await drawn()
+    expect(box.scrollTop).toBe(0)
+    vi.spyOn(box, 'getBoundingClientRect').mockReturnValue(new DOMRect(0, 0, 390, 360))
     resize(full - 340)
     await drawn()
-    expect(box.scrollTop).toBe(scrolled)
+    expect(box.scrollTop).toBe(36)
+    fireEvent.input(field, { target: { value: 'x' } })
+    box.scrollTop = 0
+    resize(full - 300)
+    await drawn()
+    expect(box.scrollTop).toBe(0)
+  })
+
+  it.each<[string, (at: Awaited<ReturnType<typeof fieldInBox>>) => void, number]>([
+    [
+      'was scrolled inside itself since: the line where it is now',
+      ({ field, tap }) => {
+        tap(200)
+        field.scrollTop = 80
+      },
+      56,
+    ],
+    [
+      'was scrolled past the line: no further than its own edge',
+      ({ field, tap }) => {
+        tap(200)
+        field.scrollTop = 500
+      },
+      0,
+    ],
+    [
+      'was scrolled before the tap: the tapped line',
+      ({ field, tap }) => {
+        field.scrollTop = 80
+        tap(200)
+      },
+      136,
+    ],
+    [
+      'did not get the last tap: nothing moves',
+      ({ list, tap }) => {
+        tap(200)
+        tap(200, list)
+      },
+      0,
+    ],
+  ])('a high field that %s', async (_, go, scrolled) => {
+    const at = await fieldInBox(300, 600)
+    go(at)
+    at.resize(at.full - 300)
+    await drawn()
+    expect(at.box.scrollTop).toBe(scrolled)
+  })
+
+  it('a high field reached with the keyboard is left alone, whatever was tapped before', async () => {
+    const { resize, box, tap, full } = await fieldInBox(300, 600)
+    tap(200)
+    const next = box.appendChild(document.createElement('textarea'))
+    vi.spyOn(next, 'getBoundingClientRect').mockReturnValue(new DOMRect(0, 300, 200, 600))
+    act(() => next.focus())
+    resize(full - 300)
+    await drawn()
+    expect(box.scrollTop).toBe(0)
+    next.remove()
   })
 
   it('is seen when a phone is turned upright with it open', async () => {
