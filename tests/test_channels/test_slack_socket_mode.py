@@ -115,6 +115,24 @@ def test_ingest_accepts_plain_user_message() -> None:
     assert msg.content == "hi"
 
 
+@pytest.mark.parametrize(
+    ("sent", "typed"),
+    [
+        ("if a &lt; b &amp;&amp; c &gt; d", "if a < b && c > d"),
+        ("read <https://x.test/?a=1&amp;b=2>", "read <https://x.test/?a=1&b=2>"),
+        ("write &amp;lt; and &amp;nbsp;", "write &lt; and &nbsp;"),
+        ("<@U0BOT> hello", "<@U0BOT> hello"),
+    ],
+)
+def test_ingest_reads_a_message_as_it_was_typed(sent: str, typed: str) -> None:
+    """Slack escapes ``&``, ``<`` and ``>`` in the text of a message."""
+    ch = _mk(bot_user_id="U0BOT")
+    event = {"type": "message", "text": sent, "user": "U1", "channel": "D1", "ts": "1.2"}
+    ch._ingest_event_callback({"event_id": "Ev1", "event": event})
+
+    assert ch._queue.get_nowait().content == typed
+
+
 def test_ingest_accepts_app_mention_event() -> None:
     ch = _mk()
     ch._ingest_event_callback(
@@ -334,7 +352,7 @@ def test_reply_helpers_thread_root_when_enabled() -> None:
 
     assert ch.build_reply_message("r", inbound).metadata == {
         "channel": "C42",
-        "thread_ts": "1700000000.000200"
+        "thread_ts": "1700000000.000200",
     }
 
 
