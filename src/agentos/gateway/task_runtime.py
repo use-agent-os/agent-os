@@ -313,8 +313,8 @@ def _api_derived_route(base: RouteEnvelope) -> RouteEnvelope:
     the request ended, when the runtime has dropped the cached route and *base*
     is the bare ``SYSTEM`` fallback (an interactive ``AGENT`` turn). It runs as
     the API turn did: its own caller kind, unattended, no reply target. An
-    unattended API or subagent route already cached for the session is kept (a
-    subagent's session keeps its spawn route). Never a client message, so the
+    unattended API or subagent route is kept (a subagent's session runs on its
+    spawn route, cached or rebuilt from the ledger). Never a client message, so the
     ``api_message`` provenance is not carried over.
     """
     if base.interaction_mode != InteractionMode.UNATTENDED or base.source_kind not in (
@@ -2282,6 +2282,10 @@ class TaskRuntime:
                 )
             )
             if authority.caller_kind == API_REQUESTER:
+                if base.source_kind is not SourceKind.SUBAGENT:
+                    # A route someone else's turn left on a subagent session (you
+                    # wrote to it in the console) is not the child's own.
+                    base = await self._subagent_session_route(session_key) or base
                 base = _api_derived_route(base)
             metadata = {key: value for key, value in base.metadata.items() if key != "elevated"}
             metadata[AUTHORITY_METADATA_KEY] = authority_to_metadata(
