@@ -36,7 +36,7 @@ available without `uv tool list` or `pip show`.
 | `agentos sessions` | List, inspect, rename, pin, resume, abort, delete, or export sessions. |
 | `agentos acp` | Drive external coding harnesses (Claude Code, Codex, Gemini CLI, ...) over ACP: `list`, `doctor`, `run`, `sessions`, `cancel`, `close`. |
 | `agentos wallet` | Create, import, export and unlock wallets in the engine's vault; show balances. |
-| `agentos trade` | Quote and swap tokens on Base / Robinhood Chain through the AgentOS DEX (default) or Uniswap; orders, approvals, history, PnL; Uniswap V4 liquidity; DCA mandates; price triggers (stop-loss, take-profit, trailing stop, buy-the-dip, alerts); brackets (take-profit + stop-loss on one position, one cancels the other). |
+| `agentos trade` | Quote and swap tokens on Base / Robinhood Chain through the AgentOS DEX; orders, approvals, history, PnL; Uniswap V4 liquidity; DCA mandates; price triggers (stop-loss, take-profit, trailing stop, buy-the-dip, alerts); brackets (take-profit + stop-loss on one position, one cancels the other). |
 | `agentos skills` | List, search, view, install, update, publish, inspect, and tap skills. |
 | `agentos memory` | Inspect and maintain memory. |
 | `agentos channels` | Configure and inspect messaging channels. |
@@ -1511,8 +1511,7 @@ exactly one *verified* token or the command exits 2 (`TOKEN_AMBIGUOUS`,
 `TOKEN_UNVERIFIED`, `TOKEN_NOT_FOUND`). Amounts are human units; `--pct`
 accepts fractions, and `--pct 100` on ETH keeps about 0.001 ETH back for
 gas. A quote does not check balance or gas — the swap does
-(`trading.insufficient_balance`) — and carries `expiresAt` (about 20 s for
-the aggregator, 30 s for Uniswap).
+(`trading.insufficient_balance`) — and carries `expiresAt` (about 20 s).
 
 Guardrails apply to **agent-initiated** swaps, and the **gateway** decides
 who is an agent: a shell spawned by an agent turn carries an agent token

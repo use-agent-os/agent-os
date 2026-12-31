@@ -297,8 +297,9 @@ is refused), and is stored lower-cased. It takes effect on the next quote,
 without a restart. Like every `trading.*` key it is owner-only: an agent
 cannot add a spender. Trust only a contract you have checked — a spender the
 wallet approves can move up to the approved amount of that token.
-Get a key from the Uniswap developer dashboard; the desktop's **Settings →
-Trading** pane has a *Test key* button (`trading.probe`).
+
+The AgentOS DEX needs no API key. `agentos trade probe` (`trading.probe`)
+checks that the gateway can reach it.
 
 ## Security model
 
@@ -306,19 +307,28 @@ Trading** pane has a *Test key* button (`trading.probe`).
   `~/.agentos/wallets/` (directory `0700`, files `0600`), all encrypted with
   one vault password. A random *verifier* keystore in `index.json` lets the
   engine check a password without touching any wallet key.
-- **Unlock modes**, both OS-independent (no Keychain, no Electron store):
-  - `auto` — the password sits in `~/.agentos/wallets/unlock.key` (`0600`),
-    sealed with AES-256-GCM under a key kept **outside** the state directory
-    (`AGENTOS_VAULT_KEK`, else Windows DPAPI, else a `0600` file under the
-    OS state dir; `AGENTOS_VAULT_KEK_DIR` relocates it, and a key already
-    stored in the default directory is moved on the next auto unlock; the
-    container's `compose.yaml` puts it on its own volume), and the gateway
-    unlocks at first use. This is what unattended agent missions need. The
-    file and its key are both needed, but a process running code as this OS
-    user can read both, exactly as the gateway does — `agentos sandbox` or
+- **Unlock modes**:
+  - `auto` (the default) — the password sits in
+    `~/.agentos/wallets/unlock.key` (`0600`), sealed with AES-256-GCM
+    under a key kept **outside** the state directory, and the gateway
+    unlocks at first use. This is what unattended agent missions need.
+    The sealing key comes from the first of these that applies:
+    - `AGENTOS_VAULT_KEK`, when it is set.
+    - The macOS desktop app, for a gateway the app starts. The app keeps
+      the key sealed with the macOS keychain and hands it to the gateway
+      over a pipe. A gateway started without the app does not have it:
+      run `agentos wallet unlock` there.
+    - Windows DPAPI.
+    - A `0600` file under the OS state dir.
+
+    `AGENTOS_VAULT_KEK_DIR` relocates a DPAPI or file key, and a key
+    already stored in the default directory is moved on the next auto
+    unlock; the container's `compose.yaml` puts it on its own volume.
+
+    With a DPAPI or file key, a process running code as this OS user can
+    open the password, exactly as the gateway does — `agentos sandbox` or
     `manual` unlock is the real boundary against that. A legacy plain-text
-    `unlock.key` still works and is sealed in place on first unlock. The key
-    is injected with `[trading] unlock_mode = "auto"` the default.
+    `unlock.key` still works and is sealed in place on first unlock.
   - `manual` — nothing on disk; unlock per gateway session from the app or
     `agentos wallet unlock`. Keys live only in the gateway's memory.
 - **Lock** (`agentos wallet lock`, `wallet.lock`) holds in both modes, and
@@ -544,7 +554,7 @@ please re-approve` instead of executing. `trading.limits` and
 `spentTodayUsd`.
 
 Every quote result and order carries `provider` (`aggregator` / `uniswap`),
-`expiresAt` (about 20 s for an aggregator quote, 30 s for a Uniswap one) and
+`expiresAt` (about 20 s) and
 `warnings` (a clamped slippage, a route the venue could not fully simulate).
 
 The aggregator publishes no price-impact figure and prices gas in ETH rather
