@@ -2,7 +2,9 @@ import '@/test/web'
 import { act, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { beforeEach, describe, expect, it } from 'vitest'
+import { stubMatchMedia } from '@/test/web'
 import { renderShell, resetShellState, shellRpc } from '@/test/web-shell'
+import { PHONE_QUERY } from '@/web/shell/use-media-query'
 import { useRestartNotice } from './config-editor'
 import { restartReasonLabel } from './SettingsPage'
 
@@ -268,6 +270,39 @@ describe('save bar', () => {
     expect(within(dialog).getByRole('button', { name: 'Keep editing' })).toBeInTheDocument()
     await user.click(within(dialog).getByRole('button', { name: 'Discard' }))
     await waitFor(() => expect(router.state.location.pathname).toBe('/home'))
+  })
+
+  it('"Keep editing" stays at the edit, and does not step back from it', async () => {
+    const user = userEvent.setup()
+    const { router } = renderShell('/home', settingsRpc())
+    await act(() => router.navigate('/settings/advanced'))
+    await user.selectOptions(await screen.findByRole('combobox', { name: 'Mode' }), 'b')
+    await act(() => router.navigate('/usage'))
+    await user.click(await screen.findByRole('button', { name: 'Keep editing' }))
+    await act(async () => {})
+    expect(screen.queryByRole('alertdialog')).not.toBeInTheDocument()
+    expect(router.state.location.pathname).toBe('/settings/advanced')
+    expect(screen.getByTestId('unsaved-count')).toHaveTextContent('1 unsaved change')
+  })
+
+  it('"Keep editing" goes back to the edit, also from the phone’s More', async () => {
+    const real = window.matchMedia
+    stubMatchMedia((q) => q === PHONE_QUERY || q.includes('reduced-motion'))
+    try {
+      const user = userEvent.setup()
+      const { router } = await openAdvanced()
+      await user.selectOptions(screen.getByRole('combobox', { name: 'Mode' }), 'b')
+      await user.click(screen.getByRole('button', { name: 'More' }))
+      const more = await screen.findByRole('region', { name: 'More' })
+      await user.click(within(more).getByRole('link', { name: 'Usage' }))
+      await user.click(await screen.findByRole('button', { name: 'Keep editing' }))
+      await waitFor(() => expect(more).not.toBeInTheDocument())
+      expect(router.state.location.pathname).toBe('/settings/advanced')
+      expect(screen.getByTestId('unsaved-count')).toHaveTextContent('1 unsaved change')
+      await waitFor(() => expect(document.getElementById('main-content')).toHaveFocus())
+    } finally {
+      window.matchMedia = real
+    }
   })
 
   it('refuses a save on a revision conflict, keeps the edits and offers Reload / Overwrite', async () => {

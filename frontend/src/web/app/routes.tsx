@@ -9,8 +9,10 @@ import { RouteErrorBoundary } from './RouteErrorBoundary'
 /** Per-route metadata the shell reads (document title, current destination). */
 export interface RouteHandle {
   titleKey: MessageKey
-  /** The rail / Pages destination this route belongs to. */
+  /** The page of the menu this route belongs to. */
   destination: Destination
+  /** Its own first heading does not name the page: on a phone the shell does (Shell.tsx). */
+  unnamed?: true
 }
 
 export type Destination =
@@ -92,8 +94,9 @@ function destination(
   dest: Destination,
   titleKey: MessageKey,
   element: ReactNode,
+  extra?: Pick<RouteHandle, 'unnamed'>,
 ): RouteObject {
-  const handle: RouteHandle = { titleKey, destination: dest }
+  const handle: RouteHandle = { titleKey, destination: dest, ...extra }
   return { path, element: <LegacyAware>{element}</LegacyAware>, handle }
 }
 
@@ -122,6 +125,7 @@ export const DESTINATION_ROUTES: RouteObject[] = [
     <Lazy>
       <NewSessionPage />
     </Lazy>,
+    { unnamed: true },
   ),
   destination(
     'home',
@@ -130,6 +134,7 @@ export const DESTINATION_ROUTES: RouteObject[] = [
     <Lazy>
       <HomePage />
     </Lazy>,
+    { unnamed: true },
   ),
   destination(
     'sessions',
@@ -202,6 +207,7 @@ export const DESTINATION_ROUTES: RouteObject[] = [
     <Lazy>
       <SettingsPage />
     </Lazy>,
+    { unnamed: true },
   ),
   destination(
     'settings/:section',

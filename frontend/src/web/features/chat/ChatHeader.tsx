@@ -119,7 +119,7 @@ export function ChatHeader(props: ChatHeaderProps) {
 
   return (
     <header className="chat-header @container/chat sticky top-0 z-[var(--z-sticky)] flex min-h-14 items-center gap-2 px-3 py-2 sm:px-4">
-      {/* Phones open navigation from the shell's top bar; a second ☰ here duplicated it. */}
+      {/* Phones navigate from the shell's bar at the bottom: no menu button here. */}
       <div className="flex min-w-0 flex-1 items-center gap-2">
         {!editing ? <AgentSwitcher variant="header" current={agentId} /> : null}
         {editing ? (

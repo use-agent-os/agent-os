@@ -384,7 +384,7 @@ describe('composer', () => {
     stubMatchMedia(
       (q) =>
         q.includes('pointer: coarse') ||
-        q.includes('max-width: 768px') ||
+        q.includes('max-width: 767.98px') ||
         q.includes('reduced-motion'),
     )
     const user = userEvent.setup()

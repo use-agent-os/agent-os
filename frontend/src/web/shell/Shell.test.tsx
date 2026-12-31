@@ -12,7 +12,7 @@ function rail() {
 }
 
 describe('navigation rail', () => {
-  it('orders agent switcher, New session, Sessions, Pages, Search, then Home, Inbox, status', async () => {
+  it('orders agent switcher, New session, Sessions, every page, then Search, Settings, status', async () => {
     renderShell()
     await screen.findByRole('navigation', { name: 'Main navigation' })
     // The two rail menus load just after first paint.
@@ -25,21 +25,36 @@ describe('navigation rail', () => {
       'Agent: main',
       'New session',
       'Sessions',
-      'Pages',
-      'Search',
       'Home',
       'Inbox',
+      'Task Manager',
+      'GitHub',
+      'Scheduled jobs',
+      'Usage',
+      'Trading',
+      'Timeline',
+      'Search',
+      'Settings',
     ])
     expect(names.at(-1)).toMatch(/^Status and account: /)
   })
 
-  it('labels icon buttons and shows a tooltip on keyboard focus', async () => {
+  it('labels every item and shows its name as a tooltip on keyboard focus', async () => {
     renderShell()
-    const pages = await within(
-      await screen.findByRole('navigation', { name: 'Main navigation' }),
-    ).findByRole('button', { name: 'Pages' })
-    act(() => pages.focus())
-    expect(await screen.findByRole('tooltip')).toHaveTextContent('Pages')
+    await screen.findByRole('navigation', { name: 'Main navigation' })
+    await within(rail()).findByRole('button', { name: 'Agent: main' })
+    await within(rail()).findByRole('button', { name: /^Status and account: / })
+    for (const item of rail().querySelectorAll<HTMLElement>('button, a')) {
+      act(() => item.focus())
+      const tip = await screen.findByRole('tooltip')
+      const name = item.getAttribute('aria-label')!
+      // The status menu's tooltip adds how fresh the state is to its name.
+      expect(name.startsWith('Status') ? name : tip.textContent).toContain(
+        name.startsWith('Status') ? tip.textContent!.split(' · ')[0] : name,
+      )
+      act(() => item.blur())
+      await waitFor(() => expect(screen.queryByRole('tooltip')).not.toBeInTheDocument())
+    }
   })
 
   it('steps the list pane aside in Settings and brings it back on the way out', async () => {
@@ -84,7 +99,7 @@ describe('navigation rail', () => {
 })
 
 describe('list pane', () => {
-  it('collapses when the selected view is re-selected, keeping the rail', async () => {
+  it('collapses when Sessions is pressed again, keeping the rail', async () => {
     const user = userEvent.setup()
     renderShell()
     const sessions = await within(rail()).findByRole('button', { name: 'Sessions' })
@@ -95,21 +110,21 @@ describe('list pane', () => {
       'aria-pressed',
       'false',
     )
-    expect(within(rail()).getByRole('button', { name: 'Pages' })).toHaveAttribute(
-      'aria-pressed',
-      'false',
-    )
     expect(rail()).toBeInTheDocument()
+    await user.click(sessions)
+    expect(await screen.findByTestId('list-pane')).toBeInTheDocument()
   })
 
-  it('reopens on the last selected view with Ctrl+B', async () => {
+  it('closes and reopens with Ctrl+B', async () => {
     const user = userEvent.setup()
     renderShell()
-    await user.click(await within(rail()).findByRole('button', { name: 'Pages' }))
+    expect(await screen.findByTestId('list-pane')).toBeInTheDocument()
     await user.keyboard('{Control>}b{/Control}')
     expect(screen.queryByTestId('list-pane')).not.toBeInTheDocument()
     await user.keyboard('{Control>}b{/Control}')
-    expect(await screen.findByRole('navigation', { name: 'Pages' })).toBeInTheDocument()
+    expect(
+      within(await screen.findByTestId('list-pane')).getByRole('heading', { name: 'Sessions' }),
+    ).toBeInTheDocument()
   })
 
   it('remembers its width across a reload and starts expanded', async () => {
@@ -136,46 +151,47 @@ describe('list pane', () => {
     await user.keyboard('{Home}')
     expect(handle).toHaveAttribute('aria-valuenow', '240')
   })
+
+  it('gives way in a narrow window, says and drags the width that is drawn, and keeps the stored one', async () => {
+    const wide = window.innerWidth
+    const windowWidth = (width: number) => {
+      window.innerWidth = width
+      act(() => void window.dispatchEvent(new Event('resize')))
+    }
+    const user = userEvent.setup()
+    try {
+      windowWidth(800)
+      renderShell()
+      const pane = await screen.findByTestId('list-pane')
+      const handle = within(pane).getByRole('separator')
+      expect(pane).toHaveStyle({ width: '274px' })
+      expect(handle).toHaveAttribute('aria-valuenow', '274')
+      expect(handle).toHaveAttribute('aria-valuemax', '274')
+      // To the right there is no room: nothing changes, nothing is stored.
+      act(() => handle.focus())
+      await user.keyboard('{ArrowRight}{End}')
+      fireEvent.pointerDown(handle, { clientX: 354 })
+      fireEvent.pointerMove(handle, { clientX: 400 })
+      fireEvent.pointerUp(handle, { clientX: 400 })
+      expect(localStorage.getItem(LIST_PANE_WIDTH_KEY)).toBeNull()
+      windowWidth(1024)
+      expect(pane).toHaveStyle({ width: '288px' })
+      // To the left it follows from the first pixel.
+      windowWidth(800)
+      fireEvent.pointerDown(handle, { clientX: 354 })
+      fireEvent.pointerMove(handle, { clientX: 344 })
+      expect(pane).toHaveStyle({ width: '264px' })
+      fireEvent.pointerUp(handle, { clientX: 344 })
+      expect(localStorage.getItem(LIST_PANE_WIDTH_KEY)).toBe('264')
+      windowWidth(600)
+      expect(handle).toHaveAttribute('aria-valuenow', '240')
+    } finally {
+      window.innerWidth = wide
+    }
+  })
 })
 
-describe('pages and titles', () => {
-  it('lists every page in its group with its description and marks the current one', async () => {
-    const user = userEvent.setup()
-    const { router } = renderShell('/home')
-    await user.click(await within(rail()).findByRole('button', { name: 'Pages' }))
-    const pages = await screen.findByRole('navigation', { name: 'Pages' })
-    // Compact one-line links in two named groups; Settings closes Overview.
-    const group = (name: string) =>
-      within(within(pages).getByRole('region', { name }))
-        .getAllByRole('link')
-        .map((l) => l.querySelector('[data-page-label]')?.textContent)
-    expect(group('Overview')).toEqual(['Home', 'Usage', 'Trading', 'Inbox', 'Timeline', 'Settings'])
-    expect(group('Work')).toEqual(['Sessions', 'Task Manager', 'Scheduled jobs', 'GitHub'])
-    expect(within(pages).getAllByRole('link', { name: 'Settings' })).toHaveLength(1)
-    // The description is no longer a second line of text: it is the link's
-    // accessible description.
-    expect(within(pages).queryByText('Scheduled jobs and their runs')).not.toBeVisible()
-    expect(within(pages).getByRole('link', { name: 'Scheduled jobs' })).toHaveAccessibleDescription(
-      'Scheduled jobs and their runs',
-    )
-    // Arrow keys move between the links.
-    within(pages).getByRole('link', { name: 'Home' }).focus()
-    await user.keyboard('{ArrowDown}')
-    expect(within(pages).getByRole('link', { name: 'Usage' })).toHaveFocus()
-    await user.keyboard('{End}')
-    expect(within(pages).getByRole('link', { name: 'GitHub' })).toHaveFocus()
-    await user.keyboard('{ArrowDown}')
-    expect(within(pages).getByRole('link', { name: 'Home' })).toHaveFocus()
-    await user.click(within(pages).getByRole('link', { name: /Scheduled jobs/ }))
-    expect(router.state.location.pathname).toBe('/automations')
-    await waitFor(() =>
-      expect(within(pages).getByRole('link', { name: /Scheduled jobs/ })).toHaveAttribute(
-        'aria-current',
-        'page',
-      ),
-    )
-  })
-
+describe('titles', () => {
   it('titles the tab after the destination', async () => {
     renderShell('/usage')
     await waitFor(() => expect(document.title).toBe('Usage · AgentOS'))

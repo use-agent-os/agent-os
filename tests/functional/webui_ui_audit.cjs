@@ -141,6 +141,7 @@ const results = {
   matrix: [],
   axe: [],
   keyboard: [],
+  cramped: [],
   reducedMotion: [],
   forcedColors: [],
   deepLinks: [],
@@ -1043,7 +1044,7 @@ async function auditKeyboard(browser) {
           () => document.activeElement && document.activeElement.blur(),
         );
 
-        // Walk the shell: rail, session list, composer.
+        // Walk the shell: menu, session list, composer.
         const stops = await tabWalk(page, 70);
         const invisible = stops.filter((s) => s.tag !== "body" && !s.visible);
         const seen = (re) =>
@@ -1060,11 +1061,9 @@ async function auditKeyboard(browser) {
           ),
         };
         if (vp.name === "1280") {
-          sc.checks.reachesRail = { pass: seen(/Main navigation/) };
-          sc.checks.reachesSessionList = { pass: seen(/Sessions and pages/) };
-        } else {
-          sc.checks.reachesOpenNavigation = { pass: seen(/Open navigation/) };
+          sc.checks.reachesSessionList = { pass: seen(/Session list/) };
         }
+        sc.checks.reachesMenu = { pass: seen(/Main navigation/) };
         // No trap outside a modal: the walk must cycle back to its first stop.
         const firstKey = stops[0]?.key;
         const revisits = stops
@@ -1203,27 +1202,36 @@ async function auditKeyboard(browser) {
           itemIndicators: [menuFocus.indicator, menuNext.indicator],
         };
 
-        // A modal dialog opened from a button.
+        // The phone's More, a page above the bar; elsewhere a modal dialog
+        // opened from a button.
         if (vp.name === "360") {
-          const trigger = page
-            .getByRole("button", { name: "Open navigation" })
-            .first();
+          const menu = page.getByRole("navigation", {
+            name: "Main navigation",
+          });
+          const trigger = menu.getByRole("button", { name: "More" });
           await trigger.focus();
           await page.keyboard.press("Enter");
-          await page.getByRole("dialog").waitFor({ timeout: 4000 });
+          const more = page.getByRole("region", { name: "More" });
+          await more.waitFor({ timeout: 4000 });
           const inside = await tabWalk(page, 25);
-          const esc = await escapeOut(page);
+          const covered = await page.locator("#main-content").evaluate(
+            (main) => main.inert && !main.contains(document.activeElement),
+          );
+          await page.keyboard.press("Escape");
+          await more.waitFor({ state: "detached", timeout: 4000 });
+          await page.waitForTimeout(150);
           const back = await probe(page);
-          sc.checks.drawerDialog = {
+          sc.checks.morePage = {
             pass:
-              inside.every((s) => s.inDialog) &&
-              (await page.getByRole("dialog").count()) === 0 &&
-              /Open navigation/.test(back.name) &&
-              inside.every((s) => s.visible),
-            focusStaysInside: inside.every((s) => s.inDialog),
-            invisible: dedupe(inside.filter((s) => !s.visible)),
+              covered &&
+              inside.some((s) => /Task Manager/.test(s.name)) &&
+              inside.every((s) => s.tag === "body" || s.visible) &&
+              /More/.test(back.name),
+            coversThePage: covered,
+            invisible: dedupe(
+              inside.filter((s) => s.tag !== "body" && !s.visible),
+            ),
             returnedTo: back.name,
-            escape: esc,
           };
         } else {
           await page.goto(`${BASE}/sessions`);
@@ -1379,6 +1387,142 @@ const MOTION_ROUTES = [
   "/inbox",
 ];
 
+/**
+ * What only a layout shows: windows too low or too narrow for everything the
+ * shell floats and docks. Each check returns what is wrong, or nothing.
+ */
+const inWindow = (el) => {
+  el.scrollIntoView({ block: "nearest" });
+  const r = el.getBoundingClientRect();
+  const [x, y] = [r.x + r.width / 2, r.y + r.height / 2];
+  const hit = document.elementFromPoint(x, y);
+  const ok = hit && (hit === el || el.contains(hit) || hit.contains(el));
+  return ok ? null : `${el.textContent.trim().slice(0, 30)} @${Math.round(y)}`;
+};
+const hidden = (page, selector) =>
+  page
+    .locator(selector)
+    .evaluateAll(
+      (els, src) => els.map(new Function(`return ${src}`)()).filter(Boolean),
+      inWindow.toString(),
+    );
+
+const CRAMPED = [
+  {
+    id: "menus-in-more",
+    size: { width: 740, height: 360 },
+    path: "/home",
+    async check(page) {
+      await page.getByRole("button", { name: "More" }).click();
+      const more = page.getByRole("region", { name: "More" });
+      const wrong = [];
+      for (const name of [/^Status and account/, /^Agent:/]) {
+        await more.getByRole("button", { name }).click();
+        await page.getByRole("menu").waitFor({ timeout: 4000 });
+        await page.waitForTimeout(400);
+        wrong.push(
+          ...(await hidden(
+            page,
+            '[role=menu] [role^=menuitem], [data-testid="truth-summary"]',
+          )),
+        );
+        await page.keyboard.press("Escape");
+        await page.getByRole("menu").waitFor({ state: "detached" });
+      }
+      return wrong;
+    },
+  },
+  {
+    id: "tray-over-a-chat",
+    size: { width: 390, height: 400 },
+    path: SESSION,
+    async check(page) {
+      const open = page.getByRole("button", { name: "Show pending approvals" });
+      const wrong = await hidden(
+        page,
+        '.approval-tray button[aria-expanded="false"]',
+      );
+      await open.click();
+      await page.waitForTimeout(500);
+      const buttons = ".approval-tray .tray-body button";
+      if ((await page.locator(buttons).count()) < 3) wrong.push("no decisions");
+      return wrong.concat(await hidden(page, buttons));
+    },
+  },
+  {
+    id: "pane-gives-way",
+    size: { width: 768, height: 900 },
+    path: "/home",
+    check: (page) =>
+      page.evaluate(() => {
+        const main = document.querySelector("main").clientWidth;
+        const pane = document.querySelector(".list-pane").offsetWidth;
+        const said = document.querySelector(".pane-resizer").ariaValueNow;
+        return [
+          main < 440 && `the page has ${main} px`,
+          pane !== Number(said) && `the pane is ${pane} px and says ${said}`,
+        ].filter(Boolean);
+      }),
+  },
+  {
+    id: "row-menu-button",
+    size: { width: 1280, height: 800 },
+    path: "/home",
+    async check(page) {
+      const row = page.locator(".list-pane .session-row").first();
+      await row.hover();
+      await page.waitForTimeout(300);
+      return row.evaluate((el) => {
+        const button = el.querySelector(":scope > button[aria-haspopup]");
+        const b = button.getBoundingClientRect();
+        const title = el.querySelector(".session-title");
+        return [
+          getComputedStyle(button).opacity !== "1" && "the button is not shown",
+          title.getBoundingClientRect().right > b.left && "it covers the title",
+        ].filter(Boolean);
+      });
+    },
+  },
+  {
+    // A window made lower with the mouse is no on-screen keyboard.
+    id: "lower-window-keeps-the-bar",
+    size: { width: 600, height: 900 },
+    mouse: true,
+    path: SESSION,
+    async check(page) {
+      await page.locator("[data-composer-input]").click();
+      await page.setViewportSize({ width: 600, height: 700 });
+      await page.waitForTimeout(600);
+      const bar = page.getByRole("navigation", { name: "Main navigation" });
+      return (await bar.isVisible()) ? [] : ["the bar is gone"];
+    },
+  },
+];
+
+async function auditCramped(browser) {
+  for (const c of CRAMPED) {
+    const context = await browser.newContext({
+      viewport: c.size,
+      hasTouch: c.size.width < 768 && !c.mouse,
+      isMobile: c.size.width < 768 && !c.mouse,
+      reducedMotion: "reduce",
+    });
+    const page = await context.newPage();
+    const entry = { id: c.id };
+    try {
+      await page.goto(BASE + c.path);
+      await settle(page);
+      entry.problems = await c.check(page);
+    } catch (error) {
+      entry.problems = [String(error.message || error)];
+    }
+    entry.pass = entry.problems.length === 0;
+    if (!entry.pass) fail("cramped", entry);
+    results.cramped.push(entry);
+    await context.close();
+  }
+}
+
 async function auditReducedMotion(browser) {
   for (const vp of [DESKTOP, PHONE]) {
     const context = await newContext(browser, {
@@ -1394,7 +1538,7 @@ async function auditReducedMotion(browser) {
         await page.goto(BASE + p);
         await settle(page);
         entry.idle = await page.evaluate(LONG_MOTION);
-        // Overlays animate in: open the palette (and the drawer on phones).
+        // Overlays animate in: open the palette (and More on phones).
         await page.keyboard.press("Control+k");
         await page.getByRole("dialog").waitFor({ timeout: 4000 });
         entry.palette = await page.evaluate(LONG_MOTION);
@@ -1402,18 +1546,20 @@ async function auditReducedMotion(browser) {
         await page.waitForTimeout(150);
         if (vp.name === "360") {
           await page
-            .getByRole("button", { name: "Open navigation" })
-            .first()
+            .getByRole("navigation", { name: "Main navigation" })
+            .getByRole("button", { name: "More" })
             .click();
-          await page.getByRole("dialog").waitFor({ timeout: 4000 });
-          entry.drawer = await page.evaluate(LONG_MOTION);
+          await page
+            .getByRole("region", { name: "More" })
+            .waitFor({ timeout: 4000 });
+          entry.more = await page.evaluate(LONG_MOTION);
           await page.keyboard.press("Escape");
           await page.waitForTimeout(150);
         }
       } catch (error) {
         entry.error = String(error.message || error);
       }
-      const phases = ["idle", "palette", "drawer"].filter((k) => entry[k]);
+      const phases = ["idle", "palette", "more"].filter((k) => entry[k]);
       const offenders = phases.flatMap((k) =>
         entry[k].long.map((l) => ({ phase: k, ...l })),
       );
@@ -1766,6 +1912,7 @@ async function auditDeepLinks(browser) {
     if (runs("matrix")) await auditMatrix(browser);
     if (runs("targets")) await auditFineTargets(browser);
     if (runs("keyboard")) await auditKeyboard(browser);
+    if (runs("cramped")) await auditCramped(browser);
     if (runs("motion")) await auditReducedMotion(browser);
     if (runs("forced")) await auditForcedColors(browser);
     if (runs("deep")) await auditDeepLinks(browser);
@@ -1788,6 +1935,7 @@ async function auditDeepLinks(browser) {
     ).length,
     axeModerate: results.axe.filter((v) => v.impact === "moderate").length,
     keyboardFailed: results.keyboard.filter((k) => !k.pass).length,
+    crampedFailed: results.cramped.filter((k) => !k.pass).length,
     reducedMotionFailed: results.reducedMotion.filter((k) => !k.pass).length,
     forcedColorsFailed: results.forcedColors.filter((k) => !k.pass).length,
     deepLinksFailed: [...results.deepLinks, ...results.basePath].filter(

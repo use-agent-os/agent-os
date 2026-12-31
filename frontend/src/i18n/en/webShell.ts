@@ -1,6 +1,6 @@
 import { defineNamespace } from '../registry'
 
-/** Copy of the rebuilt web console's shell: rail, list pane, routes, tray. */
+/** Copy of the rebuilt web console's shell: menu, list pane, routes, tray. */
 export const webShell = defineNamespace('webShell', {
   appName: 'AgentOS',
   documentTitle: '{title} · AgentOS',
@@ -38,14 +38,11 @@ export const webShell = defineNamespace('webShell', {
   routeErrorTitle: 'This view failed to load',
   routeErrorReload: 'Reload',
 
-  // Rail
+  // Menu: the rail, and the phone's bar and More
   railLabel: 'Main navigation',
   railNewSession: 'New session',
-  railSessions: 'Sessions',
-  railPages: 'Pages',
   railSearch: 'Search',
-  railHome: 'Home',
-  railInbox: 'Inbox',
+  railMore: 'More',
   railInboxCount: 'Inbox, {count} items need attention',
   railInboxAtLeast: 'Inbox, at least {count} items need attention',
   railStatus: 'Status and account',
@@ -57,15 +54,14 @@ export const webShell = defineNamespace('webShell', {
   agentsFailed: "Couldn't load agents",
 
   // List pane
-  listPaneLabel: 'Sessions and pages',
+  listPaneLabel: 'Session list',
   listPaneResize: 'Resize sidebar',
-  pagesHeading: 'Pages',
-  pagesGroupOverview: 'Overview',
-  pagesGroupWork: 'Work',
   pagesCountRunning: '{count} running',
 
   // Session list
   sessionsHeading: 'Sessions',
+  sessionsAll: 'View all',
+  sessionsAllLabel: 'View all sessions as a table',
   sessionsFilter: 'Filter sessions',
   sessionsFilterActive: 'Active filters',
   sessionsFilterChipText: 'Text: {value}',
@@ -162,10 +158,6 @@ export const webShell = defineNamespace('webShell', {
   themeDark: 'Dark',
   openSettings: 'Settings',
   shortcutsOpen: 'Keyboard shortcuts',
-
-  // Mobile
-  drawerOpen: 'Open navigation',
-  drawerTitle: 'Navigation',
 
   // Attention
   attentionAnnounce_one: '{count} item needs attention',

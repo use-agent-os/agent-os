@@ -1,5 +1,4 @@
-import { ArrowUpCircle, Keyboard, Monitor, Moon, Settings, Sun } from 'lucide-react'
-import { useNavigate } from 'react-router'
+import { ArrowUpCircle, ChevronsUpDown, Keyboard, Monitor, Moon, Settings, Sun } from 'lucide-react'
 import { useRpc } from '@/app/providers'
 import { useShortcutOverlay } from '@/components/KeyboardShortcuts'
 import { t } from '@/i18n'
@@ -26,7 +25,8 @@ import {
   DropdownMenuSeparator,
   DropdownMenuTrigger,
 } from '@/web/components/ui/dropdown-menu'
-import { SimpleTooltip } from '@/web/components/ui/tooltip'
+import { useMenuNavigate } from './phone-page'
+import { RailTip } from './RailLink'
 import { useUpdateCheck } from './updates'
 import { useDisplayedTruth } from './use-displayed-connection'
 
@@ -38,14 +38,15 @@ const TONE_CLASS = {
 } as const
 
 /**
- * The rail's status/account menu (connection spec "Connection status
- * indicator"): the runtime truth state and its freshness, the reason, exactly
- * one recovery action, plus theme, shortcuts, settings and update status.
+ * The status/account menu at the foot of the rail, a row in the phone's More
+ * (connection spec "Connection status indicator"): the runtime truth state and
+ * its freshness, the reason, exactly one recovery action, plus theme,
+ * shortcuts, settings and update status.
  */
-export function StatusMenu() {
+export function StatusMenu({ row = false }: { row?: boolean }) {
   const truth = useDisplayedTruth()
   const rpc = useRpc()
-  const navigate = useNavigate()
+  const navigate = useMenuNavigate()
   const preference = useTheme((s) => s.preference)
   const setPreference = useTheme((s) => s.setPreference)
   const overview = useShortcutOverlay()
@@ -61,40 +62,55 @@ export function StatusMenu() {
     else navigate('/settings/health')
   }
 
+  const mark = (
+    <span
+      aria-hidden
+      className={cn(
+        'relative grid size-5 place-items-center rounded-full bg-current/15',
+        TONE_CLASS[tone],
+      )}
+    >
+      <span
+        data-status-icon
+        data-live={tone === 'warn' || undefined}
+        className={cn('status-dot size-2', tone === 'warn' && 'motion-status')}
+      />
+      {update.available ? (
+        <span className="absolute -top-1 -right-1 size-2 rounded-full bg-info" />
+      ) : null}
+    </span>
+  )
+
   return (
     <DropdownMenu>
-      <SimpleTooltip label={`${state} · ${freshness}`} side="right">
-        <DropdownMenuTrigger asChild>
-          <Button
-            variant="ghost"
-            size="icon"
-            aria-label={label}
-            data-truth-state={truth.state}
-            className="rail-item relative hover:bg-surface-2 data-[state=open]:bg-surface-3"
-          >
-            <span
-              aria-hidden
-              className={cn(
-                'grid size-5 place-items-center rounded-full bg-current/15',
-                TONE_CLASS[tone],
-              )}
-            >
-              <span
-                data-status-icon
-                data-live={tone === 'warn' || undefined}
-                className={cn('status-dot size-2', tone === 'warn' && 'motion-status')}
-              />
-            </span>
-            {update.available ? (
-              <span
-                aria-hidden
-                className="absolute top-1 right-1 size-2 rounded-full bg-info ring-2 ring-surface-1"
-              />
-            ) : null}
-          </Button>
+      {row ? (
+        <DropdownMenuTrigger data-truth-state={truth.state} className="more-row press">
+          {mark}
+          <span className="min-w-0 flex-1 truncate">{label}</span>
+          <ChevronsUpDown aria-hidden />
         </DropdownMenuTrigger>
-      </SimpleTooltip>
-      <DropdownMenuContent side="right" align="end" sideOffset={8} className="chat-menu w-72">
+      ) : (
+        <RailTip label={`${state} · ${freshness}`}>
+          <DropdownMenuTrigger asChild>
+            <Button
+              variant="ghost"
+              size="icon"
+              aria-label={label}
+              data-truth-state={truth.state}
+              className="rail-item"
+            >
+              {mark}
+            </Button>
+          </DropdownMenuTrigger>
+        </RailTip>
+      )}
+      <DropdownMenuContent
+        side={row ? 'top' : 'right'}
+        align={row ? 'start' : 'end'}
+        sideOffset={8}
+        collisionPadding={8}
+        className="chat-menu w-72"
+      >
         <div
           className="mb-1 flex gap-2.5 rounded-md border border-border bg-surface-2 px-2.5 py-2 shadow-highlight"
           data-testid="truth-summary"

@@ -107,6 +107,22 @@ it.each(['dialog', 'alert'] as const)('a long %s can be scrolled in a low window
   expect(dialog).toHaveClass('max-h-[calc(100dvh-2rem)]', 'overflow-y-auto')
 })
 
+it('a menu is never higher than the room beside its trigger, and scrolls', async () => {
+  render(
+    <DropdownMenu>
+      <DropdownMenuTrigger>Open</DropdownMenuTrigger>
+      <DropdownMenuContent>
+        <DropdownMenuItem>One</DropdownMenuItem>
+      </DropdownMenuContent>
+    </DropdownMenu>,
+  )
+  await userEvent.click(screen.getByRole('button', { name: 'Open' }))
+  expect(await screen.findByRole('menu')).toHaveClass(
+    'max-h-[var(--radix-popper-available-height)]',
+    'overflow-y-auto',
+  )
+})
+
 describe('focus return without a Trigger', () => {
   // Radix returns focus only to a Trigger; these opened from state used to
   // drop focus on <body> on Escape (task 10.2 keyboard audit).

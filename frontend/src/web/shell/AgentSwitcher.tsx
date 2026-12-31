@@ -1,5 +1,4 @@
-import { Check, Settings2 } from 'lucide-react'
-import { useNavigate } from 'react-router'
+import { Check, ChevronsUpDown, Settings2 } from 'lucide-react'
 import { t } from '@/i18n'
 import '@/i18n/en/webShell'
 import { Button } from '@/web/components/ui/button'
@@ -11,7 +10,8 @@ import {
   DropdownMenuSeparator,
   DropdownMenuTrigger,
 } from '@/web/components/ui/dropdown-menu'
-import { SimpleTooltip } from '@/web/components/ui/tooltip'
+import { useMenuNavigate } from './phone-page'
+import { RailTip } from './RailLink'
 import { useAgents } from './session-data'
 import { useShell } from './shell-store'
 
@@ -23,35 +23,53 @@ function initials(name: string): string {
   return (letters.slice(0, 2).join('') || '?').slice(0, 2)
 }
 
-/** The rail's agent switcher (shell spec "Agent switcher"). */
-export function AgentSwitcher() {
+/** The agent switcher (shell spec "Agent switcher"): an avatar in the rail, a row in More. */
+export function AgentSwitcher({ row = false }: { row?: boolean }) {
   const agents = useAgents()
   const activeAgent = useShell((s) => s.activeAgent)
   const chooseAgent = useShell((s) => s.chooseAgent)
-  const navigate = useNavigate()
+  const navigate = useMenuNavigate()
   const shown = activeAgent ?? agents.data?.[0]?.id ?? 'main'
   const label = t('webShell.agentSwitcher', { agent: shown })
 
+  const avatar = (
+    <span
+      aria-hidden
+      className="rail-avatar grid size-7 place-items-center rounded-full text-small font-semibold text-text"
+    >
+      {initials(shown)}
+    </span>
+  )
+
   return (
     <DropdownMenu>
-      <SimpleTooltip label={label} side="right">
-        <DropdownMenuTrigger asChild>
-          <Button
-            variant="ghost"
-            size="icon"
-            aria-label={label}
-            className="group/avatar rounded-full hover:bg-transparent data-[state=open]:bg-transparent"
-          >
-            <span
-              aria-hidden
-              className="rail-avatar grid size-7 place-items-center rounded-full text-small font-semibold text-text"
-            >
-              {initials(shown)}
-            </span>
-          </Button>
+      {row ? (
+        <DropdownMenuTrigger className="more-row press">
+          {avatar}
+          <span className="min-w-0 flex-1 truncate">{label}</span>
+          <ChevronsUpDown aria-hidden />
         </DropdownMenuTrigger>
-      </SimpleTooltip>
-      <DropdownMenuContent side="right" align="start" sideOffset={8} className="chat-menu min-w-56">
+      ) : (
+        <RailTip label={label}>
+          <DropdownMenuTrigger asChild>
+            <Button
+              variant="ghost"
+              size="icon"
+              aria-label={label}
+              className="rail-item group/avatar"
+            >
+              {avatar}
+            </Button>
+          </DropdownMenuTrigger>
+        </RailTip>
+      )}
+      <DropdownMenuContent
+        side={row ? 'bottom' : 'right'}
+        align="start"
+        sideOffset={8}
+        collisionPadding={8}
+        className="chat-menu min-w-56"
+      >
         <DropdownMenuLabel>{t('webShell.agentSwitcherLabel')}</DropdownMenuLabel>
         {agents.isPending ? (
           <DropdownMenuItem disabled>{t('webShell.agentsLoading')}</DropdownMenuItem>

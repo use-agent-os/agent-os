@@ -526,12 +526,6 @@ input[type='search']::-webkit-search-decoration {
   .anim-dialog-in[data-state='closed'] {
     animation: agentos-dialog-out var(--duration-exit) var(--ease-in) both;
   }
-  .anim-drawer-in[data-state='open'] {
-    animation: agentos-slide-in var(--duration-slow) var(--ease-enter);
-  }
-  .anim-drawer-in[data-state='closed'] {
-    animation: agentos-slide-out var(--duration-base) var(--ease-in) both;
-  }
   .anim-sheet-right[data-state='open'] {
     animation: agentos-slide-in-right var(--duration-slow) var(--ease-enter);
   }
@@ -719,16 +713,6 @@ input[type='search']::-webkit-search-decoration {
     transform: scale(0.97);
   }
 }
-@keyframes agentos-slide-in {
-  from {
-    transform: translateX(-100%);
-  }
-}
-@keyframes agentos-slide-out {
-  to {
-    transform: translateX(-100%);
-  }
-}
 @keyframes agentos-slide-in-right {
   from {
     transform: translateX(100%);
@@ -797,7 +781,7 @@ input[type='search']::-webkit-search-decoration {
 
 /* Page transitions (View Transitions API, opted into per link with
    react-router's `viewTransition`). Only the main content area moves: the
-   rail, list pane and everything else are captured in the root snapshot,
+   menu, list pane and everything else are captured in the root snapshot,
    which swaps without animation. */
 #main-content {
   view-transition-name: agentos-main;
@@ -807,6 +791,23 @@ input[type='search']::-webkit-search-decoration {
    the approval tray through its `[view-transition-name:agentos-tray]` class. */
 [data-sonner-toaster] {
   view-transition-name: agentos-toasts;
+}
+/* On a phone the page that Sessions or More opened covers the main area, and the
+   bar is below it: without a name of their own the main area would flash over them. */
+.phone-page {
+  view-transition-name: agentos-phone-page;
+}
+.phone-bar {
+  view-transition-name: agentos-phone-bar;
+}
+::view-transition-group(agentos-phone-page),
+::view-transition-group(agentos-phone-bar),
+::view-transition-old(agentos-phone-bar),
+::view-transition-new(agentos-phone-bar) {
+  animation: none;
+}
+::view-transition-old(agentos-phone-page) {
+  animation: agentos-vt-out var(--duration-exit) var(--ease-in) both;
 }
 ::view-transition-old(root),
 ::view-transition-new(root) {
@@ -819,7 +820,7 @@ input[type='search']::-webkit-search-decoration {
   animation: agentos-vt-in var(--duration-enter) var(--ease-enter) both;
 }
 
-/* Reduced motion: dialogs, the drawer, panels, entrances, page transitions,
+/* Reduced motion: dialogs, sheets, panels, entrances, page transitions,
    smooth scrolling and message entry become instant, and nothing waits on a
    delay. A running indicator is status, not decoration, so it keeps a (slow,
    opacity-only) pulse via .motion-status. */

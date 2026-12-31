@@ -170,14 +170,12 @@ describe('GitHub tickets in the Inbox', () => {
     expect(
       screen.getByRole('link', { name: 'Inbox, at least 1 items need attention' }),
     ).toBeInTheDocument()
-    // Said when it grows, and beside the page in the list of pages.
+    // Said when it grows, and in the name of the rail's link.
     list([FAILED, READY], true)
     expect(await screen.findByText('At least 2 items need attention')).toBeInTheDocument()
-    await userEvent.setup().click(screen.getByRole('button', { name: 'Pages' }))
-    const pages = await screen.findByRole('navigation', { name: 'Pages' })
-    expect(within(pages).getByRole('link', { name: /^Inbox/ })).toHaveAccessibleDescription(
-      /At least 2 items need attention/,
-    )
+    expect(
+      screen.getByRole('link', { name: 'Inbox, at least 2 items need attention' }),
+    ).toBeInTheDocument()
   })
 
   it('show a hostile title as text, with a mark for what hides in it', async () => {

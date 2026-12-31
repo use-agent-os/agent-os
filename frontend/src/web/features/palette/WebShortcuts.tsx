@@ -2,6 +2,7 @@ import { useNavigate } from 'react-router'
 import { useKeyboardShortcut, useShortcutOverlay } from '@/components/KeyboardShortcuts'
 import { t } from '@/i18n'
 import '@/i18n/en/webPalette'
+import { usePhonePage } from '@/web/shell/phone-page'
 import { useShell } from '@/web/shell/shell-store'
 import { usePhone } from '@/web/shell/use-media-query'
 import { GLOBAL_BINDINGS, NAVIGATION_CHORDS, type Binding } from './bindings'
@@ -43,6 +44,7 @@ export function WebShortcuts() {
   const navigate = useNavigate()
   const overview = useShortcutOverlay()
   const phone = usePhone()
+  const { toggle } = usePhonePage()
   const handlers: Record<string, (e: KeyboardEvent) => void> = {
     'mod+k': (e) => {
       e.preventDefault()
@@ -50,9 +52,8 @@ export function WebShortcuts() {
     },
     'mod+b': (e) => {
       e.preventDefault()
-      const shell = useShell.getState()
-      if (phone) shell.setDrawerOpen(!shell.drawerOpen)
-      else shell.togglePane()
+      if (phone) toggle('sessions')
+      else useShell.getState().togglePane()
     },
     'mod+/': (e) => {
       e.preventDefault()

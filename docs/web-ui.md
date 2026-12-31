@@ -74,7 +74,8 @@ by a clipping box, a page header description squeezed beside its actions on a
 phone, segmented-control text off centre in its box, target sizes, a
 keyboard-only pass (visible focus at
 3:1, no trap outside modals, Escape closes the top layer and focus returns to
-the opener), reduced motion, forced colors, deep links with reload, and legacy
+the opener), menus, the approval tray, the pane and the phone's bar in windows
+too low or too narrow for them, reduced motion, forced colors, deep links with reload, and legacy
 redirects. Screenshots and `results-*.json` land in `/tmp/agentos-ui-audit`:
 
 ```sh
@@ -82,8 +83,8 @@ npm --prefix frontend exec -- playwright install chromium
 AGENTOS_WEBUI_UI_AUDIT=1 uv run pytest tests/functional/test_webui_ui_audit.py -q -s
 ```
 
-`AUDIT_ONLY` (`matrix`, `targets`, `keyboard`, `motion`, `forced`, `deep`) and
-`AUDIT_VIEWPORTS` (`360`, `768`, `1280`) run a subset.
+`AUDIT_ONLY` (`matrix`, `targets`, `keyboard`, `cramped`, `motion`, `forced`,
+`deep`) and `AUDIT_VIEWPORTS` (`360`, `768`, `1280`) run a subset.
 
 For hot reload during frontend work, run the gateway and Vite together:
 
@@ -131,33 +132,37 @@ non-root mounts such as `/console/` work without rebuilding. Root, `/api`, and
 
 ## Layout and routes
 
-The console is chat-first. On screens wider than 768 px it has three columns:
+The console is chat-first. On screens 768 px wide and wider it has three columns:
 
-- **Rail** (left edge): the agent filter, **New session**, the **Sessions**
-  and **Pages** view buttons and **Search**; at the bottom **Home**, **Inbox**
-  (with a badge counting approvals, trades, agent questions and runtime issues) and the
-  status menu (connection state, theme, keyboard shortcuts, Settings).
-- **List pane**: the Sessions list or the Pages catalog. The catalog is a
-  compact list in two groups (Overview: Home, Usage, Trading, Inbox,
-  Timeline, Settings; Work: Sessions, Task Manager, Scheduled jobs, GitHub); Sessions shows the session count
-  (with a live dot while one runs) and Inbox how many items wait. Arrow
-  keys, Home and End move between its links. Activate the selected
-  view's button again, or press Ctrl+B (⌘B on macOS), to collapse it. Drag its
-  edge (or focus the edge and use the arrow keys) to resize it; the width is
-  remembered by the browser. A fresh load always starts with the pane open.
-  Settings has its own section list, so the pane steps aside while a
-  Settings page is open (the view buttons still reopen it) and comes back
-  when you leave.
+- **Menu** (the rail at the left edge): the agent filter,
+  **New session**, **Sessions** and one item for every page: **Home**,
+  **Inbox** (with a badge counting approvals, trades, agent questions and
+  runtime issues), **Task Manager**, **GitHub**, **Scheduled jobs**, **Usage**,
+  **Trading** and **Timeline**; at the foot **Search**, **Settings** and the
+  status menu (connection state, theme, keyboard shortcuts, Settings). An
+  item's name appears beside it on hover and on keyboard focus. One item is
+  marked in the accent colour: the page you are on. In a chat, on New session
+  and on the Sessions page that is **Sessions**. In a low window the items stand closer
+  together, and when they still do not fit, the pages scroll between New
+  session and Search.
+- **List pane**: the Sessions list. **Sessions** in the menu, or Ctrl+B (⌘B on
+  macOS), hides and shows it. **View all** at its head opens the Sessions page.
+  Drag its edge (or focus the edge and use the arrow keys) to resize it; the
+  width is remembered by the browser. In a narrow window the pane is drawn
+  narrower, down to 240 px, so the page keeps 440 px. A fresh load always starts
+  with the pane open. Settings has its own section list, so the pane steps aside while a
+  Settings page is open (**Sessions** still reopens it) and comes back when you
+  leave.
 - **Main area**: the current route.
 
 The Sessions list shows every session from `sessions.list`, grouped **By date**
 (Pinned, Today, Yesterday, Previous 7 days, Older). Each row is a link, so a middle-click or
 Ctrl/⌘-click opens the session in a new tab. A row shows the session's title
 (its name, else its derived title; an unnamed session reads "New conversation"
-with its short id beside the agent), its channel as an icon, its agent and when
-it was last updated, plus a running indicator while a task is queued or
+with its short id beside the agent) on a line of its own, its channel as an icon,
+and below the title its agent and when it was last updated, plus a running indicator while a task is queued or
 running. The filter box matches titles, keys, agents and channels (and a
-subagent's label), so typing `telegram` lists the Telegram sessions; the rail's
+subagent's label), so typing `telegram` lists the Telegram sessions; the menu's
 agent filter narrows the list to one agent; **Clear filters** resets both. A row's ⋯ menu
 (also right-click, or Shift+F10 on a focused row) holds Open in new tab, Rename,
 Pin/Unpin (and Move up/down for pinned rows, which can also be dragged), Reset and Delete (both confirmed first), Export as Markdown and Copy
@@ -194,7 +199,7 @@ entry carries neither a name nor a task keeps the title it had.
   to its sibling opens the parent again. What is open is not stored: a fresh
   load starts closed, apart from the open session's parents.
 - **Filters keep the tree.** A child that matches the filter box or the
-  rail's agent filter stays under its parent, which is kept
+  menu's agent filter stays under its parent, which is kept
   to carry it even when it does not match itself, and opened; children that
   do not match are left out, and the count is of what is shown. A parent
   closed by hand under a filter is closed for that filter: change the filter
@@ -213,12 +218,27 @@ entry carries neither a name nor a task keeps the title it had.
   The nesting rule is one module shared with the desktop app
   (`frontend/src/lib/session-tree.ts`).
 
-Picking an agent in the rail's **Filter by agent** menu makes it the default for New session
+Picking an agent in the menu's **Filter by agent** list makes it the default for New session
 and filters the Sessions list to it until the filter is cleared.
 
-At 768 px and below the rail and list pane become a drawer, opened from the
-header's menu button or a rightward swipe from the left edge. The header keeps
-a New session button.
+Below 768 px a bar at the bottom takes the place of the menu and the pane:
+**Sessions**, **Home**, **New session**, **Inbox** (with its badge) and
+**More**. It is part of the layout, so it covers nothing of the page.
+
+- **Sessions** opens the list as a page above the bar; so does a rightward swipe
+  from the left edge. **More** opens the agent filter, **Search**, the pages the
+  bar does not hold (**Sessions** there is the Sessions page, with the number of
+  sessions and a live dot while one runs), **Settings** and the status menu.
+- The same item again, `Escape` and the browser's Back close such a page.
+  Choosing a session or a page closes it too and leaves nothing behind in the
+  history: Back then goes to where you were before. Choosing an agent or a
+  theme keeps More open.
+- While the on-screen keyboard is open the bar steps aside, so the composer sits
+  right above the keyboard. The console takes the keyboard for open while a text
+  field has the focus and at least 120 px of the window are covered or, on a
+  touch screen, gone. A window made lower with the mouse keeps its bar.
+- Home, New session and Settings greet or list rather than say their name, so on
+  a phone the shell writes it above them.
 
 A pending approval from a session other than the one on screen appears in the
 approval tray at the bottom right of every page. It can collapse to a count but
@@ -295,8 +315,8 @@ skips them) and keep the query parameters that still apply:
 
 ## Main Areas
 
-Chat is the center of the console; everything else is a page in the rail's
-**Pages** view or a section of [Settings](#settings).
+Chat is the center of the console; everything else is a page in the
+[menu](#layout-and-routes) or a section of [Settings](#settings).
 
 | Page | Route | Use it for |
 | --- | --- | --- |
@@ -434,8 +454,8 @@ within 60 seconds, so it can never loop.
 
 ## Runtime status (truth badge)
 
-The status button at the bottom of the rail answers "is what I am seeing true
-and fresh". It shows one of six states and how fresh the view is:
+The status button at the foot of the rail (on a phone, a row in **More**) answers
+"is what I am seeing true and fresh". It shows one of six states and how fresh the view is:
 
 | State | Meaning |
 | --- | --- |
@@ -466,7 +486,7 @@ changes, not the ageing freshness.
 
 ## Task Manager
 
-**Task Manager** (`/tasks`, in the Pages catalog's Work group) lists the work
+**Task Manager** (`/tasks`) lists the work
 that is waiting or running in every session, oldest first, then the 50 tasks
 that ended last, the latest first (`tasks.active`). A row shows the session's
 name, its kind (Chat, Channel, Subagent, Coding agent, Scheduled), its status
@@ -508,8 +528,8 @@ desktop app (web console only), and history beyond the latest finished tasks
 
 ## Attention inbox
 
-**Inbox** (`/inbox`, `g i`, or the rail's Inbox button) lists everything that
-waits on you. The rail button carries a badge with the count, and a new item is
+**Inbox** (`/inbox`, `g i`, or **Inbox** in the menu) lists everything that
+waits on you. The menu item carries a badge with the count, and a new item is
 announced to screen readers:
 
 - **Approvals** of every namespace (the same queue as Settings › Approvals and
@@ -605,7 +625,7 @@ Finished work and scheduled runs come from the gateway's inbox
 `activity.changed`). **Mark read** and **Mark all read** clear them for every
 browser and device connected to the gateway (`activity.mark_read`); the read
 marks are kept in the gateway's database. Approvals and questions cannot be
-marked read: they leave when they are answered. The rail badge counts all of
+marked read: they leave when they are answered. The Inbox badge counts all of
 them.
 
 Pairing requests are read on every connect and again when the gateway sends
@@ -635,7 +655,7 @@ hand before its title, and a running one the breathing dot on its tile.
 When an agent files a setup proposal (`propose_setup`, see
 [`agents.md`](agents.md#set-up-agents-from-chat)) it appears in three places: as a
 card in the chat that asked, at the point of the tool call; as a **Setup requests**
-group in the Inbox, counted in the rail badge; and nowhere else. The cards
+group in the Inbox, counted in its badge; and nowhere else. The cards
 and the unlock bar load on demand (the initial bundle carries only the connect
 plumbing; the store the badge reads loads after the first paint). A gateway that predates `setup.proposals.*` does not list
 them in its hello, and the console then shows nothing.
@@ -779,8 +799,7 @@ so if closing the request afterwards failed.
 
 ## Activity timeline
 
-**Timeline** (`/timeline`, in the Pages catalog's Overview group; the page is
-titled Activity timeline) lists what happened, the latest first, grouped by
+**Timeline** (`/timeline`; the page is titled Activity timeline) lists what happened, the latest first, grouped by
 day (`activity.timeline`). Across sessions it shows turns starting and ending,
 scheduled runs, errors (a failed turn, with its exception class such as
 `ProviderError`), subagent and coding-agent runs, and approvals waiting for
@@ -852,7 +871,7 @@ page is read again from the top.
 
 ## GitHub
 
-**GitHub** (`/github`, in the Pages catalog's Work group) shows what an agent
+**GitHub** (`/github`) shows what an agent
 does with mentions in a repository's issues and pull requests. Setting it up and
 the rules are in [GitHub work](github-work.md); while it is off, the page shows
 the steps and an example. The page cannot save the setup.
@@ -972,7 +991,7 @@ shortcut overview, which shows the keys for your platform.
 
 ### Command palette
 
-`Mod+K`, or the rail's **Search** button, opens the command palette. Type to
+`Mod+K`, or **Search** in the menu, opens the command palette. Type to
 search, in labelled groups, across **Sessions** (titles and keys), **Pages**,
 **Settings** sections and **Actions**: New session, Switch agent…, Toggle sidebar, Switch to
 system / light / dark theme, Open keyboard shortcuts, Retry connection, Open Inbox, Compact current session, Export current session, Toggle workspace panel, and Open Files, Open Browser or Open Session in the workspace panel. An
@@ -987,7 +1006,7 @@ the other groups keep their matches.
 | Keys | Action |
 | --- | --- |
 | `Mod+K` | Open the command palette |
-| `Mod+B` | Toggle the sidebar (list pane; the drawer on phones) |
+| `Mod+B` | Toggle the sidebar (the list pane; on a phone the Sessions page above the bar) |
 | `Mod+/` | Show keyboard shortcuts |
 | `?` | Show keyboard shortcuts |
 | `Mod+Shift+O` | New session |
@@ -1043,7 +1062,7 @@ Press `g`, then a destination key within **1.5 seconds**:
 ## Settings
 
 Everything you configure lives under **Settings** (`/control/settings`, or
-**Settings** in the status menu). A **Search settings** field at the top of its
+**Settings** in the menu). A **Search settings** field at the top of its
 sidebar matches section names, descriptions and field labels; choosing a field
 opens its section and focuses it. `/control/settings` itself shows the active
 provider and model, readiness, and a **Setup checklist**: every part the
@@ -1385,7 +1404,7 @@ like the loaded list, so an older session may still be missed. Closing the
 switcher while it waits cancels the move. **New chat** on a row (or `Mod+Enter`)
 always starts a fresh session, also while a lookup waits (the lookup is
 dropped). The current session is left as it is. On `/new` choosing an agent
-re-aims the page and keeps the draft. The switcher does not change the rail's agent filter.
+re-aims the page and keeps the draft. The switcher does not change the menu's agent filter.
 **New agent…** opens Settings › Agents with the new-agent form (`?new=1`); on a
 console that has not proved the operator it is disabled with the reason and
 makes no request. **Manage agents** opens Settings › Agents. With only `main`
@@ -1814,7 +1833,7 @@ unlock (`unlock_idle_minutes = 0`); a chat still unlocked then keeps
 
 ### New session
 
-`/new` (rail **New session**, `Mod+Shift+O`) greets you with one large
+`/new` (**New session** in the menu, `Mod+Shift+O`) greets you with one large
 composer. Its toolbar holds the **Agent** chip (preset to the active one;
 the [agent switcher](#agent-switcher), which keeps your text and attachments) and
 the **Model route** picker (the chat composer's,
@@ -2037,7 +2056,7 @@ The rebuilt console leaves out a few things the previous one had, on purpose:
   only. DCA mandates, price triggers, brackets and missions are managed from
   the desktop app or the CLI (`agentos trade …`), and on a paired browser
   from the Trading page (missions excepted).
-- **The Home recent-sessions panel.** The Sessions list in the rail shows the
+- **The Home recent-sessions panel.** The Sessions list beside the menu shows the
   newest sessions on every page, Home included.
 - **Home's Disconnect button.** Use **Disconnect** in Settings › Gateway.
 - **Sessions paging.** The rows-per-page selector and previous/next paging

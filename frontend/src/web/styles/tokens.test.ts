@@ -111,6 +111,95 @@ describe('design tokens', () => {
     )
   })
 
+  // In the dark theme the menu and the list pane are gradients: what stands on
+  // them holds on every stop. A tint counts as it looks on the ground below it.
+  const TEXT = 4.5
+  const MARK = 3
+  type Pair = [name: string, ink: string, min: number, tint?: string]
+  const ON_MENU: Pair[] = [
+    ['icon', '--rail-ink', MARK],
+    ['icon under the pointer', '--rail-hover-ink', MARK, '--rail-hover'],
+    ['marked item', '--accent', MARK, '--rail-current'],
+    ['New session on the menu', '--accent', MARK],
+    ['focus ring', '--ring', MARK],
+    ...['--ok', '--warn', '--danger', '--text-muted'].map((tone): Pair => [
+      `status dot ${tone}`,
+      tone,
+      MARK,
+    ]),
+  ]
+  const ON_FILL: [string, string, string, number][] = [
+    ['the plus of New session', '--accent-fg', '--accent', MARK],
+    ['tooltip', '--accent-fg', '--accent', TEXT],
+    ['badge', '--badge-ink', '--badge-bg', TEXT],
+  ]
+  const ON_PANE: Pair[] = [
+    ['title', '--text', TEXT],
+    ['second line', '--text-muted', TEXT],
+    ['open title', '--accent', TEXT, '--row-current'],
+    ['second line of the open one', '--text-muted', TEXT, '--row-current'],
+  ]
+
+  function groundViolations(css: string, theme: Theme): string[] {
+    const shared = /\/\* Theme-independent scales\. \*\/\s*:root\s*\{([^}]*)\}/.exec(css)![1]!
+    const raw = parseTheme(css, theme)
+    const value = (name: string) =>
+      raw[name] ?? new RegExp(`${name}:\\s*([^;]+);`).exec(shared)?.[1] ?? name
+    /** `rgb(r g b / a)` laid over a solid colour. */
+    const over = (tint: string, ground: string) => {
+      const [r, g, b, alpha] = value(tint)
+        .match(/[\d.]+/g)!
+        .map(Number)
+      const mixed = [r!, g!, b!].map((c, i) => {
+        const below = parseInt(ground.slice(1 + 2 * i, 3 + 2 * i), 16)
+        return Math.round(c * alpha! + below * (1 - alpha!))
+      })
+      return `#${mixed.map((c) => c.toString(16).padStart(2, '0')).join('')}`
+    }
+    const out: string[] = []
+    const check = (what: string, ink: string, ground: string, min: number) => {
+      const ratio = contrast(value(ink), ground)
+      if (ratio < min) out.push(`${what}: ${ratio.toFixed(2)} on ${ground}`)
+    }
+    for (const [ground, pairs] of [
+      ['--rail-bg', ON_MENU],
+      ['--pane-bg', ON_PANE],
+    ] as const) {
+      const stops = value(ground).match(/#[0-9a-f]{6}/gi)
+      if (!stops) throw new Error(`no colour in ${ground}`)
+      for (const stop of stops) {
+        for (const [what, ink, min, tint] of pairs) {
+          check(what, ink, tint ? over(tint, stop) : stop, min)
+        }
+      }
+    }
+    for (const [what, ink, fill, min] of ON_FILL) check(what, ink, value(fill), min)
+    return out
+  }
+
+  it.each(['dark', 'light'] as const)(
+    'the menu and the list pane can be read on all of their ground, %s theme',
+    (theme) => expect(groundViolations(tokensCss, theme)).toEqual([]),
+  )
+
+  it('the menu follows the theme: the light one has no dark ground', () => {
+    expect(parseTheme(tokensCss, 'light')['--rail-bg']).toBe('#ffffff')
+    const dark = /--rail-bg: (linear-gradient[^;]+);/.exec(tokensCss)![1]!
+    const broken = tokensCss.replace('--rail-bg: var(--pane-bg);', `--rail-bg: ${dark};`)
+    expect(broken).not.toBe(tokensCss)
+    expect(groundViolations(broken, 'light').join()).toMatch(/icon: .*marked item: /)
+    // Nor by another way: the menu takes no theme's block, and its rules no colour of their own.
+    expect(tokensCss).not.toMatch(/\.rail\b/)
+    const shellCss = readFileSync('src/web/styles/shell.css', 'utf8')
+    const rules = [...shellCss.matchAll(/^\.rail[^{]*\{([^}]*)\}/gm)]
+    expect(rules.length).toBeGreaterThan(8)
+    for (const [rule, body] of rules)
+      expect(body, rule).not.toMatch(/#[0-9a-f]{3}|\b(rgb|hsl)a?\(/i)
+    expect(shellCss).toMatch(
+      /^\.rail-tip \{[^}]*background: var\(--accent\);\s*color: var\(--accent-fg\);/m,
+    )
+  })
+
   it('uses lime on dark and olive on light as the accent', () => {
     expect(parseTheme(tokensCss, 'dark')['--accent']).toBe('#ccff00')
     expect(parseTheme(tokensCss, 'light')['--accent']).toBe('#4d6600')
