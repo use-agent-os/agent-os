@@ -14,12 +14,14 @@ from agentos.channels.discord import DiscordChannel, DiscordChannelConfig
 from agentos.channels.email import EmailChannel, EmailChannelConfig
 from agentos.channels.manager import CHANNEL_STATES, ChannelManager
 from agentos.channels.slack import SlackChannel
+from agentos.channels.telegram import TelegramApiError, TelegramChannel, TelegramChannelConfig
 from agentos.channels.types import ChannelHealth, ConnectionReporter
 from agentos.gateway import websocket as websocket_mod
 from agentos.gateway.access import ConnectionSurface
 from agentos.gateway.agent_surface import AgentBinding
 from agentos.gateway.auth import AccessContext
 from agentos.gateway.config import GatewayConfig
+from agentos.gateway.maintenance import GatewayMaintenance, MaintenanceClock
 from agentos.gateway.rpc_channels import broadcast_channel_status
 from agentos.gateway.websocket import ConnectionRegistry
 
@@ -407,6 +409,111 @@ async def test_email_reports_a_failed_poll_once_until_one_succeeds(
         await channel._poll_loop()
 
     assert seen == [True, False, True]
+
+
+class _Polls:
+    """Telegram's side: each poll moves the clock on, then fails or answers."""
+
+    def __init__(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        self.now = 100.0
+        self.next: asyncio.Queue[tuple[float, bool]] = asyncio.Queue()
+        self.methods: list[str] = []
+        self.up = True
+        self.channel = TelegramChannel(TelegramChannelConfig(token="t", poll_idle_sleep_s=0))
+        monkeypatch.setattr("agentos.channels.telegram._monotonic", lambda: self.now, raising=False)
+        monkeypatch.setattr(self.channel, "_api", self._api)
+
+    async def _api(self, method: str, payload: dict[str, Any] | None = None) -> Any:
+        self.methods.append(method)
+        if method == "getUpdates":
+            seconds, self.up = await self.next.get()
+            self.now += seconds
+        if not self.up:
+            raise TelegramApiError(f"Telegram {method} request failed")
+        return []
+
+    async def poll(self, seconds: float, up: bool) -> None:
+        self.next.put_nowait((seconds, up))
+        await _drain()
+
+
+@pytest.mark.usefixtures("idle_dispatch")
+async def test_telegram_reports_polls_that_keep_failing_until_one_succeeds(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    sent = _Sent()
+    polls = _Polls(monkeypatch)
+    manager = _manager({"tg": polls.channel}, sent)
+    try:
+        await manager.start_all()
+        await _drain()
+        assert sent.take() == [("tg", "connected")]
+
+        # One timed-out poll, or several with a success in between, is no outage.
+        for up in (False, True, False, True):
+            await polls.poll(35, up)
+        # Neither are failures that have not lasted yet.
+        for _ in range(30):
+            await polls.poll(1, False)
+        assert sent.take() == []
+
+        for _ in range(5):
+            await polls.poll(1, False)
+        assert sent.take() == [("tg", "disconnected")]
+        row = (await manager.runtime_status())["tg"]
+        assert (row["state"], row["reconnecting"]) == ("disconnected", True)
+
+        manager._report_holds["tg"].cancel()
+        manager._end_report_hold("tg")
+        await polls.poll(1, True)
+        assert sent.take() == [("tg", "connected")]
+        row = (await manager.runtime_status())["tg"]
+        assert (row["state"], row["reconnecting"]) == ("connected", False)
+    finally:
+        await manager.stop_all()
+    assert (await polls.channel.health_check()).extra == {"transport": "polling"}
+
+
+@pytest.mark.usefixtures("idle_dispatch")
+async def test_the_sweep_leaves_a_telegram_channel_that_still_polls_alone(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A restart during the outage would fail and take the channel, and sending, down."""
+    from agentos.tools.builtin import messaging
+
+    polls = _Polls(monkeypatch)
+    manager = _manager({"tg": polls.channel}, None)
+    wall = [1000.0]
+    manager._clock = lambda: wall[0]
+    maintenance = GatewayMaintenance(
+        channel_manager_ref=lambda: manager, clock=MaintenanceClock(wall=lambda: wall[0])
+    )
+    try:
+        await manager.start_all()
+        await _drain()
+        for _ in range(3):
+            await polls.poll(31, False)
+        started = polls.methods.count("getMe")
+
+        for _ in range(4):
+            wall[0] += 300
+            report = await maintenance.sweep()
+            assert report.states == {"tg": "disconnected"}
+            assert report.skipped == {"tg": "reconnecting"}
+        assert polls.methods.count("getMe") == started
+        assert messaging._channels["tg"] is polls.channel
+
+        await polls.poll(1, True)
+        assert (await maintenance.sweep()).states == {"tg": "connected"}
+
+        # Quiet for half an hour, it is restarted as a quiet channel always was.
+        for _ in range(3):
+            await polls.poll(31, False)
+        polls.up = True
+        wall[0] += 1800
+        assert (await maintenance.sweep()).restarted == ["tg"]
+    finally:
+        await manager.stop_all()
 
 
 @pytest.mark.usefixtures("idle_dispatch")

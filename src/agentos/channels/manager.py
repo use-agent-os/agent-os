@@ -874,6 +874,8 @@ class ChannelManager:
         return {
             "state": state,
             "connected": connected,
+            # The adapter is still trying on its own (see ``maintenance.sweep``).
+            "reconnecting": bool(extra.get("reconnecting")),
             "dispatch_state": dispatch_state,
             "transport": getattr(adapter, "transport_name", None) or extra.get("transport"),
             "started_at": self._started_at.get(name),

@@ -177,7 +177,9 @@ grace) it also sweeps channel health and restarts a channel that is
 `disconnected`, `stuck` (its retry loop gave up), `start_failed` (its last
 start raised, e.g. no network at login) or `stale-socket` (no inbound event
 for 30 minutes on a socket or polling transport), at most once per two sweeps
-each.
+each. A Telegram channel with polling reads `disconnected` when its polls have
+failed for 30 seconds. It keeps polling and comes back by itself, so the sweep
+restarts it only after 30 minutes without an inbound event, as before.
 
 A restart that fails — the network is not back yet right after a wake — never
 leaves the channel stopped: the gateway retries the start with backoff
