@@ -1437,14 +1437,11 @@ async def _notice_route(
 
     On a session shared across chats the parent's ``last_*`` fields name the
     chat that spoke last, so they are only used when the spawning turn was not
-    a chat message's, or its route is not known.
+    a chat message's, or its route is not known. A wake turn runs on the
+    session's last route too: it answers for the turn that caused it.
     """
     try:
-        turn = (
-            await _ledger_turn(parent_task_id, session_manager=session_manager)
-            if isinstance(parent_task_id, str) and parent_task_id
-            else None
-        )
+        turn = await _turn_behind_wakes(parent_task_id, session_manager=session_manager)
     except Exception:  # noqa: BLE001 - the notice still goes, by the parent's fields
         log.warning("subagent_announce.notice_route_read_failed", exc_info=True)
         turn = None
@@ -1457,6 +1454,35 @@ async def _notice_route(
         getattr(parent, "last_to", None),
         getattr(parent, "last_thread_id", None),
     )
+
+
+async def _turn_behind_wakes(task_id: Any, *, session_manager: Any) -> Any | None:
+    """The turn *task_id*, or for a wake turn the one its chain of wakes began with.
+
+    A wake's provenance names the turn that spawned the group it reports.
+    ``None`` when a turn on the way is not on record, or ran on another session.
+    """
+    session_key: Any = None
+    seen: set[str] = set()
+    while isinstance(task_id, str) and task_id and task_id not in seen:
+        seen.add(task_id)
+        turn = await _ledger_turn(task_id, session_manager=session_manager)
+        if turn is None:
+            return None
+        ran_on = _row_value(turn, "session_key")
+        if session_key is not None and ran_on != session_key:
+            return None
+        session_key = ran_on
+        details = _row_value(turn, "details")
+        provenance = details.get("input_provenance") if isinstance(details, dict) else None
+        if (
+            not isinstance(provenance, dict)
+            or provenance.get("kind") != "internal_system"
+            or provenance.get("source_tool") != "subagent_completion"
+        ):
+            return turn
+        task_id = provenance.get("parent_task_id")
+    return None
 
 
 #: A spawning turn cancelled this way was replaced by your next message, not

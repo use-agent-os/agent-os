@@ -86,6 +86,7 @@ from agentos.scheduler.handlers import make_agent_run_handler
 from agentos.scheduler.payloads import make_agent_turn_payload
 from agentos.scheduler.types import CronJob, DeliveryConfig, DeliveryMode, SessionTarget
 from agentos.session.manager import SessionManager
+from agentos.session.models import AgentTaskRecord
 from agentos.session.storage import CHILD_REPORT_KEY, SessionStorage, StaleEpochError
 from agentos.tools.authority import AUTHORITY_METADATA_KEY
 from agentos.tools.builtin import agents as agents_tool
@@ -2622,6 +2623,67 @@ async def test_a_notice_goes_to_the_chat_that_started_the_helper(
     await _settled(rig)
 
     assert [message.reply_to for message in chat.sent] == [CHAT]
+
+
+async def test_a_notice_of_a_wake_turns_helper_goes_to_the_chat_that_started_it_all(
+    rigs: Callable[[Any, _Chat], _Rig], storage: SessionStorage
+) -> None:
+    """Main's wake turn starts one more helper; another chat on the session spoke last."""
+    team = _SlowParent(
+        SessionManager(storage, inject_time_prefix=False), yields=True, wake_does="spawns"
+    )
+    team.go_on.set()
+    chat = _Chat()
+    rig = rigs(team, chat)
+    await rig.manager.get_or_create(MAIN, last_channel="tg", last_to="another-chat")
+    main_task = await rig.ask("look into the numbers")
+    await rig.runtime.wait(main_task, timeout=_PATIENCE)
+    await asyncio.wait_for(team.wake_spawned.wait(), _PATIENCE)
+    team.gate.set()
+    await _until(lambda: bool(_helper_notices(chat)), "the notice")
+    await _settled(rig)
+
+    notices = [m for m in chat.sent if str(m.content).startswith("Subagent ")]
+    assert [message.reply_to for message in notices] == [CHAT]
+
+
+@pytest.mark.parametrize(
+    ("first", "expected"),
+    [
+        pytest.param({}, CHAT, id="a chat's turn"),
+        pytest.param({"run_kind": run_kinds.SESSION_TURN}, "last-chat", id="a console turn"),
+        pytest.param({"session_key": "agent:main:webchat:other"}, "last-chat", id="elsewhere"),
+        pytest.param(None, "last-chat", id="not on record"),
+    ],
+)
+async def test_the_route_of_a_notice_is_followed_through_every_wake(
+    storage: SessionStorage, first: dict[str, Any] | None, expected: str
+) -> None:
+    manager = SessionManager(storage, inject_time_prefix=False)
+    parent, _created = await manager.get_or_create(MAIN, last_channel="tg", last_to="last-chat")
+
+    def _turn(task_id: str, to: str, provenance: dict[str, Any], **fields: Any) -> AgentTaskRecord:
+        target = {"kind": "channel", "channel_name": "tg", "to": to}
+        details = {"input_provenance": provenance, "route": {"reply_target": target}}
+        return AgentTaskRecord(
+            **{"task_id": task_id, "session_key": MAIN, "details": details, **fields}
+        )
+
+    def _wake_of(task_id: str) -> dict[str, Any]:
+        return {
+            "kind": "internal_system",
+            "source_tool": "subagent_completion",
+            "parent_task_id": task_id,
+        }
+
+    if first is not None:
+        fields = {"run_kind": run_kinds.CHANNEL_TURN, **first}
+        await storage.create_agent_task(_turn("asked", CHAT, {"kind": "external_user"}, **fields))
+    await storage.create_agent_task(_turn("wake-1", "last-chat", _wake_of("asked")))
+    await storage.create_agent_task(_turn("wake-2", "last-chat", _wake_of("wake-1")))
+
+    route = await subagent_announce._notice_route(parent, "wake-2", session_manager=manager)
+    assert route == ("tg", expected, None)
 
 
 async def test_a_notice_of_a_console_turn_goes_to_the_chat_the_session_knows(
