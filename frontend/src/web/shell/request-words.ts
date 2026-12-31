@@ -1,9 +1,10 @@
 import { t, tPlural } from '@/i18n'
 import '@/i18n/en/webShell'
 import type { MessageKey } from '@/i18n/types'
-import { namesSecret } from '@/lib/credential-name'
+import { looksSecret, namesSecret } from '@/lib/credential-name'
 import { agentOfSessionKey } from '@/lib/session-panel/session-rows'
 import type { Approval } from '@/services/approval-monitor'
+import { drawLine } from './drawn-text'
 
 // The one sentence at the head of a request: who wants what. It is true of the
 // tool that asks and says no more than the console knows; a tool without a line of
@@ -122,34 +123,35 @@ export function callerClaims(item: Approval): string[] {
   ].filter(Boolean)
 }
 
-const SIGNS: Record<string, string> = { '\n': '↵', '\r': '␍', '\t': '⇥' }
-
 const whole = (value: unknown): string =>
   typeof value === 'string' ? value : (JSON.stringify(value) ?? '')
 
-/** One line of text in which nothing is out of sight: breaks, controls and direction marks. */
-function plain(value: unknown): string {
-  return whole(value).replace(
-    /[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/gu,
-    (c) => SIGNS[c] ?? `\\u{${c.codePointAt(0)!.toString(16)}}`,
-  )
+/** One line below a command: its folder, or a variable. */
+export interface ContextLine {
+  text: string
+  /** Shown in its place until it is asked for, and the variable's name. */
+  masked?: { text: string; name: string }
 }
 
 /**
- * Where a command runs and the variables it is given, as the gateway lists them, one in
- * a line. A value whose name says it is a secret is masked, with its length.
+ * Where a command runs and the variables it is given, as the gateway lists them. Masked
+ * is only a value that looks like a secret under a name that says so.
  */
-export function commandContext(item: Approval): string {
+export function commandContext(item: Approval): ContextLine[] {
   const args = (item.args ?? {}) as Record<string, unknown>
   const env = args.env && typeof args.env === 'object' ? Object.entries(args.env) : []
-  const lines = env.map(([name, value]) => {
-    const shown = plain(value)
-    return namesSecret(name) && shown
-      ? tPlural('webShell.askedMasked', Array.from(whole(value)).length, { name: plain(name) })
-      : `${plain(name)}=${shown}`
+  const lines = env.map(([key, of]): ContextLine => {
+    const name = drawLine(key)
+    const value = whole(of)
+    const line = { text: `${name}=${drawLine(value)}` }
+    if (!namesSecret(key) || !looksSecret(value)) return line
+    const count = Array.from(value).length
+    return { ...line, masked: { text: tPlural('webShell.askedMasked', count, { name }), name } }
   })
-  if (text(args.workdir)) lines.unshift(t('webShell.askedIn', { path: plain(args.workdir) }))
-  return lines.join('\n')
+  if (text(args.workdir)) {
+    lines.unshift({ text: t('webShell.askedIn', { path: drawLine(text(args.workdir)) }) })
+  }
+  return lines
 }
 
 /** The agent a subagent's coding agent asks for, as the gateway names it. */

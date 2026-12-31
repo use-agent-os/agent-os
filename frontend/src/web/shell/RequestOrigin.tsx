@@ -15,7 +15,9 @@ const NAMES: Record<string, string> = {
 function channelName(channel: string): string {
   if (channel === 'webchat') return t('webShell.originWebchat')
   const name = clip(channel, 24)
-  return NAMES[channel] ?? name.charAt(0).toUpperCase() + name.slice(1)
+  return Object.hasOwn(NAMES, channel)
+    ? NAMES[channel]!
+    : name.charAt(0).toUpperCase() + name.slice(1)
 }
 
 /**

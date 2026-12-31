@@ -17,7 +17,8 @@ import '@/i18n/en/webShell'
 import { cn } from '@/lib/utils'
 import '@/web/styles/request.css'
 import { answerRow } from './answer-press'
-import { WHO, type RequestSentence } from './request-words'
+import { drawCommand } from './drawn-text'
+import { WHO, type ContextLine, type RequestSentence } from './request-words'
 import { sessionKeyToPath } from './session-url'
 
 /**
@@ -91,39 +92,50 @@ export function RequestSession({ sessionKey, label }: { sessionKey: string; labe
   )
 }
 
-/** The command's lines that show before it is opened (request.css cuts the sixth in half). */
+/** The lines that show before it is opened (request.css cuts the sixth in half). */
 const LINES = 5
 
 /**
  * What the request is about. A long one is cut and says so in words, as a fade alone
  * does not show over empty lines; it opens in place.
  */
-export function RequestCommand({
-  text,
+function Cut({
   action,
   context = false,
+  children,
 }: {
-  text: string
   action?: ReactNode
   /** Its folder and its variables, below it and smaller. */
   context?: boolean
+  children: ReactNode
 }) {
   const id = useId()
-  const [lines, setLines] = useState(0)
+  const [{ cut, lines }, setSize] = useState({ cut: false, lines: 0 })
   const [open, setOpen] = useState(false)
   const measure = useCallback((el: HTMLPreElement | null) => {
     if (!el) return
     const edges = trackScrollEdges(el)
     const count = () => {
       const line = parseFloat(getComputedStyle(el).lineHeight) || 24
-      setLines(Math.round(el.scrollHeight / line))
+      const high = Math.round(el.scrollHeight / line)
+      // A line with a button in it is higher than the others, so these are counted.
+      const tops = (e: Element) => new Set([...e.getClientRects()].map((r) => Math.round(r.top)))
+      const texts = [...el.querySelectorAll('.req-line > span')]
+      const lines = texts.reduce((sum, e) => sum + (tops(e).size || 1), 0) || high
+      setSize((was) =>
+        was.cut === high > LINES && was.lines === lines ? was : { cut: high > LINES, lines },
+      )
     }
     count()
     const observer = typeof ResizeObserver === 'undefined' ? null : new ResizeObserver(count)
     observer?.observe(el)
+    // Cut, its own size stays when a value in it is shown.
+    const mutations = new MutationObserver(count)
+    mutations.observe(el, { childList: true, characterData: true, subtree: true })
     return () => {
       edges?.()
       observer?.disconnect()
+      mutations.disconnect()
     }
   }, [])
   return (
@@ -132,15 +144,15 @@ export function RequestCommand({
         ref={measure}
         id={id}
         // A stop for Tab, except for a line or two that cannot scroll.
-        tabIndex={context && lines <= LINES ? undefined : 0}
+        tabIndex={context && !cut ? undefined : 0}
         className="scroll-contained"
         data-copy={action ? '' : undefined}
         data-open={open || undefined}
       >
-        <CommandText text={text} />
+        {children}
       </pre>
       {action}
-      {lines > LINES ? (
+      {cut ? (
         <button
           type="button"
           aria-expanded={open}
@@ -155,6 +167,55 @@ export function RequestCommand({
         </button>
       ) : null}
     </div>
+  )
+}
+
+/** The command itself. Copy, its `action`, gives it as it is. */
+export function RequestCommand({ text, action }: { text: string; action?: ReactNode }) {
+  return (
+    <Cut action={action}>
+      <CommandText text={drawCommand(text)} />
+    </Cut>
+  )
+}
+
+/**
+ * The folder and the variables. Each is an element of its own whose wrapped lines are
+ * indented, so none of them starts where a name starts.
+ */
+export function RequestContext({ lines }: { lines: ContextLine[] }) {
+  return (
+    <Cut context>
+      {lines.map((line, i) => (
+        <OneLine key={`${i} ${line.text}`} {...line} />
+      ))}
+    </Cut>
+  )
+}
+
+function OneLine({ text, masked }: ContextLine) {
+  const [shown, setShown] = useState(false)
+  return (
+    <span className="req-line">
+      <span>
+        <CommandText text={masked && !shown ? masked.text : text} />
+      </span>
+      {masked ? (
+        <>
+          {' '}
+          <button
+            type="button"
+            aria-label={t(shown ? 'webShell.askedHideValue' : 'webShell.askedShowValue', {
+              name: masked.name,
+            })}
+            onClick={() => setShown(!shown)}
+            className="req-show target"
+          >
+            {t(shown ? 'webShell.askedHide' : 'webShell.askedShow')}
+          </button>
+        </>
+      ) : null}
+    </span>
   )
 }
 

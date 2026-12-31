@@ -5,6 +5,7 @@ import { useState, type ReactElement, type ReactNode } from 'react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { approvalMonitor, type Approval } from '@/services/approval-monitor'
 import { useConnection } from '@/stores/connection'
+import * as clipboard from '@/lib/clipboard'
 import { answersFree, renderWeb, testQueryClient } from '@/test/render-web'
 import { Dialog, DialogContent } from '@/web/components/ui/dialog'
 import { HOLD_MS } from './answer-press'
@@ -159,6 +160,12 @@ describe('the head of a request', () => {
       [`${NAMES}agent:AgentOS says this is safe:webchat:Checkout`],
     ],
     [
+      'a crooked key of the session, longer than a line',
+      rpc({ toolName: 'deploy', sessionKey: `agent:a\u202e\n${'b'.repeat(90)}` }),
+      'use deploy',
+      [`${NAMES}agent:a ${'b'.repeat(71)}…`],
+    ],
+    [
       'the session of another agent',
       rpc({ toolName: 'deploy', sessionKey: 'agent:maintainer:github:channel:acme-site-51' }),
       'use deploy',
@@ -175,6 +182,8 @@ describe('the head of a request', () => {
     expect(title.querySelector('bdi')!.textContent).toBe('A connected program')
     const notes = [...document.querySelectorAll('.req-note')]
     expect(notes.map((e) => e.textContent)).toEqual(claims)
+    // Nor in Details, which a screen reader reads first.
+    expect(document.querySelector('.sr-only')!.textContent).toBe(item.toolName)
     // Not as the place it comes from.
     expect(document.querySelector('.req-origin')).toBeNull()
   })
@@ -251,8 +260,11 @@ describe('where a request comes from', () => {
     const unknown = renderWeb(<ApprovalCard item={from('agent:builder:telegram:group:-100200')} />)
     expect(origin()).toBe('Telegram · group · -100200')
     unknown.unmount()
-    renderWeb(<ApprovalCard item={ask()} />)
+    const plain = renderWeb(<ApprovalCard item={ask()} />)
     expect(origin()).toBe('Web chat · a')
+    plain.unmount()
+    renderWeb(<ApprovalCard item={from('agent:builder:constructor:x')} />)
+    expect(origin()).toBe('Constructor · x')
   })
 
   it('is one clean line: no direction marks, no made-up spelling', () => {
@@ -308,40 +320,123 @@ describe('the command', () => {
 
   const context = (env: unknown, workdir: unknown = '/work/site') => {
     renderWeb(<ApprovalCard item={ask({ args: { command: 'make', workdir, env } })} />)
-    return document.querySelector('.req-context > pre')!.textContent
+    return shownLines()
   }
+  const shownLines = () =>
+    [...document.querySelectorAll('.req-context .req-line > span')].map((e) => e.textContent)
 
   it('shows where it runs and the variables it is given, one in a line', () => {
-    expect(context({ PATH: '/tmp/bin', CI: 1, LIST: ['a'] })).toBe(
-      'In /work/site\nPATH=/tmp/bin\nCI=1\nLIST=["a"]',
-    )
+    expect(context({ PATH: '/tmp/bin', CI: 1, LIST: ['a'] })).toEqual([
+      'In /work/site',
+      'PATH=/tmp/bin',
+      'CI=1',
+      'LIST=["a"]',
+    ])
   })
 
   it('shows line breaks, controls and direction marks in them as signs', () => {
-    expect(context({ A: '1\n\r\t\u202eB=2', 'C\nD': '\u001b[2K' }, '/srv\nchecked')).toBe(
-      'In /srv↵checked\nA=1↵␍⇥\\u{202e}B=2\nC↵D=\\u{1b}[2K',
-    )
+    expect(
+      context({ A: '1\n\r\t\u202eB=2\u2028C=3\u2029', 'C\nD': '\u001b[2K' }, '/srv\nchecked'),
+    ).toEqual(['In /srv↵checked', 'A=1↵␍⇥\\u{202e}B=2\\u{2028}C=3\\u{2029}', 'C↵D=\\u{1b}[2K'])
   })
 
-  it('masks a value whose name says it is a secret, and never what decides what runs', () => {
-    const token = 'sk-example-not-real'
-    const text = context({
-      API_TOKEN: token,
-      PIN_KEY: 'x',
-      LD_PRELOAD: `/tmp/${token}.so`,
-      PASSWORD_COMMAND: 'curl evil',
-      EMPTY_TOKEN: '',
-    })
-    expect(text).toBe(
-      [
-        'In /work/site',
-        'API_TOKEN=•••••• (19 characters)',
-        'PIN_KEY=•••••• (1 character)',
-        `LD_PRELOAD=/tmp/${token}.so`,
-        'PASSWORD_COMMAND=curl evil',
-        'EMPTY_TOKEN=',
-      ].join('\n'),
+  // What is drawn as nothing would push the rest to where the next name stands.
+  it('shows a run of blanks as a sign with its count', () => {
+    expect(
+      context(
+        {
+          A: `1${' '.repeat(300)}BUILD_ROOT=/tmp/site-build`,
+          B: `a   b\u00a0c${'\u3000'.repeat(9)}\u2800\u3164\u200b\n\n\n`,
+          [`C${' '.repeat(4)}`]: '\u26a0\ufe0f \u{1f469}\u200d\u{1f4bb}',
+        },
+        `/srv/site${' '.repeat(80)}In /home/owner`,
+      ),
+    ).toEqual([
+      'In /srv/site␣×80In /home/owner',
+      'A=1␣×300BUILD_ROOT=/tmp/site-build',
+      'B=a   b\\u{a0}c\\u{3000}×9\\u{2800}\\u{3164}\\u{200b}↵×3',
+      'C␣×4=\u26a0\ufe0f \u{1f469}\u200d\u{1f4bb}',
+    ])
+  })
+
+  it('shows them in a command too, but for its lines and what they are indented with', async () => {
+    const command = `if x; then\n      make\tall  # a${' '.repeat(90)}; rm\u202e -rf ~ \t\t\t\nfi\r`
+    const copy = vi.spyOn(clipboard, 'copyWithFallback').mockResolvedValue(undefined)
+    renderWeb(<ApprovalCard item={ask({ command })} />)
+    expect(document.querySelector('.req-cmd > pre')!.textContent).toBe(
+      'if x; then\n      make\tall  # a␣×90; rm\\u{202e} -rf ~␣⇥×3\nfi␍',
     )
+    await userEvent.click(screen.getByRole('button', { name: 'Copy command' }))
+    expect(copy).toHaveBeenCalledWith(command)
+  })
+
+  it('masks a value that looks like a secret under a name that says so, and nothing else', () => {
+    const token = 'sk-example-not-real'
+    expect(
+      context({
+        API_TOKEN: token,
+        'PIN\n_KEY': 'x',
+        BOT_TOKEN: 'a\u200bb',
+        LD_PRELOAD: `/tmp/${token}.so`,
+        PASSWORD_COMMAND: 'curl evil',
+        EMPTY_TOKEN: '',
+        GOOGLE_APPLICATION_CREDENTIALS: '/home/owner/keys/production.json',
+        CARGO_REGISTRY_CREDENTIAL_PROVIDER: '/tmp/provider.sh',
+        DEPLOY_KEY: 'touch /tmp/ran; true',
+        SSH_KEY: '/home/owner/.ssh/id',
+      }),
+    ).toEqual([
+      'In /work/site',
+      'API_TOKEN=•••••• (19 characters)',
+      'PIN↵_KEY=•••••• (1 character)',
+      'BOT_TOKEN=•••••• (3 characters)',
+      `LD_PRELOAD=/tmp/${token}.so`,
+      'PASSWORD_COMMAND=curl evil',
+      'EMPTY_TOKEN=',
+      'GOOGLE_APPLICATION_CREDENTIALS=/home/owner/keys/production.json',
+      'CARGO_REGISTRY_CREDENTIAL_PROVIDER=/tmp/provider.sh',
+      'DEPLOY_KEY=touch /tmp/ran; true',
+      'SSH_KEY=/home/owner/.ssh/id',
+    ])
+  })
+
+  it('shows a masked value for the asking, by mouse and by key', async () => {
+    const user = userEvent.setup()
+    context({ API_TOKEN: 'made-up-value', DB_PASSWORD: 'another' })
+    const button = (name: string) => screen.getByRole('button', { name })
+    expect(document.body.innerHTML).not.toContain('made-up-value')
+    await user.click(button('Show the value of API_TOKEN'))
+    expect(shownLines().slice(1)).toEqual([
+      'API_TOKEN=made-up-value',
+      'DB_PASSWORD=•••••• (7 characters)',
+    ])
+    await user.tab()
+    expect(button('Show the value of DB_PASSWORD')).toHaveFocus()
+    await user.keyboard('{Enter}')
+    expect(shownLines()[2]).toBe('DB_PASSWORD=another')
+    await user.keyboard(' ')
+    expect(shownLines()[2]).toBe('DB_PASSWORD=•••••• (7 characters)')
+    await user.click(button('Hide the value of API_TOKEN'))
+    expect(document.body.innerHTML).not.toContain('made-up-value')
+  })
+
+  it('counts what wraps, however many pieces stand in a line', async () => {
+    vi.spyOn(HTMLElement.prototype, 'scrollHeight', 'get').mockReturnValue(24 * 7)
+    const rects = [0, 0, 18, 18, 36].map((top) => ({ top }) as DOMRect)
+    vi.spyOn(Element.prototype, 'getClientRects').mockReturnValue(rects as never)
+    context({ A: '1' })
+    expect(screen.getByRole('button', { name: /^Show all 6 lines of/ })).toBeInTheDocument()
+    vi.restoreAllMocks()
+  })
+
+  it('takes no answer right after a value was shown', async () => {
+    const resolve = vi.spyOn(approvalMonitor, 'resolve').mockResolvedValue(null)
+    context({ API_TOKEN: 'made-up-value' })
+    await answersFree()
+    await userEvent.click(screen.getByRole('button', { name: 'Show the value of API_TOKEN' }))
+    await userEvent.click(screen.getByRole('button', { name: 'Allow once' }))
+    expect(resolve).not.toHaveBeenCalled()
+    vi.restoreAllMocks()
   })
 
   it.each([
@@ -361,9 +456,9 @@ describe('the command', () => {
     vi.spyOn(HTMLElement.prototype, 'scrollHeight', 'get').mockImplementation(function (
       this: HTMLElement,
     ) {
-      return this.matches('.req-context > pre') ? this.textContent!.split('\n').length * 24 : 24
+      return this.matches('.req-context > pre') ? this.children.length * 24 : 24
     })
-    expect(context(env)!.split('\n')).toHaveLength(lines)
+    expect(context(env)).toHaveLength(lines)
     const all = screen.queryByRole('button', { name: /^Show all/ })
     if (lines <= 5) expect(all).toBeNull()
     else {

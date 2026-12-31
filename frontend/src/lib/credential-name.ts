@@ -1,10 +1,11 @@
-// Whether the NAME of a variable says that its value is a secret, for a list that shows
-// variables to be approved. The words are the gateway's own (`_is_credential_name` in
-// src/agentos/redact.py; credential-name.test.ts compares the two), and beside them the
-// last word of the name, as in GITHUB_TOKEN or DEPLOY_KEY.
+// Whether a variable holds a secret, for a list that shows variables to be approved: its
+// NAME says so and its VALUE looks like one. Whoever asks chooses both, so in doubt a
+// value is in clear, or the mask would be a place to hide what a command does.
 //
-// A value that is run or read from is never one, whatever else its name says: with
-// RESTIC_PASSWORD_COMMAND the command is what one has to see.
+// The words for a name are the gateway's own (`_is_credential_name` in
+// src/agentos/redact.py; credential-name.test.ts compares the two), and beside them the
+// last word of the name, as in GITHUB_TOKEN or DEPLOY_KEY. A name of something that is run
+// or read from never says so, as RESTIC_PASSWORD_COMMAND.
 
 export const STRONG_WORDS: ReadonlySet<string> = new Set([
   'secret',
@@ -50,10 +51,13 @@ const LAST_WORDS = new Set(['token', 'key', 'pwd', 'pass', 'auth', 'cookie', 'mn
 
 /** Names of what is run, or of where something is. */
 const NOT_A_SECRET = new Set(
-  'command cmd program helper hook script exec bin path file dir home url uri host name id'.split(
-    ' ',
-  ),
+  (
+    'command cmd program helper hook script exec bin path file dir home url uri host name id ' +
+    'provider providers store override'
+  ).split(' '),
 )
+/** The folder a shell is in, and the functions that bash hands on. */
+const NOT_A_SECRET_NAME = /^(?:pwd$|bash_func_)/i
 
 const SPLIT = /[^A-Za-z0-9]+|(?<=[a-z0-9])(?=[A-Z])|(?<=[A-Z])(?=[A-Z][a-z])/
 
@@ -63,10 +67,31 @@ export function namesSecret(name: string): boolean {
     .filter(Boolean)
     .map((word) => word.toLowerCase())
   const last = words.at(-1) ?? ''
-  if (NOT_A_SECRET.has(last)) return false
+  if (NOT_A_SECRET.has(last) || NOT_A_SECRET_NAME.test(name)) return false
   return (
     WHOLE_NAMES.has(name.trim().toLowerCase()) ||
     LAST_WORDS.has(last) ||
     words.some((word, i) => STRONG_WORDS.has(word) || PAIRS.has(`${word} ${words[i + 1]}`))
   )
+}
+
+/** Where a secret is, not the secret (`_REFERENCE_VALUE_RE` in src/agentos/redact.py). */
+export const REFERENCE =
+  /^(?:\$\{?[A-Za-z_][A-Za-z0-9_]*\}?|\$\(.*|`.*|@[^\s]+|os\.(?:getenv|environ)\b.*|process\.env\b.*|System\.getenv\b.*|ENV\[.*|<[^>]*>|(?:x{3,}|\*{3,}|\.{3,}|•{3,})|(?:your|my|the)[-_ ].*|(?:changeme|placeholder|example|redacted|dummy|test|fake|none|null|true|false))$/i
+
+/** A path or a URL (`_LOCATION_VALUE_RE` there). */
+export const LOCATION = /^(?:[~.]{0,2}\/|[A-Za-z]:[\\/]|\\\\|[a-z][a-z0-9+.-]*:\/\/)/i
+
+/** A URL that carries a password. */
+const URL_WITH_PASSWORD = /^[a-z][a-z0-9+.-]*:\/\/[^/?#@\s]*:[^/?#@\s]+@/i
+/** The name of a file, alone or in a folder; an option of a command. */
+const FILE_OR_OPTION = /^-|^(?:.*[\\/][\w.-]*|[\w-]+)\.[a-z]{1,8}$/i
+/** More than one word, or something for a shell to run or to fill in. */
+const NOT_ONE_RUN = /[\s$`;|&<>()]/
+
+export function looksSecret(value: string): boolean {
+  const bare = value.trim().replace(/^["']+|["']+$/g, '')
+  if (!bare || NOT_ONE_RUN.test(bare) || REFERENCE.test(bare)) return false
+  if (LOCATION.test(bare)) return URL_WITH_PASSWORD.test(bare)
+  return !FILE_OR_OPTION.test(bare)
 }

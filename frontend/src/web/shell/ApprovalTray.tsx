@@ -42,6 +42,7 @@ import {
   Decisions,
   RequestCard,
   RequestCommand,
+  RequestContext,
   RequestSession,
   RequestTitle,
   trackScrollEdges,
@@ -209,8 +210,11 @@ export function ApprovalCard({
       {/* Always there to be heard, seen once asked for. */}
       <p id={factsId} className={details ? 'req-facts' : 'sr-only'}>
         {ask ? null : <span>{tool}</span>}
-        {item.agent && !ask ? <span>{t('webShell.trayAgent', { agent: item.agent })}</span> : null}
-        {item.sessionKey ? (
+        {/* What a caller says of itself stands below, as its word. */}
+        {item.agent && !ask && !viaRpc(item) ? (
+          <span>{t('webShell.trayAgent', { agent: item.agent })}</span>
+        ) : null}
+        {item.sessionKey && !viaRpc(item) ? (
           <span>{t('webShell.traySession', { session: item.sessionKey })}</span>
         ) : null}
       </p>
@@ -254,7 +258,7 @@ export function ApprovalCard({
           }
         />
       ) : null}
-      {command && context ? <RequestCommand key={context} text={context} context /> : null}
+      {command && context.length > 0 ? <RequestContext lines={context} /> : null}
       {gateWarning ? (
         <p role="note" className="req-warning">
           {gateWarning}

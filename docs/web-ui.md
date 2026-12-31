@@ -1949,52 +1949,57 @@ browser for every new approval, even with the console closed (HTTPS or
 `localhost` only); see
 [Approvals and Permissions](approvals-and-permissions.md#where-a-prompt-reaches-you).
 
-Every approval card (the tray, the chat's own requests, Settings › Approvals and
-the Inbox) begins with a sentence that says who wants what: "**builder** wants to
-run a command", "wants to write a file", "wants to run an Image Flow". A tool the
-console has no sentence for is named. Of a request made over the gateway's API
-the card tells only the tool the caller named ("A connected program wants to use
-deploy"), and the agent and the session it names as the caller's word, since the
-gateway does not say who called. **Details** at the end
-of that line shows the tool's name and the session. When the request is not of
-the chat on screen, a line says where it comes from, such as *Telegram · Ops
-group*, beside **Open session**. The command stands below, with **Copy command**,
-then the folder it runs in and the variables it is given, then the gate's
-warning. Each variable has a line of its own, with line breaks and control
-characters in it drawn as signs. A value whose name says that it is a secret, such
-as `API_TOKEN` or `DB_PASSWORD`, shows only its length; its name, and every other
-value, is always there to read. A command or a list of variables longer than five
-lines says how long it is: **Show all 24 lines** opens it in place. **Allow once** and the other ways to allow are at the
-start of the row, **Add a reason** and **Deny** at its end. Where the card is
+Every approval card (the tray, the chat's own requests, Settings › Approvals and the
+Inbox) begins with a sentence that says who wants what: "**builder** wants to run a
+command", "wants to write a file", "wants to run an Image Flow". A tool the console
+has no sentence for is named. Of a request made over the gateway's API the card
+tells only the tool the caller named ("A connected program wants to use deploy"),
+and the agent and the session it names as the caller's word, since the gateway does
+not say who called. **Details** at the end of that line shows the tool's name and,
+unless a caller only claims it, the session. When the request is not of the chat on
+screen, a line says where it comes from, such as *Telegram · Ops group*, beside
+**Open session**. The command stands below, with **Copy command**, then the folder
+it runs in and the variables it is given, then the gate's warning. Each variable has
+a line of its own, and what wraps of it is indented. What a browser would not draw
+is a sign: a line break, a control character, a blank other than a space, and more
+than three spaces in a row, with their count (`␣×300`). In the command its own line
+breaks and the indentation of its lines stay as they are; **Copy command** always
+gives the command unchanged. A value shows only its length when the variable's name
+says that it is a secret, such as `API_TOKEN` or `DB_PASSWORD`, and it looks like
+one; **Show** beside it shows it. A path, a URL without a password, a reference such
+as `$HOME` and anything with a space in it are always there to read, and so is every
+other value. The full arguments in Settings › Approvals mask nothing. A command or a
+list of variables that needs more room than five lines says how long it is: **Show
+all 24 lines** opens it in place. **Allow once** and the other ways to allow are at
+the start of the row, **Add a reason** and **Deny** at its end. Where the card is
 narrow, on a phone and in the tray, they stand in columns with **Deny** first; Tab
-follows what one sees in both. **Add a reason** opens a field and closes it again;
-a reason goes out only with **Deny**, and only while its field is open. An answer
+follows what one sees in both. **Add a reason** opens a field and closes it again; a
+reason goes out only with **Deny**, and only while its field is open. An answer
 takes a press only when it has stood in its place for half a second, and when no
 other press was made in that time: no click or tap, and no **Enter**, **Space** or
 **Escape**. A press that is not taken starts that half second anew and leaves the
-focus where it was. So the second click of a double click, on an attachment that goes
-away for example, cannot answer what slid under it, nor can the next **Enter**. When
-the focus came to an answer without **Tab** and without a click on it, as it does when a
-dialog closes, the first key press there after a pause is not taken either; the next is.
-The buttons on the Trading page work the same way. **Allow and switch to Auto** is
-offered only for a request raised under Ask: under Auto or Bypass permissions
-it would change nothing, since Auto still asks before what cannot be undone
-and before secret files. Neither it nor **Always allow** is offered where the
-gateway marks the request as one it would take and then ignore: **Always
-allow** where nothing reads the answer back (Ask with the sandbox off, a
-patch), and the switch where the turn is capped below Auto (a paired
-browser's locked chat, whose cap only its passkey unlock lifts: use **Allow
-and unlock this chat** there). On a coding harness's card the switch is for
-that harness session's turn, not for the chat
-([ACP agents](acp-agents.md#permission-modes)). While the gateway connection
-is down the cards stay listed, with their buttons disabled and the reason
-shown, since an answer could not be delivered. A pending approval from another
-session waits in the approval tray at the bottom right of every page; it can
-collapse to a count but stays until every request is resolved, so the rest of
-the console and its shortcuts stay usable. Deciding several approvals one after
-another sends every decision made more than half a second after the one before. The
-[attention inbox](#attention-inbox) lists the same approvals next to agent questions
-and runtime issues.
+focus where it was. So the second click of a double click, on an attachment that
+goes away for example, cannot answer what slid under it, nor can the next **Enter**.
+When the focus came to an answer without **Tab** and without a click on it, as it
+does when a dialog closes, the first key press there after a pause is not taken
+either; the next is. The buttons on the Trading page work the same way. **Allow and
+switch to Auto** is offered only for a request raised under Ask: under Auto or
+Bypass permissions it would change nothing, since Auto still asks before what cannot
+be undone and before secret files. Neither it nor **Always allow** is offered where
+the gateway marks the request as one it would take and then ignore: **Always allow**
+where nothing reads the answer back (Ask with the sandbox off, a patch), and the
+switch where the turn is capped below Auto (a paired browser's locked chat, whose
+cap only its passkey unlock lifts: use **Allow and unlock this chat** there). On a
+coding harness's card the switch is for that harness session's turn, not for the
+chat ([ACP agents](acp-agents.md#permission-modes)). While the gateway connection is
+down the cards stay listed, with their buttons disabled and the reason shown, since
+an answer could not be delivered. A pending approval from another session waits in
+the approval tray at the bottom right of every page; it can collapse to a count but
+stays until every request is resolved, so the rest of the console and its shortcuts
+stay usable. Deciding several approvals one after another sends every decision made
+more than half a second after the one before. The [attention
+inbox](#attention-inbox) lists the same approvals next to agent questions and
+runtime issues.
 
 ## Scheduled jobs
 
