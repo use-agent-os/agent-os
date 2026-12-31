@@ -181,3 +181,20 @@ describe('JobSheet timezone edit', () => {
     expect(sentPayload(onSubmit).schedule).toEqual({ kind: 'cron', expr: '0 9 * * *', tz: '' })
   })
 })
+
+describe('JobSheet interval', () => {
+  it('saves the interval it shows when Interval is picked and left as it is', () => {
+    const onSubmit = renderSheet({ payloadKind: 'reminder' })
+    fireEvent.click(screen.getByRole('radio', { name: 'Interval' }))
+    expect(screen.getByRole('spinbutton', { name: 'Run every' })).toHaveValue(15)
+    fireEvent.click(screen.getByRole('button', { name: 'Create' }))
+    expect(sentPayload(onSubmit).schedule).toEqual({ kind: 'every', every_seconds: 900 })
+  })
+
+  it('does so for a cron job switched to an interval too', () => {
+    const onSubmit = renderEdit(AGENT_JOB)
+    fireEvent.click(screen.getByRole('radio', { name: 'Interval' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Save' }))
+    expect(sentPayload(onSubmit).schedule).toEqual({ kind: 'every', every_seconds: 900 })
+  })
+})

@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import io
 import json
 import os
 import re
@@ -33,6 +34,7 @@ from agentos.skills.install_kinds import (
     normalize_install_kind,
 )
 from agentos.skills.types import SkillInstallSpec, SkillLayer
+from agentos.text_encoding import BOM_PROBE_BYTES, bom_encoding
 from agentos.tools.builtin.filesystem import _write_checked, gate_confined_write
 from agentos.tools.registry import tool
 from agentos.tools.types import SafeToolError, ToolError
@@ -1386,8 +1388,11 @@ def create_skill_tools(loader: SkillLoader) -> None:
         source = skill_file.resolve()
         gate_confined_write("skill_edit", source, str(skill_file))
         try:
-            with os.fdopen(open_checked(source), encoding="utf-8") as handle:
-                existing_raw = handle.read()
+            with os.fdopen(open_checked(source), "rb") as handle:
+                # As the loader reads it: a byte-order mark names the encoding.
+                encoding = bom_encoding(handle.read(BOM_PROBE_BYTES))
+                handle.seek(0)
+                existing_raw = io.TextIOWrapper(handle, encoding=encoding).read()
         except PathChangedError as exc:
             raise SafeToolError(
                 f"skill_edit blocked: {skill_file} changed while it was being read;"

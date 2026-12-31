@@ -113,6 +113,14 @@ def _unsigned_url_verification_challenge(body: bytes, headers: Mapping[str, str]
 _SLACK_CLIP_SUBTYPES = frozenset({"slack_audio", "slack_video"})
 
 
+def _typed_text(text: str) -> str:
+    """Message *text* as its sender typed it: Slack sends ``&``, ``<`` and ``>`` escaped.
+
+    Only these three are escaped. ``&`` comes last, so a typed ``&lt;`` stays one.
+    """
+    return text.replace("&lt;", "<").replace("&gt;", ">").replace("&amp;", "&")
+
+
 def _slack_event_not_typed(event: Mapping[str, Any]) -> bool:
     """Whether a Slack message carries words its sender did not type.
 
@@ -464,7 +472,7 @@ class SlackChannel(ConnectionReporter):
         return IncomingMessage(
             sender_id=event.get("user", self.sender_id),
             channel_id=event.get("channel", self.slack_channel_id),
-            content=event.get("text", ""),
+            content=_typed_text(event.get("text") or ""),
             metadata=metadata,
         )
 
@@ -481,6 +489,11 @@ class SlackChannel(ConnectionReporter):
         if thread_ts := self._reply_thread_ts(inbound):
             kwargs["thread_ts"] = thread_ts
         return kwargs
+
+    def file_reply_kwargs(self, inbound: IncomingMessage) -> dict[str, Any]:
+        """Send files into the thread the text reply goes to."""
+        thread_ts = self._reply_thread_ts(inbound)
+        return {"thread_id": thread_ts} if thread_ts else {}
 
     def _reply_thread_ts(self, inbound: IncomingMessage) -> str | None:
         """Resolve the Slack thread target for a reply to ``inbound``."""
@@ -576,6 +589,8 @@ class SlackChannel(ConnectionReporter):
         channel_id: str,
         file_path: str,
         content: str = "",
+        *,
+        thread_id: str | None = None,
     ) -> ChannelSendResult:
         """Upload a local file to Slack using the external upload flow."""
         target_channel, sep, thread_ts = (channel_id or "").partition("|")
@@ -585,6 +600,7 @@ class SlackChannel(ConnectionReporter):
             elif target_channel:
                 target_channel, thread_ts = "", target_channel
         target_channel = target_channel or self.slack_channel_id
+        thread_ts = thread_id or thread_ts
         if not target_channel:
             raise RuntimeError("Slack file upload has no target channel")
 
@@ -594,7 +610,8 @@ class SlackChannel(ConnectionReporter):
         start_resp = await retry_request(
             client.post,
             "/files.getUploadURLExternal",
-            json={"filename": path.name, "length": file_size},
+            # This method reads form fields only; it does not see a JSON body.
+            data={"filename": path.name, "length": file_size},
         )
         start_resp.raise_for_status()
         start_data = start_resp.json()
