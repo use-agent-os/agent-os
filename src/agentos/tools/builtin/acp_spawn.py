@@ -19,7 +19,7 @@ import json
 import os
 import stat
 import uuid
-from collections.abc import Mapping, Sequence
+from collections.abc import Awaitable, Callable, Mapping, Sequence
 from pathlib import Path
 from typing import Any
 
@@ -916,7 +916,12 @@ def stage_spawn_attachments(
 
 
 async def _stage_off_loop(
-    items: list[dict[str, Any]], media_root: Path, session_id: str | None, state_dir: Path
+    items: list[dict[str, Any]],
+    media_root: Path,
+    session_id: str | None,
+    state_dir: Path,
+    *,
+    session_exists: Callable[[], Awaitable[bool]],
 ) -> list[dict[str, Any]]:
     """:func:`stage_spawn_attachments` in a worker thread, cancel-safe.
 
@@ -925,13 +930,44 @@ async def _stage_off_loop(
     finishes, since no queued turn will ever read them.
     """
     staging = asyncio.ensure_future(
-        asyncio.to_thread(stage_spawn_attachments, items, media_root, session_id, state_dir)
+        _stage(items, media_root, session_id, state_dir, session_exists)
     )
     try:
         return await asyncio.shield(staging)
     except asyncio.CancelledError:
         staging.add_done_callback(_discard_unqueued)
         raise
+
+
+async def _stage(
+    items: list[dict[str, Any]],
+    media_root: Path,
+    session_id: str | None,
+    state_dir: Path,
+    session_exists: Callable[[], Awaitable[bool]],
+) -> list[dict[str, Any]]:
+    """The staged items, unless the session was removed meanwhile: then nothing is left."""
+    from agentos.acp.attachments import remove_session_copies
+
+    staged = await asyncio.to_thread(
+        stage_spawn_attachments, items, media_root, session_id, state_dir
+    )
+    exists = False
+    try:
+        exists = await session_exists()
+        if not exists:
+            # Its removal came before the folder was made.
+            await asyncio.to_thread(remove_session_copies, media_root, session_id)
+    finally:
+        if not exists:
+            await asyncio.to_thread(discard_snapshots, staged)
+    if exists:
+        return staged
+    # Without the session's row the turn would go to the agent's own model, not
+    # to the harness.
+    raise ToolError(
+        "the new session was removed while its attachments were being copied; nothing was started"
+    )
 
 
 def _discard_unqueued(staging: asyncio.Future[list[dict[str, Any]]]) -> None:
@@ -1318,11 +1354,16 @@ async def spawn_acp_session(
         if child_session_id is None:
             child_row = await mgr.get_session(session_key)
             child_session_id = getattr(child_row, "session_id", None)
+
+        async def child_exists() -> bool:
+            return await mgr.get_session(session_key) is not None
+
         task_attachments = await _stage_off_loop(
             task_attachments,
             media_root_from_config(gateway_config),
             child_session_id,
             gateway_state_dir(gateway_config),
+            session_exists=child_exists,
         )
     message_id = getattr(entry, "message_id", None)
     # Never the session's cached route: a later turn must not inherit this sender.
