@@ -1,12 +1,12 @@
 import robinhoodSymbolUrl from '@/assets/robinhood-symbol.png'
 import type { MessageKey } from '@/i18n'
-import '@/i18n/en/webSetCapabilities'
+import '@/i18n/en/mcp'
 import {
   createServerDraft,
   type McpServerConfig,
   type McpServerDraft,
   type McpTransport,
-} from '@/views/mcp/logic'
+} from './logic'
 
 /**
  * A server Add server can fill in. The picker, its details, the notes on a
@@ -33,9 +33,9 @@ export interface McpPreset {
 export const MCP_PRESETS: readonly McpPreset[] = [
   {
     id: 'robinhood',
-    titleKey: 'webSetCapabilities.mcpRobinhoodTitle',
-    purposeKey: 'webSetCapabilities.mcpRobinhoodBody',
-    riskKey: 'webSetCapabilities.mcpRobinhoodNotice',
+    titleKey: 'mcp.robinhoodTitle',
+    purposeKey: 'mcp.robinhoodPurpose',
+    riskKey: 'mcp.robinhoodRisk',
     icon: robinhoodSymbolUrl,
     url: 'https://agent.robinhood.com/mcp/trading',
     transport: 'streamable_http',

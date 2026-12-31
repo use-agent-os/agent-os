@@ -775,8 +775,15 @@ when Settings closes.
   server keeps its settings and is never connected. **Disconnect** is for now
   only: the server stays enabled, and the gateway connects it again when it
   next starts. If the configuration changed while you were editing, the page
-  says so and saves only after you confirm. To add or edit a server, change
-  its tool filter or sign in to it, use **Open web console**.
+  says so and saves only after you confirm. **Add server** and **Edit** open a
+  form for a local program, SSE or Streamable HTTP, with the same presets as
+  the Web UI. **Apply** puts the change on the page, and it too waits for
+  **Save**. Saving a local program runs its command on the gateway's computer,
+  which the form says. Editing keeps what the form does not show, such as the
+  tool filter, the environment and the working directory, and a changed server
+  that is enabled is connected again. Rename a server and remove another one in
+  two saves. To sign in to a server, use **Open web console**; its tool filter
+  and environment are changed in `config.toml`.
 - **Agents** is the Web UI's Agents screen inside the app: every agent the
   gateway runs under a summary strip (agents, custom, switched off), each
   with its ID, model, tools and skills. **New agent** opens a sheet for the

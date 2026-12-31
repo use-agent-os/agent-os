@@ -40,3 +40,36 @@
   color: var(--muted-foreground);
   overflow-wrap: anywhere;
 }
+.mcp-head {
+  display: flex;
+  flex-shrink: 0;
+  gap: 6px;
+}
+/* The form of one server, in the channel sheet's shape (.chn-*). */
+.mcp-sheet > .stg-choices {
+  padding: 0;
+}
+.mcp-sheet .stg-choice__icon img {
+  width: 18px;
+  height: 18px;
+  border-radius: 3px;
+}
+.mcp-sheet .mac-textarea[data-invalid='true'] {
+  box-shadow:
+    0 0 0 0.5px var(--danger),
+    0 0 0 3px color-mix(in srgb, var(--danger) 22%, transparent);
+}
+.mcp-sheet .mac-textarea[data-hidden='true'] {
+  -webkit-text-security: disc;
+}
+.mcp-secret {
+  position: relative;
+}
+.mcp-secret > .mac-textarea {
+  padding-right: 36px;
+}
+.mcp-secret > .mac-button {
+  position: absolute;
+  top: 4px;
+  right: 4px;
+}
