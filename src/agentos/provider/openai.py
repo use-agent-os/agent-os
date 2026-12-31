@@ -1195,6 +1195,19 @@ class OpenAIProvider:
             base_url=self._base_url,
         )
 
+    def _auth_headers(self) -> dict[str, str]:
+        """Credential headers, or none without a key.
+
+        Local servers (vLLM, LM Studio, OVMS) run keyless, and httpx refuses to
+        send the bare ``Bearer `` an empty key would produce.
+        """
+        if not self._api_key:
+            return {}
+        headers = {"Authorization": f"Bearer {self._api_key}"}
+        if self._provider_kind in {"opencap", "bankr", "surplus"}:
+            headers["x-api-key"] = self._api_key
+        return headers
+
     def _api_url(self, path: str) -> str:
         """Build an API URL without duplicating the version prefix."""
         if self._base_url.endswith("/v1beta/openai") and path.startswith("/v1/"):
@@ -1463,12 +1476,10 @@ class OpenAIProvider:
             return
 
         headers: dict[str, str] = {
-            "Authorization": f"Bearer {self._api_key}",
+            **self._auth_headers(),
             "Content-Type": "application/json",
             "Accept": "text/event-stream",
         }
-        if self._provider_kind in {"opencap", "bankr", "surplus"}:
-            headers["x-api-key"] = self._api_key
         headers.update(openrouter_app_headers(self._base_url))
         if self._org_id:
             headers["OpenAI-Organization"] = self._org_id
@@ -2018,9 +2029,7 @@ class OpenAIProvider:
         )
 
     async def list_models(self) -> list[ModelInfo]:
-        headers = {"Authorization": f"Bearer {self._api_key}"}
-        if self._provider_kind in {"opencap", "bankr", "surplus"}:
-            headers["x-api-key"] = self._api_key
+        headers = self._auth_headers()
         headers.update(openrouter_app_headers(self._base_url))
         try:
             client = self._http.get()

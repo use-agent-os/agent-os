@@ -17,6 +17,11 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
   engine again, or call a finished step of the installer or a finished engine
   update failed. It now reads the output to its end first, and waits at most half
   a second longer when a process left in the background keeps the output open.
+- **Local model servers work without an API key.** With vLLM, LM Studio or OVMS and no
+  key set, AgentOS sent an empty `Authorization` header that its own HTTP client
+  refuses. No request reached the server, and the chat retried for about a minute
+  before failing with `Illegal header value`. The header is now left out when there
+  is no key.
 
 ## [2026.12.31] - 2026-12-31
 
