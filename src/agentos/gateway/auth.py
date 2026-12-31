@@ -67,6 +67,9 @@ class AccessContext:
     # WebSocket handshake and the HTTP routes always decide it. Read by the
     # RPCs that carry a vault password or a private key.
     private_transport: bool | None = None
+    # The agent ids an API key is limited to (``gateway.api_keys``). ``None``
+    # for a key without a limit and for any other credential.
+    api_key_agents: frozenset[str] | None = None
 
 
 #: The two ends of a connection's socket: the transport peer (never an
@@ -285,11 +288,12 @@ def resolve_http_auth(config: GatewayConfig, request: Request) -> AccessContext 
     else: ``resolve_auth``, which the WebSocket uses, does not know about them.
     """
 
-    from agentos.gateway.api_keys import api_key_admits
+    from agentos.gateway.api_keys import admitted_api_key
 
     token = extract_http_token(request)
     server = request.scope.get("server")
-    if api_key_admits(config, request, token):
+    key = admitted_api_key(config, request, token)
+    if key is not None:
         # Not ``credential_verified``: that says the gateway token was proved.
         return AccessContext(
             surface=ConnectionSurface.CONTROL,
@@ -300,6 +304,7 @@ def resolve_http_auth(config: GatewayConfig, request: Request) -> AccessContext 
                 peer_ip=request.client.host if request.client else None,
                 server_host=str(server[0]) if server else None,
             ),
+            api_key_agents=None if key.agents is None else frozenset(key.agents),
         )
     return resolve_auth(
         config,

@@ -1044,7 +1044,7 @@ def restart_gateway(
     _emit_lifecycle_result(result, json_output=json_output)
 
 
-def make_api_key(*, name: str, json_output: bool) -> None:
+def make_api_key(*, name: str, json_output: bool, agents: list[str] | None = None) -> None:
     """Print a new API key, once, and the entry that lets it in. Writes nothing."""
     from pydantic import ValidationError
 
@@ -1053,15 +1053,20 @@ def make_api_key(*, name: str, json_output: bool) -> None:
 
     key, key_hash = new_api_key()
     try:
-        GatewayApiKeyConfig(name=name, key_hash=key_hash)
+        entry = GatewayApiKeyConfig(name=name, key_hash=key_hash, agents=agents or None)
     except ValidationError as exc:
+        about_agents = exc.errors()[0]["loc"][0] == "agents"
         typer.echo(
-            "Error: the name takes up to 64 letters, digits, dots, dashes and underscores",
+            "Error: --agent takes an agent id: up to 64 lowercase letters, digits, "
+            "dashes and underscores"
+            if about_agents
+            else "Error: the name takes up to 64 letters, digits, dots, dashes and underscores",
             err=True,
         )
         raise typer.Exit(2) from exc
     if json_output:
-        typer.echo(json.dumps({"name": name, "key": key, "key_hash": key_hash}))
+        limit = {"agents": entry.agents} if entry.agents else {}
+        typer.echo(json.dumps({"name": name, "key": key, "key_hash": key_hash, **limit}))
         return
     typer.echo(f"API key (shown once, give it to the client): {key}")
     typer.echo("")
@@ -1070,3 +1075,5 @@ def make_api_key(*, name: str, json_output: bool) -> None:
     typer.echo("[[gateway.http.api_keys]]")
     typer.echo(f'name = "{name}"')
     typer.echo(f'key_hash = "{key_hash}"')
+    if entry.agents:
+        typer.echo(f"agents = {json.dumps(entry.agents)}")
