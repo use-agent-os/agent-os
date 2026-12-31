@@ -374,7 +374,8 @@ def _restart_and_verify(
             action = "restart"
     if result.exit_code != 0:
         console.print(
-            f"[red]Gateway {action} failed:[/red] {result.message or result.code or result.state}"
+            f"[red]Gateway {action} failed:[/red] "
+            f"{markup_escape(result.message or result.code or result.state)}"
         )
         return False
 
@@ -480,7 +481,8 @@ def _verify_data_after_restart(
     start = manager.start()
     if start.exit_code != 0:
         console.print(
-            f"[red]Gateway did not start after restore:[/red] {start.message or start.state}"
+            "[red]Gateway did not start after restore:[/red] "
+            f"{markup_escape(start.message or start.state)}"
         )
     recheck = upgrade_snapshot.verify_state()
     payload["restored"] = True

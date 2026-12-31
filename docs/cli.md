@@ -106,6 +106,12 @@ public_origin = "https://<the address you open>"` (or
 so.
 See [Gateway → Host and Port](gateway.md#host-and-port).
 
+`gateway start` waits up to `--timeout` seconds (default 60) for the gateway to
+become ready. When the gateway ends before that, for example because the port is
+taken, the command stops waiting and exits 1 with `GATEWAY_EXITED`, the reason
+and the path of the log. With `--json`, `details` has `exitCode` and `reason`.
+`restart` starts the gateway the same way.
+
 For the [OpenAI-compatible API](http-api.md), set `model_override_allowlist`
 in `[gateway.http]` to restrict `X-AgentOS-Model` to exact provider model IDs.
 Omit it to allow all listed models or use `[]` to disable header overrides.

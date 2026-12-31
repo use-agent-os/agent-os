@@ -59,7 +59,8 @@ For a focused gateway guide, see [`gateway.md`](gateway.md).
 
 `agentos gateway run` ends with exit code 1 and
 `Gateway could not start: cannot listen on 127.0.0.1:18791: ...` when another
-program has the port.
+program has the port. `agentos gateway start` ends the same way and prints that
+reason and the path of the log.
 
 Use another port:
 
