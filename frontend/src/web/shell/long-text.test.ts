@@ -4,6 +4,7 @@ import { describe, expect, it } from 'vitest'
 import { looksSecret, namesSecret } from '@/lib/credential-name'
 import type { Approval } from '@/services/approval-monitor'
 import { drawCommand, drawLine } from './drawn-text'
+import { inPieces } from './RequestCard'
 import { callerClaims, clip, commandContext, requestSentence } from './request-words'
 
 const fill = (piece: string, n: number) => piece.repeat(Math.ceil(n / piece.length)).slice(0, n)
@@ -38,6 +39,7 @@ const WORK: Record<string, (text: string) => unknown> = {
   drawLine,
   drawCommand,
   clip: (text) => clip(text, 40),
+  inPieces,
   'the words of a request': (text) => [
     requestSentence(asked(text)),
     callerClaims(asked(text)),

@@ -46,6 +46,7 @@ import {
   RequestSession,
   inPieces,
   RequestTitle,
+  RequestWarning,
   trackScrollEdges,
 } from './RequestCard'
 import { RequestOrigin } from './RequestOrigin'
@@ -116,7 +117,7 @@ export function ApprovalCard({
   const ref = useRef<HTMLLIElement>(null)
   // Once for each request, not at each letter of a reason: whoever asks chooses how long
   // these are.
-  const { command, detail, asked, claims, forAgent, context } = useMemo(
+  const { command, detail, asked, claims, forAgent, context, gateWarning } = useMemo(
     () => ({
       command: approvalCommand(item),
       detail: approvalDetail(item),
@@ -124,10 +125,10 @@ export function ApprovalCard({
       claims: callerClaims(item),
       forAgent: askedFor(item),
       context: commandContext(item),
+      gateWarning: gateWarningOf(item),
     }),
     [item],
   )
-  const gateWarning = gateWarningOf(item)
   const tool = item.toolName || item.title || item.namespace || EXEC
   const rpc = useRpc()
   const { pathname } = useLocation()
@@ -236,7 +237,9 @@ export function ApprovalCard({
           {claim}
         </p>
       ))}
-      {forAgent ? <p className="req-note">{t('webShell.askedFor', { agent: forAgent })}</p> : null}
+      {forAgent ? (
+        <p className="req-note">{inPieces(t('webShell.askedFor', { agent: forAgent }))}</p>
+      ) : null}
       {ask ? (
         <div className="req-body">
           <HarnessQuestionFields
@@ -269,11 +272,7 @@ export function ApprovalCard({
         />
       ) : null}
       {command && context.length > 0 ? <RequestContext lines={context} /> : null}
-      {gateWarning ? (
-        <p role="note" className="req-warning">
-          {gateWarning}
-        </p>
-      ) : null}
+      {gateWarning ? <RequestWarning text={gateWarning} /> : null}
       {error ? (
         <p role="alert" className="req-note anim-fade-in text-danger">
           {error}

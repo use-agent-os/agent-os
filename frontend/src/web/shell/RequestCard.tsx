@@ -70,11 +70,12 @@ export function RequestTitle({ who, text }: RequestSentence) {
 
 /**
  * A long text in pieces: a browser shapes letters that join, as Arabic does, from the
- * start of their piece again for each line, and one of 100,000 took it 24 seconds.
+ * start of their piece again for each line, and one of 100,000 took it 24 seconds. They
+ * end behind a blank where there is one, so that a word does not break at a seam.
  */
 export function inPieces(text: string): ReactNode {
   if (text.length <= 1000) return text
-  return text.match(/[^]{1,1000}/gu)!.map((piece, i) => (
+  return text.match(/[^]{0,999}\s|[^]{1,1000}/gu)!.map((piece, i) => (
     <Fragment key={i}>
       {piece}
       <wbr />
@@ -115,6 +116,13 @@ const LINES = 5
 /** The characters that are in the page before it is opened: more take long to lay out. */
 const DRAWN = 10_000
 
+/** What a button that opens a part says of it, where it is not the command. */
+const OF = {
+  command: null,
+  context: 'webShell.trayShowAllContext',
+  warning: 'webShell.trayShowAllWarning',
+} as const
+
 /**
  * What the request is about. A long one is cut and says so in words, as a fade alone
  * does not show over empty lines; it opens in place.
@@ -122,14 +130,14 @@ const DRAWN = 10_000
 function Cut({
   length,
   action,
-  context = false,
+  part = 'command',
   children,
 }: {
   /** How many characters there are. */
   length: number
   action?: ReactNode
-  /** Its folder and its variables, below it and smaller. */
-  context?: boolean
+  /** Below the command and smaller: its folder and its variables, or the gate's warning. */
+  part?: keyof typeof OF
   /** What is drawn of it, all or the first part. */
   children: (all: boolean) => ReactNode
 }) {
@@ -170,12 +178,15 @@ function Cut({
     ? t('webShell.trayShowAllLong', { count: length.toLocaleString('en-US') })
     : t('webShell.trayShowAll', { count: lines })
   return (
-    <div className={cn('req-cmd', context && 'req-context')}>
+    <div
+      role={part === 'warning' ? 'note' : undefined}
+      className={cn('req-cmd', part !== 'command' && `req-${part}`)}
+    >
       <pre
         ref={measure}
         id={id}
         // A stop for Tab, except for a line or two that cannot scroll.
-        tabIndex={context && !cut ? undefined : 0}
+        tabIndex={part === 'context' && !cut ? undefined : 0}
         className="scroll-contained"
         data-copy={action ? '' : undefined}
         data-open={open || undefined}
@@ -188,7 +199,7 @@ function Cut({
           type="button"
           aria-expanded={open}
           aria-controls={id}
-          aria-label={context && !open ? t('webShell.trayShowAllContext', { all }) : undefined}
+          aria-label={open || !OF[part] ? undefined : t(OF[part], { all })}
           onClick={() => setOpen(!open)}
           className="req-all target"
         >
@@ -199,18 +210,47 @@ function Cut({
   )
 }
 
-const firstPart = (text: string, max: number): string =>
-  text.length > max ? `${text.slice(0, max)}…` : text
+/** The first `max` characters at most, with a sign that there is more. */
+function firstPart(text: string, max: number): string {
+  if (text.length <= max) return text
+  // Before an emoji that the limit falls into, not through it.
+  const { index } = new Intl.Segmenter().segment(text.slice(0, max + 100)).containing(max)!
+  // One letter may have thousands of accents; then only no character is cut in two.
+  const whole = text.codePointAt(max - 1)! > 0xffff ? max - 1 : max
+  return `${text.slice(0, max - index <= 100 ? index : whole)}…`
+}
 
 /** The command itself. Copy, its `action`, gives it as it is. */
 export function RequestCommand({ text, action }: { text: string; action?: ReactNode }) {
-  const drawn = useMemo(() => drawCommand(text), [text])
+  const { drawn, first } = useMemo(() => {
+    const drawn = drawCommand(text)
+    return { drawn, first: firstPart(drawn, DRAWN) }
+  }, [text])
   return (
     <Cut length={drawn.length} action={action}>
-      {(all) => <CommandText text={all ? drawn : firstPart(drawn, DRAWN)} />}
+      {(all) => <CommandText text={all ? drawn : first} />}
     </Cut>
   )
 }
+
+/**
+ * What the gate warns of. An agent can fill it, for example with the name of a file it
+ * wants to write, so a very long one is cut as a command is.
+ */
+export const RequestWarning = memo(function RequestWarning({ text }: { text: string }) {
+  if (text.length <= DRAWN) {
+    return (
+      <p role="note" className="req-warning">
+        {inPieces(text)}
+      </p>
+    )
+  }
+  return (
+    <Cut length={text.length} part="warning">
+      {(all) => <CommandText text={all ? text : firstPart(text, DRAWN)} />}
+    </Cut>
+  )
+})
 
 /**
  * The folder and the variables. Each is an element of its own whose wrapped lines are
@@ -219,16 +259,23 @@ export function RequestCommand({ text, action }: { text: string; action?: ReactN
 export const RequestContext = memo(function RequestContext({ lines }: { lines: ContextLine[] }) {
   const { length, first } = useMemo(() => {
     let length = 0
+    let ends = false
     const first: ContextLine[] = []
     for (const line of lines) {
       const room = DRAWN - length
-      if (room > 0) first.push(line.masked ? line : { text: firstPart(line.text, room) })
+      if (room > 0) {
+        const text = line.masked ? line.text : firstPart(line.text, room)
+        ends = text !== line.text
+        first.push({ ...line, text })
+      }
       length += (line.masked ?? line).text.length
     }
+    // Cut between two of them, no line shows by its end that there is more.
+    if (first.length < lines.length && !ends) first.push({ text: '…' })
     return { length, first }
   }, [lines])
   return (
-    <Cut length={length} context>
+    <Cut length={length} part="context">
       {(all) => (all ? lines : first).map((line, i) => <OneLine key={i} {...line} />)}
     </Cut>
   )

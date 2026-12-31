@@ -11,6 +11,7 @@ import {
 } from '@/services/harness-question'
 import { Input } from '@/web/components/ui/input'
 import { answerField, enterAnswers } from './answer-press'
+import { inPieces } from './RequestCard'
 
 const OPTION = 'flex items-start gap-2 text-small [overflow-wrap:anywhere]'
 
@@ -161,7 +162,9 @@ export function HarnessQuestionFields({
   return (
     <div className="flex min-w-0 flex-col gap-2.5">
       {ask.message ? (
-        <p className="text-small whitespace-pre-wrap [overflow-wrap:anywhere]">{ask.message}</p>
+        <p className="text-small whitespace-pre-wrap [overflow-wrap:anywhere]">
+          {inPieces(ask.message)}
+        </p>
       ) : null}
       {ask.kind === 'url' ? (
         <>

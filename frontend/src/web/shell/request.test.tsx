@@ -473,6 +473,124 @@ describe('the command', () => {
     vi.restoreAllMocks()
   })
 
+  const LIMIT = 10_000
+  const drawn = (part: string) => document.querySelector(part)!.textContent!
+  const gate = (warning: string) => ask({ warning, warningSource: 'gate' })
+  const question = (message: string) =>
+    ask({
+      namespace: 'acp_elicitation',
+      params: {
+        message,
+        mode: 'form',
+        questions: [{ id: 'name', type: 'text', title: 'Name', required: true }],
+      },
+    })
+
+  it('draws a warning whole, and only the first part of a very long one until it is opened', async () => {
+    const user = userEvent.setup()
+    const warning = `apply_patch changes ${'\u0628'.repeat(LIMIT - 20)}`
+    const { unmount } = renderWeb(<ApprovalCard item={gate(warning)} />)
+    expect(screen.getByRole('note')).toHaveTextContent(warning)
+    expect(screen.queryByRole('button', { name: /^Show all/ })).toBeNull()
+    unmount()
+
+    renderWeb(<ApprovalCard item={gate(`${warning}, /etc/passwd`)} />)
+    const note = screen.getByRole('note')
+    expect(drawn('.req-warning > pre')).toBe(`${warning}…`)
+    const all = within(note).getByRole('button', {
+      name: 'Show all 10,013 characters of the warning',
+    })
+    expect(all).toHaveTextContent('Show all 10,013 characters')
+    await user.click(all)
+    expect(drawn('.req-warning > pre')).toBe(`${warning}, /etc/passwd`)
+    await user.click(within(note).getByRole('button', { name: 'Show less' }))
+    expect(drawn('.req-warning > pre')).toBe(`${warning}…`)
+  })
+
+  // One run of joined letters is what a browser needs seconds for.
+  it.each<[string, Approval, string]>([
+    ['a warning', gate('\u0628'.repeat(9000)), '.req-warning'],
+    ['the question of a coding agent', question('\u0628'.repeat(9000)), '.req-body p'],
+    [
+      'the agent asked for',
+      acp('execute', { requested_by_agent: '\u0628'.repeat(9000) }),
+      '.req-note:not(.req-origin)',
+    ],
+  ])('draws %s in pieces', (_, item, where) => {
+    renderWeb(<ApprovalCard item={item} />)
+    const pieces = [...document.querySelector(where)!.childNodes].map((e) => e.textContent!.length)
+    expect(Math.max(...pieces)).toBeLessThanOrEqual(1000)
+    expect(drawn(where)).toContain('\u0628'.repeat(9000))
+  })
+
+  it('ends no piece inside a word, or the text would wrap in another place', () => {
+    const files = Array.from({ length: 200 }, (_, i) => `/srv/site/part-${i}/index.ts`).join(', ')
+    renderWeb(<ApprovalCard item={gate(files)} />)
+    const pieces = [...document.querySelector('.req-warning')!.childNodes]
+      .filter((e) => e.nodeType === Node.TEXT_NODE)
+      .map((e) => e.textContent!)
+    expect(pieces.join('')).toBe(files)
+    expect(pieces.length).toBeGreaterThan(5)
+    for (const piece of pieces.slice(0, -1)) expect(piece).toMatch(/, $/)
+  })
+
+  it.each<[string, Record<string, string>, string[]]>([
+    ['in a value', { A: 'a'.repeat(LIMIT), B: '1' }, [`A=${'a'.repeat(LIMIT - 2)}…`]],
+    [
+      'exactly between two of them',
+      { A: 'a'.repeat(LIMIT - 2), B: '1' },
+      [`A=${'a'.repeat(LIMIT - 2)}`, '…'],
+    ],
+    [
+      'between two of them, the first of which ends with that sign itself',
+      { A: `${'a'.repeat(LIMIT - 3)}…`, B: '1' },
+      [`A=${'a'.repeat(LIMIT - 3)}…`, '…'],
+    ],
+  ])('says at the end of a part that there is more: cut %s', (_, env, first) => {
+    expect(context(env, '')).toEqual(first)
+    expect(screen.getByRole('button', { name: /^Show all .* of the folder/ })).toBeInTheDocument()
+  })
+
+  const FAMILY = '\u{1f469}\u200d\u{1f469}\u200d\u{1f467}'
+  it.each([
+    ['a pair', '\u{1f600}', 1],
+    ['a joined one', FAMILY, 3],
+    ['one with a skin tone', '\u{1f44d}\u{1f3fd}', 2],
+    ['a flag', '\u{1f1fb}\u{1f1f3}', 2],
+  ])('does not cut an emoji in two: %s', (_, emoji, inside) => {
+    const before = 'x'.repeat(LIMIT - inside)
+    renderWeb(<ApprovalCard item={ask({ command: `${before}${emoji} rm` })} />)
+    expect(drawn('.req-cmd > pre')).toBe(`${before}…`)
+  })
+
+  it('cuts a letter with thousands of accents, but no character in two', () => {
+    renderWeb(<ApprovalCard item={gate(`e${'\u{1d165}'.repeat(LIMIT)}`)} />)
+    // `e` and 4,999 marks of two units each: one more would be half of one.
+    expect(drawn('.req-warning > pre')).toBe(`e${'\u{1d165}'.repeat(4999)}…`)
+  })
+
+  // The part is cut from what is seen: never from the value behind it.
+  it.each([
+    ['at the limit', LIMIT - 10],
+    ['behind the limit', LIMIT],
+  ])('shows no masked value of its own accord: %s', async (_, before) => {
+    const user = userEvent.setup()
+    context({ A: 'a'.repeat(before), API_TOKEN: 'made-up-value' }, '')
+    const secret = () => document.body.innerHTML.includes('made-up')
+    expect(secret()).toBe(false)
+    await user.click(screen.getByRole('button', { name: /^Show all/ }))
+    expect(secret()).toBe(false)
+    expect(shownLines().at(-1)).toBe('API_TOKEN=•••••• (13 characters)')
+    await user.click(screen.getByRole('button', { name: 'Show the value of API_TOKEN' }))
+    expect(secret()).toBe(true)
+  })
+
+  it('shows the whole of a masked value at the limit, before the rest is opened', async () => {
+    context({ A: 'a'.repeat(LIMIT - 10), API_TOKEN: 'made-up-value', B: '1' }, '')
+    await userEvent.click(screen.getByRole('button', { name: 'Show the value of API_TOKEN' }))
+    expect(shownLines().slice(1)).toEqual(['API_TOKEN=made-up-value', '…'])
+  })
+
   it('works a request through once, not at each letter of the reason', async () => {
     const user = userEvent.setup()
     let read = 0

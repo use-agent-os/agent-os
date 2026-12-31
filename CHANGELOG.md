@@ -35,6 +35,11 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
   [`docs/web-ui.md`](docs/web-ui.md#approvals).
 
 ### Fixed
+- **Web console: a very long warning no longer keeps the page still.** A patch names
+  its files in the warning of its approval, and one file name of 100,000 Arabic letters
+  stopped every page for many seconds before the request could be denied. Such a
+  warning is now cut after 10,000 characters and says how long it is; **Show all**
+  opens the rest.
 - **Trading: bridges through Across work again.** Across replaced the contract that
   takes its deposits, and the AgentOS DEX now names it by a new id. The engine still
   expected the old one, so a bridge that Across served was refused before anything was

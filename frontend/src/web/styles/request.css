@@ -231,7 +231,7 @@ section + section .req:first-child::before,
     margin-block: -14px -9px;
     padding-top: 5px;
   }
-  .req-cmd:not(.req-context) {
+  .req-cmd:not(.req-context, .req-warning) {
     margin-top: 14px;
   }
   .req-cmd > .req-copy {
@@ -245,6 +245,13 @@ section + section .req:first-child::before,
   color: var(--warn);
   font-size: 0.8125rem;
   line-height: 1.25rem;
+}
+/* A very long one, cut as a command is: five lines and a half. */
+.req-warning > pre {
+  max-height: 6.875rem;
+  color: inherit;
+  font: inherit;
+  white-space: normal;
 }
 /* One line to write on. */
 .req-reason {
