@@ -371,8 +371,9 @@ def _named_zone(name: str) -> tzinfo:
 def _range_payload(payload: dict[str, Any], *, by_agent: bool) -> dict[str, Any]:
     """The JSON of ``--daily`` / ``--by-agent``.
 
-    ``usage.daily`` lists a day from before the first recorded call as zeros.
-    Nothing is known about it, so its figures are ``null`` here and
+    ``usage.daily`` lists a day from before the first recorded call as zeros,
+    and so a day on which calls were made but none could be recorded. Their
+    usage is not known, so their figures are ``null`` here and
     ``recorded`` is false; so is ``totals`` when no day of the range is recorded.
     """
     since = payload.get("recordedSince")
@@ -384,16 +385,24 @@ def _range_payload(payload: dict[str, Any], *, by_agent: bool) -> dict[str, Any]
         key: payload.get(key)
         for key in ("timeZone", "startDate", "endDate", "recording", "recordedSince")
     }
-    covered = first_day is not None and first_day <= payload["endDate"]
+    days = []
+    for day in payload.get("days") or []:
+        # An older gateway does not send ``missedCalls``.
+        missed = bool(day.get("missedCalls"))
+        recorded = (
+            first_day is not None
+            and day["date"] >= first_day
+            and not (missed and not day["modelCalls"])
+        )
+        figures = {
+            k: v if recorded else None for k, v in day.items() if k not in ("date", "missedCalls")
+        }
+        days.append({"date": day["date"], "recorded": recorded, "missedCalls": missed, **figures})
     if by_agent:
         report["byAgent"] = payload.get("agents") or []
     else:
-        days = []
-        for day in payload.get("days") or []:
-            recorded = first_day is not None and day["date"] >= first_day
-            figures = {k: v if recorded else None for k, v in day.items() if k != "date"}
-            days.append({"date": day["date"], "recorded": recorded, **figures})
         report["days"] = days
+    covered = any(day["recorded"] for day in days)
     report["totals"] = payload.get("totals") if covered else None
     return report
 

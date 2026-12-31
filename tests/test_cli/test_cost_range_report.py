@@ -111,6 +111,46 @@ def test_daily_tells_an_unrecorded_day_from_a_day_without_usage(
     assert rows[1] == ["2026-12-02", "10", "1", "0", "0", "1", "0.5"]
 
 
+def test_daily_tells_a_day_of_missed_calls_from_a_day_without_usage(
+    gateway: type[_Gateway], tmp_path: Path
+) -> None:
+    gateway.tracker = _tracker(
+        tmp_path,
+        ("s1", "main", "2026-12-01T09:00:00+00:00", 0.5),
+        ("s1", "main", "2026-12-04T09:00:00+00:00", 0.25),
+    )
+    conn = sqlite3.connect(tmp_path / "usage.db")
+    with conn:
+        conn.executemany(
+            "INSERT INTO missed_usage_records (slot) VALUES (?)",
+            [
+                (int(datetime.fromisoformat(at).timestamp()) // 900,)
+                for at in ("2026-12-02T09:00:00+00:00", "2026-12-04T10:00:00+00:00")
+            ],
+        )
+    conn.close()
+    days = ["--start-date", "2026-12-01", "--end-date", "2026-12-04"]
+
+    table = _run("--daily", *days)
+    assert "not recorded" in _line(table, "2026-12-02") and "$" not in _line(table, "2026-12-02")
+    assert "$0.000000" in _line(table, "2026-12-03")
+    assert "$0.250000" in _line(table, "2026-12-04")
+
+    report = json.loads(_run("--daily", "--json", *days))
+    keys = ("date", "recorded", "missedCalls", "costUsd")
+    assert [tuple(d[k] for k in keys) for d in report["days"]] == [
+        ("2026-12-01", True, False, 0.5),
+        ("2026-12-02", False, True, None),
+        ("2026-12-03", True, False, 0.0),
+        ("2026-12-04", True, True, 0.25),
+    ]
+    assert report["totals"]["costUsd"] == 0.75
+
+    only = ["--start-date", "2026-12-02", "--end-date", "2026-12-02"]
+    for flag in ("--daily", "--by-agent"):
+        assert "total: not recorded" in _run(flag, *only)
+
+
 @pytest.mark.parametrize("flag", ["--daily", "--by-agent"])
 def test_a_range_before_the_first_record_has_no_total(
     gateway: type[_Gateway], tmp_path: Path, flag: str

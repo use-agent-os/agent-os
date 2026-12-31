@@ -1412,6 +1412,28 @@ describe('live', () => {
     return release
   }
 
+  it('says that there are no tickets only once those that need you were read', async () => {
+    const work = new FakeWork()
+    const release = holdBack(work, 'needs_you')
+    renderShell('/github', work.rpc)
+    await screen.findByText('No comment has been decided yet.')
+    await settle()
+    expect(within(area('tickets')).getByRole('status', { name: 'Loading tickets…' })).toBeVisible()
+    expect(screen.queryByText('No tickets yet')).toBeNull()
+    release()
+    await settle()
+    expect(screen.getByText('No tickets yet')).toBeVisible()
+  })
+
+  it('shows the other tickets while those that need you are read', async () => {
+    const work = new FakeWork()
+    work.tickets = [ticket(7)]
+    holdBack(work, 'needs_you')
+    renderShell('/github', work.rpc)
+    await settle()
+    expect(listed()).toEqual(['t7'])
+  })
+
   it('waits for the list a ticket enters before it gives its place up', async () => {
     const work = new FakeWork()
     work.tickets = [ticket(7, { stage: 'running' }), ticket(8)]
@@ -1462,7 +1484,8 @@ describe('live', () => {
     work.tickets = [ticket(7, { stage: 'needs_you', stageReason: 'run_failed' })]
     const release = holdBack(work, 'needs_you')
     renderShell('/github?ticket=t7', work.rpc)
-    expect(await screen.findByText('No tickets yet')).toBeVisible()
+    await settle()
+    expect(area('tickets')).toBeVisible()
     expect(screen.queryByText(/is not in the lists shown/)).toBeNull()
     release()
     await settle()

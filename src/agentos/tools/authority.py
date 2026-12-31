@@ -91,7 +91,21 @@ OWNER_DM_REQUESTER = "owner_dm"
 #: Denied to every API turn and to work derived from it (wakes/subagents).
 #: Keep this in the tools layer so authority restore can enforce current API
 #: restrictions without importing from gateway.
-API_DENIED_TOOLS = frozenset({"cron", "acp", "gateway", "node"})
+#: The skill tools change what every agent's later turns are told to do (one
+#: skills directory serves all agents) or install packages on the host.
+API_DENIED_TOOLS = frozenset(
+    {
+        "cron",
+        "acp",
+        "gateway",
+        "node",
+        "skill_create",
+        "skill_edit",
+        "skill_delete",
+        "skill_install_community",
+        "install_skill_deps",
+    }
+)
 _OPERATOR_CALLER_VALUES: frozenset[str] = frozenset(
     {*(kind.value for kind in _OPERATOR_CALLERS), OWNER_DM_REQUESTER}
 )
@@ -344,6 +358,16 @@ def api_restricted(ctx: ToolContext | None) -> bool:
         return True
     ceiling = ctx.authority_ceiling
     return ceiling is not None and ceiling.caller_kind == API_REQUESTER
+
+
+def api_ceiling(ctx: ToolContext | None) -> ToolAuthority | None:
+    """The ceiling a process *ctx* starts takes back to the gateway, or ``None``.
+
+    Only for :func:`api_restricted` work: a message its shell sends with the
+    CLI starts a turn the API turn led to, held to the same limits. Every other
+    turn's shell keeps the rules of an agent's connection alone.
+    """
+    return authority_from_context(ctx) if api_restricted(ctx) else None
 
 
 def _requester_kind(ctx: ToolContext) -> str | None:
@@ -1117,6 +1141,7 @@ def apply_authority_ceiling(ctx: ToolContext) -> ToolContext:
 
 __all__ = [
     "API_DENIED_TOOLS",
+    "api_ceiling",
     "AUTHORITY_METADATA_KEY",
     "BROWSER_SESSION_REQUESTER",
     "UNLOCK_FIELDS",

@@ -1023,12 +1023,20 @@ def _agent_job_params(ctx: RpcContext, params: dict[str, Any], *, adding: bool) 
     As the cron tool: a job runs as the agent asking (``agentId`` names it or
     is left out), never at ``sessionTarget: "main"`` (a system event written
     into the agent's main session, which an agent's connection may not
-    change), and its text passes the scheduled-prompt scan. Anyone else:
-    *params* unchanged.
+    change), and its text passes the scheduled-prompt scan. The shell of an
+    API turn may do neither. Anyone else: *params* unchanged.
     """
     binding = recognized_agent(ctx)
     if binding is None:
         return params
+    if binding.api_ceiling is not None:
+        # The shell of an OpenAI-compatible API turn: no API turn schedules work
+        # (``tools.authority.API_DENIED_TOOLS``), its CLI included.
+        raise RpcHandlerError(
+            ErrorCode.FORBIDDEN,
+            "A turn started over the OpenAI-compatible API may not schedule jobs.",
+            details={"code": "cron.agent_scope", "agent": binding.to_dict()},
+        )
     mine = binding_agent_id(binding)
     asked = params.get("agentId")
     if mine is None or (asked is not None and normalize_agent_id(str(asked)) != mine):

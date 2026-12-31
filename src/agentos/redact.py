@@ -113,6 +113,7 @@ _PREFIX_PATTERNS: tuple[str, ...] = (
     r"r8_[A-Za-z0-9]{16,}",  # Replicate
     r"ntn_[A-Za-z0-9]{16,}",  # Notion
     r"SG\.[A-Za-z0-9_-]{16,}",  # SendGrid
+    r"aosk_[A-Za-z0-9_-]{16,}",  # AgentOS API key (gateway.api_keys)
 )
 #: Anchored on the left so ``AKIA…`` inside a base64 blob is not mistaken for
 #: a key — masking it corrupts the blob on a read-then-write round trip.

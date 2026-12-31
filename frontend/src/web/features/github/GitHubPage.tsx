@@ -16,7 +16,13 @@ import {
 } from '@/lib/github/logic'
 import { threadOf } from '@/lib/github/tickets'
 import { useKeepFocus } from '@/lib/github/use-keep-focus'
-import { olderOf, rowsOf, useAllTickets, type TicketQuery } from '@/lib/github/use-tickets'
+import {
+  isUnread,
+  olderOf,
+  rowsOf,
+  useAllTickets,
+  type TicketQuery,
+} from '@/lib/github/use-tickets'
 import { useEvents, useHeldChanges, useWorkLive, useWorkStatus } from '@/lib/github/use-work'
 import { heldLabel } from '@/lib/github/waiting'
 import { changeHoldText } from '@/lib/github/words'
@@ -257,9 +263,10 @@ export function GitHubPage() {
     rowsOf(queries).filter((row) => latest.get(row.ticketId) === row)
   const needs = shownRows([tickets.needs])
   const listed = shown.flatMap((group) => groups[group])
-  const loading = listed.some((query) => !query.data && !query.isError)
   const failed = listed.find((query) => query.isError)
   const noOthers = listed.every((query) => query.data && !query.data.rows.length)
+  // "No tickets yet" speaks for those that need you too.
+  const loading = listed.some(isUnread) || (noOthers && show === 'all' && isUnread(tickets.needs))
   // Could not be read: a ticket may be there that nothing here knows of.
   const needsUnread = tickets.needs.isError
   // Opened by a link, or left out by the filter since. Said once every list answered.

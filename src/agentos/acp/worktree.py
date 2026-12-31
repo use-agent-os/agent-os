@@ -172,8 +172,8 @@ async def _filter_overrides(cwd: str | os.PathLike[str]) -> tuple[str, ...]:
     name cannot be carried by an override (an ``=``, bytes that are not UTF-8).
 
     The names are read before the command that uses the overrides, so one added
-    in between is missed. No gateway call that converts files depends on that
-    (see :func:`_git`); a hook added in between still runs on a ref update.
+    in between is missed. No gateway call that converts files or updates refs
+    depends on that (see :func:`_git`).
     """
     # Every key, sorted out below. Not ``--get-regexp``: git matches its regex
     # in the process locale, and in a UTF-8 one a key whose name starts with a
@@ -230,15 +230,17 @@ async def _git(*args: str, cwd: str | os.PathLike[str]) -> tuple[int, str, str]:
     - ``worktree remove`` always runs with ``--force``, which skips git's own
       ``status`` in the worktree (the gateway checks first, privately:
       :func:`remove_worktree`). It deletes the files and the entry: nothing.
-    - ``worktree add --no-checkout -b`` and ``branch -d``/``-D`` update refs in
-      the real git directory, so git reads its config for the
-      ``reference-transaction`` hook. Hook files are off for good
-      (``core.hooksPath``); a ``hook.<name>`` is off only if it was there when
-      the names were read.
+    - ``worktree add --no-checkout -b`` and ``branch -d``/``-D`` update refs,
+      which runs the ``reference-transaction`` hook. They run on a copy of the
+      config without hooks (:func:`_ref_git`): nothing. Where the system makes
+      no symlinks (Windows, mostly) they read the repository's config, and a
+      ``hook.<name>`` is off only if it was there when the names were read.
     """
     overrides = await _filter_overrides(cwd)
     if args[0] in {"reset", "diff", "status"}:
         return await _worktree_git(*args, cwd=cwd, read_skipped=args[0] != "reset")
+    if args[:2] == ("worktree", "add") or args[:2] in {("branch", "-d"), ("branch", "-D")}:
+        return await _ref_git(overrides, args, cwd=cwd)
     return await _run_git(*overrides, *args, cwd=cwd)
 
 
@@ -308,6 +310,137 @@ async def _worktree_git(
         if read_skipped:
             env.update(_READ_SKIPPED_ENV)
         return await _run_git(*args, cwd=cwd, env=env)
+
+
+#: Config sections :func:`_ref_git` leaves out of its copy: hooks and filters,
+#: the includes (what they bring in is copied itself), and secrets no ref needs.
+_NOT_COPIED = frozenset({"hook", "filter", "include", "includeif", "http", "credential"})
+
+
+def _config_text(listing: str) -> str:
+    """``git config --list -z`` output as a config file, without :data:`_NOT_COPIED`."""
+
+    def quoted(text: str) -> str:
+        return text.replace("\\", "\\\\").replace('"', '\\"')
+
+    lines: list[str] = []
+    for item in listing.split("\x00"):
+        key, has_value, value = item.partition("\n")
+        section, _, rest = key.partition(".")
+        name, dot, var = rest.rpartition(".")
+        if not var or section.lower() in _NOT_COPIED:
+            continue
+        lines.append(f'[{section} "{quoted(name)}"]' if dot else f"[{section}]")
+        # A key with no value at all means true, and stays that way.
+        text = quoted(value).replace("\n", "\\n")
+        lines.append(f'\t{var} = "{text}"' if has_value else f"\t{var}")
+    return "\n".join(lines) + "\n"
+
+
+def _link_git_dir(common: Path, private: Path) -> bool:
+    """Link everything in the git directory *common* but its config into *private*.
+
+    ``False`` when the system makes no symlinks.
+    """
+    # Made on demand by git, which must not make them in *private*.
+    for name in ("logs", "worktrees"):
+        (common / name).mkdir(exist_ok=True)
+    names = {entry.name for entry in common.iterdir()} | {"packed-refs"}
+    try:
+        for name in names:
+            if not name.startswith("config"):
+                (private / name).symlink_to(common / name)
+    except (OSError, NotImplementedError):
+        return False
+    return True
+
+
+async def _ref_git(
+    overrides: Sequence[str], args: Sequence[str], *, cwd: str | os.PathLike[str]
+) -> tuple[int, str, str]:
+    """Run a command that updates refs, on a copy of the config read once.
+
+    Git takes the config from the common git directory. This one is private:
+    its config is the copy, without the hooks, and everything else links to the
+    real one, so refs, their locks and the worktree entries are the
+    repository's own. What the command changes in the config (a branch's
+    upstream) is then written to the real one.
+    """
+    rc, out, err = await _run_git(
+        "rev-parse", "--path-format=absolute", "--git-dir", "--git-common-dir", cwd=cwd
+    )
+    dirs = out.splitlines()
+    if rc or len(dirs) != 2:
+        raise WorktreeGitConfigError(f"cannot find the git directory of {cwd}: {err}")
+    git_dir, common = (Path(line) for line in dirs)
+    rc, listing, err = await _run_git("config", "--list", "-z", cwd=cwd)
+    if rc:
+        raise WorktreeGitConfigError(f"cannot read the git config at {cwd} ({err})")
+    with tempfile.TemporaryDirectory(prefix="agentos-git-") as directory:
+        private = Path(directory)
+        config = private / "config"
+        # ``config.worktree`` is read from the real git directory: off, since the
+        # copy already has its values.
+        config.write_text(
+            _config_text(listing) + "[extensions]\n\tworktreeConfig = false\n", encoding="utf-8"
+        )
+        before = await _config_values(config)
+        try:
+            if not _link_git_dir(common, private):
+                return await _run_git(*overrides, *args, cwd=cwd)
+            env = dict(os.environ)
+            env.update(
+                GIT_DIR=str(git_dir),
+                GIT_COMMON_DIR=directory,
+                GIT_CONFIG_GLOBAL=os.devnull,
+                GIT_CONFIG_NOSYSTEM="1",
+            )
+            result = await _run_git(*overrides, *args, cwd=cwd, env=env)
+        finally:
+            # By hand, so that no cleanup ever has a way into the real one.
+            for entry in private.iterdir():
+                if entry.is_symlink():
+                    entry.unlink()
+        after = await _config_values(config)
+    for key in {**before, **after}:
+        if before.get(key) == after.get(key):
+            continue
+        await _run_git("config", "--local", "--unset-all", key, cwd=cwd)
+        for value in after.get(key, []):
+            await _run_git("config", "--local", "--add", key, value, cwd=cwd)
+    if args[0] == "worktree" and result[0] == 0:
+        *_options, path, _ref = args
+        await _copy_worktree_config(git_dir / "config.worktree", Path(path))
+    return result
+
+
+async def _config_values(path: Path) -> dict[str, list[str]]:
+    rc, out, err = await _run_git("config", "--file", str(path), "--list", "-z", cwd=path.parent)
+    if rc:
+        raise WorktreeGitConfigError(f"cannot copy the git config: {err}")
+    values: dict[str, list[str]] = {}
+    for item in out.split("\x00"):
+        key, _, value = item.partition("\n")
+        if key:
+            values.setdefault(key, []).append(value)
+    return values
+
+
+async def _copy_worktree_config(source: Path, worktree: Path) -> None:
+    """Give a new worktree the per-worktree config of the one it was cut from.
+
+    ``git worktree add`` does it itself (all but ``core.bare`` and
+    ``core.worktree``) when it sees ``extensions.worktreeConfig``.
+    """
+    if not source.is_file():
+        return
+    rc, out, _err = await _run_git("rev-parse", "--absolute-git-dir", cwd=worktree)
+    if rc:
+        return
+    target = Path(out) / "config.worktree"
+    shutil.copyfile(source, target)
+    for key in ("core.bare", "core.worktree"):
+        await _run_git("config", "--file", str(target), "--unset-all", key, cwd=worktree)
 
 
 async def _run_git(

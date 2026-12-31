@@ -10,8 +10,11 @@ from typing import Any
 import pytest
 
 from agentos.channels import manager as manager_mod
+from agentos.channels.discord import DiscordChannel, DiscordChannelConfig
+from agentos.channels.email import EmailChannel, EmailChannelConfig
 from agentos.channels.manager import CHANNEL_STATES, ChannelManager
-from agentos.channels.types import ChannelHealth
+from agentos.channels.slack import SlackChannel
+from agentos.channels.types import ChannelHealth, ConnectionReporter
 from agentos.gateway import websocket as websocket_mod
 from agentos.gateway.access import ConnectionSurface
 from agentos.gateway.agent_surface import AgentBinding
@@ -194,6 +197,216 @@ async def test_a_connection_the_adapter_lost_itself_is_announced_on_the_next_rea
         assert sent.take() == [("tg", "connected")]
     finally:
         await manager.stop_all()
+
+
+class _Reporting(_Adapter, ConnectionReporter):
+    _connected = True
+
+    async def health_check(self) -> ChannelHealth:
+        return ChannelHealth(connected=self._connected)
+
+    async def stop(self) -> None:
+        # What a socket loop does while it is torn down.
+        self._set_connected(False)
+
+    async def start(self) -> None:
+        await super().start()
+        self._connected = True
+
+
+@pytest.mark.usefixtures("idle_dispatch")
+async def test_a_connection_the_adapter_lost_itself_is_announced_at_once() -> None:
+    sent = _Sent()
+    adapter = _Reporting()
+    manager = _manager({"sl": adapter, "dc": _Adapter()}, sent)
+    try:
+        await manager.start_all()
+        await _drain()
+        sent.take()
+
+        adapter._set_connected(False)
+        adapter._set_connected(False)  # the next failed attempt
+        await _drain()
+        assert sent.take() == [("sl", "disconnected")]
+
+        manager._report_holds["sl"].cancel()
+        manager._end_report_hold("sl")
+        await _drain()
+        assert sent.take() == []
+
+        adapter._set_connected(True)
+        await _drain()
+        assert sent.take() == [("sl", "connected")]
+    finally:
+        await manager.stop_all()
+    assert manager._report_holds == {}
+
+
+@pytest.mark.usefixtures("idle_dispatch")
+async def test_a_flapping_connection_is_announced_once_per_hold() -> None:
+    sent = _Sent()
+    adapter = _Reporting()
+    manager = _manager({"sl": adapter}, sent)
+    try:
+        await manager.start_all()
+        await _drain()
+        sent.take()
+
+        for _ in range(4):
+            adapter._set_connected(False)
+            await _drain()
+            adapter._set_connected(True)
+            await _drain()
+        assert sent.take() == [("sl", "disconnected")]
+
+        manager._report_holds["sl"].cancel()
+        manager._end_report_hold("sl")
+        await _drain()
+        assert sent.take() == [("sl", "connected")]
+    finally:
+        await manager.stop_all()
+
+
+@pytest.mark.usefixtures("idle_dispatch")
+async def test_a_restart_and_a_stop_ignore_what_the_adapter_reports_meanwhile() -> None:
+    sent = _Sent()
+    adapter = _Reporting()
+    manager = _manager({"sl": adapter}, sent)
+    await manager.start_all()
+    await _drain()
+    sent.take()
+
+    await manager.restart_channel("sl")
+    await _drain()
+    assert sent.take() == []
+
+    await manager.stop_channel("sl")
+    adapter._set_connected(True)
+    await _drain()
+    assert sent.take() == [("sl", "stopped")]
+
+    await manager.restart_channel("sl")
+    await _drain()
+    sent.take()
+    await manager.stop_all()
+    await _drain()
+    assert sent.take() == []
+
+
+def test_a_broken_listener_does_not_break_the_adapter() -> None:
+    adapter = _Reporting()
+
+    def broken() -> None:
+        raise RuntimeError("no running event loop")
+
+    adapter.on_connection_change = broken
+    adapter._set_connected(False)
+    assert adapter._connected is False
+
+
+def _count_reports(channel: Any) -> list[bool]:
+    seen: list[bool] = []
+    channel.on_connection_change = lambda: seen.append(channel._connected)
+    return seen
+
+
+async def test_slack_socket_mode_reports_its_own_drop_and_return(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import websockets
+
+    channel = SlackChannel(
+        token="xoxb-test", slack_channel_id="", connection_mode="socket", app_token="xapp-test"
+    )
+    channel._connected = True
+    channel._socket_stop = asyncio.Event()
+    attempts = 0
+
+    class _Socket:
+        async def __aenter__(self) -> _Socket:
+            return self
+
+        async def __aexit__(self, *_exc: Any) -> None:
+            return None
+
+        async def __aiter__(self) -> Any:
+            if attempts == 1:
+                raise ConnectionError("dropped")
+            await asyncio.Event().wait()
+            yield ""
+
+    def connect(*_args: Any, **_kwargs: Any) -> _Socket:
+        nonlocal attempts
+        attempts += 1
+        if attempts in (2, 3):
+            raise OSError("no network")
+        return _Socket()
+
+    async def open_url() -> str:
+        return "wss://socket.slack.test/session"
+
+    async def no_backoff(awaitable: Any, timeout: float) -> None:
+        awaitable.close()
+        raise TimeoutError
+
+    monkeypatch.setattr(websockets, "connect", connect)
+    monkeypatch.setattr(channel, "_open_socket_connection", open_url)
+    monkeypatch.setattr("agentos.channels.slack.asyncio.wait_for", no_backoff)
+    seen = _count_reports(channel)
+    task = asyncio.create_task(channel._run_socket_loop())
+    await _drain()
+    task.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await task
+
+    assert attempts == 4
+    assert seen == [False, True]
+
+
+async def test_discord_reports_that_its_reconnects_ran_out() -> None:
+    channel = DiscordChannel(
+        DiscordChannelConfig(token="token", reconnect_max_retries=2, reconnect_base_delay_s=0)
+    )
+    channel._connected = True
+
+    async def fails() -> None:
+        raise OSError("no network")
+
+    channel._do_reconnect = fails  # type: ignore[method-assign]
+    seen = _count_reports(channel)
+
+    await channel._reconnect()
+    assert seen == []  # still trying
+    with pytest.raises(OSError):
+        await channel._reconnect()
+    await channel._reconnect()
+    assert seen == [False]
+
+
+async def test_email_reports_a_failed_poll_once_until_one_succeeds(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    channel = EmailChannel(EmailChannelConfig(name="inbox"))
+    polls = iter([[], OSError("down"), OSError("down"), [], []])
+
+    async def to_thread(_func: Any) -> Any:
+        outcome = next(polls, None)
+        if outcome is None:
+            raise asyncio.CancelledError
+        if isinstance(outcome, Exception):
+            raise outcome
+        return outcome
+
+    async def no_sleep(_seconds: float) -> None:
+        return None
+
+    monkeypatch.setattr("agentos.channels.email.asyncio.to_thread", to_thread)
+    monkeypatch.setattr("agentos.channels.email.asyncio.sleep", no_sleep)
+    seen = _count_reports(channel)
+    with pytest.raises(asyncio.CancelledError):
+        await channel._poll_loop()
+
+    assert seen == [True, False, True]
 
 
 @pytest.mark.usefixtures("idle_dispatch")

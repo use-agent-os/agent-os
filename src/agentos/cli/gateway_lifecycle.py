@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import signal
 import subprocess
 import time
@@ -24,9 +25,15 @@ MANAGED_GATEWAY_TARGET_MISMATCH = "MANAGED_GATEWAY_TARGET_MISMATCH"
 GATEWAY_RUNNING_ELSEWHERE = "GATEWAY_RUNNING_ELSEWHERE"
 RECORDED_CONFIG_MISSING = "RECORDED_CONFIG_MISSING"
 REMOTE_GATEWAY_UNAVAILABLE = "REMOTE_GATEWAY_UNAVAILABLE"
+GATEWAY_EXITED = "GATEWAY_EXITED"
 #: After the stop timeout, a second SIGTERM forces the gateway's shutdown
 #: (in-flight turns cancelled); this is how long that may take before SIGKILL.
 FORCED_SHUTDOWN_GRACE_S = 5.0
+#: How ``gateway run`` begins the lines that say why it did not start.
+_FAILURE_PREFIXES = ("Gateway could not start:", "AgentOS config error:")
+_FAILURE_TAIL_BYTES = 16_384
+_FAILURE_REASON_CHARS = 600
+_ANSI_RE = re.compile(r"\x1b\[[0-9;?]*[A-Za-z]")
 
 
 def gateway_pidfile_path() -> Path:
@@ -143,6 +150,8 @@ class GatewayLifecycleManager:
         self.poll_interval = poll_interval
         self.pidfile = gateway_pidfile_path()
         self.log_path = gateway_log_path()
+        # The gateway ``start`` spawned; ``_wait_for_health`` watches it.
+        self._child: subprocess.Popen[Any] | None = None
 
     def _adopt_record(self, record: dict[str, Any] | None) -> None:
         if not self.follow_record or not isinstance(record, dict):
@@ -159,6 +168,11 @@ class GatewayLifecycleManager:
         self.host = host
         self.probe_host = _health_probe_host(host)
         self.bind_mode = mode if mode != "custom" else None
+
+    @property
+    def ws_url(self) -> str:
+        """The WebSocket endpoint of the gateway this manager targets."""
+        return f"ws://{_format_url_host(self.probe_host)}:{self.port}/ws"
 
     def follow_running_port(self, live: dict[str, Any] | None) -> None:
         """Target the port the running gateway uses; keep ``self.port`` if none runs.
@@ -306,6 +320,7 @@ class GatewayLifecycleManager:
 
         argv = self._gateway_run_argv()
         started_at = self._now()
+        log_offset = self._log_size()
         try:
             process = self._spawn_gateway(argv)
         except OSError as exc:
@@ -320,6 +335,7 @@ class GatewayLifecycleManager:
 
         record = self._record(process.pid, argv, started_at)
         self._write_pidfile(record)
+        self._child = process
         if self._wait_for_health():
             return self._result(
                 "start",
@@ -328,6 +344,26 @@ class GatewayLifecycleManager:
                 managed=True,
                 started_at=started_at,
                 message="Gateway started.",
+            )
+
+        exit_code = process.poll()
+        if exit_code is not None:
+            # Not terminated: the pid may belong to another program by now.
+            self._remove_pidfile()
+            reason = _startup_failure_reason(self.log_path, log_offset)
+            return self._result(
+                "start",
+                "start_failed",
+                ok=False,
+                pid=process.pid,
+                code=GATEWAY_EXITED,
+                message=(
+                    f"The gateway exited with code {exit_code} before it was ready."
+                    + (f"\n{reason}" if reason else "")
+                    + f"\nLog: {self.log_path}"
+                ),
+                details={"exitCode": exit_code, "reason": reason},
+                exit_code_value=1,
             )
 
         self._terminate_pid(process.pid)
@@ -390,17 +426,28 @@ class GatewayLifecycleManager:
             message="Gateway stopped.",
         )
 
-    def restart(self) -> GatewayLifecycleResult:
+    def adopt_recorded_config(self) -> str | None:
+        """Take over the config the managed gateway runs with, unless one was named.
+
+        For a caller that stops the gateway and starts it again. Returns the
+        recorded path when it is not found from here, and adopts nothing then:
+        it is recorded as it was typed, so it may be relative to another folder.
+        """
         record, _error = self._read_pidfile()
-        recorded_config = (record or {}).get("configPath")
+        recorded = (record or {}).get("configPath")
+        if self.config_path is not None or not recorded:
+            return None
+        if not Path(str(recorded)).is_file():
+            return str(recorded)
+        self.config_path = str(recorded)
+        return None
+
+    def restart(self) -> GatewayLifecycleResult:
         current = self.status()
-        adopt_config = (
-            self.config_path is None
-            and bool(recorded_config)
-            and current.state in ("running", "unhealthy")
+        missing_config = (
+            self.adopt_recorded_config() if current.state in ("running", "unhealthy") else None
         )
-        if adopt_config and not Path(str(recorded_config)).is_file():
-            # Recorded as it was typed, so it may be relative to another folder.
+        if missing_config is not None:
             return self._result(
                 "restart",
                 current.state,
@@ -409,7 +456,7 @@ class GatewayLifecycleManager:
                 managed=True,
                 code=RECORDED_CONFIG_MISSING,
                 message=(
-                    f"The running gateway was started with --config {recorded_config}, which is "
+                    f"The running gateway was started with --config {missing_config}, which is "
                     "not found from here. Run the restart again with --config."
                 ),
                 exit_code_value=1,
@@ -428,9 +475,6 @@ class GatewayLifecycleManager:
                 exit_code_value=stopped.exit_code,
             )
 
-        if adopt_config:
-            # The new process runs with the config the old one had.
-            self.config_path = str(recorded_config)
         started = self.start()
         started.action = "restart"
         started.details = {**started.details, "stop": stopped.to_payload()}
@@ -651,12 +695,28 @@ class GatewayLifecycleManager:
         return self._probe_health()
 
     def _wait_for_health(self) -> bool:
+        """Wait until the gateway is ready, it exits or the timeout passes.
+
+        The child is this interpreter running ``gateway run``, which never
+        hands off to another process: an in-place restart keeps the pid and is
+        refused on Windows, and a Windows venv's ``python.exe`` stays until the
+        interpreter it launched ends. So any exit, also with code 0, is final.
+        """
         deadline = time.monotonic() + max(self.health_timeout, 0.0)
         while time.monotonic() <= deadline:
+            # Before the probe: another gateway may answer on this port.
+            if self._child is not None and self._child.poll() is not None:
+                return False
             if self._probe_ready():
                 return True
             time.sleep(self.poll_interval)
         return False
+
+    def _log_size(self) -> int:
+        try:
+            return self.log_path.stat().st_size
+        except OSError:
+            return 0
 
     def _pid_running(self, pid: int) -> bool:
         if pid <= 0:
@@ -716,6 +776,31 @@ class GatewayLifecycleManager:
     @staticmethod
     def _now() -> str:
         return datetime.now(UTC).isoformat(timespec="seconds").replace("+00:00", "Z")
+
+
+def _startup_failure_reason(log_path: Path, offset: int) -> str:
+    """What the gateway last wrote to its log after ``offset``.
+
+    Its own "could not start" or "config error" text up to the end; without
+    one, the last line, which names the exception of a traceback.
+    """
+    try:
+        with log_path.open("rb") as log:
+            size = log.seek(0, os.SEEK_END)
+            log.seek(max(offset if offset <= size else 0, size - _FAILURE_TAIL_BYTES))
+            text = log.read().decode("utf-8", errors="replace")
+    except OSError:
+        return ""
+    lines = [" ".join(line.split()) for line in _ANSI_RE.sub("", text).splitlines()]
+    lines = [line for line in lines if line]
+    first = len(lines) - 1
+    for index, line in enumerate(lines):
+        if line.startswith(_FAILURE_PREFIXES):
+            first = index
+    reason = "\n".join(lines[max(first, 0) :])
+    if len(reason) > _FAILURE_REASON_CHARS:
+        reason = reason[:_FAILURE_REASON_CHARS].rstrip() + "…"
+    return reason
 
 
 def _health_probe_host(host: str) -> str:
