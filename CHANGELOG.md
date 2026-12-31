@@ -7,6 +7,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 ## [Unreleased]
 
 ### Fixed
+- **Trading: bridges through Across work again.** Across replaced the contract that
+  takes its deposits, and the AgentOS DEX now names it by a new id. The engine still
+  expected the old one, so a bridge that Across served was refused before anything was
+  signed. No funds moved. Bridges through Relay were not affected.
 - **macOS app: a good engine no longer reads as one that does not start.** The app
   judged a command it had run as soon as the command ended, now and then before it
   had read what the command printed. It could then offer to install a working

@@ -753,6 +753,10 @@ def bridge_expected_out(amount: int, *, scale: float = 1.0) -> int:
     return int(net * BRIDGE_RATE * scale)
 
 
+#: The id each bridge's deposit contract is registered under on AgentOSBridge.
+BRIDGE_SOURCE_IDS = {"relay": "relay", "across": "across-v5"}
+
+
 def bridge_calldata(
     *,
     source: str,
@@ -913,7 +917,7 @@ class FakeDexBridge:
                         "chainId": origin,
                         "to": self.bridge,
                         "data": bridge_calldata(
-                            source=source,
+                            source=BRIDGE_SOURCE_IDS[source],
                             token=sell_token,
                             amount=amount,
                             net=net,

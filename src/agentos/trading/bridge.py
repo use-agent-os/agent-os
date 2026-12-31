@@ -56,6 +56,11 @@ SOURCE_RELAY = "relay"
 SOURCE_ACROSS = "across"
 BRIDGE_SOURCES: tuple[str, ...] = (SOURCE_RELAY, SOURCE_ACROSS)
 BRIDGE_SOURCE_LABELS: dict[str, str] = {SOURCE_RELAY: "Relay", SOURCE_ACROSS: "Across"}
+#: The id each bridge's deposit contract is registered under on AgentOSBridge:
+#: the ``sourceId`` the calldata must carry. An id is written once and holds one
+#: address. Across replaced its deposit contract, so the current one went in as
+#: ``across-v5``; ``across`` still names the old one and is refused.
+BRIDGE_REGISTERED_IDS: dict[str, str] = {SOURCE_RELAY: "relay", SOURCE_ACROSS: "across-v5"}
 #: What an order made before the bridge moved behind AgentOS DEX ran through.
 BRIDGE_PROVIDER = SOURCE_RELAY
 BRIDGE_PROVIDER_LABEL = BRIDGE_SOURCE_LABELS[BRIDGE_PROVIDER]
@@ -275,8 +280,8 @@ def source_label(source: Any) -> str:
 
 
 def _source_id(source: str) -> str:
-    """The ``bytes32`` AgentOSBridge switches on: the ASCII label, left-aligned."""
-    return source.encode("ascii").hex().ljust(64, "0")
+    """The ``bytes32`` AgentOSBridge switches on: the registered id, left-aligned ASCII."""
+    return BRIDGE_REGISTERED_IDS[source].encode("ascii").hex().ljust(64, "0")
 
 
 def _wrong(message: str) -> BridgeError:
