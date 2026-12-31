@@ -21,7 +21,7 @@ from agentos.flows.models import REGISTRY, ModelRegistry
 from agentos.flows.service import FlowService
 from agentos.flows.surplus import SNAPSHOT_ENTRIES
 from agentos.gateway.approval_channel_relay import prompt_fields
-from agentos.gateway.approval_chat_text import approval_prompt_messages
+from agentos.gateway.approval_chat_text import approval_prompt
 from agentos.gateway.approval_queue import get_approval_queue, reset_approval_queue
 from agentos.gateway.tools_invoke import is_hard_denied
 from agentos.tools.builtin import control
@@ -680,9 +680,9 @@ async def test_a_chat_channel_shows_the_real_price_and_the_name_stays_in_its_quo
 ) -> None:
     asked, _flow, _one_off = await _ask(make_service, "above", name=f"Po`ster``` {_FORGED}")
 
-    (text,) = approval_prompt_messages(
+    (text,) = approval_prompt(
         prompt_fields(get_approval_queue().get(asked["approval_id"])), "discord"
-    )
+    ).messages
 
     head, line, tail = text.split("```")  # no backtick but the channel's own
     assert head == "⚠️ Tool `flow_run` requires human approval:\n" and tail == ""

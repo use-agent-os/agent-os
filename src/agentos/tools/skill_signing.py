@@ -59,7 +59,7 @@ from pathlib import Path
 from types import ModuleType
 from typing import Any
 
-from agentos.display_text import quoted
+from agentos.display_text import HIDDEN_CATEGORIES, quoted
 from agentos.env_policy import SKILL_SIGNING_KEY_ENV
 from agentos.tools.env_passthrough import SIGNING_KEYS_HELD_ENV, build_subprocess_env
 
@@ -183,7 +183,7 @@ def _lex(command: str) -> list[list[list[tuple[str, str]]]] | None:
     for ch in command:
         if ch in " \t\n":
             continue
-        if unicodedata.category(ch) in ("Cc", "Cf", "Zl", "Zp", "Co", "Cs", "Cn"):
+        if unicodedata.category(ch) in HIDDEN_CATEGORIES:
             # Control, format (BIDI overrides, zero-width) and unassigned
             # characters can make the approval card read differently from
             # what runs.

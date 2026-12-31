@@ -890,12 +890,18 @@ For security, interactive approvals are:
   `setup_approvers` may decide; with none configured the prompt carries no buttons and says to
   approve in the console.
 - **What it shows (exec approvals)**: the tool's name and the command, both as code that they cannot
-  close, so nothing an agent writes there reads as AgentOS's own words, a link or a mention. Hidden
-  characters (control characters, direction marks, zero-width characters) are written out as codes
-  such as `\u202e`. On Telegram, and in email, backticks are shown as they are; on Slack, Discord and
-  Teams three or more in a row are written as `\x60` each, because they would end the code block.
-  The prompt says so when a code stands in the command. A command too long for one message comes in
-  numbered parts, and the buttons stand under the last one.
+  close, so nothing an agent writes there reads as AgentOS's own words, a link or a mention. A
+  character that would be drawn as nothing, or as a space it is not, is written as a code: `\r` for a
+  carriage return, `\u202e` for a direction mark, `\xa0` for a no-break space. That includes the
+  joiners that Persian and Hindi use between letters; those inside an emoji stay. On Telegram, and in
+  email, backticks are shown as they are; on Slack, Discord and Teams three or more in a row are
+  written as `\x60` each, because they would end the code block. A message with such a code says so.
+- **Long commands (exec approvals)**: a command that does not fit in one message comes in up to eight
+  parts, with the buttons under the last. Each part names the approval by a short id and its number,
+  and says so when it continues the same line. Two prompts in one chat never mix their parts. A
+  longer command is not shown whole: the chat gets the first part and a message with **Deny** only.
+  Read and approve it in the web console or the desktop app. If the approval is answered or expires
+  while its parts are being sent, the rest is not sent.
 - **Setup proposals are DM-only**: the card for an agent's setup proposal goes only to the direct
   message of each `setup_approvers` entry, and a press from anywhere else is refused. See
   [`channels.md`](channels.md#approve-setup-proposals-from-chat).

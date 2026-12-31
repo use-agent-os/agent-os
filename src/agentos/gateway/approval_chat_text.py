@@ -14,18 +14,22 @@ What ends a code block depends on who draws it:
   it. How Teams reads a longer fence is not documented. For these, and for any
   other channel, three or more backticks in a row are written as codes.
 
-A command that does not fit in one message is sent whole over several. The
-caller puts the buttons on the last, so nobody is offered an answer before the
-end of the command is on the screen.
+A command that does not fit in one message comes in parts. Each says which
+approval it belongs to, its number, and whether it goes on inside a line, so
+the exact command can be read back from them. Past :data:`MAX_PARTS` the chat
+gets the first part and is told where the rest can be read; the caller then
+offers no button that allows.
 """
 
 from __future__ import annotations
 
 import re
-from typing import Any
+from typing import Any, NamedTuple
 
-from agentos.display_text import UNSAFE_CHARS
+from agentos.display_text import shown_units
 
+#: The most messages one command is shown in.
+MAX_PARTS = 8
 #: Where a fence longer than the command's own backticks holds.
 _LONG_FENCE_KINDS = frozenset({"telegram", "email", "terminal"})
 #: The most one message holds, in :func:`_width` units: Telegram's 4096 of rendered
@@ -33,9 +37,10 @@ _LONG_FENCE_KINDS = frozenset({"telegram", "email", "terminal"})
 #: UTF-16 JSON, where one unit is at most 4 bytes.
 _MESSAGE_UNITS = {"telegram": 4096, "slack": 3000, "discord": 2000, "msteams": 8000}
 #: Room for the wording, the tags of the rendered code and the caller's note.
-_KEPT_UNITS = 400
+_KEPT_UNITS = 500
 _NAME_UNITS = 400
 
+_BACKTICK = "\\x60"
 _CODES_NOTE = (
     "Hidden characters, and backticks that would end the code block, are shown as codes "
     "(\\x60 is a backtick)."
@@ -43,77 +48,103 @@ _CODES_NOTE = (
 _ESCAPED_WIDTH = {"&": 5, "<": 4, ">": 4, '"': 6, "'": 6}
 
 
-def _width(char: str) -> int:
-    """UTF-16 units of *char* once escaped for HTML: no channel counts it as more."""
-    return _ESCAPED_WIDTH.get(char) or (2 if char > "\uffff" else 1)
+class ApprovalPrompt(NamedTuple):
+    """The messages of one prompt, in the order to send them."""
+
+    messages: list[str]
+    #: Whether they show all of the command. If not, nothing may be allowed from them.
+    whole: bool = True
 
 
-def _code(match: re.Match[str]) -> str:
-    return "".join(
-        "\\x60" if char == "`" else char.encode("unicode_escape").decode("ascii")
-        for char in match.group()
-    )
-
-
-def _visible(text: str) -> str:
-    """*text* with controls, direction marks and other hidden characters written as codes."""
-    shown = UNSAFE_CHARS.sub(lambda m: m[0] if m[0] in "\n\t" else _code(m), text)
-    # A lone surrogate cannot be sent at all.
-    return shown.encode("utf-8", "backslashreplace").decode("utf-8")
+def _width(shown: str) -> int:
+    """UTF-16 units of *shown* once escaped for HTML: no channel counts it as more."""
+    return sum(_ESCAPED_WIDTH.get(char) or (2 if char > "\uffff" else 1) for char in shown)
 
 
 def _name(value: Any) -> str:
-    shown = re.sub(r"[\n\t`]", _code, _visible(str(value or "").strip() or "tool"))
-    head = _head_end(shown, 0, _NAME_UNITS)
-    return shown if head == len(shown) else f"{shown[:head]}…"
+    units = shown_units(str(value or "").strip()[: _NAME_UNITS + 1] or "tool")
+    codes = {"\n": "\\n", "\t": "\\t", "`": _BACKTICK}
+    units = [codes.get(unit, unit) for unit in units]
+    end = _fits(units, 0, _NAME_UNITS)
+    return "".join(units[:end]) + ("…" if end < len(units) else "")
 
 
-def _head_end(text: str, start: int, room: int) -> int:
-    """Where the longest part of *text* from *start* that fits in *room* ends."""
+def _fits(units: list[str], start: int, room: int) -> int:
+    """Where the longest run of *units* from *start* that fits in *room* ends."""
     end = start
-    while end < len(text) and (room := room - _width(text[end])) >= 0:
+    while end < len(units) and (room := room - _width(units[end])) >= 0:
         end += 1
     return end
 
 
-def _pieces(text: str, room: int) -> list[str]:
-    """*text* in parts of at most *room*, cut after a line where one ends late enough."""
-    pieces: list[str] = []
+def _pieces(units: list[str], room: int) -> list[tuple[int, int]]:
+    """Where to cut *units* in parts of at most *room*: after a line, if one ends late enough.
+
+    At most one part more than :data:`MAX_PARTS`, which says that they are too many.
+    """
+    pieces: list[tuple[int, int]] = []
     start = 0
-    while (end := _head_end(text, start, room)) < len(text):
-        line = text.rfind("\n", start + (end - start) // 2, end)
-        cut = end if line < 0 else line + 1
-        pieces.append(text[start:cut])
+    while (end := _fits(units, start, room)) < len(units) and len(pieces) < MAX_PARTS:
+        half = start + (end - start) // 2
+        # The line break itself is not shown, so it may be the one that no longer fits.
+        cut = next((at for at in range(end + 1, half, -1) if units[at - 1] == "\n"), end)
+        pieces.append((start, cut))
         start = cut
-    return [*pieces, text[start:]]
+    return [*pieces, (start, end)]
 
 
-def approval_prompt_messages(pending: dict[str, Any], kind: str) -> list[str]:
-    """The prompt for *pending* on a channel of this *kind*, in the order to send it."""
-    command = str(pending.get("command") or "").replace("\r\n", "\n")
-    shown = _visible(command)
+def approval_prompt(pending: dict[str, Any], kind: str) -> ApprovalPrompt:
+    """The prompt for *pending* on a channel of this *kind*."""
+
+    def escaped(text: str) -> str:
+        return _slack_escaped(text) if kind == "slack" else text
+
+    name = _name(pending.get("tool_name"))
+    head = f"⚠️ Tool `{name}` requires human approval"
+    command = str(pending.get("command") or "")
+    if not command:
+        return ApprovalPrompt([escaped(f"{head}.")])
+
+    limit = _MESSAGE_UNITS.get(kind)
+    room = limit - _KEPT_UNITS - _width(name) if limit else len(command) * 10
+    # No character takes less than one unit, so what is behind this cannot be shown.
+    visible = command[: room * MAX_PARTS + 1]
+    units = shown_units(visible)
     fence = "```"
     if kind in _LONG_FENCE_KINDS:
-        fence = "`" * max([3, *(len(run) + 1 for run in re.findall("`+", shown))])
+        fence = "`" * max([3, *(len(run) + 1 for run in re.findall("`+", visible))])
     else:
-        shown = re.sub("`{3,}", _code, shown)
-    name = _name(pending.get("tool_name"))
-    if not command:
-        text = f"⚠️ Tool `{name}` requires human approval."
-        return [_slack_escaped(text) if kind == "slack" else text]
-    units = _MESSAGE_UNITS.get(kind)
-    room = units - _KEPT_UNITS - sum(map(_width, name)) if units else len(shown) * 6 + 1
-    pieces = _pieces(shown, room)
+        for run in re.finditer("`{3,}", visible):
+            units[run.start() : run.end()] = [_BACKTICK] * len(run[0])
 
+    pieces = _pieces(units, room)
+    whole = len(pieces) <= MAX_PARTS
+    # The chat tells the parts of two approvals apart by this.
+    request = re.sub(r"[^0-9A-Za-z_-]", "", str(pending.get("approval_id") or ""))[:8]
     messages: list[str] = []
-    for number, piece in enumerate(pieces, 1):
-        part = f", part {number} of {len(pieces)}" if len(pieces) > 1 else ""
-        body = piece.removesuffix("\n") if number < len(pieces) else piece
-        text = f"⚠️ Tool `{name}` requires human approval{part}:\n{fence}\n{body}\n{fence}"
-        messages.append(_slack_escaped(text) if kind == "slack" else text)
-    if shown != command:
-        messages[-1] += f"\n{_CODES_NOTE}"
-    return messages
+    for number, (start, end) in enumerate(pieces if whole else pieces[:1], 1):
+        part = ""
+        if len(pieces) > 1:
+            part = f", request {request}, part {number}" + (
+                f" of {len(pieces)}" if whole else " only"
+            )
+        if start and units[start - 1] != "\n":
+            part += ", continues the same line"
+        # The line break a part ends with is said by the next one's header.
+        shown = units[start:end]
+        if end < len(units) and shown[-1] == "\n":
+            shown = shown[:-1]
+        text = f"{head}{part}:\n{fence}\n{''.join(shown)}\n{fence}"
+        if units[start:end] != list(visible[start:end]):
+            text += f"\n{_CODES_NOTE}"
+        messages.append(escaped(text))
+    if not whole:
+        messages.append(
+            f"⚠️ Request {request}: the command has {len(command):,} characters, and this chat "
+            "cannot show all of it. Read it in full in the web console or the desktop app, and "
+            "approve it there."
+        )
+    return ApprovalPrompt(messages, whole)
 
 
 def _slack_escaped(text: str) -> str:
@@ -121,4 +152,4 @@ def _slack_escaped(text: str) -> str:
     return text.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
 
 
-__all__ = ["approval_prompt_messages"]
+__all__ = ["MAX_PARTS", "ApprovalPrompt", "approval_prompt"]

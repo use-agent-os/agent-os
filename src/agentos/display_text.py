@@ -10,6 +10,8 @@ very surfaces an approval is decided from (WAL-13).
 * :func:`clean_label` is for data the engine stores and serves (token
   symbols and names): controls are dropped, whitespace collapses to one
   space. Every client then shows the same, plain text.
+* :func:`shown_units` / :func:`shown` are for a command or a name on an approval
+  prompt: whatever would be drawn as nothing, or as an ordinary space, is a code.
 * :func:`quoted` is for an agent's text inside a sentence of the gateway's,
   on an approval prompt: in quotes the text cannot close.
 * :func:`terminal_text` / :func:`display_safe` are for a terminal sink:
@@ -21,6 +23,8 @@ very surfaces an approval is decided from (WAL-13).
 from __future__ import annotations
 
 import re
+import unicodedata
+from functools import lru_cache
 from typing import Any
 
 #: Bidi embeddings/overrides/isolates and marks, the zero-width and invisible
@@ -46,14 +50,68 @@ def terminal_text(value: Any, *, keep_newlines: bool = False) -> str:
     return pattern.sub(_visible, text)
 
 
+#: Categories that are drawn as nothing or change how the rest is drawn: controls,
+#: format characters, separators, private use, surrogates and unassigned.
+HIDDEN_CATEGORIES = frozenset({"Cc", "Cf", "Zl", "Zp", "Co", "Cs", "Cn"})
+#: Letters, marks and symbols that are drawn as nothing: joiners, fillers, the blank
+#: Braille cell and the variation selectors.
+_BLANK = re.compile(
+    "[\u034f\u115f\u1160\u17b4\u17b5\u180b-\u180f\u2800\u3164\uffa0\ufe00-\ufe0f"
+    "\U000e0100-\U000e01ef]"
+)
+_EMOJI_SELECTOR, _JOINER = "\ufe0f", "\u200d"
+_EMOJI = "[\u2300-\u23ff\u2600-\u27bf\u2b00-\u2bff\U0001f000-\U0001faff]"
+_EMOJI_PART = f"{_EMOJI}[{_EMOJI_SELECTOR}\U0001f3fb-\U0001f3ff]?"
+#: An emoji of several characters, or a keycap: a selector or joiner in it is drawn.
+_EMOJI_SEQUENCE = re.compile(
+    f"{_EMOJI_PART}(?:{_JOINER}{_EMOJI_PART})*|[0-9#*]{_EMOJI_SELECTOR}\u20e3"
+)
+
+
+@lru_cache(maxsize=4096)
+def _hidden(char: str) -> bool:
+    category = unicodedata.category(char)
+    return (
+        category in HIDDEN_CATEGORIES
+        or (category == "Zs" and char != " ")
+        or _BLANK.match(char) is not None
+    )
+
+
+def shown_units(text: str) -> list[str]:
+    """Each character of *text* as an approval prompt shows it.
+
+    A character that is drawn as nothing, or as a space it is not, becomes a code
+    such as ``\\u202e``. Line breaks and tabs stay, and so do the selectors and
+    joiners inside an emoji.
+    """
+    units = [
+        char.encode("unicode_escape").decode("ascii")
+        if char not in "\n\t" and _hidden(char)
+        else char
+        for char in text
+    ]
+    for match in _EMOJI_SEQUENCE.finditer(text):
+        for at in range(match.start() + 1, match.end()):
+            if text[at] in (_EMOJI_SELECTOR, _JOINER):
+                units[at] = text[at]
+    return units
+
+
+def shown(text: str) -> str:
+    """:func:`shown_units` as one text."""
+    return "".join(shown_units(text))
+
+
 def quoted(text: str, limit: int = 60) -> str:
     """An agent's *text* in quotes it cannot close, on one line, cut after about *limit*.
 
     ``repr`` escapes the quote, line breaks, control characters and direction
-    marks. The default leaves an address or a mandate id whole.
+    marks, and :func:`shown` the rest. The default leaves an address or a
+    mandate id whole.
     """
-    shown = repr(text[: limit + 1])
-    return shown if len(shown) <= limit + 2 else f"{shown[:limit]}…{shown[0]}"
+    text = shown(repr(text[: limit + 1]))
+    return text if len(text) <= limit + 2 else f"{text[:limit]}…{text[0]}"
 
 
 def display_safe(value: Any) -> Any:

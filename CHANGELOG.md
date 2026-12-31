@@ -37,13 +37,15 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 ### Fixed
 - **Approval prompts: an agent's text can no longer pass for AgentOS's own.** In a chat, a
   command with a backtick could end the code it was shown in, and on Telegram a second line
-  was enough: the rest could read as an approval, a link or, on Slack, a mention. The command and the
-  tool's name now stay in their code marks on every channel, and hidden characters are written
-  out as codes. A command too long for one message comes in numbered parts with the buttons
-  under the last one: before, Telegram had them under the first, and on Slack the block with
-  the buttons was over the length Slack takes. In every client, the warnings on a signing command, on input
-  to a background process and on a repository's setup command now state the facts first; the
-  recipient, mandate, process command and base ref the agent chose follow in quotes. What an
+  was enough: the rest could read as an approval, a link or, on Slack, a mention. The command
+  and the tool's name now stay in their code marks on Telegram, Slack, Discord and Teams, and
+  characters that would not be seen are written as codes. A command too long for one message
+  comes in up to eight numbered parts with the buttons under the last one: before, Telegram
+  had them under the first, and on Slack the block with the buttons was over the length Slack
+  takes. A longer one can only be denied in the chat; approve it in the console or the
+  desktop app. In every client, the warnings on a signing command, on input to a background
+  process and on a repository's setup command now state what happens, or the commit, first;
+  the recipient, mandate, process command, base ref and directory follow in quotes. What an
   approval covers has not changed. See
   [`docs/cli.md`](docs/cli.md#platform-native-interactive-approvals).
 - **Web console: a very long warning no longer keeps the page still.** A patch names
