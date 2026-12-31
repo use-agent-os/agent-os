@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import re
 import time
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
@@ -23,6 +24,7 @@ import structlog
 from agentos.mcp import discovery
 from agentos.mcp.streamable_http import MCPAuthorizationRequiredError
 from agentos.mcp.types import MCPServerConfig
+from agentos.redact import redact_sensitive_text
 
 if TYPE_CHECKING:
     from agentos.tools.registry import ToolRegistry
@@ -31,6 +33,40 @@ log = structlog.get_logger(__name__)
 
 INITIAL_BACKOFF_SECONDS = 30.0
 MAX_BACKOFF_SECONDS = 600.0
+
+MAX_SHOWN_ERROR_CHARS = 300
+_URL_RE = re.compile(r"(https?://)([^\s/?#'\"<>]+)([^\s'\"<>]*)", re.IGNORECASE)
+
+
+def _shown_url(match: re.Match[str]) -> str:
+    host = match[2].rpartition("@")[2]
+    return f"{match[1]}{host}{'/…' if match[3].strip('/') else ''}"
+
+
+def shown_error(config: MCPServerConfig, error: str) -> str:
+    """*error* as ``mcp.status`` reports it: one short line without credentials.
+
+    The text can come from the server, which may echo what it was sent, and an
+    HTTP error quotes the whole URL. A key may sit in any part of that URL, so
+    only the host is kept, and the configured header and environment values are
+    masked whatever they look like.
+    """
+    text = error.partition("\nFor more information check:")[0]  # httpx's link to MDN
+    values = {
+        part
+        for value in (*config.headers.values(), *config.env.values())
+        for part in (value, value.rpartition(" ")[2])  # with and without "Bearer "
+        if len(part) >= 6
+    }
+    for value in sorted(values, key=len, reverse=True):
+        text = text.replace(value, "[redacted]")
+    text = _URL_RE.sub(_shown_url, text)
+    # Cut before the slower patterns run: a server may send megabytes.
+    text = redact_sensitive_text(text[: MAX_SHOWN_ERROR_CHARS * 10], force=True) or ""
+    text = " ".join("".join(c if c.isprintable() else " " for c in text).split())
+    if len(text) > MAX_SHOWN_ERROR_CHARS:
+        text = text[: MAX_SHOWN_ERROR_CHARS - 1].rstrip() + "…"
+    return text
 
 
 class Backoff:
@@ -112,7 +148,7 @@ class MCPSupervisor:
         existing = self._retries.get(config.name)
         if existing is not None and not existing.done():
             return
-        self._state[config.name] = RetryState(reason=reason, last_error=error)
+        self._state[config.name] = RetryState(reason=reason, last_error=shown_error(config, error))
         self._retries[config.name] = asyncio.get_running_loop().create_task(
             self._retry_loop(config), name=f"mcp-retry-{config.name}"
         )
@@ -187,7 +223,7 @@ class MCPSupervisor:
                 return
             except Exception as exc:  # noqa: BLE001 - every other failure is retried.
                 error = "timed out" if isinstance(exc, TimeoutError) else str(exc)
-                state.last_error = error
+                state.last_error = shown_error(config, error)
                 log.warning(
                     "mcp.reconnect_failed",
                     server=config.name,

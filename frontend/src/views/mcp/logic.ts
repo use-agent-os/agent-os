@@ -21,6 +21,16 @@ export interface McpServerConfig {
   defer_loading?: 'auto' | boolean
 }
 
+/** Set while the gateway waits to connect a server again by itself. */
+export interface McpRetry {
+  reason?: string
+  attempts?: number
+  /** Partly the server's own words: show it as plain text only. */
+  lastError?: string | null
+  /** Unix seconds. */
+  nextRetryAt?: number | null
+}
+
 export interface McpServerStatus {
   name: string
   transport?: McpTransport
@@ -29,6 +39,7 @@ export interface McpServerStatus {
   authenticated?: boolean
   connected?: boolean
   tools?: string[]
+  retry?: McpRetry | null
 }
 
 export interface McpConfigResponse {
@@ -239,6 +250,21 @@ export function serverDetail(server: McpServerConfig): string {
   return [server.command, ...server.args].filter(Boolean).join(' ') || t('mcp.detailIncomplete')
 }
 
+/** Why a server is down and when the gateway tries it again. */
+export function retryDetail(retry: McpRetry): string {
+  const attempts = retry.attempts ?? 0
+  return [
+    t(retry.reason === 'exited' ? 'mcp.retryExited' : 'mcp.retryBoot'),
+    attempts > 0 ? tPlural('mcp.retryAttempts', attempts) : '',
+    retry.nextRetryAt
+      ? t('mcp.retryNext', { time: new Date(retry.nextRetryAt * 1000).toLocaleTimeString() })
+      : '',
+    retry.lastError ? t('mcp.retryError', { message: retry.lastError }) : '',
+  ]
+    .filter(Boolean)
+    .join(' ')
+}
+
 export function serverPresentation(
   server: McpServerConfig,
   status: McpServerStatus | undefined,
@@ -274,6 +300,14 @@ export function serverPresentation(
       tone: 'authorization',
       label: t('mcp.stateAuthorization'),
       detail: t('mcp.stateAuthorizationDetail'),
+      toolCount,
+    }
+  }
+  if (status?.retry) {
+    return {
+      tone: 'offline',
+      label: t('mcp.stateRetrying'),
+      detail: retryDetail(status.retry),
       toolCount,
     }
   }

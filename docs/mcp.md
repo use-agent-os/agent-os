@@ -282,7 +282,11 @@ While a retry is pending, `mcp.status` reports it on the server's row:
 "retry": {"reason": "boot", "attempts": 2, "lastError": "timed out", "nextRetryAt": 1763300000.0}
 ```
 
-`reason` is `boot` or `exited`; `nextRetryAt` is a Unix timestamp.
+`reason` is `boot` or `exited`; `nextRetryAt` is a Unix timestamp. `lastError`
+is one line of at most 300 characters, partly in the server's own words. URLs
+in it are cut to their host, and configured header and environment values are
+masked. **Settings › MCP** in the Web UI and the desktop app shows such a server
+as **Reconnecting**, with the last error and the time of the next attempt.
 
 ## Troubleshooting
 

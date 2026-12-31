@@ -337,6 +337,38 @@ describe('Settings › MCP', () => {
     expect(await screen.findByText('Authorization failed: access_denied')).toBeInTheDocument()
   })
 
+  it('says why a server is down and when it is tried again, as plain text', async () => {
+    const files = { ...remote, name: 'files', transport: 'stdio', url: null, oauth: false }
+    const retry = {
+      reason: 'exited',
+      attempts: 2,
+      lastError: 'refused <b>now</b> {time}',
+      nextRetryAt: 1_763_300_000,
+    }
+    const rpc = mcpRpc()
+      .handle('config.snapshot', {
+        config: { mcp: { enabled: true, servers: [files, { ...files, name: 'idle' }] } },
+        revision: 'r1',
+      })
+      .handle('mcp.status', {
+        enabled: true,
+        servers: [
+          { name: 'files', connected: false, retry },
+          { name: 'idle', connected: false, retry: null },
+        ],
+      })
+    renderShell('/settings/mcp', rpc)
+    const time = new Date(1_763_300_000_000).toLocaleTimeString()
+    expect(
+      await screen.findByText(
+        `The server stopped. 2 failed attempts. Next attempt at ${time}. Last error: refused <b>now</b> {time}`,
+      ),
+    ).toBeInTheDocument()
+    expect(screen.getByText('Reconnecting')).toBeInTheDocument()
+    expect(screen.getByText('Disconnected')).toBeInTheDocument()
+    expect(screen.getAllByRole('button', { name: 'Connect' })).toHaveLength(2)
+  })
+
   it('stages a removal and saves it through the save bar', async () => {
     const user = userEvent.setup()
     const rpc = mcpRpc().handle('config.patch', {}).handle('mcp.oauth.clear', {})
