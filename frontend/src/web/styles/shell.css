@@ -454,14 +454,6 @@
 .app-shell[data-foot='bar'] {
   --shell-bottom: calc(var(--phone-bar) + env(safe-area-inset-bottom));
 }
-/* A request and a long message are together taller than what the keyboard leaves:
-   then the top goes out of sight, not Send under the keyboard. */
-.app-shell[data-foot='keyboard'] .chat-column:has(.chat-composer) {
-  position: sticky;
-  bottom: 0;
-  z-index: 1;
-  background: var(--surface-0);
-}
 /* The page under Sessions or More has no docked bar to keep clear. */
 .app-shell[data-covered] {
   --tray-clearance: 0px;

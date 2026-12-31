@@ -452,9 +452,40 @@
   .chat-composer {
     --composer-pad: 18px;
     position: relative;
+    display: flex;
+    flex-direction: column;
+    min-height: 0;
     container: composer / inline-size;
     border-radius: var(--panel-radius);
     background: var(--pane-bg);
+  }
+  /* The panel keeps within the room there is: the requests give way first, down to a
+   * head and a line, then the field, down to a line of its own, the toolbar never.
+   * What gives way scrolls. */
+  .chat-composer > *,
+  .chat-foot > * {
+    flex-shrink: 0;
+  }
+  .chat-composer > .req-dock,
+  .chat-foot > .chat-queue {
+    flex-shrink: 1000;
+    min-height: 4.5rem;
+    overflow-y: auto;
+  }
+  .chat-composer > .chat-composer-input {
+    flex-shrink: 1;
+    min-height: calc(1.6em + 20px);
+  }
+  @media (pointer: coarse), (max-height: 37.5rem) {
+    /* Over the inline style that Composer.tsx sizes the field with: it may be lower. */
+    .chat-composer > .chat-composer-input {
+      overflow-y: auto !important;
+    }
+  }
+  .chat-composer > :is(.chat-tray, .chat-slash) {
+    flex-shrink: 10;
+    min-height: 3.5rem;
+    overflow-y: auto;
   }
   .chat-composer[data-size='hero'] {
     --composer-pad: 22px;
@@ -477,7 +508,13 @@
   }
   /* The column's foot: beside the list pane it ends where that ends. */
   .chat-foot {
+    display: flex;
+    flex-direction: column;
+    min-height: 0;
     padding-bottom: max(var(--safe-bottom, env(safe-area-inset-bottom)), 16px);
+  }
+  .chat-foot > .chat-composer {
+    flex-shrink: 1;
   }
   @media (min-width: 768px) {
     .chat-foot {
