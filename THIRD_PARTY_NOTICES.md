@@ -47,6 +47,17 @@ project publishes its source, including its SVG favicon, under the
 [MIT License](https://github.com/anomalyco/opencode/blob/dev/LICENSE)
 (Copyright (c) 2025 opencode).
 
+## AgentOS for Mac
+
+The desktop app carries this file and the complete license texts of the npm
+packages, fonts and logos in it under `AgentOS.app/Contents/Resources/licenses/`,
+with Electron's and Chromium's beside them. The build generates them from what
+it bundles (`desktop/scripts/license-bundle.mjs`). TradingView Lightweight
+Charts leaves its NOTICE out of the npm tarball, so the text from
+https://github.com/tradingview/lightweight-charts is kept in
+`desktop/vendor-licenses/lightweight-charts-NOTICE.txt`. `lazy-val@1.0.5`
+declares MIT and publishes no license text; the generated file says so.
+
 ## OpenSquilla-derived core modules
 
 - Component: core runtime modules under `src/agentos/`, and (in releases up
