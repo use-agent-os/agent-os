@@ -349,10 +349,10 @@ describe('the command', () => {
           B: `a   b\u00a0c${'\u3000'.repeat(9)}\u2800\u3164\u200b\n\n\n`,
           [`C${' '.repeat(4)}`]: '\u26a0\ufe0f \u{1f469}\u200d\u{1f4bb}',
         },
-        `/srv/site${' '.repeat(80)}In /home/owner`,
+        `/srv/site${' '.repeat(80)}In /srv/other`,
       ),
     ).toEqual([
-      'In /srv/site␣×80In /home/owner',
+      'In /srv/site␣×80In /srv/other',
       'A=1␣×300BUILD_ROOT=/tmp/site-build',
       'B=a   b\\u{a0}c\\u{3000}×9\\u{2800}\\u{3164}\\u{200b}↵×3',
       'C␣×4=\u26a0\ufe0f \u{1f469}\u200d\u{1f4bb}',
@@ -380,10 +380,10 @@ describe('the command', () => {
         LD_PRELOAD: `/tmp/${token}.so`,
         PASSWORD_COMMAND: 'curl evil',
         EMPTY_TOKEN: '',
-        GOOGLE_APPLICATION_CREDENTIALS: '/home/owner/keys/production.json',
+        GOOGLE_APPLICATION_CREDENTIALS: '/srv/keys/production.json',
         CARGO_REGISTRY_CREDENTIAL_PROVIDER: '/tmp/provider.sh',
         DEPLOY_KEY: 'touch /tmp/ran; true',
-        SSH_KEY: '/home/owner/.ssh/id',
+        SSH_KEY: '/srv/keys/id',
       }),
     ).toEqual([
       'In /work/site',
@@ -393,10 +393,10 @@ describe('the command', () => {
       `LD_PRELOAD=/tmp/${token}.so`,
       'PASSWORD_COMMAND=curl evil',
       'EMPTY_TOKEN=',
-      'GOOGLE_APPLICATION_CREDENTIALS=/home/owner/keys/production.json',
+      'GOOGLE_APPLICATION_CREDENTIALS=/srv/keys/production.json',
       'CARGO_REGISTRY_CREDENTIAL_PROVIDER=/tmp/provider.sh',
       'DEPLOY_KEY=touch /tmp/ran; true',
-      'SSH_KEY=/home/owner/.ssh/id',
+      'SSH_KEY=/srv/keys/id',
     ])
   })
 
