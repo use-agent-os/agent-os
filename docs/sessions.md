@@ -318,9 +318,10 @@ aborted parent is not woken at all.
   interrupted turn) never sends it.
 - A wake whose delivery has had no outcome for 10 minutes is taken over and
   retried; one still not delivered 30 minutes after it was written is given up
-  (`delivery_timeout`). Only then does the session's task-group card show the
-  group as failed, and the chat the parent answers in gets the fixed notice
-  described below.
+  (`delivery_timeout`), and its turn never runs afterwards. A wake that is being
+  queued right then is not given up. Only when a wake is given up does the
+  session's task-group card show the group as failed, and the chat the parent
+  answers in gets the fixed notice described below.
 - Deleting a session (or pruning stale sessions) deletes its wake records.
   Delivered, given-up and awaiting records are deleted after 7 days.
 
