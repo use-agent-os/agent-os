@@ -2570,7 +2570,10 @@ totals"; `--json` carries the same as `source` (`records` or
 breakdown rows come back, most recent first; `--limit <n>` (1–5000) changes
 the cap. When more rows match, `--json` carries `truncated: true`, the table
 says so underneath, and CSV/export warn on stderr; the total still covers
-every matching row. If `usage.db`
+every matching row. When a call in the date range could not be recorded, the
+total reads "at least $…", a line under the table (on stderr for CSV) says that
+the figures may be too low, and `--json` carries `missedCalls: true`, whichever
+other filter is set. If `usage.db`
 cannot be read the command fails (`usage.history_unavailable`) rather than
 show lifetime totals; a corrupt `usage.db` is instead renamed to
 `usage.db.corrupt-<UTC time>` and a new one started (see
