@@ -9,10 +9,8 @@ did not widen ``left``; the length check below it read that as a carry into the
 integer part and added 10**decimals to the amount.
 
 ``166.5205930005705566699`` at 18 decimals therefore parsed as 167.52… ETH, and
-``0.0095`` at 3 decimals as 1.010 instead of 0.010. Both vendored copies of the
-module (``senior-unilp-manager`` and ``poolsdotfun-token-launcher``) carry the
-same code and both are exercised here; amounts reach them straight from CLI
-flags on scripts that broadcast transactions.
+``0.0095`` at 3 decimals as 1.010 instead of 0.010. Amounts reach it straight
+from CLI flags on scripts that broadcast transactions.
 """
 
 from __future__ import annotations
@@ -28,7 +26,6 @@ import pytest
 
 _BUNDLED = Path(__file__).resolve().parents[1] / "src" / "agentos" / "skills" / "bundled"
 _UNILP_SCRIPTS = _BUNDLED / "senior-unilp-manager" / "scripts"
-_POOLS_SCRIPTS = _BUNDLED / "poolsdotfun-token-launcher" / "scripts"
 
 
 def _load(scripts: Path, name: str):
@@ -47,11 +44,6 @@ def _load(scripts: Path, name: str):
 @pytest.fixture(scope="module")
 def hexutil():
     return _load(_UNILP_SCRIPTS, "unilp.hexutil")
-
-
-@pytest.fixture(scope="module")
-def pools_hexutil():
-    return _load(_POOLS_SCRIPTS, "poolsfun.hexutil")
 
 
 def _half_up(value: str, decimals: int) -> int:
@@ -76,14 +68,6 @@ def test_a_carrying_digit_stays_inside_the_fraction(
     hexutil, value: str, decimals: int, expected: int
 ) -> None:
     assert hexutil.parse_units(value, decimals) == expected
-
-
-@pytest.mark.parametrize(("value", "decimals", "expected"), _CARRY_CASES)
-def test_the_launcher_copy_rounds_the_same_way(
-    pools_hexutil, value: str, decimals: int, expected: int
-) -> None:
-    """The two vendored copies are the same file; neither may drift."""
-    assert pools_hexutil.parse_units(value, decimals) == expected
 
 
 @pytest.mark.parametrize(("value", "decimals", "expected"), _CARRY_CASES)
@@ -161,15 +145,6 @@ def test_the_cli_amount_parser_carries_the_fix(hexutil) -> None:
     # The raw-base-units suffix bypasses rounding entirely and must stay verbatim.
     assert hexutil.parse_amount("1500000000000000000w", 18) == 1500000000000000000
     assert hexutil.parse_amount("1_000w", 18) == 1000
-
-
-def test_the_launcher_amount_flag_carries_the_fix() -> None:
-    """Through ``pools_write._amount``, the helper behind ``--dev-buy``/``--amount``."""
-    pools_write = _load(_POOLS_SCRIPTS, "pools_write")
-
-    assert pools_write._amount("0.0095", 3, "dev-buy") == 10
-    assert pools_write._amount("4.0962", 2, "dev-buy") == 410
-    assert pools_write._amount(None, 18, "dev-buy") == 0
 
 
 def test_format_units_round_trips_a_carried_amount(hexutil) -> None:

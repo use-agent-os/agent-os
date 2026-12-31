@@ -315,7 +315,8 @@ Chat is the center of the console; everything else is a page in the rail's
 gateway's per-call usage records (`usage.daily`, see
 [Usage and Cost](usage-and-cost.md#usage-per-day)), and says how many sessions
 were active today. When the records began part way through today it says
-since when. Before the first record (right after an upgrade), and on a gateway
+since when, and when calls made today could not be recorded it says that the
+figures are too low. Before the first record (right after an upgrade), and on a gateway
 without the records, it shows the all-time per-session totals instead and is
 titled "Usage, all time".
 
@@ -327,7 +328,9 @@ usage inside the range, summed from the per-call records per local day, and a
 spend-by-day chart shows each day. Usage from before the first record has no
 time of its own: those days are drawn as "Not recorded" and a note says when
 the records start. A later day whose calls could not be recorded is drawn the
-same way; a day without calls shows $0. Before any record exists, and for All time, the page uses
+same way; a day without calls shows $0. A day with only some of its calls
+recorded is striped and marked "Incomplete", and a note says on how many days
+calls were lost, because the range's figures are then too low. Before any record exists, and for All time, the page uses
 the sessions' lifetime totals. The page leads with the spend in range and
 where its cost comes from; the model rollup shows each model's share of spend
 as a ring and a ranked list. A **By agent** panel splits the same spend per
@@ -1034,7 +1037,8 @@ Press `g`, then a destination key within **1.5 seconds**:
 > [!NOTE]
 > Single-key shortcuts and chords are ignored while focus is in a text field
 > and while a dialog is open. `Mod+` shortcuts (the palette, the sidebar, the
-> overview, New session, the workspace panel, Switch agent) also work from the composer.
+> overview, New session, the workspace panel, Switch agent) also work from the
+> composer.
 
 ## Settings
 
@@ -1069,7 +1073,7 @@ edited. Appearance and other browser-only preferences apply at once.
 | Capabilities | Providers & Routers | The language model (provider, current values, router support), Pilot Router mode, judge / safety-net / Jev settings, translation cap and the tier table including the image tier, subscription logins. Every model is picked from the provider's own list, with a search field. |
 | Capabilities | Web search | Web search and X search setup, X search sign-in. |
 | Capabilities | Skills | Installed, partner and community skills; install, remove, update, dependencies, missing env keys. |
-| Capabilities | MCP | The runtime toggle, servers, connect and disconnect, OAuth. |
+| Capabilities | MCP | The runtime toggle, servers and presets, connect and disconnect, OAuth. |
 | Capabilities | Memory | Curated memory, the knowledge base, raw sources, search, reindex, embeddings. |
 | Capabilities | Learning | Owner-only review of habits learned from your own conversations: the on/off consent, suggestions waiting for review (accept, edit to a fixed variant, dismiss), accepted preferences (revoke), corrections, workflow skill drafts for download, and **Clear everything**. A paired device signs every change. |
 | Capabilities | Media | Image generation and audio. |
@@ -1194,21 +1198,34 @@ than as a save failure.
 
 Open **Settings › MCP** to add and manage external MCP connections. The
 screen supports local `stdio`, legacy SSE, and Streamable HTTP servers. Remote
-servers can use custom headers or OAuth. OAuth tokens are stored separately
+servers can use custom headers or OAuth. Editing a server changes only the
+fields in the form: `enabled`, `cwd`, `env`, `tool_filter` and its other keys
+stay as they are. Changing between a local process and HTTP drops the keys that
+only the old transport uses. Arguments are separated by spaces; put one that
+contains spaces in quotes. OAuth tokens are stored separately
 from `config.toml` in the AgentOS state directory. AgentOS applies mode `0600`
 inside a `0700` directory on POSIX systems; Windows uses the current user's
 state-directory ACL.
 
-The featured Robinhood Trading connection uses:
+The runtime switch and a one-line summary come first, then **Configured
+servers** with their state and actions. **Add server** opens a dialog that
+starts from **Custom** or from a preset. A preset fills in the form and shows
+what the server is for, how it signs in, its setup guide and its risk. It
+connects nothing by itself: **Apply** stages the server, **Save** writes it, and
+**Authorize** on its row signs in. If a server already uses the preset's
+endpoint, whatever its name, the dialog edits that one. If another server has
+the preset's name, the new one gets a number.
+
+The Robinhood agentic trading preset adds `robinhood-trading`:
 
 ```text
 https://agent.robinhood.com/mcp/trading
 ```
 
-It is configured as Streamable HTTP with OAuth. Saving the connection opens the
-provider authorization flow and loads its tools without requiring a gateway
-restart. Agentic trading involves significant risk. Review the server's access
-and action permissions before authorizing it.
+It is configured as Streamable HTTP with OAuth, and its tools load without a
+gateway restart. Its brokerage warning also stays on the server's row until it
+is connected. Agentic trading involves significant risk. Review the server's
+access and action permissions before authorizing it.
 
 ### Skills
 

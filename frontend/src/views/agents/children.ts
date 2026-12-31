@@ -1,4 +1,4 @@
-import type { RawAgent } from '@/views/agents/logic'
+import type { RawAgent } from './logic'
 
 // An agent's own `subagents.max_concurrent_children`: how many children of one
 // of its sessions run at once. The gateway takes a whole number from 1; without

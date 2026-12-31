@@ -53,7 +53,6 @@ DEFAULTS = (
         "nano-banana-pro",
         "nano-pdf",
         "pdf-toolkit",
-        "poolsdotfun-token-launcher",
         "pptx",
         "robinhood-agentic-trading",
         "robinhood-chain-stocks",
@@ -84,7 +83,6 @@ DEFAULTS = (
 # require the third-party `gmgn-cli` binary, which AgentOS does not ship.
 ENV_GATED_DEFAULTS = {
     "senior-unilp-manager",
-    "poolsdotfun-token-launcher",
     "x_api",
 } | GMGN_DEFAULTS
 PROMPT_DEFAULTS_WITHOUT_AUDIO_TOOLS = DEFAULTS - AUDIO_DEFAULTS - ENV_GATED_DEFAULTS
@@ -205,11 +203,14 @@ async def test_default_prompt_only_injects_retained_bundled_skills(
         "X_API_KEY",
     ):
         monkeypatch.delenv(name, raising=False)
+    # The retired launcher is not offered even to a user who still has its key set.
+    monkeypatch.setenv("POOLSFUN_PRIVATE_KEY", "0x" + "5" * 64)
     loader = SkillLoader(bundled_dir=BUNDLED, snapshot_path=tmp_path / "snapshot.json")
 
     ctx = await filter_skills(_ctx(loader))
 
     prompt = _injected(ctx)
+    assert "poolsdotfun-token-launcher" not in prompt
     for name in PROMPT_DEFAULTS_WITHOUT_AUDIO_TOOLS:
         assert f"<name>{name}</name>" in prompt
     for name in AUDIO_DEFAULTS:

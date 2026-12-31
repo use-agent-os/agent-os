@@ -599,7 +599,7 @@ renderer URL with `?fake=install`, `?fake=update` or `?fake=failure`
 (`stores/bootstrap.ts`, development builds only).
 
 The managed gateway's stdout/stderr are appended to
-`~/Library/Logs/AgentOS/gateway.log` (a header per spawn), the file Settings ›
+`~/Library/Logs/agentos-desktop/gateway.log` (a header per spawn), the file Settings ›
 Advanced › App logs opens. Session names the gateway seeds before the titler
 runs (`WebChat`, `Chat`, …; `lib/session-name.ts` mirrors the gateway's
 placeholder list) render as "New session".
@@ -784,7 +784,7 @@ still need a Mac: only `desktop-release.yml` runs them.
   Everything crosses `window.agentos`, typed by `shared/ipc.ts`.
 - `lib/desktop-api.ts` provides a localStorage-backed fallback so the renderer
   also runs in a plain browser tab and in vitest.
-- Settings live in `~/Library/Application Support/AgentOS/settings.json`
+- Settings live in `~/Library/Application Support/agentos-desktop/settings.json`
   (Electron `userData`), validated by `shared/settings.ts` on every read.
 - Desktop-only copy goes through `~/i18n`'s `t()`; copy that belongs to the
   shared chat surface stays in the console's catalog (`@/i18n`).

@@ -170,6 +170,140 @@ function mcpRpc() {
     .handle('mcp.oauth.start', { authorizationUrl: 'https://auth.example.com/authorize?x=1' })
 }
 
+describe('Settings › MCP: servers first, presets in Add server', () => {
+  const RISK = /act on a real brokerage account/
+  const trading = {
+    ...remote,
+    name: 'my-broker',
+    url: 'https://agent.robinhood.com/mcp/trading',
+    tool_timeout_seconds: 90,
+  }
+
+  function serversRpc(servers: unknown[], status: Record<string, unknown>[] = []) {
+    return mcpRpc()
+      .handle('config.snapshot', { config: { mcp: { enabled: true, servers } }, revision: 'r1' })
+      .handle('mcp.status', { enabled: true, servers: status })
+      .handle('config.patch', {})
+      .handle('mcp.connect', { authorizationRequired: true })
+  }
+
+  async function openAdd(user: ReturnType<typeof userEvent.setup>) {
+    await user.click((await screen.findAllByRole('button', { name: 'Add server' }))[0]!)
+    return within(await screen.findByRole('dialog', { name: 'Add MCP server' }))
+  }
+
+  it('puts the servers right under the runtime switch, with no featured card', async () => {
+    renderShell('/settings/mcp', serversRpc([remote]))
+    const section = await screen.findByRole('region', { name: 'Configured servers' })
+    const runtime = screen.getByRole('switch', { name: /MCP runtime/ }).closest('.set-card')!
+    expect(runtime.nextElementSibling).toBe(section)
+    expect(within(section).getByRole('button', { name: 'Add server' })).toBeInTheDocument()
+    expect(screen.queryByText(/Robinhood/)).toBeNull()
+    expect(screen.queryByText(RISK)).toBeNull()
+  })
+
+  it('offers Custom and each preset as one group of choices, usable by keyboard', async () => {
+    const user = userEvent.setup()
+    const rpc = serversRpc([])
+    renderShell('/settings/mcp', rpc)
+    const dialog = await openAdd(user)
+    const group = within(dialog.getByRole('group', { name: 'Start from' }))
+    expect(group.getAllByRole('radio')).toHaveLength(2)
+    expect(group.getByRole('radio', { name: 'Custom' })).toBeChecked()
+    expect(dialog.queryByText(RISK)).toBeNull()
+    await user.type(dialog.getByLabelText('Name'), 'half-typed')
+
+    await user.click(group.getByRole('radio', { name: 'Custom' }))
+    await user.keyboard('{ArrowDown}')
+    expect(group.getByRole('radio', { name: 'Robinhood agentic trading' })).toBeChecked()
+    expect(group.getByRole('radio', { name: 'Robinhood agentic trading' })).toHaveFocus()
+    expect(dialog.getByText(RISK)).toBeInTheDocument()
+    expect(dialog.getByText(/Authorization uses OAuth/)).toBeInTheDocument()
+    expect(dialog.getByRole('link', { name: 'Setup guide' })).toHaveAttribute(
+      'href',
+      'https://robinhood.com/us/en/support/articles/agentic-trading-overview/#ConnectyourAIagent',
+    )
+    expect(dialog.getByLabelText('Name')).toHaveValue('robinhood-trading')
+
+    // Looking at a preset does not lose what was typed.
+    await user.click(group.getByRole('radio', { name: 'Custom' }))
+    expect(dialog.getByLabelText('Name')).toHaveValue('half-typed')
+    await user.click(group.getByRole('radio', { name: 'Robinhood agentic trading' }))
+    await user.click(dialog.getByRole('button', { name: 'Apply' }))
+
+    // Staged only: the warning is on the row, and nothing is saved or connected.
+    const row = within((await screen.findByText('robinhood-trading')).closest('li')!)
+    expect(row.getByText(RISK)).toBeInTheDocument()
+    expect(rpc.callsTo('config.patch')).toEqual([])
+    expect(rpc.callsTo('mcp.connect')).toEqual([])
+    await user.click(await screen.findByRole('button', { name: 'Save' }))
+    await waitFor(() =>
+      expect(rpc.callsTo('config.patch')).toEqual([
+        {
+          patches: {
+            'mcp.servers': [{ ...trading, name: 'robinhood-trading', tool_timeout_seconds: 30 }],
+          },
+          expectedRevision: 'r1',
+        },
+      ]),
+    )
+  })
+
+  it('edits a renamed entry of the preset instead of adding a second one', async () => {
+    const user = userEvent.setup()
+    const rpc = serversRpc([remote, trading])
+    renderShell('/settings/mcp', rpc)
+    const dialog = await openAdd(user)
+    await user.click(dialog.getByRole('radio', { name: 'Robinhood agentic trading' }))
+    expect(dialog.getByRole('status')).toHaveTextContent('Already configured as my-broker.')
+    expect(dialog.getByLabelText('Name')).toHaveValue('my-broker')
+    const timeout = dialog.getByLabelText('Tool timeout (seconds)')
+    await user.clear(timeout)
+    await user.type(timeout, '60')
+    await user.click(dialog.getByRole('button', { name: 'Apply' }))
+    await user.click(await screen.findByRole('button', { name: 'Save' }))
+    await waitFor(() =>
+      expect(rpc.callsTo('config.patch')).toEqual([
+        {
+          patches: { 'mcp.servers': [remote, { ...trading, tool_timeout_seconds: 60 }] },
+          expectedRevision: 'r1',
+        },
+      ]),
+    )
+  })
+
+  it('shows the warning on the row until the server is connected, and in its editor', async () => {
+    const user = userEvent.setup()
+    const state = { name: 'my-broker', oauth: true, authenticated: false, connected: false }
+    const { unmount } = renderShell('/settings/mcp', serversRpc([trading], [state]))
+    const authorize = await screen.findByRole('button', { name: 'Authorize' })
+    expect(authorize).toHaveAccessibleDescription(RISK)
+    await user.click(screen.getByRole('button', { name: 'Edit my-broker' }))
+    const dialog = within(await screen.findByRole('dialog', { name: 'Edit MCP server' }))
+    expect(dialog.getByText(RISK)).toBeInTheDocument()
+    expect(dialog.queryByRole('radio')).toBeNull()
+    unmount()
+
+    renderShell(
+      '/settings/mcp',
+      serversRpc([trading], [{ ...state, authenticated: true, connected: true, tools: ['a'] }]),
+    )
+    await screen.findByRole('button', { name: 'Disconnect' })
+    expect(screen.getByRole('button', { name: 'Sign out' })).toBeInTheDocument()
+    expect(screen.queryByText(RISK)).toBeNull()
+  })
+
+  it('clears an error of one choice when another is picked', async () => {
+    const user = userEvent.setup()
+    renderShell('/settings/mcp', serversRpc([]))
+    const dialog = await openAdd(user)
+    await user.click(dialog.getByRole('button', { name: 'Apply' }))
+    expect(dialog.getAllByRole('alert')).not.toHaveLength(0)
+    await user.click(dialog.getByRole('radio', { name: 'Robinhood agentic trading' }))
+    expect(dialog.queryByRole('alert')).toBeNull()
+  })
+})
+
 describe('Settings › MCP', () => {
   it('starts OAuth with the callback URL and hands the browser to the authorization server', async () => {
     const user = userEvent.setup()
@@ -251,6 +385,54 @@ describe('Settings › MCP', () => {
                 tool_timeout_seconds: 30,
               },
             ],
+          },
+          expectedRevision: 'r1',
+        },
+      ]),
+    )
+  })
+
+  it('keeps what the form does not show, and leaves the other servers as they were', async () => {
+    const user = userEvent.setup()
+    const files = {
+      ...remote,
+      name: 'files',
+      enabled: false,
+      transport: 'stdio',
+      url: null,
+      oauth: false,
+      command: 'npx',
+      args: ['fs-server', '/srv/my docs'],
+      cwd: '~/work',
+      env: { API_KEY: '[redacted]' },
+      connect_timeout_seconds: 20,
+      tool_filter: { include: ['read_*'], exclude: [] },
+      defer_loading: true,
+    }
+    const other = { ...files, name: 'other', headers: { Authorization: '[redacted]' } }
+    const rpc = mcpRpc()
+      .handle('config.snapshot', {
+        config: { mcp: { enabled: true, servers: [other, files] } },
+        revision: 'r1',
+      })
+      .handle('config.patch', {})
+    renderShell('/settings/mcp', rpc)
+    await user.click(await screen.findByRole('button', { name: 'Edit files' }))
+    const dialog = await screen.findByRole('dialog', { name: 'Edit MCP server' })
+    const args = within(dialog).getByLabelText('Arguments')
+    expect(args).toHaveValue('fs-server "/srv/my docs"')
+    await user.type(args, ' "open')
+    await user.click(within(dialog).getByRole('button', { name: 'Apply' }))
+    expect(within(dialog).getByRole('alert')).toHaveTextContent('Close the open quote.')
+    expect(args).toHaveAccessibleDescription(/Close the open quote/)
+    await user.type(args, ' one"')
+    await user.click(within(dialog).getByRole('button', { name: 'Apply' }))
+    await user.click(await screen.findByRole('button', { name: 'Save' }))
+    await waitFor(() =>
+      expect(rpc.callsTo('config.patch')).toEqual([
+        {
+          patches: {
+            'mcp.servers': [other, { ...files, args: ['fs-server', '/srv/my docs', 'open one'] }],
           },
           expectedRevision: 'r1',
         },

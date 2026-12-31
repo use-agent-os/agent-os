@@ -77,6 +77,10 @@ export const agents = {
   'settings.agents.field.workspace.placeholder': 'Default: its own folder under ~/.agentos',
   'settings.agents.field.agentDir': 'Agent directory',
   'settings.agents.field.agentDir.placeholder': 'Optional',
+  'settings.agents.field.maxChildren': 'Subagents at once',
+  'settings.agents.field.maxChildren.help':
+    'The most children one session of this agent runs at the same time; more wait their turn. Leave blank for the gateway default.',
+  'settings.agents.field.maxChildren.invalid': 'Enter a whole number from 1, or leave it blank.',
   'settings.agents.field.enabled': 'Enabled',
   'settings.agents.field.enabled.help':
     'Off keeps the agent and its sessions; channels stop routing chats to it.',

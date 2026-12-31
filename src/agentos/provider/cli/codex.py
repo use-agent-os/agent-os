@@ -73,8 +73,9 @@ _IMAGE_SUFFIXES = {
 }
 _RUNTIME_NOTE = (
     "\n\n# Runtime note\n"
-    f"Your tools are the `mcp__{SERVER_NAME}__*` tools. Shell commands, file patches, "
-    "web search, sub-agents and connectors are disabled in this session; do not call them."
+    f"Use the `mcp__{SERVER_NAME}__*` tools you are given, including any for shell commands "
+    "and files. Do not call Codex's own built-in tools (shell, file patches, web search, "
+    f"sub-agents, connectors). This does not limit the `mcp__{SERVER_NAME}__*` tools."
 )
 
 _MODELS: tuple[tuple[str, str], ...] = (

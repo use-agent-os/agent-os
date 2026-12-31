@@ -64,8 +64,8 @@ def _isolated_env(tmp_path, monkeypatch):
     """Keep the skill's dotenv loader away from the real ``~/.agentos/.env``.
 
     ``state_root()`` calls ``load_env()``, which writes every key of that file into
-    ``os.environ`` for the rest of the process — and a leaked ``POOLSFUN_PRIVATE_KEY``
-    flips an unrelated skill to "configured" in later prompt-contract tests.
+    ``os.environ`` for the rest of the process — and a leaked key flips
+    an unrelated skill to "configured" in later prompt-contract tests.
     """
     monkeypatch.setenv("AGENTOS_HOME", str(tmp_path))
     monkeypatch.setenv("UNILP_STATE_DIR", str(tmp_path))

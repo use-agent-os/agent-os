@@ -137,8 +137,10 @@ retries = 2
 ```
 
 `base_url` exists for an HTTPS proxy that speaks xAI's Responses API. A
-non-HTTPS URL, or one pointing at a cloud metadata endpoint, is rejected and
-the default is used — the request carries a bearer token.
+non-HTTPS URL, or one that names a cloud metadata endpoint, is rejected and
+the default is used — the request carries a bearer token. The host is looked up
+only when a search runs, not when the gateway starts. If it resolves to a
+metadata endpoint, the search fails and nothing is sent.
 
 ## Tool parameters
 

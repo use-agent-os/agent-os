@@ -2,10 +2,9 @@
 
 ``parse_args`` turns ``--slippage-bps`` with no value into ``True``; read back
 with ``int(args.get(...) or DEFAULT)`` that became ``1`` and silently replaced
-the default in a script that broadcasts transactions. The sibling
-``poolsdotfun-token-launcher`` already routes its flags through ``opt_str`` /
-``opt_int`` / ``opt_float``; this pins the older vendored copy to the same
-contract, both at the helper level and through the real call sites.
+the default in a script that broadcasts transactions. Its flags go through
+``opt_str`` / ``opt_int`` / ``opt_float`` instead; this pins that contract, both
+at the helper level and through the real call sites.
 """
 
 from __future__ import annotations
@@ -96,19 +95,6 @@ def test_non_numeric_value_is_an_error_naming_the_flag(fmt) -> None:
         fmt.opt_int({"slippage-bps": "lots"}, "slippage-bps", 50)
     with pytest.raises(ValueError, match=r"--gas-multiplier must be a number"):
         fmt.opt_float({"gas-multiplier": "fast"}, "gas-multiplier", 1.2)
-
-
-def test_unilp_helpers_match_the_poolsfun_port(fmt) -> None:
-    """Same vendored origin, same contract — keep the two copies from drifting."""
-    # poolsfun lives in another skill dir; compare source text rather than importing
-    # both packages into one interpreter.
-    pools_src = (
-        _SCRIPTS.parent.parent / "poolsdotfun-token-launcher" / "scripts" / "poolsfun" / "fmt.py"
-    ).read_text(encoding="utf-8")
-    unilp_src = (_SCRIPTS / "unilp" / "fmt.py").read_text(encoding="utf-8")
-    for helper in ("def opt_str(", "def opt_int(", "def opt_float("):
-        assert helper in unilp_src
-        assert helper in pools_src
 
 
 # --- real call sites ----------------------------------------------------------

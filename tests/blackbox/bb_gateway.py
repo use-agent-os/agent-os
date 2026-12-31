@@ -180,11 +180,8 @@ token = {json.dumps(TOKEN)}
 [updates]
 notify = false
 
-# Boot normalises this URL and resolves its host (a metadata-endpoint check)
-# even when the tool is off; a loopback host keeps that lookup off the network.
 [x_search]
 enabled = false
-base_url = "https://127.0.0.1/v1"
 """
 
 

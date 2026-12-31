@@ -20,7 +20,7 @@ import dataclasses
 import json
 from types import SimpleNamespace
 from typing import Any
-from unittest.mock import MagicMock
+from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 
@@ -36,6 +36,7 @@ from agentos.gateway.routing import (
 from agentos.gateway.task_runtime import TaskRuntime
 from agentos.sandbox import governance
 from agentos.session.models import AgentTaskRecord
+from agentos.session_messaging import service
 from agentos.tools.authority import (
     API_REQUESTER,
     AUTHORITY_METADATA_KEY,
@@ -216,6 +217,82 @@ async def test_a_wake_of_a_wake_and_of_a_child_still_skip_memory_capture() -> No
     origin = await rt.finished_turn(child, no_memory_capture=True, run_kind=run_kinds.SUBAGENT)
     await rt.wake("agent:main:subagent:abc", origin_task_id=origin)
     assert rt.memory_skipped[-1] is True
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("skips", [True, False])
+async def test_a_subagent_skips_memory_capture_when_the_turn_that_spawned_it_did(
+    skips: bool,
+) -> None:
+    rt = _Runtime()
+    child_runs: list[Any] = []
+    manager = AsyncMock(has_agent_registry=False)
+    manager.get_agent_config.return_value = None
+    manager.get_current_session.return_value = None
+    manager.get_session.return_value = None
+    manager.list_sessions.return_value = []
+
+    async def handler(run: Any) -> None:
+        if run.run_kind == run_kinds.SUBAGENT:
+            child_runs.append(run)
+            return
+        ctx = dataclasses.replace(
+            _resolved(tool_context_from_envelope(run.envelope)), task_id=run.task_id
+        )
+        token = current_tool_context.set(ctx)
+        try:
+            spawned = json.loads(await sessions_tools.sessions_spawn(task="look it up"))
+        finally:
+            current_tool_context.reset(token)
+        assert spawned["status"] == "queued"
+
+    runtime = TaskRuntime(storage=rt.storage, turn_handler=handler)
+    sessions_tools.set_session_manager(manager)
+    sessions_tools.set_task_runtime(runtime)
+    sessions_tools.set_gateway_config(None)
+    try:
+        handle = await runtime.enqueue(_api_turn_envelope(), "turn", no_memory_capture=skips)
+        await runtime.wait(handle.task_id, timeout=2.0)
+        [child] = [
+            row for row in await rt.storage.list_agent_tasks() if row.task_id != handle.task_id
+        ]
+        await runtime.wait(child.task_id, timeout=2.0)
+    finally:
+        sessions_tools.set_session_manager(None)
+        sessions_tools.set_task_runtime(None)
+
+    assert [run.no_memory_capture for run in child_runs] == [skips]
+    # On its row too: a wake or a restart reads it there.
+    assert child.details["no_memory_capture"] is skips
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("spawner_skips", [True, False])
+async def test_a_message_to_a_child_goes_by_the_turn_that_sends_it(spawner_skips: bool) -> None:
+    """Not by the one that spawned the child: that may have been another kind of turn."""
+    rt = _Runtime()
+    spawner = await rt.finished_turn(_api_turn_envelope(), no_memory_capture=spawner_skips)
+    sender = await rt.finished_turn(_api_turn_envelope(), no_memory_capture=not spawner_skips)
+    child = build_subagent_route_envelope(
+        session_key="agent:main:subagent:abc",
+        parent_session_key=API_SESSION,
+        agent_id="main",
+        parent_task_id=spawner,
+    )
+    message = service.new_envelope(
+        service.Sender(session_key=API_SESSION, agent_id="main", task_id=sender),
+        target_session_key="agent:main:subagent:abc",
+        target_session_id=None,
+        source_tool="acp",
+    )
+
+    await rt.finished_turn(child, run_kind=run_kinds.ACP)
+    await rt.finished_turn(
+        dataclasses.replace(child, input_provenance=message.to_provenance()),
+        run_kind=run_kinds.ACP,
+    )
+
+    assert rt.memory_skipped[-2:] == [spawner_skips, not spawner_skips]
 
 
 @pytest.mark.asyncio

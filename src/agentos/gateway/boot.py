@@ -1983,14 +1983,28 @@ class GatewayServer:
             if self._task is not None and self._task.done():
                 # Its outcome is the error raised here; close() must not trip on it.
                 self._task = None
-            if self._boot_tracker is not None:
-                # Before close(), which records a boot nobody ended yet as clean.
-                self._boot_tracker.mark_startup_failed(f"{type(exc).__name__}: {exc}")
-            try:
-                await self.close("startup_failed", drain_timeout=SIGNAL_DRAIN_TIMEOUT_S)
-            except Exception:  # noqa: BLE001 - the startup error is the one to report
-                log.warning("gateway.startup_cleanup_failed", exc_info=True)
+            await self.abort_startup(exc)
             raise
+
+    async def abort_startup(self, exc: BaseException) -> None:
+        """Close what a boot that failed with ``exc`` had built. Only logs its own errors.
+
+        The database threads of services left open keep the process alive.
+        """
+        if self._shutdown_task is not None:
+            # A signal stopped the boot; its close() is the one that runs.
+            await asyncio.wait({self._shutdown_task})
+            return
+        if self._boot_tracker is not None:
+            # Before close(), which records a boot nobody ended yet as clean.
+            self._boot_tracker.mark_startup_failed(f"{type(exc).__name__}: {exc}")
+        try:
+            await self.close("startup_failed", drain_timeout=SIGNAL_DRAIN_TIMEOUT_S)
+        except Exception:  # noqa: BLE001 - the startup error is the one to report
+            log.warning("gateway.startup_cleanup_failed", exc_info=True)
+            # It stopped before it reached the services.
+            if self._services is not None:
+                await self._services.close()
 
     async def _drain(self, work: Any) -> bool:
         """Await ``work`` unless a forced shutdown arrives first.
@@ -3686,8 +3700,6 @@ async def start_gateway_server(
     ledger and an embedded boot records nothing.
     """
     from agentos.gateway.readiness import (
-        SIDECAR_CHANNELS,
-        SIDECAR_ROUTER,
         GatewayReadiness,
         set_gateway_readiness,
     )
@@ -3849,9 +3861,51 @@ async def start_gateway_server(
         start_scheduler=False,
     )
 
+    # Filled in as the boot goes on, so a failure at any step closes what is there.
+    server_handle = GatewayServer(app=Starlette(), config=config)
+    server_handle._services = svc
+    server_handle._pid_lock = _pid_lock
+    server_handle.readiness = readiness
+    server_handle._boot_tracker = boot_tracker
+    try:
+        await _start_built_gateway(
+            server_handle,
+            svc,
+            config,
+            subscription_manager=subscription_manager,
+            channel_manager=channel_manager,
+            run=run,
+            readiness=readiness,
+            boot_tracker=boot_tracker,
+            safe_mode=safe_mode,
+            held_back=held_back,
+            extra_listen_hosts=extra_listen_hosts,
+        )
+    except BaseException as exc:
+        await server_handle.abort_startup(exc)
+        raise
+    return server_handle
+
+
+async def _start_built_gateway(
+    server_handle: GatewayServer,
+    svc: ServiceContainer,
+    config: GatewayConfig,
+    *,
+    subscription_manager: Any,
+    channel_manager: Any,
+    run: bool,
+    readiness: Any,
+    boot_tracker: Any,
+    safe_mode: Any,
+    held_back: dict[str, bool],
+    extra_listen_hosts: Sequence[str],
+) -> None:
+    """The part of :func:`start_gateway_server` after the services are built."""
     # The ``node`` tool exists only here, where a gateway holds the node
     # registry: never in a run that only built the services (``agentos agent``).
     from agentos.gateway.node_tool import AgentNodes
+    from agentos.gateway.readiness import SIDECAR_CHANNELS, SIDECAR_ROUTER
     from agentos.tools.builtin.node_tool import set_node_service
 
     set_node_service(AgentNodes(), config)
@@ -3965,6 +4019,7 @@ async def start_gateway_server(
     if _wake_storage is not None and hasattr(_wake_storage, "put_turn_delivery"):
         _wake_outbox = SubagentWakeOutbox(_wake_storage)
         set_wake_outbox(_wake_outbox)
+        server_handle._wake_outbox_installed = True
 
         async def _deliver_pending_wake(row: dict[str, Any], report: Any) -> None:
             await deliver_pending_wake(
@@ -3979,6 +4034,7 @@ async def start_gateway_server(
         channel_manager_ref=lambda: _cm_holder[0],
     )
     set_background_completion_manager(background_completion_manager)
+    server_handle._background_completion_manager = background_completion_manager
     if _wake_outbox is not None:
 
         async def _wake_given_up(
@@ -4433,6 +4489,7 @@ async def start_gateway_server(
     # Ensure lazy ref covers pre-injected channel_manager too
     if channel_manager is not None:
         _cm_holder[0] = channel_manager
+        server_handle._channel_manager = channel_manager
         install_setup_channel_approvals(config, channel_manager)
 
     # ── ASGI app ─────────────────────────────────────────────────────
@@ -4464,17 +4521,10 @@ async def start_gateway_server(
     if svc.turn_recovery is not None:
         readiness.attach_turn_recovery(svc.turn_recovery.snapshot)
 
-    server_handle = GatewayServer(app=app, config=config)
-    server_handle._channel_manager = channel_manager
-    server_handle._services = svc
-    server_handle._background_completion_manager = background_completion_manager
+    server_handle.app = app
     server_handle._subagent_wake_worker = subagent_wake_worker
     server_handle._peer_reply_worker = peer_replies.worker if peer_replies is not None else None
     server_handle._peer_replies = peer_replies
-    server_handle._wake_outbox_installed = _wake_outbox is not None
-    server_handle._pid_lock = _pid_lock
-    server_handle.readiness = readiness
-    server_handle._boot_tracker = boot_tracker
     # Registered before uvicorn listens, so a handshake that lands while the
     # channels are still connecting is told to retry (STARTUP_SIDECARS).
     readiness.begin_sidecar(SIDECAR_CHANNELS)
@@ -4485,7 +4535,7 @@ async def start_gateway_server(
         # embedded boot has no ``run_gateway`` to perform the exec.
         from agentos.gateway.restart import GatewayRestarter, set_restarter
 
-        restarter = GatewayRestarter(server_handle, config, pid_lock=_pid_lock)
+        restarter = GatewayRestarter(server_handle, config, pid_lock=server_handle._pid_lock)
         server_handle._restarter = restarter
         set_restarter(restarter)
 
@@ -4694,4 +4744,3 @@ async def start_gateway_server(
 
     app.state.gateway_ready = True
     readiness.mark_serving()
-    return server_handle

@@ -2256,3 +2256,55 @@ def test_stream_consumer_stage_persists_thought_signature_and_history_rebuilds_i
     assistant_msg = messages[0]
     tool_use_block = next(b for b in assistant_msg.content if b.type == "tool_use")
     assert tool_use_block.thought_signature == "gemini_sig_transcript_persist"
+
+
+@pytest.mark.parametrize("provider_kind", ["vllm", "lm_studio", "ovms"])
+def test_keyless_local_provider_sends_no_authorization_header(
+    monkeypatch: Any, provider_kind: str
+) -> None:
+    # httpx rejects the bare "Bearer " an empty key used to produce, so a
+    # keyless local server never received the request.
+    captured: dict[str, Any] = {}
+    _patch_transport(monkeypatch, captured)
+    provider = OpenAIProvider(
+        api_key="",
+        model="local-model",
+        base_url="http://127.0.0.1:8000/v1",
+        provider_kind=provider_kind,
+    )
+
+    async def _collect() -> list[Any]:
+        return [event async for event in provider.chat([Message(role="user", content="hi")])]
+
+    events = asyncio.run(_collect())
+
+    assert any(isinstance(event, DoneEvent) for event in events)
+    assert "authorization" not in captured["headers"]
+
+
+def test_keyless_local_provider_lists_models_without_authorization(monkeypatch: Any) -> None:
+    seen: list[httpx.Request] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        seen.append(request)
+        return httpx.Response(200, json={"data": [{"id": "local-model"}]})
+
+    transport = httpx.MockTransport(handler)
+    real_async_client = httpx.AsyncClient
+
+    def patched_async_client(*args: Any, **kwargs: Any) -> httpx.AsyncClient:
+        kwargs["transport"] = transport
+        return real_async_client(*args, **kwargs)
+
+    monkeypatch.setattr("agentos.provider.openai.httpx.AsyncClient", patched_async_client)
+    provider = OpenAIProvider(
+        api_key="",
+        model="local-model",
+        base_url="http://127.0.0.1:8000/v1",
+        provider_kind="vllm",
+    )
+
+    models = asyncio.run(provider.list_models())
+
+    assert [model.model_id for model in models] == ["local-model"]
+    assert "authorization" not in seen[0].headers

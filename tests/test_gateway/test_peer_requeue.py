@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import asyncio
 import time
+from dataclasses import replace
 from pathlib import Path
 from typing import Any
 
@@ -175,6 +176,36 @@ async def test_a_requeued_message_runs_with_the_ceiling_it_was_sent_under(
 
     [turn] = _turns(env, ASKED)
     assert turn["allowed_tools"] is not None and turn["allowed_tools"] <= {"read"}
+
+
+@pytest.mark.parametrize("skips", [True, False])
+async def test_a_requeued_message_skips_memory_capture_when_it_did_before(
+    env: _Env, skips: bool
+) -> None:
+    await _two_sessions(env)
+    _peers(env)
+    await _busy(env)
+    notify = service.new_envelope(
+        service.Sender(session_key=ASKER, agent_id="main"),
+        target_session_key=ASKED,
+        target_session_id=None,
+        source_tool="sessions_send",
+    )
+    assert env.runtime is not None
+    await env.runtime.enqueue(
+        replace(
+            build_web_route_envelope(session_key=ASKED), input_provenance=notify.to_provenance()
+        ),
+        "tell them",
+        no_memory_capture=skips,
+    )
+
+    peers = await _restart(env)
+    await peers.recover()
+    await _until(lambda: _turns(env, ASKED))
+
+    [turn] = _turns(env, ASKED)
+    assert (turn["message"], turn["no_memory_capture"]) == ("tell them", skips)
 
 
 async def test_a_requeued_message_to_a_harness_keeps_who_sent_it(env: _Env) -> None:

@@ -469,6 +469,13 @@ def _attempt_id_of(task: _RuntimeTask) -> str | None:
     return value if isinstance(value, str) and value else None
 
 
+def _child_task_cause(envelope: RouteEnvelope) -> str | None:
+    """The task a child's turn follows from: the one that sent it this message, or spawned it."""
+    sent = peer_envelope.from_provenance(envelope.input_provenance)
+    cause = sent.source_task_id if sent is not None else envelope.metadata.get("parent_task_id")
+    return cause if isinstance(cause, str) and cause else None
+
+
 def _parent_session_of(task: _RuntimeTask) -> str | None:
     """The parent session of a child run (subagent / ACP), else ``None``."""
 
@@ -1117,6 +1124,10 @@ class TaskRuntime:
         ``model_override`` is the provider model for this turn alone, ahead of
         the session's and the agent's (``TaskRun.model_override``).
 
+        ``no_memory_capture`` keeps the turn out of long-term memory. A child's
+        turn is kept out as well when the turn that spawned it, or sent it this
+        message, was.
+
         ``harness_binding`` is the sender of a turn on a coding-harness session
         (``TaskRun.harness_binding``). It is on the task's ledger row, so a
         message queued again after a restart keeps its sender.
@@ -1144,6 +1155,9 @@ class TaskRuntime:
             agent_id=normalize_agent_id(envelope.agent_id),
             session_key=canonicalize_session_key(envelope.session_key),
         )
+        if not no_memory_capture and run_kind in _CHILD_RUN_KINDS:
+            caused_by = _child_task_cause(envelope)
+            no_memory_capture = await self._task_skips_memory(caused_by) if caused_by else False
         queue_mode = mode or "followup"
         mode_reason: str | None = None
         if (

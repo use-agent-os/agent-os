@@ -97,10 +97,11 @@ address and on `127.0.0.1`, and fails to start rather than fall back to
 `0.0.0.0` when Tailscale is unavailable; `lan` and `tailnet` need token auth.
 `status`, `stop` and `restart` follow the bind mode `start` recorded (or take
 `--bind-mode`). Without `--port` they look at the port the running gateway
-listens on, and at the config's port only when none runs. An explicit `--port`
-wins. To move a gateway to another port, stop it and start it there: `restart`
-keeps the port. When a gateway runs but does not answer where `restart` looks,
-`restart` exits 3 with `GATEWAY_RUNNING_ELSEWHERE` instead of starting a second
+listens on, and at the config's port only when none runs. The same goes for the
+host of a gateway started with `--listen`. An explicit `--port` or host wins. To
+move a gateway to another port or host, stop it and start it there: `restart`
+keeps both, also when the config has changed since. When a gateway runs but does
+not answer where `restart` looks, `restart` exits 3 with `GATEWAY_RUNNING_ELSEWHERE` instead of starting a second
 one. A Control UI on a specific public address needs `[gateway]
 public_origin = "https://<the address you open>"` (or
 `control_ui.allowed_origins`); without it the gateway refuses to start and says
@@ -409,8 +410,8 @@ installed, installs the **published PyPI release** of
 **verifies** the running gateway reports the new version before declaring
 success (a "successful" upgrade that leaves the daemon on old code is the
 common upgrade regret). Like `agentos gateway restart`, it looks at the port the
-running gateway listens on, and keeps that port. When a gateway runs but does
-not answer there, the upgrade is installed and the command exits 1 instead of
+running gateway listens on, and keeps that port and the host it was started on.
+When a gateway runs but does not answer there, the upgrade is installed and the command exits 1 instead of
 saying that there is nothing to restart.
 
 The restart, version check and data check run in a fresh interpreter on the
@@ -2612,8 +2613,13 @@ Usage page shows. They differ from the other views:
   could be recorded, is shown as "not recorded", not as $0.
   In `--json` that day has `recorded: false` and `null` figures (empty cells in
   CSV), and `totals` is `null` when nothing in the range was recorded. A day
-  after the first record without calls shows $0. `missedCalls: true` on a
-  recorded day says that some of its calls are not in its figures.
+  after the first record without calls shows $0.
+- A day with only some of its calls recorded is incomplete: its cost reads "at
+  least $…", and so does the total of a range with lost calls, with a line that
+  says why. In `--json`, `missedCalls: true` marks such a day, and at the top
+  level the range; in the CSV of `--daily` the last column, `MissedCalls`, does.
+  Which agent made the lost calls is not known, so `--by-agent --csv` prints
+  that line on stderr instead.
 - Usage with no agent id is listed as "Unattributed" (`agentId: ""`).
 - Usage across all agents is yours: from an agent's shell they are refused
   (`usage.operator_required`), even with the agent's token.

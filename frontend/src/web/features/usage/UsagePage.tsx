@@ -83,8 +83,10 @@ import {
   dailyCoverage,
   dailyModelGrid,
   dailyParams,
+  dayIncomplete,
   dayUnrecorded,
   fetchDailyUsage,
+  missedDays,
   onUsageChanged,
   type DailyCoverage,
   type DailyUsage,
@@ -1025,12 +1027,14 @@ function shortDate(iso: string): string {
 /**
  * Spend per local day of the range, oldest on the left. A day before the
  * first per-call record, or whose calls could not be recorded, is drawn as an
- * outline: that is not the same as nothing spent.
+ * outline: that is not the same as nothing spent. A day with only some of its
+ * calls recorded is striped: its figures are too low.
  */
 function DailyChart({ daily, coverage }: { daily: DailyUsage; coverage: DailyCoverage }) {
   const peak = Math.max(0, ...daily.days.map((d) => d.costUsd))
   const peakTokens = Math.max(1, ...daily.days.map((d) => d.totalTokens))
   const anyUnrecorded = daily.days.some((d) => dayUnrecorded(d, coverage))
+  const anyIncomplete = daily.days.some(dayIncomplete)
   const first = daily.days[0]
   const last = daily.days[daily.days.length - 1]
   return (
@@ -1046,15 +1050,19 @@ function DailyChart({ daily, coverage }: { daily: DailyUsage; coverage: DailyCov
       <ol role="list" className="us-days">
         {daily.days.map((day, i) => {
           const unrecorded = dayUnrecorded(day, coverage)
+          const incomplete = dayIncomplete(day)
           // Height by cost; by tokens when nothing in range was priced.
           const h = peak > 0 ? (day.costUsd / peak) * 100 : (day.totalTokens / peakTokens) * 100
+          const figures = {
+            date: shortDate(day.date),
+            cost: formatCost(day.costUsd),
+            tokens: formatNumber(day.totalTokens),
+          }
           const label = unrecorded
-            ? t('webPagesOverview.usageDailyUnrecordedBar', { date: shortDate(day.date) })
-            : t('webPagesOverview.usageDailyBar', {
-                date: shortDate(day.date),
-                cost: formatCost(day.costUsd),
-                tokens: formatNumber(day.totalTokens),
-              })
+            ? t('webPagesOverview.usageDailyUnrecordedBar', { date: figures.date })
+            : incomplete
+              ? t('webPagesOverview.usageDailyIncompleteBar', figures)
+              : t('webPagesOverview.usageDailyBar', figures)
           return (
             <li
               key={day.date}
@@ -1062,6 +1070,7 @@ function DailyChart({ daily, coverage }: { daily: DailyUsage; coverage: DailyCov
               title={label}
               data-series="s1"
               data-unrecorded={unrecorded || undefined}
+              data-incomplete={incomplete || undefined}
               className="us-day"
               style={{ '--h': h, '--bar-i': i } as CSSProperties}
             />
@@ -1077,6 +1086,12 @@ function DailyChart({ daily, coverage }: { daily: DailyUsage; coverage: DailyCov
           <Swatch series="s1" />
           {t('webPagesOverview.usageDailyRecorded')}
         </span>
+        {anyIncomplete ? (
+          <span className="inline-flex items-center gap-1.5">
+            <span className="us-day-swatch-incomplete" data-series="s1" />
+            {t('webPagesOverview.usageDailyIncomplete')}
+          </span>
+        ) : null}
         {anyUnrecorded ? (
           <span className="inline-flex items-center gap-1.5">
             <span className="us-day-swatch-unrecorded" />
@@ -1135,7 +1150,11 @@ function UsageBody({
     () => (exact?.agents ? dailyAgentGrid(exact.agents) : sessionAgentGrid(visible)),
     [exact, visible],
   )
-  const note = coverage ? coverageNote(coverage) : null
+  const missed = exact ? missedDays(exact) : 0
+  const notes = [
+    coverage ? coverageNote(coverage) : null,
+    missed > 0 ? tPlural('webPagesOverview.usageDailyMissed', missed) : null,
+  ].filter((note) => note !== null)
 
   return (
     <div className="flex flex-col gap-5">
@@ -1145,12 +1164,12 @@ function UsageBody({
           <Info className="mt-0.5 size-3.5 shrink-0" aria-hidden />
           {exact ? t('webPagesOverview.usageRangeNoteDaily') : t('webPagesOverview.usageRangeNote')}
         </p>
-        {note ? (
-          <p role="note" className="flex items-start gap-1.5 px-1 text-small text-warn">
+        {notes.map((note) => (
+          <p key={note} role="note" className="flex items-start gap-1.5 px-1 text-small text-warn">
             <Info className="mt-0.5 size-3.5 shrink-0" aria-hidden />
             {note}
           </p>
-        ) : null}
+        ))}
       </div>
 
       {exact && coverage ? <DailyChart daily={exact} coverage={coverage} /> : null}
