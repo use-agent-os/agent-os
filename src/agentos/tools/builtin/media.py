@@ -505,7 +505,7 @@ async def _image_generate_impl(
 
     output_format = getattr(config, "output_format", "png")
     target = _resolve_generated_image_path(filename, output_format)
-    from agentos.tools.builtin.filesystem import gate_confined_write
+    from agentos.tools.builtin.filesystem import _write_checked, gate_confined_write
 
     gate_confined_write("image_generate", target, filename or str(target))
     try:
@@ -522,8 +522,9 @@ async def _image_generate_impl(
     except Exception as exc:
         raise ToolError(f"Image generation failed: {exc}") from exc
 
-    target.parent.mkdir(parents=True, exist_ok=True)
-    target.write_bytes(result.image_bytes)
+    await _write_checked(
+        "image_generate", target, result.image_bytes, filename or str(target), parents=True
+    )
     payload: dict[str, Any] = {
         "status": "ok",
         "path": str(target),
@@ -533,7 +534,7 @@ async def _image_generate_impl(
         "size_bytes": len(result.image_bytes),
         "revised_prompt": result.revised_prompt,
     }
-    artifact = _publish_generated_image_artifact(target, result.mime_type)
+    artifact = _publish_generated_image_artifact(target, result.image_bytes, result.mime_type)
     if artifact is not None:
         payload["artifact"] = {k: v for k, v in artifact.items() if k != "download_url"}
         payload["artifact"]["registered_for_delivery"] = True
@@ -546,7 +547,9 @@ async def _image_generate_impl(
     return json.dumps(payload)
 
 
-def _publish_generated_image_artifact(target: Path, mime_type: str) -> dict[str, Any] | None:
+def _publish_generated_image_artifact(
+    target: Path, payload_bytes: bytes, mime_type: str
+) -> dict[str, Any] | None:
     ctx = current_tool_context.get()
     if (
         ctx is None
@@ -559,8 +562,8 @@ def _publish_generated_image_artifact(target: Path, mime_type: str) -> dict[str,
 
     store = ArtifactStore(ctx.artifact_media_root)
     try:
-        ref = store.publish_file(
-            target,
+        ref = store.publish_bytes(
+            payload_bytes,
             session_id=ctx.artifact_session_id,
             session_key=ctx.session_key,
             name=target.name,
@@ -1111,6 +1114,7 @@ def _resolve_generated_audio_path(
 
 def _publish_generated_audio_artifact(
     target: Path,
+    payload_bytes: bytes,
     mime_type: str,
     *,
     source: str,
@@ -1126,8 +1130,8 @@ def _publish_generated_audio_artifact(
         return None
     store = ArtifactStore(ctx.artifact_media_root)
     try:
-        ref = store.publish_file(
-            target,
+        ref = store.publish_bytes(
+            payload_bytes,
             session_id=ctx.artifact_session_id,
             session_key=ctx.session_key,
             name=target.name,
@@ -1165,7 +1169,7 @@ def _gate_generated_audio_write(
     gate_confined_write(artifact_source, target, output_path or str(target))
 
 
-def _write_generated_audio_payload(
+async def _write_generated_audio_payload(
     result: AudioGenerationResult | VoiceConversionResult | MusicGenerationResult,
     *,
     output_path: str | None,
@@ -1179,11 +1183,11 @@ def _write_generated_audio_payload(
         mime_type=result.mime_type,
         prefix=prefix,
     )
-    from agentos.tools.builtin.filesystem import gate_confined_write
+    from agentos.tools.builtin.filesystem import _write_checked, gate_confined_write
 
-    gate_confined_write(artifact_source, target, output_path or str(target))
-    target.parent.mkdir(parents=True, exist_ok=True)
-    target.write_bytes(result.audio_bytes)
+    original_path = output_path or str(target)
+    gate_confined_write(artifact_source, target, original_path)
+    await _write_checked(artifact_source, target, result.audio_bytes, original_path, parents=True)
     payload: dict[str, Any] = {
         "status": "ok",
         "path": str(target),
@@ -1203,6 +1207,7 @@ def _write_generated_audio_payload(
         payload.update(extra)
     artifact = _publish_generated_audio_artifact(
         target,
+        result.audio_bytes,
         result.mime_type,
         source=artifact_source,
     )
@@ -1443,7 +1448,7 @@ async def voice_convert(
             missing_capability="voice_conversion",
             note=str(exc),
         )
-    return _write_generated_audio_payload(
+    return await _write_generated_audio_payload(
         result,
         output_path=output_path,
         prefix="voice-converted",
@@ -1646,7 +1651,7 @@ async def dubbing_download(
         response_format="mp3",
         mime_type=download.mime_type,
     )
-    return _write_generated_audio_payload(
+    return await _write_generated_audio_payload(
         result,
         output_path=output_path,
         prefix="dubbed-audio",
@@ -1713,7 +1718,7 @@ async def music_generate(
             missing_capability="music_generation",
             note=str(exc),
         )
-    return _write_generated_audio_payload(
+    return await _write_generated_audio_payload(
         result,
         output_path=output_path,
         prefix="generated-music",
@@ -1798,7 +1803,7 @@ async def song_generate(
                     missing_capability="singing_generation",
                     note=str(retry_exc),
                 )
-            return _write_generated_audio_payload(
+            return await _write_generated_audio_payload(
                 result,
                 output_path=output_path,
                 prefix="generated-song",
@@ -1817,7 +1822,7 @@ async def song_generate(
             missing_capability="singing_generation",
             note=str(exc),
         )
-    return _write_generated_audio_payload(
+    return await _write_generated_audio_payload(
         result,
         output_path=output_path,
         prefix="generated-song",
@@ -2089,7 +2094,7 @@ async def tts(
             missing_capability="text_to_speech",
             note=str(exc),
         )
-    return _write_generated_audio_payload(
+    return await _write_generated_audio_payload(
         result,
         output_path=output_path,
         prefix="speech",
