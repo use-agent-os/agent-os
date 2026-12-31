@@ -16,6 +16,8 @@ export const rowsOf = (queries: readonly TicketQuery[]) =>
   queries.flatMap((query) => query.data?.rows ?? [])
 export const olderOf = (queries: readonly TicketQuery[]) =>
   queries.filter((query) => query.data?.next)
+/** Not answered yet: neither its rows nor an error. */
+export const isUnread = (query: TicketQuery) => !query.data && !query.isError
 
 /** *all*: read every list, also those the filter leaves out. */
 export function useAllTickets(show: Show, all: boolean) {
