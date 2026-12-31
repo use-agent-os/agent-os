@@ -161,18 +161,30 @@ def test_sessions_spawn_policy_keys_by_parent_session() -> None:
 
 @pytest.mark.asyncio
 async def test_sessions_send_different_targets_run_concurrent() -> None:
-    """session sends to different target sessions should not globally serialize."""
+    """session sends to different target sessions should not globally serialize.
+
+    Proven with a rendezvous, as in ``test_six_safe_tools_run_concurrent``:
+    comparing start and end times failed on Windows, whose clock moves in
+    16 ms steps, when a pause between the two starts put the first send's
+    end and the second's start on the same step.
+    """
     tool_calls = [
         ("sessions_send", {"session_key": "agent:main:child-a", "message": "one"}),
         ("sessions_send", {"session_key": "agent:main:child-b", "message": "two"}),
     ]
-    intervals: list[tuple[str, str, float, float]] = []
+    entered: list[str] = []
+    timed_out: list[str] = []
+    both_in_flight = asyncio.Event()
 
     async def _handler(tc: ToolCall) -> ToolResult:
         target = str(tc.arguments["session_key"])
-        start = time.monotonic()
-        await asyncio.sleep(_TOOL_SLEEP_S)
-        intervals.append((tc.tool_name, target, start, time.monotonic()))
+        entered.append(target)
+        if len(entered) == len(tool_calls):
+            both_in_flight.set()
+        try:
+            await asyncio.wait_for(both_in_flight.wait(), timeout=5.0)
+        except TimeoutError:
+            timed_out.append(target)
         return ToolResult(
             tool_use_id=tc.tool_use_id,
             tool_name=tc.tool_name,
@@ -189,16 +201,8 @@ async def test_sessions_send_different_targets_run_concurrent() -> None:
 
     await _collect(agent)
 
-    # Overlap, not wall-clock: a loaded runner can stretch the whole turn past
-    # any fixed budget, but serial sends could never overlap.
-    assert len(intervals) == len(tool_calls)
-    (_, _, first_start, first_end), (_, _, second_start, second_end) = sorted(
-        intervals, key=lambda interval: interval[2]
-    )
-    assert second_start < first_end, (
-        "Expected sends to different sessions to overlap, got "
-        f"[{first_start:.3f}, {first_end:.3f}] then [{second_start:.3f}, {second_end:.3f}]."
-    )
+    assert sorted(entered) == ["agent:main:child-a", "agent:main:child-b"]
+    assert timed_out == [], f"Sends to different sessions ran one at a time: {timed_out}"
 
 
 @pytest.mark.asyncio
