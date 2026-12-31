@@ -657,7 +657,7 @@
     forced-color-adjust: none;
     background: CanvasText;
   }
-  :is(.rail, .list-pane) {
+  :is(.rail, .list-pane, .approval-tray, .req-panel) {
     border: 1px solid CanvasText;
   }
   .palette-item[data-selected='true'] {
