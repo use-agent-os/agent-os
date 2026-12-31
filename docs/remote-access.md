@@ -712,7 +712,10 @@ owner pays, and so may a deposit into a position that exists: with no wallet
 named the sheet says that the position's owner pays); and a
 term spelled two ways (`chainId` and `chain`, `to` and `recipients`) is
 refused, so the gateway never picks a wallet or reads a value the sheet did
-not show. A liquidity
+not show. A signed trading request also carries only parameters that its method
+reads: any other (a `from` on a send, a `wallet` on a liquidity collect) is
+refused with `trading.signed_params_ambiguous` and the name of the parameter,
+so nothing on the sheet reads as a term that nobody keeps. A liquidity
 request names the position by its number (or, for a new one, the token's
 address, the pool by its id when the request pins one (the deposit then
 goes into that pool or is refused; without it the sheet says the gateway
