@@ -275,6 +275,9 @@ change up.
   server refuses the refresh, the saved tokens are dropped and the server waits
   for the user (`build_services.mcp_server_authentication_required` at boot,
   `mcp.reconnect_needs_sign_in` from a background retry, which then stops).
+- **Sign-in.** The gateway waits up to 10 minutes for the browser to come back
+  from the provider. After that, or as soon as the provider refuses (for
+  example, access denied), the sign-in ends: start it again from Settings › MCP.
 - **What is left alone.** OAuth servers that are not signed in wait for the
   user. Disabled servers are never retried. `mcp.connect`, `mcp.disconnect` and
   `mcp.oauth.clear` take a server over from the background retry, and a

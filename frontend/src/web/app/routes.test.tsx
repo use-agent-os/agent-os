@@ -81,6 +81,25 @@ describe('web routes', () => {
     expect(rpc.calls).toEqual([])
   })
 
+  it.each([
+    ['ends the sign-in', { connected: false }],
+    ['still says why when the gateway knows no such sign-in', null],
+  ])('tells the gateway the provider refused: %s', async (_case, answer) => {
+    const rpc = new FakeRpc().handle('mcp.oauth.complete', () => {
+      if (!answer) throw new Error('no longer pending')
+      return answer
+    })
+    open(
+      '/mcp/oauth/callback?error=access_denied&error_description=User%20said%20no&state=xyz',
+      rpc,
+    )
+    await waitFor(() =>
+      expect(rpc.callsTo('mcp.oauth.complete')).toEqual([{ state: 'xyz', error: 'access_denied' }]),
+    )
+    expect(await screen.findByText('User said no')).toBeInTheDocument()
+    expect(screen.getByText('MCP authorization failed')).toBeInTheDocument()
+  })
+
   it('reports a failed OAuth completion in place', async () => {
     const rpc = new FakeRpc().handle('mcp.oauth.complete', () => {
       throw new Error('state expired')
