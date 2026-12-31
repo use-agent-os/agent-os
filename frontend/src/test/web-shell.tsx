@@ -9,6 +9,7 @@ import { NO_TICKETS, useWaitingTickets } from '@/lib/waiting-tickets'
 import { useApprovals } from '@/services/approval-monitor'
 import { useConnection } from '@/stores/connection'
 import { webRoutes } from '@/web/app/WebApp'
+import { useUnlockDialog } from '@/web/features/setup/unlock'
 import { useProvisionalSessions } from '@/web/shell/session-data'
 import { resetShellForTests } from '@/web/shell/shell-store'
 import { FakeRpc } from './fake-rpc'
@@ -65,6 +66,7 @@ export function resetShellState(): void {
   useIntegrityAlerts.setState({ gateway: '', alerts: [] })
   useWaitingTickets.setState(NO_TICKETS)
   useProvisionalSessions.setState({ rows: [] })
+  useUnlockDialog.setState(useUnlockDialog.getInitialState(), true)
   useConnection.getState().setState('connected')
   // No providers here, so nothing reads the inbox: its stores hold what a test
   // puts in them, as if each source had answered.

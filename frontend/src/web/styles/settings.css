@@ -366,6 +366,12 @@
   :is(.set-notice, .set-mark)[data-tone='accent'] {
     --tone: var(--accent);
   }
+  /* On the pane's own ground: something that is so, not something that happened. */
+  .set-notice[data-tone='neutral'] {
+    --tone: var(--text-muted);
+    border-color: var(--border);
+    background: var(--surface-1);
+  }
   .set-notice-icon {
     display: grid;
     place-items: center;

@@ -41,6 +41,7 @@ import {
   StaleBadge,
 } from '@/web/components/ui/states'
 import { PAGE_CLASS } from '@/web/features/home/overview-ui'
+import { openUnlock } from '@/web/features/setup/unlock'
 import { useDocumentVisible } from '@/web/shell/session-data'
 import { useDisplayedConnection } from '@/web/shell/use-displayed-connection'
 import '@/web/styles/page-github.css'
@@ -50,7 +51,6 @@ import { Setup } from './Setup'
 import { Source } from './Source'
 import { StopDialog } from './StopDialog'
 import { TicketGroup, TicketRow, type RowContext } from './Tickets'
-import { useUnlockBar } from './use-unlock'
 
 // GitHub work: does something need me, is GitHub being read, what happened and
 // why. Reads `work.status`, `work.tickets` (a list per stage, so "nothing needs
@@ -217,7 +217,6 @@ export function GitHubPage() {
     focusTicket(open, true)
     document.activeElement.scrollIntoView({ block: 'center' })
   }, [settled, open, focusTicket])
-  const askUnlock = useUnlockBar()
   const unlocking = useRef(false)
 
   const setParam = (name: string, value: string | null) =>
@@ -440,7 +439,7 @@ export function GitHubPage() {
           onUnlock={() => {
             unlocking.current = true
             setStopping(null)
-            askUnlock()
+            openUnlock({ back: () => focusTicket(current.ticketId, true) })
           }}
           onCloseAutoFocus={(event) => {
             // The Stop button is gone with the ticket's stage: back to its row.

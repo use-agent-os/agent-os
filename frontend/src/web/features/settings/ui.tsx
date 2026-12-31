@@ -42,6 +42,7 @@ const NOTICE_ICONS = {
   danger: CircleAlert,
   ok: Info,
   accent: Info,
+  neutral: Info,
 }
 
 /** An inline banner: tinted by tone, icon in a soft tile, text, optional actions. */

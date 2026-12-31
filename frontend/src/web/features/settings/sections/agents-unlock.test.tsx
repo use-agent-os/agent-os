@@ -1,9 +1,10 @@
 import '@/test/web'
-import { screen, waitFor } from '@testing-library/react'
+import { act, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { beforeEach, describe, expect, it } from 'vitest'
 import { noteOperatorHello, useOperatorStanding } from '@/lib/operator-standing'
 import { useSetupProposals } from '@/lib/setup-proposals-store'
+import { useConnection } from '@/stores/connection'
 import { makeProposal } from '@/test/setup-proposals'
 import { renderShell, resetShellState, shellRpc } from '@/test/web-shell'
 
@@ -28,12 +29,18 @@ const agents = () =>
     .handle('setup.proposals.deny', { proposal: makeProposal({ status: 'denied' }) })
 
 describe('Agents without operator proof', () => {
-  it('reads agents but cannot write them, says why and offers the unlock prompt', async () => {
+  it('reads agents but cannot write them, says why once and offers to unlock', async () => {
     noteOperatorHello({ auth: { operator: { proved: false, via: 'unbound', presented: false } } })
     renderShell('/settings/agents', agents())
     expect(await screen.findByRole('button', { name: 'New agent' })).toBeDisabled()
-    expect(screen.getAllByText(/Unlock approvals to edit agents/).length).toBeGreaterThan(0)
-    // The page's one unlock bar (the shell mounts it), not a form of the section's own.
+    const main = screen.getByRole('main')
+    const notice = within(main).getByText(/Unlock approvals to edit agents/)
+    // In the section's own column, beside its cards, and no form until it is asked for.
+    const card = await screen.findByRole('link', { name: 'Chat' })
+    expect(card.closest('ul')!.parentElement).toContainElement(notice)
+    expect(screen.queryByLabelText('Owner secret')).toBeNull()
+    await userEvent.click(within(main).getByRole('button', { name: 'Unlock' }))
+    // The shell's one dialog, not a form of the section's own.
     expect(await screen.findAllByLabelText('Owner secret')).toHaveLength(1)
   })
 
@@ -45,6 +52,20 @@ describe('Agents without operator proof', () => {
     noteOperatorHello({ auth: {} })
     renderShell('/settings/agents', agents())
     expect(await screen.findByRole('button', { name: 'New agent' })).toBeEnabled()
+  })
+})
+
+describe('Agents while the gateway is away', () => {
+  it('names that, and offers no unlock', async () => {
+    noteOperatorHello({ auth: { operator: { proved: false, via: 'unbound', presented: false } } })
+    const rpc = agents()
+    renderShell('/settings/agents', rpc)
+    await screen.findByRole('button', { name: 'Unlock' })
+    act(() => useConnection.getState().setState('disconnected'))
+    await waitFor(() => expect(screen.queryByRole('button', { name: 'Unlock' })).toBeNull(), {
+      timeout: 5000,
+    })
+    expect(screen.getByRole('button', { name: 'New agent' })).toBeDisabled()
   })
 })
 

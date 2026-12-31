@@ -183,7 +183,8 @@ every ticket and what was decided on each comment. The macOS app has
 **Stop ticket** is in an opened ticket. Only you may stop one, and a browser on
 the gateway's own machine looks like any other local program until it proves
 that it is you. Unlock it once: run `agentos console --unlock` and open the link
-it prints.
+it prints. **Unlock this browser** in the question that **Stop ticket** asks opens a
+dialog with that command and a field for the owner secret.
 
 Your own program can use `work.status`, `work.tickets`, `work.events` and
 `work.stop` ([HTTP and WebSocket API](http-api.md#github-work-work-workchanged)).

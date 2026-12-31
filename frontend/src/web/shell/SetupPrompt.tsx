@@ -7,7 +7,6 @@ import { t } from '@/i18n'
 import '@/i18n/en/webSettings'
 import { useConnection } from '@/stores/connection'
 import { Button, buttonVariants } from '@/web/components/ui/button'
-import { UnlockBarHost } from '@/web/features/setup/UnlockBarHost'
 import { ShellBar } from './ShellBar'
 import { useShell } from './shell-store'
 
@@ -25,7 +24,7 @@ function dismissed(): boolean {
  * The first-run prompt (settings spec "Guided setup flow"): persistent while
  * onboarding is incomplete, dismissible for the tab, linking to the stepper.
  */
-function FirstRunPrompt() {
+export function SetupPrompt() {
   const rpc = useRpc()
   const connected = useConnection((s) => s.state === 'connected')
   const { pathname } = useLocation()
@@ -80,15 +79,5 @@ function FirstRunPrompt() {
         <X aria-hidden />
       </Button>
     </ShellBar>
-  )
-}
-
-/** The shell's setup bars: first-run guidance, then the page's one unlock bar for setup requests. */
-export function SetupPrompt() {
-  return (
-    <>
-      <FirstRunPrompt />
-      <UnlockBarHost />
-    </>
   )
 }

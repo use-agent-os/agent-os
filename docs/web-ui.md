@@ -656,7 +656,7 @@ When an agent files a setup proposal (`propose_setup`, see
 [`agents.md`](agents.md#set-up-agents-from-chat)) it appears in three places: as a
 card in the chat that asked, at the point of the tool call; as a **Setup requests**
 group in the Inbox, counted in its badge; and nowhere else. The cards
-and the unlock bar load on demand (the initial bundle carries only the connect
+and the unlock dialog load on demand (the initial bundle carries only the connect
 plumbing; the store the badge reads loads after the first paint). A gateway that predates `setup.proposals.*` does not list
 them in its hello, and the console then shows nothing.
 
@@ -664,7 +664,8 @@ A card shows the agent's summary as plain text in a box labelled "Agent's words,
 verified", the gateway's risk notes in a warning box, the operations, the agents
 (with avatars) and channels affected, the exact diff (before and after, signed
 lines, raw JSON in a disclosure), the requester, a live countdown, and the
-status. **Approve** sends the id and content hash, **Deny** an optional reason,
+status. **Approve** sends the id and content hash, **Deny** an optional reason (which
+presses they take is the same as for the [answers to an approval](#approvals)),
 **Edit** opens Settings › Agents prefilled (agent creation only). Results:
 applied (with **Restart now**, a safe restart, when one is needed), denied, failed
 with the reason, expired, and out of date with **Ask the agent to propose again**.
@@ -674,16 +675,18 @@ visible and on every reconnect.
 
 ![The Inbox's Setup requests group with a pending card](assets/setup-approvals/web-pending-list-dark.png)
 
-![The Inbox in a locked browser: one Unlock approvals bar under the header for every card, whose buttons are disabled](assets/setup-approvals/web-card-locked-unlock-prompt-dark.png)
+![A setup request in the Inbox of a locked browser: the card says that approvals are locked here, with Unlock beside it, and its buttons are disabled](assets/setup-approvals/web-card-locked-unlock-prompt-dark.png)
 
-![Several setup requests under the page's one unlock bar](assets/setup-approvals/web-inbox-locked-one-unlock-bar-dark.png)
+![The Unlock approvals dialog: a command to copy for a link, and a field for the owner secret](assets/setup-approvals/web-unlock-dialog-dark.png)
 
 **Unlock approvals.** The loopback console proves nothing by default, so it can
 read proposals but not decide them, and Settings › Agents is read-only ("Unlock
-approvals to edit agents"; so is creating an agent from the new-session dialog).
-The page carries **one** unlock bar for all of it, under the header, whenever a
-request waits or a page needs it; cards and forms point at it ("Unlock approvals
-above") instead of each holding a form. Two ways in:
+approvals to edit agents"; so is creating an agent from the new-session dialog,
+which says so too).
+**One** dialog, **Unlock approvals**, unlocks all of it. These open it: **Unlock** in
+Settings › Agents and Settings › Approvals, on a setup request and beside **Undo**, and
+**Unlock this browser** in [GitHub](#github). The dialog closes by itself once the gateway knows this browser is
+yours, and the keyboard goes on where you opened it. Two ways in:
 
 - Run `agentos console --unlock` in your own terminal and copy the link it prints
   into your browser (`--unlock` never opens a browser itself, and `--unlock --open` is
@@ -696,17 +699,25 @@ above") instead of each holding a form. Two ways in:
   terminal output and address bar during those two minutes: the gateway refuses to
   redeem it for a connection it recognizes as an agent's, but not for an unbound
   process that could read it. `agentos console --lock-all` forgets every remembered
-  browser. A link used twice, or expired, says so and asks for a new one.
+  browser. For a link that was used already, has expired or was opened in a console that is
+  connected to another gateway, the dialog opens by itself on the page the link leads to,
+  once, and says so.
 - Or paste the gateway's owner secret (the file `wallets/operator.secret` in the
-  state folder) into the bar. The console trades it at once for the same remembered
-  proof and drops the secret, which changes at every gateway restart.
+  state folder) into the dialog. Once the gateway accepts it, the console trades it for the
+  same remembered proof and drops the secret, which changes at every gateway restart. The
+  new proof takes the place of an older one, which the gateway then forgets; a secret that
+  is refused changes nothing. If the trade fails, only this tab is unlocked, until it is
+  closed or the gateway restarts. The same holds for a secret the gateway had not answered,
+  because an agent ran a command, when you reloaded the tab or connected it to another
+  gateway: it can unlock the tab later, but it is not traded then.
 
 Both go only in the WebSocket handshake, and only to the gateway the console is served
-from (a loopback or `wss` URL on the page's own host and port; never a gateway address
+from. Each handshake carries what the browser holds then, also when a tab connects again
+by itself (the gateway's address is a loopback or `wss` URL on the page's own host and port; never one
 you typed into Settings). While an agent runs a command the gateway will not trust
 the connection ("An agent command is running"): try again when it finishes. A proof the
-gateway no longer knows (forgotten, expired, or `--lock-all`) is refused and the bar
-asks again.
+gateway no longer knows (forgotten, expired, or `--lock-all`) is refused: the browser is
+locked again, and the dialog says that it was not accepted.
 
 #### Remembered browsers
 
@@ -718,8 +729,7 @@ unlocked until **30 days after its last use** (each connect slides that forward;
 `[setup] console_remember_days` changes it, 1 to 90), and never longer than **90 days
 after you unlocked it**: after that the browser asks to be unlocked again however often
 it is used. At most 32 browsers are remembered; a new one replaces the least recently
-used. The unlock bar then says **This
-browser is remembered** with **Forget**, and **Settings › Approvals** lists every
+used. **Settings › Approvals** lists every
 remembered browser (this one marked, last used, remembered until) with a **Forget** for
 each. `agentos console --lock-all` forgets all of them, and works while the gateway is
 stopped too (it then deletes the stored proofs from the gateway's database). An agent's
@@ -746,7 +756,7 @@ Settings › Approvals also holds **Setup requests from chat**, three cards for
 (`all`) and **Always ask** (`never`), and how long a browser stays remembered. With `operator`, a change to an agent's own access, or one that
 widens session access, still shows as a pending card with one click to approve.
 
-![The same Inbox after opening the single-use link: the bar is gone and the cards can be decided](assets/setup-approvals/web-inbox-unlocked-by-link-dark.png)
+![The Inbox after opening the single-use link: the cards can be decided](assets/setup-approvals/web-inbox-unlocked-by-link-dark.png)
 
 ![Opening the same link a second time: it was already used](assets/setup-approvals/web-unlock-link-used-dark.png)
 
@@ -904,7 +914,7 @@ the steps and an example. The page cannot save the setup.
   first. If no answer comes for ten seconds you can close the question; how it
   ended is still told. Later tickets in the thread start without its earlier
   comments and replies. A browser that has not proved it is yours cannot stop one: the page
-  then offers the [unlock bar](#attention-inbox).
+  then offers the unlock dialog (see [Setup requests](#setup-requests)).
 
 ### Reviewing a change
 

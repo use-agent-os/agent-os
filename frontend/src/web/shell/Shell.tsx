@@ -34,6 +34,11 @@ const ConnectionNotices = lazy(async () => ({
 }))
 const ApprovalTray = lazy(async () => ({ default: (await import('./ApprovalTray')).ApprovalTray }))
 
+// The dialog that unlocks approvals; its form loads when it is asked for.
+const UnlockDialogHost = lazy(async () => ({
+  default: (await import('@/web/features/setup/UnlockDialogHost')).UnlockDialogHost,
+}))
+
 // Trade orders waiting for the owner, for the Inbox badge and the chats.
 const TradeApprovalsSync = lazy(async () => ({
   default: (await import('@/web/features/trading/TradeApprovalsSync')).TradeApprovalsSync,
@@ -198,6 +203,9 @@ function Workspace() {
       </Suspense>
       <Suspense fallback={null}>
         <TradeApprovalsSync />
+      </Suspense>
+      <Suspense fallback={null}>
+        <UnlockDialogHost />
       </Suspense>
       {/* Toasts stack above the docked bar and the tray (shell.css). */}
       <ShellToaster />

@@ -7,7 +7,7 @@ import { noteOperatorHello, useOperatorStanding } from '@/lib/operator-standing'
 import { useSetupProposals, type SetupProposal } from '@/lib/setup-proposals-store'
 import { FakeRpc } from '@/test/fake-rpc'
 import { makeProposal, NOW } from '@/test/setup-proposals'
-import { testQueryClient, WebTestProviders } from '@/test/render-web'
+import { answersFree, testQueryClient, WebTestProviders } from '@/test/render-web'
 import { AppliedSetupCard, isAppliedCard } from './AppliedSetupCard'
 import { SetupToolCard } from './SetupToolCard'
 
@@ -155,6 +155,7 @@ describe('Undo', () => {
       .handle('setup.proposals.get', { proposal: { ...proposal, revertedBy: undo.id } })
     mount(proposal, rpc, true)
 
+    await answersFree()
     await userEvent
       .setup({ advanceTimers: vi.advanceTimersByTime })
       .click(screen.getByRole('button', { name: 'Undo' }))
@@ -190,6 +191,7 @@ describe('Undo', () => {
     rpc.handle('setup.proposals.get', { proposal: applied() })
     mount(applied(), rpc)
 
+    await answersFree()
     await userEvent
       .setup({ advanceTimers: vi.advanceTimersByTime })
       .click(screen.getByRole('button', { name: 'Undo' }))
@@ -205,6 +207,7 @@ describe('Undo', () => {
     mount(applied())
     expect(screen.getByRole('button', { name: 'Undo' })).toBeDisabled()
     expect(screen.getByText('Unlock approvals to undo')).toBeVisible()
+    expect(screen.getByRole('button', { name: 'Unlock' })).toBeEnabled()
   })
 
   it('is not offered on an undone proposal, and the undo itself reads as undone', () => {
