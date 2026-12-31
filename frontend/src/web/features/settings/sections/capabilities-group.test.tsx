@@ -258,6 +258,54 @@ describe('Settings › MCP', () => {
     )
   })
 
+  it('keeps what the form does not show, and leaves the other servers as they were', async () => {
+    const user = userEvent.setup()
+    const files = {
+      ...remote,
+      name: 'files',
+      enabled: false,
+      transport: 'stdio',
+      url: null,
+      oauth: false,
+      command: 'npx',
+      args: ['fs-server', '/srv/my docs'],
+      cwd: '~/work',
+      env: { API_KEY: '[redacted]' },
+      connect_timeout_seconds: 20,
+      tool_filter: { include: ['read_*'], exclude: [] },
+      defer_loading: true,
+    }
+    const other = { ...files, name: 'other', headers: { Authorization: '[redacted]' } }
+    const rpc = mcpRpc()
+      .handle('config.snapshot', {
+        config: { mcp: { enabled: true, servers: [other, files] } },
+        revision: 'r1',
+      })
+      .handle('config.patch', {})
+    renderShell('/settings/mcp', rpc)
+    await user.click(await screen.findByRole('button', { name: 'Edit files' }))
+    const dialog = await screen.findByRole('dialog', { name: 'Edit MCP server' })
+    const args = within(dialog).getByLabelText('Arguments')
+    expect(args).toHaveValue('fs-server "/srv/my docs"')
+    await user.type(args, ' "open')
+    await user.click(within(dialog).getByRole('button', { name: 'Apply' }))
+    expect(within(dialog).getByRole('alert')).toHaveTextContent('Close the open quote.')
+    expect(args).toHaveAccessibleDescription(/Close the open quote/)
+    await user.type(args, ' one"')
+    await user.click(within(dialog).getByRole('button', { name: 'Apply' }))
+    await user.click(await screen.findByRole('button', { name: 'Save' }))
+    await waitFor(() =>
+      expect(rpc.callsTo('config.patch')).toEqual([
+        {
+          patches: {
+            'mcp.servers': [other, { ...files, args: ['fs-server', '/srv/my docs', 'open one'] }],
+          },
+          expectedRevision: 'r1',
+        },
+      ]),
+    )
+  })
+
   it('stages an edit to an existing server and saves it in place', async () => {
     const user = userEvent.setup()
     const rpc = mcpRpc().handle('config.patch', {})

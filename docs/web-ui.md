@@ -1194,7 +1194,11 @@ than as a save failure.
 
 Open **Settings › MCP** to add and manage external MCP connections. The
 screen supports local `stdio`, legacy SSE, and Streamable HTTP servers. Remote
-servers can use custom headers or OAuth. OAuth tokens are stored separately
+servers can use custom headers or OAuth. Editing a server changes only the
+fields in the form: `enabled`, `cwd`, `env`, `tool_filter` and its other keys
+stay as they are. Changing between a local process and HTTP drops the keys that
+only the old transport uses. Arguments are separated by spaces; put one that
+contains spaces in quotes. OAuth tokens are stored separately
 from `config.toml` in the AgentOS state directory. AgentOS applies mode `0600`
 inside a `0700` directory on POSIX systems; Windows uses the current user's
 state-directory ACL.

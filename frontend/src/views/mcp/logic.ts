@@ -17,6 +17,12 @@ export interface McpServerConfig {
   headers: Record<string, string>
   oauth: boolean
   tool_timeout_seconds: number
+  // Set in the config file or with the CLI; the editor has no field for them.
+  enabled?: boolean
+  cwd?: string | null
+  connect_timeout_seconds?: number | null
+  tool_filter?: { include?: string[]; exclude?: string[] }
+  defer_loading?: 'auto' | boolean
 }
 
 export interface McpServerStatus {
@@ -49,12 +55,13 @@ export interface McpWorkspace {
 
 export interface McpServerDraft {
   originalName: string | null
+  /** What the draft was opened from, whole: it carries what the form does not show. */
+  source: Partial<McpServerConfig>
   name: string
   transport: McpTransport
   url: string
   command: string
   args: string
-  env: Record<string, string>
   headers: string
   oauth: boolean
   timeout: string
@@ -64,6 +71,7 @@ export interface McpDraftErrors {
   name?: string
   url?: string
   command?: string
+  args?: string
   headers?: string
   timeout?: string
 }
@@ -100,17 +108,57 @@ export function normalizeWorkspace(
   }
 }
 
+/** One editable line for an argument list; `parseArgs` reads back the same list. */
+export function formatArgs(args: string[]): string {
+  return args
+    .map((arg) => {
+      if (/^[^\s'"]+$/.test(arg)) return arg
+      if (!arg.includes('"')) return `"${arg}"`
+      if (!arg.includes("'")) return `'${arg}'`
+      return `"${arg.replaceAll('"', `"'"'"`)}"`
+    })
+    .join(' ')
+}
+
+/**
+ * Split on whitespace outside single or double quotes. A backslash is an
+ * ordinary character, so Windows paths need no escaping. `null`: an open quote.
+ */
+export function parseArgs(text: string): string[] | null {
+  const args: string[] = []
+  let arg: string | null = null
+  let quote = ''
+  for (const char of text) {
+    if (quote) {
+      if (char === quote) quote = ''
+      else arg = (arg ?? '') + char
+    } else if (char === '"' || char === "'") {
+      quote = char
+      arg ??= ''
+    } else if (/\s/.test(char)) {
+      if (arg !== null) args.push(arg)
+      arg = null
+    } else {
+      arg = (arg ?? '') + char
+    }
+  }
+  if (quote) return null
+  if (arg !== null) args.push(arg)
+  return args
+}
+
 export function createServerDraft(
   server?: Partial<McpServerConfig> & { originalName?: string | null },
 ): McpServerDraft {
+  const { originalName = null, ...source } = server ?? {}
   return {
-    originalName: server?.originalName ?? null,
+    originalName,
+    source,
     name: server?.name ?? '',
     transport: server?.transport ?? 'streamable_http',
     url: server?.url ?? '',
     command: server?.command ?? '',
-    args: server?.args?.join(' ') ?? '',
-    env: server?.env ?? {},
+    args: formatArgs(server?.args ?? []),
     headers: JSON.stringify(server?.headers ?? {}, null, 2),
     oauth: Boolean(server?.oauth),
     timeout: String(server?.tool_timeout_seconds ?? 30),
@@ -132,6 +180,7 @@ export function validateServerDraft(
 
   if (draft.transport === 'stdio') {
     if (!draft.command.trim()) errors.command = t('mcp.errorCommand')
+    if (parseArgs(draft.args) === null) errors.args = t('mcp.errorArgs')
   } else {
     try {
       const url = new URL(draft.url.trim())
@@ -161,17 +210,32 @@ export function validateServerDraft(
   return errors
 }
 
+/**
+ * The entry a draft saves: the one it was opened from, with the form's values.
+ * What the form does not show is kept, known to this console or not. Changing
+ * between a local process and HTTP drops the fields only the other one uses.
+ */
 export function serverFromDraft(draft: McpServerDraft): McpServerConfig {
+  const { source } = draft
   const stdio = draft.transport === 'stdio'
+  const sameKind = (source.transport === 'stdio') === stdio
+  const kept: Partial<McpServerConfig> = sameKind ? source : {}
   return {
+    ...source,
+    ...(source.cwd && !sameKind ? { cwd: null } : {}),
     name: draft.name.trim(),
     transport: draft.transport,
-    command: stdio ? draft.command.trim() : null,
-    args: stdio ? draft.args.trim().split(/\s+/).filter(Boolean) : [],
-    url: stdio ? null : draft.url.trim(),
-    env: draft.env,
-    headers: stdio ? {} : (JSON.parse(draft.headers || '{}') as Record<string, string>),
-    oauth: draft.transport === 'streamable_http' && draft.oauth,
+    command: stdio ? draft.command.trim() : (kept.command ?? null),
+    args: stdio ? (parseArgs(draft.args) ?? []) : (kept.args ?? []),
+    url: stdio ? (kept.url ?? null) : draft.url.trim(),
+    env: kept.env ?? {},
+    headers: stdio
+      ? (kept.headers ?? {})
+      : (JSON.parse(draft.headers || '{}') as Record<string, string>),
+    oauth:
+      draft.transport === 'streamable_http'
+        ? draft.oauth
+        : source.transport === draft.transport && Boolean(source.oauth),
     tool_timeout_seconds: Number(draft.timeout) || 30,
   }
 }

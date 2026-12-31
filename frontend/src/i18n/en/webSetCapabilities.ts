@@ -161,7 +161,7 @@ export const webSetCapabilities = defineNamespace('webSetCapabilities', {
   mcpFieldCommand: 'Command',
   mcpFieldCommandPlaceholder: 'npx',
   mcpFieldArgs: 'Arguments',
-  mcpFieldArgsHelp: 'Separated by spaces.',
+  mcpFieldArgsHelp: 'Separated by spaces. Put an argument that contains spaces in quotes.',
   mcpFieldTimeout: 'Tool timeout (seconds)',
   mcpStage: 'Apply',
 
