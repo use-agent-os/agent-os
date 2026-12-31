@@ -290,12 +290,6 @@
   min-height: 0;
   margin-block: var(--panel-gap);
   margin-right: 6px;
-  /* In a narrow window it gives way, down to its smallest width, before the page
-     gets narrower than 440 px. */
-  max-width: max(
-    var(--list-pane-min),
-    calc(100vw - var(--rail-width) - 2 * var(--panel-gap) - 6px - 440px)
-  );
   border-radius: var(--panel-radius);
   background: var(--pane-bg);
 }

@@ -151,6 +151,44 @@ describe('list pane', () => {
     await user.keyboard('{Home}')
     expect(handle).toHaveAttribute('aria-valuenow', '240')
   })
+
+  it('gives way in a narrow window, says and drags the width that is drawn, and keeps the stored one', async () => {
+    const wide = window.innerWidth
+    const windowWidth = (width: number) => {
+      window.innerWidth = width
+      act(() => void window.dispatchEvent(new Event('resize')))
+    }
+    const user = userEvent.setup()
+    try {
+      windowWidth(800)
+      renderShell()
+      const pane = await screen.findByTestId('list-pane')
+      const handle = within(pane).getByRole('separator')
+      expect(pane).toHaveStyle({ width: '274px' })
+      expect(handle).toHaveAttribute('aria-valuenow', '274')
+      expect(handle).toHaveAttribute('aria-valuemax', '274')
+      // To the right there is no room: nothing changes, nothing is stored.
+      act(() => handle.focus())
+      await user.keyboard('{ArrowRight}{End}')
+      fireEvent.pointerDown(handle, { clientX: 354 })
+      fireEvent.pointerMove(handle, { clientX: 400 })
+      fireEvent.pointerUp(handle, { clientX: 400 })
+      expect(localStorage.getItem(LIST_PANE_WIDTH_KEY)).toBeNull()
+      windowWidth(1024)
+      expect(pane).toHaveStyle({ width: '288px' })
+      // To the left it follows from the first pixel.
+      windowWidth(800)
+      fireEvent.pointerDown(handle, { clientX: 354 })
+      fireEvent.pointerMove(handle, { clientX: 344 })
+      expect(pane).toHaveStyle({ width: '264px' })
+      fireEvent.pointerUp(handle, { clientX: 344 })
+      expect(localStorage.getItem(LIST_PANE_WIDTH_KEY)).toBe('264')
+      windowWidth(600)
+      expect(handle).toHaveAttribute('aria-valuenow', '240')
+    } finally {
+      window.innerWidth = wide
+    }
+  })
 })
 
 describe('titles', () => {

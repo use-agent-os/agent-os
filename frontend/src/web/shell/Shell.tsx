@@ -15,6 +15,7 @@ import { Rail } from './Rail'
 import { pathToSessionKey } from './session-url'
 import { ShellToaster } from './ShellToaster'
 import { useShell } from './shell-store'
+import { usePaneWidth } from './use-pane-width'
 import { useDocumentTitle } from './use-document-title'
 import { useGatewayCacheSync } from './use-gateway-cache-sync'
 import { PHONE_QUERY, useMediaQuery } from './use-media-query'
@@ -65,7 +66,7 @@ function GatewayUrlConfirm() {
 }
 
 function ListPaneFallback() {
-  const width = useShell((s) => s.paneWidth)
+  const { width } = usePaneWidth()
   return <div aria-hidden style={{ width }} className="list-pane" />
 }
 
