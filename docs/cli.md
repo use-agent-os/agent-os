@@ -2598,7 +2598,7 @@ agentos cost --export /path/to/export.csv
 
 | Option | Purpose |
 | --- | --- |
-| `--by-model` | Group aggregate rows by model. |
+| `--by-model` | Group aggregate rows by model, also in `--json`, `--csv` and `--export`. |
 | `--daily` | One row per day of the date range (below). |
 | `--by-agent` | One row per agent for the date range (below). |
 | `--tz` | With `--daily` or `--by-agent`: where a day starts, as an IANA name (`Europe/Berlin`) or a UTC offset (`+07:00`). Default: this machine's time zone. |
