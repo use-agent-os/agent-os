@@ -18,6 +18,7 @@ import { modelDisplayName } from '@/views/chat/transcript/routerFx'
 import { toolDisplayName, toolIconName } from '@/views/chat/transcript/tools'
 import { Button } from '@/web/components/ui/button'
 import '@/web/styles/chat-thread.css'
+import { WorkingDots } from '../WorkingDots'
 import { AgentAvatar } from '../AgentAvatar'
 import { CardItem } from '../cards/CoreCards'
 import { Markdown } from '../markdown'
@@ -369,14 +370,8 @@ function LiveStatus({ turn, visible }: { turn: Turn; visible: Item[] }) {
   if (!stopping && !quiet) return null
   return (
     <p role="status" className="chat-thinking chat-enter">
-      <span className="chat-dots" aria-hidden>
-        <span className="motion-status" />
-        <span className="motion-status" />
-        <span className="motion-status" />
-      </span>
-      <span className="chat-shimmer">
-        {stopping ? t('webChat.stopping') : t('webChat.working')}
-      </span>
+      <WorkingDots />
+      <span>{stopping ? t('webChat.stopping') : t('webChat.working')}</span>
     </p>
   )
 }

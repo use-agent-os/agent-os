@@ -52,7 +52,7 @@ export const webChat = defineNamespace('webChat', {
   routerDecision: 'Routed to {model}',
   notSent: 'Not sent',
   retrySend: 'Retry',
-  working: 'Working…',
+  working: 'Working on it',
   textTruncated: 'Earlier output from this run is not shown.',
   missedEvents: 'Some live updates were missed; the conversation was reloaded.',
   gatewayQueued: 'Waiting on the gateway',

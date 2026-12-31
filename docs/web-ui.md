@@ -1423,7 +1423,7 @@ A turn the gateway resumed after a restart shows the note "The gateway
 restarted during this reply; the agent picked it up again." above the reply,
 instead of the instruction the gateway sent to resume it.
 
-Between sending and the first output the transcript shows **Working…**.
+Between sending and the first output the transcript shows **Working on it**.
 Messages waiting on the gateway (queued from another tab or channel, or about
 to be added to the running turn) are listed below the conversation.
 
