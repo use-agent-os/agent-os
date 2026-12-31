@@ -1976,13 +1976,14 @@ than three spaces in a row, with their count (`␣×300`). In the command its ow
 breaks and the indentation of its lines stay as they are; **Copy command** always
 gives the command unchanged. A value shows only its length when the variable's name
 says that it is a secret, such as `API_TOKEN` or `DB_PASSWORD`, and it looks like
-one; **Show** beside it shows it. A path that begins with `/`, `~` or `.`, a URL
-without a password, a reference such as `$HOME`, anything with a space in it and
+one; **Show** beside it shows it. A path that begins with `/`, `~/`, `./` or `../`,
+a URL without a password, a reference such as `$HOME`, anything with a space in it and
 anything longer than 8,000 characters are always there to read, and so is every
 other value. The full arguments in Settings › Approvals mask nothing. A command or a
 list of variables that needs more room than five lines says how long it is: **Show
-all 24 lines** opens it in place. Of one with more than 10,000 characters only these
-are drawn before that, and the button gives the characters. **Allow once** and the
+all 24 lines** opens it in place. Of one with more than 10,000 characters only the
+first part is drawn before that, with `…` at its end, and the button gives the
+characters. The gate's warning is never cut. **Allow once** and the
 other ways to allow are at the start of the row, **Add a reason** and **Deny** at
 its end. Where the card is narrow, on a phone and in the tray, they stand in columns
 with **Deny** first; Tab follows what one sees in both. **Add a reason** opens a

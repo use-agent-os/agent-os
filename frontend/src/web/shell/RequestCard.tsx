@@ -70,11 +70,12 @@ export function RequestTitle({ who, text }: RequestSentence) {
 
 /**
  * A long text in pieces: a browser shapes letters that join, as Arabic does, from the
- * start of their piece again for each line, and one of 100,000 took it 24 seconds.
+ * start of their piece again for each line, and one of 100,000 took it 24 seconds. They
+ * end behind a blank where there is one, so that a word does not break at a seam.
  */
 export function inPieces(text: string): ReactNode {
   if (text.length <= 1000) return text
-  return text.match(/[^]{1,1000}/gu)!.map((piece, i) => (
+  return text.match(/[^]{0,999}\s|[^]{1,1000}/gu)!.map((piece, i) => (
     <Fragment key={i}>
       {piece}
       <wbr />
@@ -199,18 +200,44 @@ function Cut({
   )
 }
 
+/** The place at or before `at` where a text can be cut: not in an emoji, never in a pair. */
+function seam(text: string, at: number): number {
+  const pair = text.codePointAt(at - 1)! > 0xffff ? at - 1 : at
+  // Older browsers do not have it, and a card without answers is worse than half an emoji.
+  if (!('Segmenter' in Intl)) return pair
+  const { index } = new Intl.Segmenter().segment(text).containing(at)!
+  // One letter may have thousands of accents, and is cut all the same.
+  return at - index <= 100 ? index : pair
+}
+
+/** The first `max` characters at most, with a sign that there is more. */
 const firstPart = (text: string, max: number): string =>
-  text.length > max ? `${text.slice(0, max)}…` : text
+  text.length > max ? `${text.slice(0, seam(text, max))}…` : text
 
 /** The command itself. Copy, its `action`, gives it as it is. */
 export function RequestCommand({ text, action }: { text: string; action?: ReactNode }) {
-  const drawn = useMemo(() => drawCommand(text), [text])
+  const { drawn, first } = useMemo(() => {
+    const drawn = drawCommand(text)
+    return { drawn, first: firstPart(drawn, DRAWN) }
+  }, [text])
   return (
     <Cut length={drawn.length} action={action}>
-      {(all) => <CommandText text={all ? drawn : firstPart(drawn, DRAWN)} />}
+      {(all) => <CommandText text={all ? drawn : first} />}
     </Cut>
   )
 }
+
+/**
+ * What the gate warns of. It is never cut, because the page cannot tell the gate's words
+ * from those an agent or a repository chose.
+ */
+export const RequestWarning = memo(function RequestWarning({ text }: { text: string }) {
+  return (
+    <p role="note" className="req-warning">
+      {inPieces(text)}
+    </p>
+  )
+})
 
 /**
  * The folder and the variables. Each is an element of its own whose wrapped lines are
@@ -219,12 +246,19 @@ export function RequestCommand({ text, action }: { text: string; action?: ReactN
 export const RequestContext = memo(function RequestContext({ lines }: { lines: ContextLine[] }) {
   const { length, first } = useMemo(() => {
     let length = 0
+    let ends = false
     const first: ContextLine[] = []
     for (const line of lines) {
       const room = DRAWN - length
-      if (room > 0) first.push(line.masked ? line : { text: firstPart(line.text, room) })
+      if (room > 0) {
+        const text = line.masked ? line.text : firstPart(line.text, room)
+        ends = text !== line.text
+        first.push({ ...line, text })
+      }
       length += (line.masked ?? line).text.length
     }
+    // Cut between two of them, no line shows by its end that there is more.
+    if (first.length < lines.length && !ends) first.push({ text: '…' })
     return { length, first }
   }, [lines])
   return (
