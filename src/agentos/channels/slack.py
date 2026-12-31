@@ -594,7 +594,8 @@ class SlackChannel(ConnectionReporter):
         start_resp = await retry_request(
             client.post,
             "/files.getUploadURLExternal",
-            json={"filename": path.name, "length": file_size},
+            # This method reads form fields only; it does not see a JSON body.
+            data={"filename": path.name, "length": file_size},
         )
         start_resp.raise_for_status()
         start_data = start_resp.json()
