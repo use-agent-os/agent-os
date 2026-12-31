@@ -412,6 +412,14 @@ The limit is on the agent a request names. It does not limit what that agent
 does in its turn: its tools, the provider credentials it runs on, and the other
 agents it may delegate to (`subagents.allow_agents`) stay as they are.
 
+`rate_limit_per_minute = 10` in an entry (`--rate-limit 10`) caps the
+`POST /v1/chat/completions` requests made with that key in any 60 seconds. One
+more is `429` with `code: "rate_limit_exceeded"` and a `Retry-After` header,
+before its body is read. A request that is then refused for another reason
+counts too; `GET /v1/models` does not. Each key has its own count, kept in
+memory. Unset, a key has only the limits every client has: `[rate_limit]` and
+`max_concurrent_completions`.
+
 A turn started with a key has the same limits as one started with the token,
 so a key runs agents' turns with their tools and your provider credentials:
 keep it as private as a password. Keys that reach the same
@@ -695,7 +703,7 @@ with credentials and local paths removed from `message`:
 | `404` | `model_not_found` | `model` names no enabled agent. |
 | `408` | `request_timeout` | The body did not arrive within `read_timeout_s` (60 s). |
 | `413` | `request_too_large` | The body is over `[gateway.http] max_body_bytes` (4 MiB), declared or streamed. |
-| `429` | `rate_limit_exceeded` | More than `max_concurrent_completions` (8) completion requests in flight at once. A request counts once its body has arrived and parsed, not while it is still uploading; bodies being uploaded have a cap of their own of the same size (`429` past it too). |
+| `429` | `rate_limit_exceeded` | More than `max_concurrent_completions` (8) completion requests in flight at once. A request counts once its body has arrived and parsed, not while it is still uploading; bodies being uploaded have a cap of their own of the same size (`429` past it too). Also an API key past its own `rate_limit_per_minute`, with `Retry-After`. |
 | `429` | `queue_full` | The session's queue is full. The shared rate limit (`[rate_limit]`, by transport peer, never by `X-Forwarded-For` from an untrusted peer) answers `429` too, with the gateway's own body. |
 | `500` | `turn_failed`, … | The agent's turn failed or was cancelled. |
 | `504` | `timeout` | No answer within 15 minutes. |

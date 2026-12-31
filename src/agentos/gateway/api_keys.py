@@ -4,7 +4,8 @@ A client that only talks to ``/v1`` gets a key of its own, so its config never
 holds the gateway token. The gateway keeps a SHA-256 of each key: a key is 256
 random bits, so a slow hash would add nothing. A key is good for the two
 endpoints in :data:`API_KEY_PATHS` and nothing else, in token mode only. Its
-``agents`` list, when set, limits which agents it reaches there.
+``agents`` list, when set, limits which agents it reaches there, and its
+``rate_limit_per_minute`` how many completions it may ask for.
 """
 
 from __future__ import annotations
@@ -91,6 +92,7 @@ def hide_misplaced_keys(value: Any) -> Any:
                 (name == "name" and API_KEY_PREFIX not in text)
                 or (name == "key_hash" and KEY_HASH_RE.fullmatch(text))
                 or (name == "agents" and (field is None or plain_ids(field)))
+                or (name == "rate_limit_per_minute" and isinstance(field, (int, type(None))))
             )
             shown[name] = field if safe else _HIDDEN
         return shown

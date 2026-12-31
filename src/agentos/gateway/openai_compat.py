@@ -9,6 +9,8 @@ endpoint") can then drive an AgentOS agent with the gateway token.
   default agent (``main``), ``agentos/<agent_id>`` any other. An unknown or
   disabled agent is ``404 model_not_found``, and so is one the caller's API
   key is not for (its ``agents`` list, :func:`reachable_agent_ids`).
+* An API key's ``rate_limit_per_minute`` caps the completion requests made
+  with it (``429`` with ``Retry-After``), on top of the limits below.
 * Session: the ``X-AgentOS-Session-Key`` header, which may name only a
   session this API keeps (``agent:<agent_id>:openai-...``, and if it exists,
   one this API created: :data:`API_SESSION_ORIGIN`), never the operator's
@@ -82,8 +84,15 @@ from starlette.responses import JSONResponse, Response
 from starlette.routing import Route
 from starlette.types import Receive, Scope, Send
 
-from agentos.gateway.api_keys import AGENT_ID_RE
-from agentos.gateway.config import GatewayConfig, chat_completions_auth_problem
+from agentos.gateway.api_keys import AGENT_ID_RE, admitted_api_key
+from agentos.gateway.auth import extract_http_token
+from agentos.gateway.auth_rate_limit import retry_after_seconds
+from agentos.gateway.config import (
+    GatewayApiKeyConfig,
+    GatewayConfig,
+    chat_completions_auth_problem,
+)
+from agentos.gateway.inbound_hooks import HookGuards
 from agentos.tools.authority import API_DENIED_TOOLS as API_DENIED_TOOLS
 from agentos.tools.types import CallerKind, ClientTools, ToolAuthority
 
@@ -171,6 +180,7 @@ class OpenAIError(Exception):
         type_: str = "invalid_request_error",
         openai_code: str | None = None,
         param: str | None = None,
+        retry_after_s: int | None = None,
     ) -> None:
         super().__init__(message)
         self.status = status
@@ -179,11 +189,15 @@ class OpenAIError(Exception):
         #: OpenAI's ``error.code`` (``model_not_found``...), not a gateway ``ErrorCode``.
         self.code = openai_code
         self.param = param
+        self.retry_after_s = retry_after_s
 
     def response(self) -> JSONResponse:
-        return openai_error_response(
+        response = openai_error_response(
             self.status, self.message, type_=self.type, openai_code=self.code, param=self.param
         )
+        if self.retry_after_s is not None:
+            response.headers["Retry-After"] = str(self.retry_after_s)
+        return response
 
 
 def public_error_text(text: str | None) -> str:
@@ -1124,6 +1138,25 @@ def register_openai_compat_routes(
             return _internal(exc).response()
         return JSONResponse(models_payload(ids, int(time.time())))
 
+    # The per-minute window inbound hooks are limited with, one per key name, so a
+    # new key under the same name does not start a fresh minute.
+    key_windows = HookGuards()
+
+    def check_key_rate(key: GatewayApiKeyConfig | None) -> None:
+        """Count this request against its key's own limit; ``OpenAIError`` past it."""
+        if key is None or key.rate_limit_per_minute is None:
+            return
+        wait_s = key_windows.throttled(key.name, key.rate_limit_per_minute)
+        if wait_s is not None:
+            raise OpenAIError(
+                429,
+                f"This API key is limited to {key.rate_limit_per_minute} requests per minute; "
+                "retry later",
+                type_="rate_limit_error",
+                openai_code="rate_limit_exceeded",
+                retry_after_s=retry_after_seconds(int(wait_s * 1000)),
+            )
+
     in_flight = 0
     reading = 0
 
@@ -1131,6 +1164,8 @@ def register_openai_compat_routes(
         nonlocal reading
         try:
             ctx = admit(request)
+            key = admitted_api_key(config, request, extract_http_token(request))
+            check_key_rate(key)
             http = config.gateway.http
             # The body first: a slot is held only by a request whose body has
             # arrived, so slow uploads cannot keep every slot without a turn.

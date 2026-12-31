@@ -1133,12 +1133,18 @@ def gateway_api_key(
     agents: list[str] = typer.Option(
         [], "--agent", help="Limit the key to this agent id (repeatable; default: every agent)"
     ),
+    rate_limit: int | None = typer.Option(
+        None,
+        "--rate-limit",
+        min=1,
+        help="Limit the key to this many completion requests per minute (default: no own limit)",
+    ),
     json_output: bool = typer.Option(False, "--json", help="Emit machine-readable JSON"),
 ) -> None:
     """Make an API key for the OpenAI-compatible endpoints and print its config entry."""
     from agentos.cli.gateway_cmd import make_api_key
 
-    make_api_key(name=name, json_output=json_output, agents=agents)
+    make_api_key(name=name, json_output=json_output, agents=agents, rate_limit=rate_limit)
 
 
 # ── top-level commands ────────────────────────────────────────────────────────

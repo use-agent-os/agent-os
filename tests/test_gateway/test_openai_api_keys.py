@@ -30,6 +30,7 @@ from agentos.gateway.app import create_gateway_app
 from agentos.gateway.auth_rate_limit import TOKEN_SCOPE
 from agentos.gateway.config import GatewayConfig, GatewayHttpConfig
 from agentos.gateway.config_commit import pending_restart_metadata, reload_config_from_disk
+from agentos.gateway.inbound_hooks import HookGuards
 from agentos.gateway.rpc_config import _restore_redacted_values
 from agentos.redact import redact_terminal_output
 from agentos.session.storage import SessionStorage
@@ -39,6 +40,7 @@ from tests.test_gateway.test_openai_chat_completions import TOKEN, _body, _confi
 # Fixed, so every test worker names the parametrized cases alike.
 KEY = API_KEY_PREFIX + "Laptop-key_" * 4
 OTHER_KEY = API_KEY_PREFIX + "Other-key_" * 4
+_throttled = HookGuards.throttled
 KEY_HASH, OTHER_HASH = hash_api_key(KEY), hash_api_key(OTHER_KEY)
 ENTRY = {"name": "laptop", "key_hash": KEY_HASH}
 
@@ -210,7 +212,7 @@ def test_keys_do_not_make_an_open_gateway_acceptable() -> None:
 
 # ── The agents a key is for ──────────────────────────────────────────────────
 
-LIMITED = {**ENTRY, "agents": ["helper"]}
+LIMITED = {**ENTRY, "agents": ["helper"], "rate_limit_per_minute": 5}
 
 
 def _limit(gw: SimpleNamespace, *agents: str) -> None:
@@ -315,7 +317,7 @@ def test_a_bad_agents_list_is_a_config_error(agents: Any) -> None:
         GatewayHttpConfig(chat_completions=True, api_keys=[{**ENTRY, "agents": agents}])
 
 
-def test_the_agents_of_a_key_survive_a_config_round_trip() -> None:
+def test_the_limits_of_a_key_survive_a_config_round_trip() -> None:
     config = _config(api_keys=[LIMITED])
     assert config.to_toml_dict()["gateway"]["http"]["api_keys"] == [LIMITED]
     shown = config.to_public_dict()["gateway"]["http"]["api_keys"]
@@ -324,6 +326,74 @@ def test_the_agents_of_a_key_survive_a_config_round_trip() -> None:
         {"gateway": {"http": {"api_keys": shown}}}, config.model_dump()
     )
     assert restored["gateway"]["http"]["api_keys"] == [LIMITED]
+
+
+# ── The rate of a key ────────────────────────────────────────────────────────
+
+
+def _rate(gw: SimpleNamespace, limit: int | None, other: int | None = None) -> None:
+    entries = [
+        {**ENTRY, "rate_limit_per_minute": limit},
+        {"name": "other", "key_hash": OTHER_HASH, "rate_limit_per_minute": other},
+    ]
+    gw.config.gateway.http = GatewayHttpConfig(chat_completions=True, api_keys=entries)
+
+
+async def _ask(gw: SimpleNamespace, credential: str, **body: Any) -> httpx.Response:
+    return await gw.client.post(
+        "/v1/chat/completions", json=_body(**body), headers=_bearer(credential)
+    )
+
+
+@pytest.mark.parametrize("stream", [False, True], ids=["json", "stream"])
+async def test_a_key_past_its_rate_waits(gw: SimpleNamespace, stream: bool) -> None:
+    _rate(gw, 2)
+    assert (await _ask(gw, KEY)).status_code == 200
+    # Refused for another reason, and counted all the same.
+    assert (await _ask(gw, KEY, model="agentos/nobody")).status_code == 404
+    refused = await _ask(gw, KEY, stream=stream)
+    assert refused.status_code == 429
+    error = refused.json()["error"]
+    assert (error["type"], error["code"]) == ("rate_limit_error", "rate_limit_exceeded")
+    assert 1 <= int(refused.headers["retry-after"]) <= 60
+    assert len(gw.model.calls) == 1
+    # Listing models is free; another key and the gateway token are not held back.
+    assert (await gw.client.get("/v1/models", headers=_bearer(KEY))).status_code == 200
+    assert (await _ask(gw, OTHER_KEY)).status_code == 200
+    assert (await _ask(gw, TOKEN)).status_code == 200
+
+
+async def test_a_rate_applies_as_configured_now(gw: SimpleNamespace) -> None:
+    _rate(gw, 1, other=1)
+    assert [(await _ask(gw, KEY)).status_code for _ in range(2)] == [200, 429]
+    assert [(await _ask(gw, OTHER_KEY)).status_code for _ in range(2)] == [200, 429]
+    _rate(gw, 2)
+    assert [(await _ask(gw, KEY)).status_code for _ in range(2)] == [200, 429]
+    _rate(gw, None)
+    assert (await _ask(gw, KEY)).status_code == 200
+
+
+async def test_the_wait_is_rounded_up_and_ends(
+    gw: SimpleNamespace, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    now = [1000.0]
+    guards = HookGuards(clock=lambda: now[0])
+    monkeypatch.setattr(HookGuards, "throttled", lambda _self, *a: _throttled(guards, *a))
+    _rate(gw, 1)
+    assert (await _ask(gw, KEY)).status_code == 200
+    now[0] += 57.5
+    refused = await _ask(gw, KEY)
+    assert (refused.status_code, refused.headers["retry-after"]) == (429, "3")
+    now[0] += 3
+    assert (await _ask(gw, KEY)).status_code == 200
+
+
+@pytest.mark.parametrize("limit", [0, -1, 1.5, "many"])
+def test_a_bad_rate_is_a_config_error(limit: Any) -> None:
+    with pytest.raises(ValidationError, match="rate_limit_per_minute"):
+        GatewayHttpConfig(
+            chat_completions=True, api_keys=[{**ENTRY, "rate_limit_per_minute": limit}]
+        )
 
 
 # ── Lockout ──────────────────────────────────────────────────────────────────
@@ -373,6 +443,7 @@ async def test_a_working_key_does_not_reset_the_count(gw: SimpleNamespace) -> No
         [{**ENTRY, "agents": [KEY]}],
         [{**ENTRY, "agents": KEY}],
         [{**ENTRY, "agents": [{"id": KEY}]}],
+        [{**ENTRY, "rate_limit_per_minute": KEY}],
         [{"name": "a b", "key_hash": KEY_HASH}],
         [{"name": KEY + " ", "key_hash": KEY_HASH}],
         [KEY],
@@ -392,14 +463,15 @@ def test_hashes_are_redacted_in_config_reads_and_survive_a_write_back() -> None:
     public = config.to_public_dict()
     assert KEY_HASH not in json.dumps(public, default=str)
     shown = public["gateway"]["http"]["api_keys"]
-    assert shown[0] == {"name": "laptop", "key_hash": "[redacted]", "agents": None}
+    unset = {"agents": None, "rate_limit_per_minute": None}
+    assert shown[0] == {"name": "laptop", "key_hash": "[redacted]", **unset}
     # Written back in another order, each name keeps its own hash.
     restored, _ = _restore_redacted_values(
         {"gateway": {"http": {"api_keys": shown[::-1]}}}, config.model_dump()
     )
     assert restored["gateway"]["http"]["api_keys"] == [
-        {"name": "other", "key_hash": OTHER_HASH, "agents": None},
-        {**ENTRY, "agents": None},
+        {"name": "other", "key_hash": OTHER_HASH, **unset},
+        {**ENTRY, **unset},
     ]
 
 
@@ -475,6 +547,14 @@ def test_the_cli_makes_a_key_and_the_entry_that_admits_it() -> None:
     assert "agents" not in made
     refused = runner.invoke(cli, ["gateway", "api-key", "laptop", "--agent", "A b"])
     assert refused.exit_code == 2 and "--agent" in refused.output and "aosk_" not in refused.output
+
+    limited = ["gateway", "api-key", "laptop", "--rate-limit", "10"]
+    text = runner.invoke(cli, limited).stdout
+    entry = tomllib.loads(text[text.index("[[gateway") :])["gateway"]["http"]["api_keys"][0]
+    assert entry["rate_limit_per_minute"] == 10 and "agents" not in entry
+    made = json.loads(runner.invoke(cli, [*limited, "--json"]).stdout)
+    assert made["rate_limit_per_minute"] == 10
+    assert runner.invoke(cli, [*limited[:-1], "0"]).exit_code == 2
 
     refused = runner.invoke(cli, ["gateway", "api-key", 'a"b'])
     assert refused.exit_code == 2 and "aosk_" not in refused.output

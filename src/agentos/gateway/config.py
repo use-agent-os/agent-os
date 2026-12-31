@@ -3110,7 +3110,9 @@ class GatewayApiKeyConfig(BaseModel):
 
     ``agentos gateway api-key <name>`` makes a key and prints the entry.
     ``agents`` limits the key to those agent ids; unset allows every agent. An
-    id no enabled agent has opens nothing.
+    id no enabled agent has opens nothing. ``rate_limit_per_minute`` caps the
+    completion requests made with the key; unset, only the limits every client
+    has apply.
     """
 
     model_config = ConfigDict(extra="forbid")
@@ -3118,6 +3120,7 @@ class GatewayApiKeyConfig(BaseModel):
     name: str = Field(pattern=r"^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$")
     key_hash: str
     agents: list[str] | None = None
+    rate_limit_per_minute: int | None = Field(default=None, ge=1)
 
     @field_validator("agents")
     @classmethod

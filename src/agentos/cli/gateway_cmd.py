@@ -1044,7 +1044,13 @@ def restart_gateway(
     _emit_lifecycle_result(result, json_output=json_output)
 
 
-def make_api_key(*, name: str, json_output: bool, agents: list[str] | None = None) -> None:
+def make_api_key(
+    *,
+    name: str,
+    json_output: bool,
+    agents: list[str] | None = None,
+    rate_limit: int | None = None,
+) -> None:
     """Print a new API key, once, and the entry that lets it in. Writes nothing."""
     from pydantic import ValidationError
 
@@ -1053,7 +1059,12 @@ def make_api_key(*, name: str, json_output: bool, agents: list[str] | None = Non
 
     key, key_hash = new_api_key()
     try:
-        entry = GatewayApiKeyConfig(name=name, key_hash=key_hash, agents=agents or None)
+        entry = GatewayApiKeyConfig(
+            name=name,
+            key_hash=key_hash,
+            agents=agents or None,
+            rate_limit_per_minute=rate_limit,
+        )
     except ValidationError as exc:
         about_agents = exc.errors()[0]["loc"][0] == "agents"
         typer.echo(
@@ -1065,8 +1076,8 @@ def make_api_key(*, name: str, json_output: bool, agents: list[str] | None = Non
         )
         raise typer.Exit(2) from exc
     if json_output:
-        limit = {"agents": entry.agents} if entry.agents else {}
-        typer.echo(json.dumps({"name": name, "key": key, "key_hash": key_hash, **limit}))
+        limits = entry.model_dump(exclude={"name", "key_hash"}, exclude_none=True)
+        typer.echo(json.dumps({"name": name, "key": key, "key_hash": key_hash, **limits}))
         return
     typer.echo(f"API key (shown once, give it to the client): {key}")
     typer.echo("")
@@ -1077,3 +1088,5 @@ def make_api_key(*, name: str, json_output: bool, agents: list[str] | None = Non
     typer.echo(f'key_hash = "{key_hash}"')
     if entry.agents:
         typer.echo(f"agents = {json.dumps(entry.agents)}")
+    if entry.rate_limit_per_minute is not None:
+        typer.echo(f"rate_limit_per_minute = {entry.rate_limit_per_minute}")
