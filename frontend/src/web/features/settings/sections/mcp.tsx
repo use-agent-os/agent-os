@@ -141,8 +141,9 @@ function useMcpStatus() {
 
 /**
  * The section's editor, with the follow-up a saved server list needs: forget
- * the OAuth tokens of removed or renamed servers, disconnect everything when
- * the runtime is paused, and connect the servers that were added or changed.
+ * the OAuth tokens of servers that were removed, renamed or given another URL,
+ * disconnect everything when the runtime is paused, and connect the servers
+ * that were added or changed.
  */
 function useMcpEditor(): ConfigEditor {
   const editor = useConfigEditor()
@@ -154,16 +155,17 @@ function useMcpEditor(): ConfigEditor {
     const after = asServers(editor.value('mcp.servers'))
     const enabled = Boolean(editor.value('mcp.enabled'))
     if (!(await saved())) return false
-    const kept = new Set(after.map((s) => s.name))
     const settle = (calls: Promise<unknown>[]) => Promise.allSettled(calls)
     await settle(
       before
-        .filter((s) => !kept.has(s.name))
-        .map((s) =>
-          rpc
-            .call('mcp.oauth.clear', { name: s.name })
-            .catch(() => rpc.call('mcp.disconnect', { name: s.name })),
-        ),
+        .filter((s) => !after.some((a) => a.name === s.name && (a.url ?? '') === (s.url ?? '')))
+        .map((s) => {
+          const disconnect = () => rpc.call('mcp.disconnect', { name: s.name })
+          // Tokens are kept by name and URL, and the gateway no longer has this entry.
+          return s.url
+            ? rpc.call('mcp.oauth.clear', { name: s.name, url: s.url }).catch(disconnect)
+            : disconnect()
+        }),
     )
     if (!enabled) {
       await settle(after.map((s) => rpc.call('mcp.disconnect', { name: s.name })))

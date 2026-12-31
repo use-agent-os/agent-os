@@ -775,7 +775,8 @@ when Settings closes.
   server keeps its settings and is never connected. **Disconnect** is for now
   only: the server stays enabled, and the gateway connects it again when it
   next starts. If the configuration changed while you were editing, the page
-  says so and saves only after you confirm. To add or edit a server, change
+  says so and saves only after you confirm. Removing a server also deletes its
+  saved sign-in. To add or edit a server, change
   its tool filter or sign in to it, use **Open web console**.
 - **Agents** is the Web UI's Agents screen inside the app: every agent the
   gateway runs under a summary strip (agents, custom, switched off), each

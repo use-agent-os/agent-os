@@ -170,6 +170,12 @@ function mcpRpc() {
     .handle('mcp.oauth.start', { authorizationUrl: 'https://auth.example.com/authorize?x=1' })
 }
 
+/** As the gateway: after the save the entry is gone, so its name alone is not enough. */
+function clearSignIn({ url }: Record<string, unknown>) {
+  if (!url) throw new Error('MCP server not found: remote')
+  return { cleared: true }
+}
+
 describe('Settings › MCP: servers first, presets in Add server', () => {
   const RISK = /act on a real brokerage account/
   const trading = {
@@ -339,7 +345,7 @@ describe('Settings › MCP', () => {
 
   it('stages a removal and saves it through the save bar', async () => {
     const user = userEvent.setup()
-    const rpc = mcpRpc().handle('config.patch', {}).handle('mcp.oauth.clear', {})
+    const rpc = mcpRpc().handle('config.patch', {}).handle('mcp.oauth.clear', clearSignIn)
     renderShell('/settings/mcp', rpc)
     await user.click(await screen.findByRole('button', { name: 'Remove remote' }))
     await user.click(
@@ -352,7 +358,49 @@ describe('Settings › MCP', () => {
         { patches: { 'mcp.servers': [] }, expectedRevision: 'r1' },
       ]),
     )
-    await waitFor(() => expect(rpc.callsTo('mcp.oauth.clear')).toEqual([{ name: 'remote' }]))
+    await waitFor(() =>
+      expect(rpc.callsTo('mcp.oauth.clear')).toEqual([{ name: 'remote', url: remote.url }]),
+    )
+    expect(rpc.callsTo('mcp.disconnect')).toEqual([])
+  })
+
+  it.each([
+    ['Name', 'renamed', 1],
+    ['Server URL', 'https://mcp2.example.com/mcp', 1],
+    ['Tool timeout (seconds)', '60', 0],
+  ])('forgets the old sign-in after a save that changes %s to %s: %i', async (label, text, n) => {
+    const user = userEvent.setup()
+    const rpc = mcpRpc().handle('config.patch', {}).handle('mcp.oauth.clear', clearSignIn)
+    rpc.handle('mcp.connect', { connected: true })
+    renderShell('/settings/mcp', rpc)
+    await user.click(await screen.findByRole('button', { name: 'Edit remote' }))
+    const dialog = within(await screen.findByRole('dialog', { name: 'Edit MCP server' }))
+    await user.clear(dialog.getByLabelText(label))
+    await user.type(dialog.getByLabelText(label), text)
+    await user.click(dialog.getByRole('button', { name: 'Apply' }))
+    expect(rpc.callsTo('mcp.oauth.clear')).toEqual([])
+    await user.click(await screen.findByRole('button', { name: 'Save' }))
+    await waitFor(() => expect(rpc.callsTo('mcp.connect')).toHaveLength(1))
+    expect(rpc.callsTo('mcp.oauth.clear')).toEqual(
+      Array(n).fill({ name: 'remote', url: remote.url }),
+    )
+    expect(rpc.callsTo('mcp.disconnect')).toEqual([])
+  })
+
+  it('forgets no sign-in when the save fails', async () => {
+    const user = userEvent.setup()
+    const rpc = mcpRpc().handle('mcp.oauth.clear', clearSignIn)
+    rpc.handle('config.patch', () => {
+      throw new Error('disk full')
+    })
+    renderShell('/settings/mcp', rpc)
+    await user.click(await screen.findByRole('button', { name: 'Remove remote' }))
+    await user.click(
+      within(await screen.findByRole('alertdialog')).getByRole('button', { name: 'Remove' }),
+    )
+    await user.click(await screen.findByRole('button', { name: 'Save' }))
+    expect(await screen.findByText(/disk full/)).toBeInTheDocument()
+    expect(rpc.callsTo('mcp.oauth.clear')).toEqual([])
   })
 
   it('stages an added stdio server and saves the whole server list', async () => {
