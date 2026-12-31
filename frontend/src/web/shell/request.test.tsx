@@ -486,63 +486,23 @@ describe('the command', () => {
       },
     })
 
-  it('draws a warning whole, and only the first part of a very long one until it is opened', async () => {
-    const user = userEvent.setup()
-    const warning = `apply_patch changes ${'\u0628'.repeat(LIMIT - 20)}`
-    const { unmount } = renderWeb(<ApprovalCard item={gate(warning)} />)
-    expect(screen.getByRole('note')).toHaveTextContent(warning)
+  // The gate's words stand before, between and after what an agent or a repository chose.
+  it('never cuts a warning, wherever the words of the gate stand in it', () => {
+    const files = (n: number) => Array.from({ length: n }, (_, i) => `out/part-${i}.o`).join(', ')
+    const warning =
+      `This command comes from the repository, not from the agent. It is given ${files(500)}; ` +
+      `these directories are linked to the main checkout: ${files(500)}. ` +
+      'Approve it only if you trust this repository.'
+    expect(warning.length).toBeGreaterThan(14_000)
+    renderWeb(<ApprovalCard item={gate(warning)} />)
+    expect(screen.getByRole('note').textContent).toBe(warning)
+    expect(within(screen.getByRole('note')).queryByRole('button')).toBeNull()
     expect(screen.queryByRole('button', { name: /^Show all/ })).toBeNull()
-    unmount()
-
-    const long = `${warning}${'\u0628'.repeat(400)}, /etc/passwd`
-    renderWeb(<ApprovalCard item={gate(long)} />)
-    const note = screen.getByRole('note')
-    // The first part, the button, the end, and a stop for Tab.
-    const [box, all, end] = [...note.children] as HTMLElement[]
-    expect(note.children).toHaveLength(3)
-    expect(box!.textContent).toBe(`${warning}…`)
-    expect(box).toHaveAttribute('tabindex', '0')
-    expect(all).toHaveAccessibleName('Show all 10,413 characters of the warning')
-    expect(all).toHaveTextContent('Show all 10,413 characters')
-    expect(end!.textContent).toBe(`…${long.slice(-300)}`)
-    for (let round = 0; round < 2; round += 1) {
-      await user.click(all!)
-      // Once, whole, without its end again.
-      expect(box!.textContent).toBe(long)
-      expect(note.textContent).toBe(`${long}Show less`)
-      await user.click(all!)
-      expect(box!.textContent).toBe(`${warning}…`)
-      expect(note.lastElementChild!.textContent).toBe(`…${long.slice(-300)}`)
-    }
-  })
-
-  // An agent chooses what stands before these words of the gate.
-  const PRICE = ' for an estimated ~$0.27, above the $0.10 agents may spend per run without asking.'
-  const TRUST = '. Approve it only if you trust this repository at that commit and those files.'
-  it.each([
-    ['the price of a flow', `Runs the Image Flow 'Poster (size=${'auto. '.repeat(1800)})'`, PRICE],
-    ['the last word on a setup command', `It reads ${'scripts/setup.sh, '.repeat(600)}x`, TRUST],
-    ['the end without a blank', 'x'.repeat(LIMIT), 'y'.repeat(300)],
-    ['an end just over the limit', 'x '.repeat(LIMIT / 2 - 40), PRICE],
-  ])('keeps %s in sight', (_, before, words) => {
-    const text = `${before}${words}`.trim()
-    expect(text.length).toBeGreaterThan(LIMIT)
-    renderWeb(<ApprovalCard item={gate(text)} />)
-    const [box, , end] = [...screen.getByRole('note').children].map((e) => e.textContent!)
-    expect(end!.endsWith(words)).toBe(true)
-    expect(end!.length).toBeGreaterThan(300)
-    expect(end!.length).toBeLessThanOrEqual(401)
-    // Both are of the text, the end from the start of a word, and nothing stands twice.
-    const [first, last] = [box!.slice(0, -1), end!.slice(1)]
-    expect(`${box!.at(-1)}${end![0]}`).toBe('……')
-    expect(text.startsWith(first) && text.endsWith(last)).toBe(true)
-    if (/\s/.test(before.slice(-300))) expect(text.at(-last.length - 1)).toMatch(/\s/)
-    expect(first.length + last.length).toBeLessThanOrEqual(text.length)
   })
 
   // One run of joined letters is what a browser needs seconds for.
   it.each<[string, Approval, string]>([
-    ['a warning', gate('\u0628'.repeat(9000)), '.req-warning'],
+    ['a warning', gate('\u0628'.repeat(100_000)), '.req-warning'],
     ['the question of a coding agent', question('\u0628'.repeat(9000)), '.req-body p'],
     [
       'the agent asked for',
@@ -553,7 +513,7 @@ describe('the command', () => {
     renderWeb(<ApprovalCard item={item} />)
     const pieces = [...document.querySelector(where)!.childNodes].map((e) => e.textContent!.length)
     expect(Math.max(...pieces)).toBeLessThanOrEqual(1000)
-    expect(drawn(where)).toContain('\u0628'.repeat(9000))
+    expect(drawn(where)).toContain('\u0628'.repeat(where === '.req-warning' ? 100_000 : 9000))
   })
 
   it('ends no piece inside a word, or the text would wrap in another place', () => {
@@ -597,23 +557,17 @@ describe('the command', () => {
   })
 
   it('cuts a letter with thousands of accents, but no character in two', () => {
-    renderWeb(<ApprovalCard item={gate(`e${'\u{1d165}'.repeat(LIMIT)}`)} />)
+    renderWeb(<ApprovalCard item={ask({ command: `e${'\u{1d165}'.repeat(LIMIT)}` })} />)
     // `e` and 4,999 marks of two units each: one more would be half of one.
-    expect(drawn('.req-warning > pre')).toBe(`e${'\u{1d165}'.repeat(4999)}…`)
-  })
-
-  it('begins the end of a warning before an emoji, not in it', () => {
-    renderWeb(<ApprovalCard item={gate(`${'x'.repeat(LIMIT)}${FAMILY}${'y'.repeat(297)}`)} />)
-    expect(drawn('.req-warning > p')).toBe(`…${FAMILY}${'y'.repeat(297)}`)
+    expect(drawn('.req-cmd > pre')).toBe(`e${'\u{1d165}'.repeat(4999)}…`)
   })
 
   it('cuts without Intl.Segmenter too, between whole characters', () => {
     vi.stubGlobal('Intl', { ...Intl, NumberFormat: Intl.NumberFormat })
     expect('Segmenter' in Intl).toBe(false)
-    renderWeb(<ApprovalCard item={gate(`${'\u{1f600}'.repeat(LIMIT)}x`)} />)
+    renderWeb(<ApprovalCard item={ask({ command: `x${'\u{1f600}'.repeat(LIMIT)}` })} />)
     vi.unstubAllGlobals()
-    expect(drawn('.req-warning > pre')).toBe(`${'\u{1f600}'.repeat(LIMIT / 2)}…`)
-    expect(drawn('.req-warning > p')).toBe(`…${'\u{1f600}'.repeat(150)}x`)
+    expect(drawn('.req-cmd > pre')).toBe(`x${'\u{1f600}'.repeat(4999)}…`)
     expect(screen.getByRole('button', { name: 'Deny' })).toBeEnabled()
   })
 

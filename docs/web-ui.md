@@ -1983,9 +1983,7 @@ other value. The full arguments in Settings › Approvals mask nothing. A comman
 list of variables that needs more room than five lines says how long it is: **Show
 all 24 lines** opens it in place. Of one with more than 10,000 characters only the
 first part is drawn before that, with `…` at its end, and the button gives the
-characters. A warning is there in full, unless it has more than 10,000 characters:
-then it is cut in the same way, and its end stays in sight below the button.
-**Allow once** and the
+characters. The gate's warning is never cut. **Allow once** and the
 other ways to allow are at the start of the row, **Add a reason** and **Deny** at
 its end. Where the card is narrow, on a phone and in the tray, they stand in columns
 with **Deny** first; Tab follows what one sees in both. **Add a reason** opens a

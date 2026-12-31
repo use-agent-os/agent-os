@@ -116,13 +116,6 @@ const LINES = 5
 /** The characters that are in the page before it is opened: more take long to lay out. */
 const DRAWN = 10_000
 
-/** What a button that opens a part says of it, where it is not the command. */
-const OF = {
-  command: null,
-  context: 'webShell.trayShowAllContext',
-  warning: 'webShell.trayShowAllWarning',
-} as const
-
 /**
  * What the request is about. A long one is cut and says so in words, as a fade alone
  * does not show over empty lines; it opens in place.
@@ -130,17 +123,14 @@ const OF = {
 function Cut({
   length,
   action,
-  part = 'command',
-  end,
+  context = false,
   children,
 }: {
   /** How many characters there are. */
   length: number
   action?: ReactNode
-  /** Below the command and smaller: its folder and its variables, or the gate's warning. */
-  part?: keyof typeof OF
-  /** Below the button until it is opened: the end, where that has to stay in sight. */
-  end?: string
+  /** Its folder and its variables, below it and smaller. */
+  context?: boolean
   /** What is drawn of it, all or the first part. */
   children: (all: boolean) => ReactNode
 }) {
@@ -181,15 +171,12 @@ function Cut({
     ? t('webShell.trayShowAllLong', { count: length.toLocaleString('en-US') })
     : t('webShell.trayShowAll', { count: lines })
   return (
-    <div
-      role={part === 'warning' ? 'note' : undefined}
-      className={cn('req-cmd', part !== 'command' && `req-${part}`)}
-    >
+    <div className={cn('req-cmd', context && 'req-context')}>
       <pre
         ref={measure}
         id={id}
         // A stop for Tab, except for a line or two that cannot scroll.
-        tabIndex={part === 'context' && !cut ? undefined : 0}
+        tabIndex={context && !cut ? undefined : 0}
         className="scroll-contained"
         data-copy={action ? '' : undefined}
         data-open={open || undefined}
@@ -202,14 +189,13 @@ function Cut({
           type="button"
           aria-expanded={open}
           aria-controls={id}
-          aria-label={open || !OF[part] ? undefined : t(OF[part], { all })}
+          aria-label={context && !open ? t('webShell.trayShowAllContext', { all }) : undefined}
           onClick={() => setOpen(!open)}
           className="req-all target"
         >
           {open ? t('webShell.trayShowLess') : all}
         </button>
       ) : null}
-      {end && !open ? <p>{end}</p> : null}
     </div>
   )
 }
@@ -241,31 +227,15 @@ export function RequestCommand({ text, action }: { text: string; action?: ReactN
   )
 }
 
-/** The characters of a long warning's end that stay in sight, or a few more. */
-const END = 300
-
 /**
- * What the gate warns of. A warning mixes the gate's words with text an agent chose, in
- * either order, so neither its beginning nor its end is ever out of sight: the files of
- * a patch come after what the gate says, the price of a flow after a name that holds the
- * agent's own settings.
+ * What the gate warns of. It is never cut, because the page cannot tell the gate's words
+ * from those an agent or a repository chose.
  */
 export const RequestWarning = memo(function RequestWarning({ text }: { text: string }) {
-  if (text.length <= DRAWN) {
-    return (
-      <p role="note" className="req-warning">
-        {inPieces(text)}
-      </p>
-    )
-  }
-  const last = text.length - END
-  // From the start of a word, if one starts near.
-  const blank = text.slice(last - 100, last).search(/\s\S*$/)
-  const from = blank < 0 ? seam(text, last) : last - 100 + blank + 1
   return (
-    <Cut length={text.length} part="warning" end={`…${text.slice(from)}`}>
-      {(all) => <CommandText text={all ? text : firstPart(text, Math.min(DRAWN, from))} />}
-    </Cut>
+    <p role="note" className="req-warning">
+      {inPieces(text)}
+    </p>
   )
 })
 
@@ -292,7 +262,7 @@ export const RequestContext = memo(function RequestContext({ lines }: { lines: C
     return { length, first }
   }, [lines])
   return (
-    <Cut length={length} part="context">
+    <Cut length={length} context>
       {(all) => (all ? lines : first).map((line, i) => <OneLine key={i} {...line} />)}
     </Cut>
   )
