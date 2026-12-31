@@ -219,6 +219,12 @@ def _looks_binary(raw: bytes, p: Path) -> str | None:
     return None
 
 
+def _path_changed_error(tool_name: str, original_path: str) -> SafeToolError:
+    return SafeToolError(
+        f"{tool_name} blocked: {original_path} changed while it was being read; read it again"
+    )
+
+
 def _read_binary_sample(p: Path, size: int = 8192) -> bytes:
     with os.fdopen(open_checked(p), "rb") as fh:
         return fh.read(size)
@@ -709,9 +715,7 @@ async def read_file(
     try:
         return await _read_checked_file(p, path, offset=offset, limit=limit)
     except PathChangedError as exc:
-        raise SafeToolError(
-            f"read_file blocked: {path} changed while it was being read; read it again"
-        ) from exc
+        raise _path_changed_error("read_file", path) from exc
 
 
 async def _read_checked_file(p: Path, path: str, *, offset: int | None, limit: int | None) -> str:
@@ -772,10 +776,12 @@ async def read_spreadsheet(
     limit: int | None = None,
 ) -> str:
     p = _resolve_path(path)
-    blocked = _sensitive_access_block("read_spreadsheet", p, path)
+    # Checked and read where it leads; the name and type stay those of ``p``.
+    source = p.resolve()
+    blocked = _sensitive_access_block("read_spreadsheet", source, path)
     if blocked is not None:
         return json.dumps(blocked)
-    _gate_workspace_strict_read("read_spreadsheet", p, path)
+    _gate_workspace_strict_read("read_spreadsheet", source, path)
     if not p.exists():
         raise FileNotFoundError(f"File not found: {path}")
     if not p.is_file():
@@ -786,15 +792,18 @@ async def read_spreadsheet(
     row_limit = limit if limit and limit > 0 else 200
     loop = asyncio.get_running_loop()
 
-    if ext in {".csv", ".tsv"}:
-        delimiter = "\t" if ext == ".tsv" else ","
-        sheets = await loop.run_in_executor(None, _read_delimited_rows, p, delimiter)
-    elif ext == ".xlsx":
-        sheets = await loop.run_in_executor(None, _read_xlsx_sheets, p)
-    else:
-        raise ToolError(
-            f"Unsupported spreadsheet format: {ext or '(none)'}. Use .csv, .tsv, or .xlsx."
-        )
+    try:
+        if ext in {".csv", ".tsv"}:
+            delimiter = "\t" if ext == ".tsv" else ","
+            sheets = await loop.run_in_executor(None, _read_delimited_rows, p, delimiter, source)
+        elif ext == ".xlsx":
+            sheets = await loop.run_in_executor(None, _read_xlsx_sheets, p, source)
+        else:
+            raise ToolError(
+                f"Unsupported spreadsheet format: {ext or '(none)'}. Use .csv, .tsv, or .xlsx."
+            )
+    except PathChangedError as exc:
+        raise _path_changed_error("read_spreadsheet", path) from exc
 
     selected = _select_spreadsheet_sheets(sheets, sheet)
     return await loop.run_in_executor(
@@ -813,9 +822,13 @@ async def read_spreadsheet(
 _CSV_FIELD_LIMIT_LOCK = threading.Lock()
 
 
-def _read_delimited_rows(path: Path, delimiter: str) -> list[tuple[str, dict[int, list[str]], int]]:
+def _read_delimited_rows(
+    path: Path, delimiter: str, source: Path | None = None
+) -> list[tuple[str, dict[int, list[str]], int]]:
+    """*source* is where *path* was checked to lead (default: where it leads now)."""
     try:
-        text = path.read_text(encoding="utf-8-sig")
+        with os.fdopen(open_checked(source or path.resolve()), encoding="utf-8-sig") as handle:
+            text = handle.read()
     except UnicodeDecodeError as exc:
         raise ToolError(f"Cannot read spreadsheet as UTF-8 text: {path}") from exc
 
@@ -840,9 +853,15 @@ def _read_delimited_rows(path: Path, delimiter: str) -> list[tuple[str, dict[int
     return [(path.name, rows, len(parsed))]
 
 
-def _read_xlsx_sheets(path: Path) -> list[tuple[str, dict[int, list[str]], int]]:
+def _read_xlsx_sheets(
+    path: Path, source: Path | None = None
+) -> list[tuple[str, dict[int, list[str]], int]]:
+    """*source* is as for :func:`_read_delimited_rows`."""
     try:
-        with zipfile.ZipFile(path) as zf:
+        with (
+            os.fdopen(open_checked(source or path.resolve()), "rb") as handle,
+            zipfile.ZipFile(handle) as zf,
+        ):
             names = set(zf.namelist())
             if "xl/workbook.xml" not in names:
                 raise ToolError(f"Invalid .xlsx workbook: missing xl/workbook.xml in {path}")
