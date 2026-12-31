@@ -47,7 +47,14 @@ import {
   trackScrollEdges,
 } from './RequestCard'
 import { RequestOrigin } from './RequestOrigin'
-import { askedBy, askedFor, claimedAgent, commandContext, requestSentence } from './request-words'
+import {
+  askedBy,
+  askedFor,
+  callerClaims,
+  commandContext,
+  requestSentence,
+  viaRpc,
+} from './request-words'
 import { pathToSessionKey } from './session-url'
 import { usePhone } from './use-media-query'
 
@@ -168,7 +175,6 @@ export function ApprovalCard({
     ? askedBy(ask.agent || t('webShell.questionAgent'), 'webShell.questionFrom')
     : requestSentence(item)
   const forAgent = askedFor(item)
-  const claimed = claimedAgent(item)
   const context = commandContext(item)
 
   return (
@@ -208,8 +214,14 @@ export function ApprovalCard({
           <span>{t('webShell.traySession', { session: item.sessionKey })}</span>
         ) : null}
       </p>
-      {item.sessionKey && !onScreen ? <RequestOrigin sessionKey={item.sessionKey} /> : null}
-      {claimed ? <p className="req-note">{t('webShell.askedClaim', { agent: claimed })}</p> : null}
+      {item.sessionKey && !onScreen && !viaRpc(item) ? (
+        <RequestOrigin sessionKey={item.sessionKey} />
+      ) : null}
+      {callerClaims(item).map((claim) => (
+        <p key={claim} className="req-note">
+          {claim}
+        </p>
+      ))}
       {forAgent ? <p className="req-note">{t('webShell.askedFor', { agent: forAgent })}</p> : null}
       {ask ? (
         <div className="req-body">
@@ -242,16 +254,7 @@ export function ApprovalCard({
           }
         />
       ) : null}
-      {command && context ? (
-        <p
-          ref={trackScrollEdges}
-          // A stop for Tab only where it may scroll.
-          tabIndex={context.length > 200 ? 0 : undefined}
-          className="req-note req-context scroll-contained"
-        >
-          {context}
-        </p>
-      ) : null}
+      {command && context ? <RequestCommand key={context} text={context} context /> : null}
       {gateWarning ? (
         <p role="note" className="req-warning">
           {gateWarning}

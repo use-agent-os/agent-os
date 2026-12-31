@@ -2,10 +2,21 @@ import { useQuery } from '@tanstack/react-query'
 import { useRpc } from '@/app/providers'
 import { t } from '@/i18n'
 import '@/i18n/en/webShell'
+import { clip } from './request-words'
 import { fetchSessions, SESSIONS_QUERY_KEY } from './session-data'
 import { keyLabel, sessionChannel, sessionTitle } from './session-list'
 
-const capital = (text: string) => text.charAt(0).toUpperCase() + text.slice(1)
+const NAMES: Record<string, string> = {
+  github: 'GitHub',
+  msteams: 'MS Teams',
+  whatsapp: 'WhatsApp',
+}
+
+function channelName(channel: string): string {
+  if (channel === 'webchat') return t('webShell.originWebchat')
+  const name = clip(channel, 24)
+  return NAMES[channel] ?? name.charAt(0).toUpperCase() + name.slice(1)
+}
 
 /**
  * Where a request of another session comes from, in one quiet line: its channel and
@@ -21,7 +32,6 @@ export function RequestOrigin({ sessionKey }: { sessionKey: string }) {
   })
   const row = data?.rows.find((r) => r.key === sessionKey)
   const channel = sessionChannel(row ?? { key: sessionKey })
-  const name = channel === 'webchat' ? t('webShell.originWebchat') : capital(channel)
   const label = keyLabel(sessionKey)
   const title = row
     ? sessionTitle(row)
@@ -30,7 +40,7 @@ export function RequestOrigin({ sessionKey }: { sessionKey: string }) {
       : label
   return (
     <p className="req-note req-origin" title={sessionKey}>
-      {t('webShell.askedFrom', { channel: name, title })}
+      {t('webShell.askedFrom', { channel: channelName(channel), title: clip(title, 120) })}
     </p>
   )
 }

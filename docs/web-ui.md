@@ -1954,13 +1954,17 @@ the Inbox) begins with a sentence that says who wants what: "**builder** wants t
 run a command", "wants to write a file", "wants to run an Image Flow". A tool the
 console has no sentence for is named. Of a request made over the gateway's API
 the card tells only the tool the caller named ("A connected program wants to use
-deploy"), and an agent's name in it as the caller's word. **Details** at the end
+deploy"), and the agent and the session it names as the caller's word, since the
+gateway does not say who called. **Details** at the end
 of that line shows the tool's name and the session. When the request is not of
 the chat on screen, a line says where it comes from, such as *Telegram · Ops
 group*, beside **Open session**. The command stands below, with **Copy command**,
 then the folder it runs in and the variables it is given, then the gate's
-warning. A command longer than five lines says how long it is: **Show all 24
-lines** opens it in place. **Allow once** and the other ways to allow are at the
+warning. Each variable has a line of its own, with line breaks and control
+characters in it drawn as signs. A value whose name says that it is a secret, such
+as `API_TOKEN` or `DB_PASSWORD`, shows only its length; its name, and every other
+value, is always there to read. A command or a list of variables longer than five
+lines says how long it is: **Show all 24 lines** opens it in place. **Allow once** and the other ways to allow are at the
 start of the row, **Add a reason** and **Deny** at its end. Where the card is
 narrow, on a phone and in the tray, they stand in columns with **Deny** first; Tab
 follows what one sees in both. **Add a reason** opens a field and closes it again;

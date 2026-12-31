@@ -98,7 +98,16 @@ const LINES = 5
  * What the request is about. A long one is cut and says so in words, as a fade alone
  * does not show over empty lines; it opens in place.
  */
-export function RequestCommand({ text, action }: { text: string; action?: ReactNode }) {
+export function RequestCommand({
+  text,
+  action,
+  context = false,
+}: {
+  text: string
+  action?: ReactNode
+  /** Its folder and its variables, below it and smaller. */
+  context?: boolean
+}) {
   const id = useId()
   const [lines, setLines] = useState(0)
   const [open, setOpen] = useState(false)
@@ -118,11 +127,12 @@ export function RequestCommand({ text, action }: { text: string; action?: ReactN
     }
   }, [])
   return (
-    <div className="req-cmd">
+    <div className={cn('req-cmd', context && 'req-context')}>
       <pre
         ref={measure}
         id={id}
-        tabIndex={0}
+        // A stop for Tab, except for a line or two that cannot scroll.
+        tabIndex={context && lines <= LINES ? undefined : 0}
         className="scroll-contained"
         data-copy={action ? '' : undefined}
         data-open={open || undefined}
@@ -135,6 +145,9 @@ export function RequestCommand({ text, action }: { text: string; action?: ReactN
           type="button"
           aria-expanded={open}
           aria-controls={id}
+          aria-label={
+            context && !open ? t('webShell.trayShowAllContext', { count: lines }) : undefined
+          }
           onClick={() => setOpen(!open)}
           className="req-all target"
         >

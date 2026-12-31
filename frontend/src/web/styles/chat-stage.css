@@ -460,7 +460,7 @@
     background: var(--pane-bg);
   }
   /* The panel keeps within the room there is: the requests give way first, down to a
-   * head and a line, then the field, down to a line of its own, the toolbar never.
+   * head of two lines and a line of the command, then the field, down to a line of its own, the toolbar never.
    * What gives way scrolls. */
   .chat-composer > *,
   .chat-foot > * {
@@ -469,8 +469,11 @@
   .chat-composer > .req-dock,
   .chat-foot > .chat-queue {
     flex-shrink: 1000;
-    min-height: 4.5rem;
+    min-height: 6.5rem;
     overflow-y: auto;
+  }
+  .chat-foot > .chat-queue {
+    min-height: 2.5rem;
   }
   .chat-composer > .chat-composer-input {
     flex-shrink: 1;
@@ -484,7 +487,7 @@
   }
   .chat-composer > :is(.chat-tray, .chat-slash) {
     flex-shrink: 10;
-    min-height: 3.5rem;
+    min-height: 3rem;
     overflow-y: auto;
   }
   .chat-composer[data-size='hero'] {

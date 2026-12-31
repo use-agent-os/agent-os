@@ -1,6 +1,7 @@
-import { t } from '@/i18n'
+import { t, tPlural } from '@/i18n'
 import '@/i18n/en/webShell'
 import type { MessageKey } from '@/i18n/types'
+import { namesSecret } from '@/lib/credential-name'
 import { agentOfSessionKey } from '@/lib/session-panel/session-rows'
 import type { Approval } from '@/services/approval-monitor'
 
@@ -63,6 +64,7 @@ export function clip(name: string, max: number): string {
 }
 const WHO_MAX = 40
 const TOOL_MAX = 60
+const SESSION_MAX = 80
 
 /** A sentence whose only gap is the name. */
 export function askedBy(name: string, key: MessageKey): RequestSentence {
@@ -76,11 +78,9 @@ export function requestSentence(item: Approval): RequestSentence {
   const tool = clip(item.toolName || item.title || item.namespace || 'exec', TOOL_MAX)
   const plugin = clip(text(params.pluginId), TOOL_MAX)
   if (viaRpc(item)) {
-    // The words are the caller's, so none of the lines that say what a tool does. An
-    // agent's own connection cannot name an agent; the gateway binds it to its session.
-    const name =
-      (!item.agent && agentOfSessionKey(item.sessionKey ?? '')) || t('webShell.askerProgram')
-    const who = clip(name, WHO_MAX)
+    // The words are the caller's, the agent and the session too: none of the lines that
+    // say what a tool does, and no name but the tool's (`callerClaims` has the others).
+    const who = t('webShell.askerProgram')
     return item.namespace === 'plugin'
       ? { who, text: t('webShell.askPermissionsFor', { agent: WHO, plugin: plugin || tool }) }
       : { who, text: t('webShell.askTool', { agent: WHO, tool }) }
@@ -107,27 +107,49 @@ export function requestSentence(item: Approval): RequestSentence {
 }
 
 /** Asked for over the gateway's API (`requestedVia`), not by a tool's own gate. */
-function viaRpc(item: Approval): boolean {
+export function viaRpc(item: Approval): boolean {
   return (item.params as Record<string, unknown> | undefined)?.requestedVia === 'rpc'
 }
 
-/** The agent such a caller says it is or works for: a claim, never the sentence's name. */
-export function claimedAgent(item: Approval): string {
-  return viaRpc(item) ? clip(item.agent ?? '', WHO_MAX) : ''
+/** What such a caller says of itself, each marked as its word. */
+export function callerClaims(item: Approval): string[] {
+  if (!viaRpc(item)) return []
+  return [
+    item.agent ? t('webShell.askedClaim', { agent: clip(item.agent, WHO_MAX) }) : '',
+    item.sessionKey
+      ? t('webShell.askedClaimSession', { session: clip(item.sessionKey, SESSION_MAX) })
+      : '',
+  ].filter(Boolean)
 }
 
-/** Where a command runs and the variables it is given, as the gateway lists them. */
+const SIGNS: Record<string, string> = { '\n': '↵', '\r': '␍', '\t': '⇥' }
+
+const whole = (value: unknown): string =>
+  typeof value === 'string' ? value : (JSON.stringify(value) ?? '')
+
+/** One line of text in which nothing is out of sight: breaks, controls and direction marks. */
+function plain(value: unknown): string {
+  return whole(value).replace(
+    /[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/gu,
+    (c) => SIGNS[c] ?? `\\u{${c.codePointAt(0)!.toString(16)}}`,
+  )
+}
+
+/**
+ * Where a command runs and the variables it is given, as the gateway lists them, one in
+ * a line. A value whose name says it is a secret is masked, with its length.
+ */
 export function commandContext(item: Approval): string {
   const args = (item.args ?? {}) as Record<string, unknown>
   const env = args.env && typeof args.env === 'object' ? Object.entries(args.env) : []
-  return [
-    text(args.workdir) ? t('webShell.askedIn', { path: text(args.workdir) }) : '',
-    env.length > 0
-      ? t('webShell.askedWith', { vars: env.map(([k, v]) => `${k}=${String(v)}`).join('  ') })
-      : '',
-  ]
-    .filter(Boolean)
-    .join('\n')
+  const lines = env.map(([name, value]) => {
+    const shown = plain(value)
+    return namesSecret(name) && shown
+      ? tPlural('webShell.askedMasked', Array.from(whole(value)).length, { name: plain(name) })
+      : `${plain(name)}=${shown}`
+  })
+  if (text(args.workdir)) lines.unshift(t('webShell.askedIn', { path: plain(args.workdir) }))
+  return lines.join('\n')
 }
 
 /** The agent a subagent's coding agent asks for, as the gateway names it. */

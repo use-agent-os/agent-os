@@ -134,6 +134,10 @@ section + section .req:first-child::before,
   font-size: 0.75rem;
   line-height: 1.125rem;
 }
+/* Whole names, as they came: none turns its neighbour around. */
+.req-facts > span {
+  unicode-bidi: isolate;
+}
 .req-facts > span + span::before {
   content: ' · ';
 }
@@ -143,13 +147,6 @@ section + section .req:first-child::before,
   text-overflow: ellipsis;
   white-space: nowrap;
 }
-/* Where a command runs, and with what: a part of what is approved. */
-.req-context {
-  max-height: 5.625rem;
-  font-family: var(--font-mono);
-  white-space: pre-wrap;
-}
-
 /* ---- What it is about ------------------------------------------------------ */
 
 .req-body {
@@ -167,6 +164,16 @@ section + section .req:first-child::before,
   font-size: 0.9375rem;
   line-height: 1.5rem;
   white-space: pre-wrap;
+}
+/* Where a command runs, and with what: a part of what is approved. */
+.req-context {
+  margin-top: 4px;
+}
+.req-context > pre {
+  max-height: 6.1875rem;
+  color: var(--text-muted);
+  font-size: 0.75rem;
+  line-height: 1.125rem;
 }
 .req-cmd > pre[data-copy] {
   padding-right: 36px;
@@ -204,7 +211,7 @@ section + section .req:first-child::before,
     margin-block: -14px -9px;
     padding-top: 5px;
   }
-  .req-cmd {
+  .req-cmd:not(.req-context) {
     margin-top: 14px;
   }
   .req-cmd > .req-copy {
@@ -323,6 +330,10 @@ section + section .req:first-child::before,
 }
 :is(.req-dock, .req-list):is([data-scroll-fade='end'], [data-scroll-fade='both']) {
   --fade-end: 2.5rem;
+}
+/* Over the keyboard the dock may be hardly higher than that. */
+.req-dock:is([data-scroll-fade='end'], [data-scroll-fade='both']) {
+  --fade-end: 1.25rem;
 }
 .req-cmd > pre:is([data-scroll-fade='start'], [data-scroll-fade='both']) {
   --fade-start: 1rem;

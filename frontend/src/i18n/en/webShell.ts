@@ -139,6 +139,7 @@ export const webShell = defineNamespace('webShell', {
   trayAnnounce: 'Approval needed: {tool}',
   trayDetails: 'Details',
   trayShowAll: 'Show all {count} lines',
+  trayShowAllContext: 'Show all {count} lines of the folder and the variables',
   trayShowLess: 'Show less',
 
   // The head of a request: who wants what (request-words.ts). One line for each
@@ -149,9 +150,11 @@ export const webShell = defineNamespace('webShell', {
   askerSomePlugin: 'A plugin',
   askedFor: 'Asked for the agent {agent}',
   askedClaim: 'The caller says it is the agent {agent}',
+  askedClaimSession: 'The caller names the session {session}',
   askedFrom: '{channel} · {title}',
   askedIn: 'In {path}',
-  askedWith: 'With {vars}',
+  askedMasked_one: '{name}=•••••• ({count} character)',
+  askedMasked_other: '{name}=•••••• ({count} characters)',
   originWebchat: 'Web chat',
   askCommand: '{agent} wants to run a command',
   askCode: '{agent} wants to run code',
