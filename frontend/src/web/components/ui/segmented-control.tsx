@@ -51,11 +51,11 @@ export function SegmentedControl<V extends string>({
   const generated = React.useId()
   const group = name ?? generated
   const item = cn(
-    'target relative inline-flex cursor-pointer items-center justify-center gap-1.5 rounded-md font-medium whitespace-nowrap',
+    'target relative inline-flex cursor-pointer items-center justify-center gap-1.5 rounded-full font-medium whitespace-nowrap',
     'text-text-muted transition-colors duration-[var(--duration-fast)] hover:text-text',
     'data-[active=true]:text-text [&_svg]:size-4 [&_svg]:shrink-0',
     tone === 'accent' && 'data-[active=true]:text-accent',
-    size === 'sm' ? 'h-7 px-2.5 text-small' : 'h-8 px-3 text-ui',
+    size === 'sm' ? 'h-7 px-3 text-small' : 'h-8 px-3.5 text-ui',
     'has-[:disabled]:cursor-not-allowed has-[:disabled]:opacity-50 disabled:cursor-not-allowed disabled:opacity-50',
   )
   return (
@@ -64,8 +64,8 @@ export function SegmentedControl<V extends string>({
       role={kind === 'radio' ? 'radiogroup' : 'group'}
       data-segmented
       className={cn(
-        'glide-track inline-flex w-fit max-w-full flex-wrap items-center gap-0.5 rounded-control border border-border bg-surface-inset p-0.5 shadow-inset',
-        tone === 'accent' && '[--glide-bg:var(--accent-tint)]',
+        'glide-track segmented inline-flex w-fit max-w-full flex-wrap items-center gap-0.5 rounded-[20px] p-0.5',
+        tone === 'accent' && '[--glide-bg:var(--accent-soft)]',
         className,
       )}
       {...aria}

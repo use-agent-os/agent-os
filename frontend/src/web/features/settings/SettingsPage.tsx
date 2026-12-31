@@ -462,7 +462,7 @@ function SettingsSummary() {
               className="h-1.5 max-w-sm overflow-hidden rounded-full bg-surface-inset"
             >
               <div
-                className="h-full origin-left rounded-full bg-accent [background-image:var(--accent-gradient)] transition-[scale] duration-[var(--duration-slow)] ease-[var(--ease-out)]"
+                className="h-full origin-left rounded-full bg-accent transition-[scale] duration-[var(--duration-slow)] ease-[var(--ease-out)]"
                 style={{ scale: `${percent / 100} 1` }}
               />
             </div>

@@ -6,7 +6,7 @@ import { useRpc } from '@/app/providers'
 import { t } from '@/i18n'
 import '@/i18n/en/webSettings'
 import { useConnection } from '@/stores/connection'
-import { buttonVariants } from '@/web/components/ui/button'
+import { Button, buttonVariants } from '@/web/components/ui/button'
 import { UnlockBarHost } from '@/web/features/setup/UnlockBarHost'
 import { ShellBar } from './ShellBar'
 import { useShell } from './shell-store'
@@ -70,14 +70,15 @@ function FirstRunPrompt() {
       >
         {t('webSettings.setupPromptAction')}
       </Link>
-      <button
-        type="button"
+      <Button
+        size="icon-sm"
+        variant="ghost"
         aria-label={t('webSettings.setupPromptDismiss')}
         onClick={dismiss}
-        className="press target inline-flex size-7 items-center justify-center rounded-md text-text-muted hover:bg-surface-3 hover:text-text touch:size-11 [&_svg]:size-3.5"
+        className="text-text-muted hover:text-text"
       >
-        <X className="size-4" aria-hidden />
-      </button>
+        <X aria-hidden />
+      </Button>
     </ShellBar>
   )
 }

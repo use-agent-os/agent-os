@@ -1,6 +1,6 @@
 /* The conversation thread (chat v2): turns, the reply identity line, the
  * message actions, the activity block, the thinking indicator, the failed
- * turn card, transcript cards, the approval dock and the side panel.
+ * turn card, transcript cards and the side panel.
  * Imported by the transcript and panel components (chat chunk only).
  *
  * Motion rules: transform/opacity (plus grid rows) only, token durations
@@ -12,14 +12,10 @@
 @layer components {
   /* ---- Shape ------------------------------------------------------------ */
 
-  /* One shape language for the whole chat, shared with the composer card:
-   * large-radius cards, round icon tiles and pill actions. Buttons inside a
-   * chat card read as pills (the same family as the composer's chips). */
-  /* The radii (--chat-radius-card, --chat-radius-inner) are set in shell.css,
-   * so the frame around the chat shares them. */
-  :where(.chat-card, .chat-turn-error, .chat-approval, .chat-side-head) :where(button, a) {
-    --radius-control: 9999px;
-  }
+  /* One shape language for the whole chat, shared with the composer's panel:
+   * large-radius cards and round icon tiles. The radii (--chat-radius-card,
+   * --chat-radius-inner) are set in shell.css, so the frame around the chat
+   * shares them. */
 
   /* ---- Turn ------------------------------------------------------------- */
 
@@ -440,25 +436,17 @@
     align-items: center;
     gap: 10px;
     min-height: 32px;
-    padding: 3px 10px 3px 4px;
-    border: 1px solid var(--border);
+    padding: 3px 12px 3px 5px;
     border-radius: 9999px;
-    background: var(--surface-1);
     color: var(--text-muted);
     font-size: 0.8125rem;
     font-weight: 500;
-    transition:
-      background-color var(--duration-fast) var(--ease-out),
-      border-color var(--duration-fast) var(--ease-out),
-      color var(--duration-fast) var(--ease-out);
   }
   .chat-fold-summary:not(:has(.chat-fold-icons)) {
     padding-left: 12px;
   }
   @media (hover: hover) {
     .chat-fold-summary:hover {
-      border-color: var(--border-strong);
-      background: var(--surface-2);
       color: var(--text);
     }
   }
@@ -472,7 +460,7 @@
     width: 22px;
     height: 22px;
     border-radius: 9999px;
-    box-shadow: 0 0 0 2px var(--surface-1);
+    box-shadow: 0 0 0 2px var(--surface-0);
   }
   .chat-fold-icons > .chat-node > svg {
     width: 12px;
@@ -782,38 +770,6 @@
     line-height: 1.25rem;
   }
 
-  /* ---- Approval dock ----------------------------------------------------- */
-
-  .chat-approval {
-    padding: 6px;
-    border-radius: var(--chat-radius-card);
-    background: color-mix(in oklab, var(--surface-1), var(--warn) 5%);
-    box-shadow:
-      0 0 0 1px color-mix(in oklab, var(--warn), transparent 66%),
-      0 16px 40px -18px color-mix(in oklab, var(--warn), transparent 50%),
-      var(--highlight);
-  }
-  .chat-approval-title {
-    display: flex;
-    align-items: center;
-    gap: 8px;
-    padding: 2px 8px 8px 4px;
-    color: var(--warn);
-    font-size: 0.8125rem;
-    font-weight: 600;
-  }
-  .chat-approval-icon {
-    display: inline-grid;
-    place-items: center;
-    width: 24px;
-    height: 24px;
-    border-radius: 9999px;
-    background: color-mix(in oklab, var(--warn), transparent 86%);
-  }
-  .chat-approval-icon > svg {
-    width: 14px;
-    height: 14px;
-  }
   /* ---- Side panel (tool output, artifacts) ------------------------------- */
 
   .chat-overline {
@@ -966,35 +922,6 @@
   }
 }
 
-/* The tray's card, restyled in place (unlayered, to win over
- * its utilities): the inner radius and a softer
- * hairline, a round tool badge, the thread's sans name and a rounded
- * command well, so the dock reads as one piece with the composer. */
-.chat-approval li:is([data-approval-id], [data-trade-id]) {
-  gap: 12px;
-  padding: 12px 12px 12px 14px;
-  border-color: color-mix(in oklab, var(--border), transparent 30%);
-  border-radius: var(--chat-radius-inner);
-  background: color-mix(in oklab, var(--surface-1), transparent 15%);
-  box-shadow: var(--highlight);
-}
-.chat-approval li[data-approval-id] > div:first-child > :first-child {
-  border-radius: 9999px;
-}
-.chat-approval li[data-approval-id] > div:first-child p:first-child {
-  font-family: inherit;
-  font-size: 0.875rem;
-  letter-spacing: normal;
-}
-.chat-approval li[data-approval-id] pre,
-.chat-approval li[data-approval-id] .group\/cmd > :first-child {
-  border-radius: 12px;
-}
-.chat-approval li[data-approval-id] a {
-  border-radius: 9999px;
-  padding-inline: 10px;
-}
-
 @keyframes chat-rise-user {
   from {
     opacity: 0;
@@ -1062,16 +989,6 @@
     opacity: 1;
     visibility: visible;
   }
-}
-
-/* Unlayered: restyles an outline Button as the failed card's primary. */
-.chat-retry {
-  border-color: color-mix(in oklab, var(--accent), transparent 45%);
-  color: var(--accent);
-}
-.chat-retry:hover {
-  border-color: var(--accent);
-  background: var(--accent-tint);
 }
 
 @media (forced-colors: active) {

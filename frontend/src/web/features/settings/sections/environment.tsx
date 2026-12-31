@@ -306,8 +306,7 @@ function EnvRow({ row, write }: { row: EnvVarRow; write: Gate }) {
           {row.isSet ? (
             <Button
               size="sm"
-              variant="ghost"
-              className="text-danger hover:bg-danger/10"
+              variant="danger-soft"
               disabled={write.disabled || busy}
               aria-label={t('webSetAccess.envRemoveLabel', { name: row.name })}
               onClick={() => setConfirmUnset(true)}

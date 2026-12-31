@@ -21,6 +21,7 @@ import '@/i18n/en/webChat'
 import '@/i18n/en/webPalette'
 import '@/i18n/en/webShell'
 import { cn } from '@/lib/utils'
+import { Button } from '@/web/components/ui/button'
 import { Kbd } from '@/web/components/ui/kbd'
 import { menuContentClass, menuLabelClass } from '@/web/components/ui/menu-styles'
 import { OverlayLayer } from '@/web/components/ui/overlay-layer'
@@ -160,12 +161,7 @@ export function AgentSwitcher({
         data-face={faceKind}
         data-slot="agent-switcher-trigger"
         {...triggerInput}
-        className={cn(
-          'chat-meta-chip target group/trigger cursor-pointer transition-colors duration-[var(--duration-fast)]',
-          'hover:border-border-strong hover:bg-surface-2 hover:text-text',
-          'aria-expanded:border-border-strong aria-expanded:bg-surface-2 aria-expanded:text-text',
-          className,
-        )}
+        className={cn('press btn-soft chat-meta-chip target group/trigger', className)}
       >
         <span aria-hidden className="inline-flex shrink-0">
           {face}
@@ -185,7 +181,7 @@ export function AgentSwitcher({
         data-face={faceKind}
         data-slot="agent-switcher-trigger"
         {...triggerInput}
-        className={cn('chat-tool-chip target', className)}
+        className={cn('btn-soft chat-tool-chip target', className)}
       >
         {loading ? <Loader2 className="motion-status animate-spin" aria-hidden /> : face}
         <span className="chat-tool-chip-label">{name}</span>
@@ -344,8 +340,7 @@ function Row({
             onNewChat()
           }}
           className={cn(
-            'hidden shrink-0 items-center gap-1.5 rounded-[6px] border border-border bg-surface-2 px-1.5 py-0.5 text-small text-text-muted',
-            'hover:border-border-strong hover:text-text',
+            'btn-soft hidden shrink-0 items-center gap-1.5 rounded-full px-2.5 py-0.5 text-small',
             'group-data-[selected=true]/row:inline-flex group-hover/row:inline-flex touch:inline-flex',
           )}
         >
@@ -556,13 +551,9 @@ function SwitcherPanel({
         ) : agents.isError ? (
           <div role="alert" className="flex items-center justify-between gap-2 px-2.5 py-3">
             <span className="text-text-muted">{t('webShell.agentsFailed')}</span>
-            <button
-              type="button"
-              className="target rounded-[6px] border border-border px-2 py-1 text-small hover:bg-surface-3"
-              onClick={() => void agents.refetch()}
-            >
+            <Button size="sm" onClick={() => void agents.refetch()}>
               {t('webChat.switchRetry')}
-            </button>
+            </Button>
           </div>
         ) : (
           <>

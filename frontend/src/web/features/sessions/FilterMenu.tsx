@@ -52,7 +52,7 @@ export function FilterMenu({
           data-filter-trigger
           data-active={active || undefined}
           aria-label={t('webPagesWork.filterChip', { label, value: chosen?.label ?? '' })}
-          className="sx-chip press target"
+          className="press btn-soft sx-chip target"
         >
           <span aria-hidden className="sx-chip-icon">
             {icon}

@@ -1,4 +1,5 @@
 import { t } from '@/i18n'
+import type { MessageKey } from '@/i18n/types'
 import '@/i18n/en/webTrading'
 import type { TradeApproval } from '@/lib/trade-approvals'
 import { formatAmount } from '@/views/trading/logic'
@@ -27,6 +28,32 @@ export function approvalTitle(approval: TradeApproval): string {
   if (approval.kind === 'order') return kindLabel(approval.item.kind)
   const automation = automationOf(approval)
   return automation ? t(TYPE_KEY[automation.type]) : clampText(approval.kind, 24)
+}
+
+const WANTS: Record<string, MessageKey> = {
+  swap: 'webTrading.askSwap',
+  bridge: 'webTrading.askBridge',
+  send: 'webTrading.askSend',
+  revoke: 'webTrading.askRevoke',
+  lp_add: 'webTrading.askLpAdd',
+  lp_remove: 'webTrading.askLpRemove',
+  lp_collect: 'webTrading.askLpCollect',
+  dca: 'webTrading.askDca',
+  trigger: 'webTrading.askTrigger',
+  alert: 'webTrading.askAlert',
+  bracket: 'webTrading.askBracket',
+}
+
+/** What the agent wants, for the head of the card; a kind unknown here is only "a decision". */
+export function tradeSentence(approval: TradeApproval): MessageKey {
+  const automation = automationOf(approval)
+  const kind =
+    approval.kind === 'order'
+      ? approval.item.kind
+      : automation?.type === 'trigger' && automation.item.kind === 'alert'
+        ? 'alert'
+        : approval.kind
+  return (kind && Object.hasOwn(WANTS, kind) && WANTS[kind]) || 'webTrading.askTrade'
 }
 
 /** "PEPE / WETH · 1% · #48213": what a liquidity order acts on. */

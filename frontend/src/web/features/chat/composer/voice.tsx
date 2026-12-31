@@ -89,7 +89,7 @@ export function VoiceControls({ voice }: { voice: VoiceInput }) {
       <>
         <button
           type="button"
-          className="chat-tool-icon target"
+          className="btn-soft chat-tool-icon target"
           aria-label={t('webChat.voiceCancel')}
           title={t('webChat.voiceCancelTitle')}
           onClick={voice.cancel}
@@ -98,7 +98,7 @@ export function VoiceControls({ voice }: { voice: VoiceInput }) {
         </button>
         <button
           type="button"
-          className="chat-tool-icon target"
+          className="btn-soft chat-tool-icon target"
           data-voice="keep"
           aria-label={t('webChat.voiceStop')}
           aria-keyshortcuts="Meta+Enter Control+Enter"
@@ -114,7 +114,7 @@ export function VoiceControls({ voice }: { voice: VoiceInput }) {
     return (
       <button
         type="button"
-        className="chat-tool-icon target"
+        className="btn-soft chat-tool-icon target"
         disabled
         aria-label={t('webChat.voiceTranscribing')}
         title={t('webChat.voiceTranscribing')}
@@ -126,7 +126,7 @@ export function VoiceControls({ voice }: { voice: VoiceInput }) {
   return (
     <button
       type="button"
-      className="chat-tool-icon target"
+      className="btn-soft chat-tool-icon target"
       // Off until the gateway has an AgentOS Connect key to transcribe with.
       disabled={voice.state !== 'idle'}
       aria-label={t('webChat.voiceStart')}

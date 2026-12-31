@@ -539,8 +539,8 @@ function AgentCard({
                 </Button>
                 <Button
                   size="sm"
-                  variant="ghost"
-                  className="ml-auto text-danger hover:bg-danger/10"
+                  variant="danger-soft"
+                  className="ml-auto"
                   disabled={write.disabled}
                   onClick={onDelete}
                 >

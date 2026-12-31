@@ -460,7 +460,7 @@ export function NewSessionPage() {
             <button
               key={label}
               type="button"
-              className="stage-suggestion target"
+              className="press btn-soft stage-suggestion target"
               // The prompt ends where the user carries on typing.
               onClick={() => fill(`${t(prompt)} `)}
             >

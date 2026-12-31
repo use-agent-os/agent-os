@@ -439,8 +439,7 @@ function StatusCard({
         <div className="flex justify-end border-t border-border pt-3">
           <Button
             size="sm"
-            variant="outline"
-            className="text-danger"
+            variant="danger-soft"
             disabled={write.disabled || decider.isBusy('clear')}
             aria-describedby={describedBy}
             onClick={() =>
@@ -649,8 +648,7 @@ function ItemCard({
         ) : (
           <Button
             size="sm"
-            variant="outline"
-            className="text-danger"
+            variant="danger-soft"
             disabled={write.disabled || busy}
             aria-describedby={describedBy}
             onClick={() =>

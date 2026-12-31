@@ -201,7 +201,7 @@ export function AboutSection() {
       <section className="set-card flex items-center gap-4">
         <span
           aria-hidden
-          className="grid size-12 shrink-0 place-items-center rounded-card bg-accent [background-image:var(--accent-gradient)] text-accent-fg shadow-[var(--elevation-primary)]"
+          className="grid size-12 shrink-0 place-items-center rounded-card bg-accent text-accent-fg"
         >
           <Sparkles className="size-6" />
         </span>

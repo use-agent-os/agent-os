@@ -184,8 +184,7 @@ function PersonRow({
             </Button>
             <Button
               size="sm"
-              variant="outline"
-              className="text-danger hover:bg-danger/10"
+              variant="danger-soft"
               disabled={write.disabled || busy}
               onClick={() => resolve.mutate(false)}
             >

@@ -282,7 +282,7 @@ function WorkedFor({
           setMounted(true)
           setOpen((v) => !v)
         }}
-        className="chat-fold-summary target"
+        className="press btn-soft chat-fold-summary target"
       >
         {icons.length ? (
           <span className="chat-fold-icons" aria-hidden>
@@ -346,7 +346,7 @@ function FailedTurn({ turn }: { turn: Turn }) {
             <PencilLine />
             {t('webChat.editMessage')}
           </Button>
-          <Button size="sm" variant="outline" onClick={() => retry(turn)} className="chat-retry">
+          <Button size="sm" variant="outline" onClick={() => retry(turn)}>
             <RotateCcw />
             {notSent ? t('webChat.retrySend') : t('webChat.tryAgain')}
           </Button>
