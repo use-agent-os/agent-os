@@ -455,7 +455,7 @@ function SessionsTable({ rows }: { rows: UsageRow[] }) {
                           aria-expanded={open}
                           title={modelDisplayLabel(row)}
                           onClick={() => toggle(key)}
-                          className="press target -mx-1.5 inline-flex max-w-full items-center gap-1 rounded-control px-1.5 text-small hover:bg-surface-3"
+                          className="press btn-ghost target -mx-2 inline-flex max-w-full items-center gap-1 rounded-full px-2 text-small"
                         >
                           <span className="truncate">{modelDisplayLabel(row)}</span>
                           <ChevronDown

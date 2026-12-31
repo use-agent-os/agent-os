@@ -8,7 +8,7 @@ export function Switch({ className, ...props }: React.ComponentProps<typeof Swit
       className={cn(
         'peer inline-flex h-6 w-10 shrink-0 items-center rounded-full border border-border-control p-0.5 shadow-inset',
         'bg-surface-inset transition-[background-color,border-color,box-shadow] duration-[var(--duration-base)] ease-[var(--ease-out)]',
-        'data-[state=checked]:border-accent data-[state=checked]:bg-accent data-[state=checked]:[background-image:var(--accent-gradient)]',
+        'data-[state=checked]:border-accent data-[state=checked]:bg-accent',
         'focus-visible:shadow-[var(--focus-glow)]',
         'disabled:cursor-not-allowed disabled:opacity-50',
         // Forced colors would flatten track and thumb to Canvas: paint them

@@ -356,18 +356,45 @@ input[type='search']::-webkit-search-decoration {
   background-image: none;
 }
 
-/* The outlined button family (button.tsx secondary and outline): the 3:1
-   control boundary, warming towards the text colour on hover. A component
-   layer, so a caller's utilities still win. */
+/* The button family (button.tsx, and the buttons drawn by hand in chat-stage.css
+   and beside it): flat pills and circles without an outline. A fill says how it
+   rests, is under the pointer or pressed, holds a menu open, or is switched on.
+   A component layer, so a caller's utilities still win. */
 @layer components {
-  .btn-outline {
-    border: 1px solid var(--border-control);
-    background-color: transparent;
+  .btn-soft {
+    background-color: var(--btn-soft);
     color: var(--text);
   }
-  .btn-outline:hover {
-    border-color: color-mix(in oklab, var(--border-control), var(--text) 28%);
-    background-color: var(--surface-3);
+  .btn-danger-soft {
+    background-color: var(--danger-soft);
+    color: var(--danger-soft-fg);
+  }
+  .btn-ghost {
+    color: var(--text);
+  }
+  .btn-ghost:hover {
+    background-color: var(--btn-soft);
+  }
+  .btn-soft:hover,
+  :is(.btn-soft, .btn-ghost):is(
+    :active,
+    [data-state='open'],
+    [aria-haspopup][aria-expanded='true']
+  ) {
+    background-color: var(--btn-soft-hover);
+  }
+  .btn-danger-soft:is(:hover, :active) {
+    background-color: var(--danger-soft-hover);
+  }
+  /* A segmented control: one soft pill, the choice on a lighter one inside it. */
+  .segmented {
+    --glide-bg: var(--segment);
+    --glide-radius: 9999px;
+    background-color: var(--btn-soft);
+  }
+  :is(.btn-soft, .btn-ghost)[aria-pressed='true'] {
+    background-color: var(--accent-soft);
+    color: var(--accent);
   }
 }
 
@@ -868,7 +895,8 @@ input[type='search']::-webkit-search-decoration {
   [role='tab'],
   input,
   textarea,
-  select {
+  select,
+  .btn {
     border: 1px solid ButtonText;
   }
   [data-status-icon],

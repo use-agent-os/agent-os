@@ -1,3 +1,4 @@
+import { answersFree } from '@/test/render-web'
 import { act, screen, waitFor } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
@@ -488,6 +489,7 @@ describe('the approval card', () => {
     expect(screen.getByRole('button', { name: 'Allow once' })).toBeInTheDocument()
     expect(screen.getByRole('button', { name: 'Deny' })).toBeInTheDocument()
 
+    await answersFree()
     await userEvent.click(both)
     // Signing can finish after several event loop turns on a busy runner.
     await vi.waitFor(() => expect(chipOf(view.container)).toHaveTextContent('Unlocked · 15 min'), {

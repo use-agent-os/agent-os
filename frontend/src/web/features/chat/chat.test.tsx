@@ -317,33 +317,23 @@ describe('composer', () => {
     expect(rpc.callsTo('plan.mode.get')).toEqual([])
   })
 
-  it('marks focus with a ring as well as the border (the border alone is ~1.6:1 in light)', async () => {
+  it('marks focus in the field with a ring round the panel, that nothing at rest draws', async () => {
     const { composer } = await openChat(chatRpc())
-    expect(composer.closest('.chat-composer')).not.toBeNull()
-    // The focus chrome lives in chat-stage.css: the accent border plus a 1px ring.
+    const panel = composer.closest('.chat-composer')!
+    // The focus chrome lives in chat-stage.css: a 2px ring in --ring, which is 3:1
+    // on every surface (tokens.test.ts).
     const css = readFileSync('src/web/styles/chat-stage.css', 'utf8')
-    const rule = /\.chat-composer:focus-within\s*\{([^}]*)\}/.exec(css)?.[1] ?? ''
-    expect(rule).toMatch(/border-color:\s*var\(--ring\)/)
-    expect(rule).toMatch(/0 0 0 1px var\(--ring\)/)
-    expect(rule).toMatch(/var\(--focus-glow\)/)
-    // No resting composer shadow (a theme override, say) may out-rank the
-    // focus rule: that is how light once lost its ring and glow.
-    const specificity = (selector: string) =>
-      (selector.replace(/:where\([^)]*\)/g, '').match(/\.[\w-]+|\[[^\]]+\]|:(?!:)[\w-]+/g) ?? [])
-        .length
-    const focus = specificity('.chat-composer:focus-within')
-    const resting = [
-      ...css.replace(/\/\*[\s\S]*?\*\//g, '').matchAll(/([^{}]+)\{([^{}]*)\}/g),
-    ].filter(
-      ([, selector, body]) =>
-        /\.chat-composer(?![\w-])/.test(selector!) &&
-        !/:focus-within|:hover|data-dragging/.test(selector!) &&
-        /box-shadow/.test(body!),
+    const [, selector, rule] = /(\.chat-composer:has\([^{]*:focus\))\s*\{([^}]*)\}/.exec(css)!
+    expect(rule).toMatch(/outline:\s*2px solid var\(--ring\)/)
+    expect(panel.querySelector('[data-composer-input]')).toBe(composer)
+    expect(selector).toBe('.chat-composer:has([data-composer-input]:focus)')
+    // No resting style may take the ring away: that is how light once lost it.
+    const resting = [...css.matchAll(/([^{}]*\.chat-composer(?![\w-])[^{}]*)\{([^}]*)\}/g)].filter(
+      ([, sel, body]) =>
+        !/:focus|data-dragging/.test(sel!) && /outline|box-shadow|border:/.test(body!),
     )
-    expect(resting.length).toBeGreaterThan(0)
-    for (const [, selector] of resting) {
-      expect(specificity(selector!.trim()), selector).toBeLessThanOrEqual(focus)
-    }
+    expect(resting.map(([, sel]) => sel!.trim())).toEqual(['.chat-composer'])
+    expect(resting[0]![2]).toContain('CanvasText') // forced colours draw its edge
   })
 
   it('Enter mode: Shift+Enter adds a line and nothing is sent', async () => {

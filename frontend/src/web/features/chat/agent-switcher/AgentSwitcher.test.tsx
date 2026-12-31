@@ -1,3 +1,4 @@
+import { readFileSync } from 'node:fs'
 import '@/test/web'
 import { act, fireEvent, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
@@ -201,7 +202,9 @@ describe('keyboard (A3)', () => {
     await screen.findByRole('combobox', { name: 'Switch agent' })
     // The tooltip owns data-state on this button, so the styling keys on aria-expanded.
     expect(button).toHaveAttribute('aria-expanded', 'true')
-    expect(button).toHaveClass('aria-expanded:bg-surface-2', 'aria-expanded:border-border-strong')
+    const css = readFileSync('src/web/styles/base.css', 'utf8')
+    const open = /([^{}]*)\{\s*background-color: var\(--btn-soft-hover\)/.exec(css)![1]!
+    expect(button.matches(open.replace(/\/\*[^]*?\*\//g, '').trim())).toBe(true)
     expect(button.querySelector('svg')).toHaveClass('group-aria-expanded/trigger:rotate-180')
   })
 

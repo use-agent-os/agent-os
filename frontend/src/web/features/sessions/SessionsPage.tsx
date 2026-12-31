@@ -407,14 +407,15 @@ export function SessionsPage() {
               data-status-icon
             />
             <span className="flex-1">{notice.text}</span>
-            <button
-              type="button"
+            <Button
+              size="icon-sm"
+              variant="ghost"
               aria-label={t('webPagesWork.dismiss')}
               onClick={() => setNotice(null)}
-              className="press target inline-flex items-center justify-center rounded-md text-text-muted hover:text-text"
+              className="-my-1 text-text-muted hover:text-text"
             >
-              <X className="size-4" aria-hidden />
-            </button>
+              <X aria-hidden />
+            </Button>
           </p>
         ) : null}
 
@@ -1096,7 +1097,7 @@ function SessionTableRow({
               <Button
                 size="icon-sm"
                 variant="ghost"
-                className="text-text-muted data-[state=open]:bg-surface-3 data-[state=open]:text-text"
+                className="text-text-muted data-[state=open]:text-text"
                 aria-label={t('webPagesWork.rowActions', { title })}
               >
                 <MoreHorizontal />

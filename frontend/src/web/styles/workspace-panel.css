@@ -116,9 +116,6 @@
     align-items: center;
     gap: 6px;
   }
-  .ws-panel-head :where(button) {
-    --radius-control: 9999px;
-  }
 
   /* Pills on a gliding pill, like the composer's chips. */
   .ws-tabs {
@@ -422,7 +419,7 @@
   }
   @media (hover: hover) {
     .ws-icon-button:not(:disabled):hover {
-      background: var(--surface-3);
+      background: var(--btn-soft);
       color: var(--text);
     }
   }
@@ -740,12 +737,12 @@
     align-items: center;
   }
   .ws-crumb {
-    padding: 3px 6px;
-    border-radius: 8px;
+    padding: 3px 8px;
+    border-radius: 9999px;
     color: var(--text-muted);
   }
   button.ws-crumb:hover {
-    background: var(--surface-3);
+    background: var(--btn-soft);
     color: var(--text);
   }
   .ws-crumb[aria-current] {

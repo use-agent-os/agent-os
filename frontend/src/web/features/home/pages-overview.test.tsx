@@ -1,3 +1,4 @@
+import { answersFree } from '@/test/render-web'
 import '@/test/web'
 import { act, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
@@ -326,6 +327,7 @@ describe('Inbox', () => {
 
     const list = await screen.findByRole('region', { name: 'Waiting items' })
     const approval = within(list).getByRole('article', { name: /^Approval · exec: shell/ })
+    await answersFree()
     await user.click(within(approval).getByRole('button', { name: 'Allow once' }))
     expect(resolve).toHaveBeenCalledWith(expect.objectContaining({ id: 'a1' }), 'once')
 

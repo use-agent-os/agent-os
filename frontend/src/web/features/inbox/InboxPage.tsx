@@ -441,17 +441,13 @@ function ApprovalItem({
       open={open}
       onToggle={onToggle}
     >
-      <ul role="list" className="flex flex-col divide-y divide-border">
+      <ul role="list" className="req-inline">
         {item.members.map((member) =>
           member.approval ? (
             <ApprovalCard
               key={member.id}
               item={member.approval}
               highlighted={member.approval.id === highlight}
-              className={cn(
-                'rounded-control border-0 bg-transparent px-0 py-3 shadow-none first:pt-0 last:pb-0',
-                member.approval.id === highlight && 'px-3 first:pt-3 last:pb-3',
-              )}
             />
           ) : null,
         )}
@@ -481,12 +477,8 @@ function TradeItem({ item, open, onToggle }: RowProps) {
       open={open}
       onToggle={onToggle}
     >
-      <ul role="list">
-        <TradeApprovalCard
-          approval={trade}
-          showSession
-          className="rounded-control border-0 bg-transparent p-0 shadow-none"
-        />
+      <ul role="list" className="req-inline">
+        <TradeApprovalCard approval={trade} showSession />
       </ul>
     </ItemRow>
   )
@@ -595,8 +587,7 @@ function PairingItem({
         </Button>
         <Button
           size="sm"
-          variant="outline"
-          className="text-danger hover:bg-danger/10"
+          variant="danger-soft"
           disabled={answer.disabled || busy !== null}
           onClick={() => setConfirming(true)}
         >

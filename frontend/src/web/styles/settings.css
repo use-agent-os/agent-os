@@ -559,7 +559,6 @@
   li[data-done='true'] .set-stepper-dot {
     border-color: transparent;
     background: var(--accent);
-    background-image: var(--accent-gradient);
     color: var(--accent-fg);
   }
   [aria-current='step'] .set-stepper-dot {

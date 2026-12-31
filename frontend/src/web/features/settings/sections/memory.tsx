@@ -550,9 +550,7 @@ function CuratedPanel({
             <div
               className={cn(
                 'h-full origin-left rounded-full transition-[scale] duration-[var(--duration-slow)] ease-[var(--ease-out)]',
-                isNearBudget(data.charCount, data.charLimit)
-                  ? 'bg-warn'
-                  : 'bg-accent [background-image:var(--accent-gradient)]',
+                isNearBudget(data.charCount, data.charLimit) ? 'bg-warn' : 'bg-accent',
               )}
               style={{ scale: `${Math.min(percent, 100) / 100} 1` }}
             />

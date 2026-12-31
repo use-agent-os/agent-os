@@ -1,6 +1,6 @@
-import { ArrowUpRight, ChevronDown, Copy, HelpCircle, ShieldAlert, Terminal } from 'lucide-react'
+import { ChevronDown, Copy, HelpCircle, ShieldAlert } from 'lucide-react'
 import { useEffect, useId, useMemo, useRef, useState } from 'react'
-import { Link, useLocation } from 'react-router'
+import { useLocation } from 'react-router'
 import { toast } from 'sonner'
 import { useRpc } from '@/app/providers'
 import { t, tPlural } from '@/i18n'
@@ -37,7 +37,27 @@ import {
 } from '@/web/features/chat/chat-unlock'
 import { HarnessQuestionFields } from './HarnessQuestionFields'
 import { useDisplayedConnection } from './use-displayed-connection'
-import { pathToSessionKey, sessionKeyToPath } from './session-url'
+import { answerField, enterAnswers } from './answer-press'
+import {
+  Decisions,
+  RequestCard,
+  RequestCommand,
+  RequestContext,
+  RequestSession,
+  inPieces,
+  RequestTitle,
+  trackScrollEdges,
+} from './RequestCard'
+import { RequestOrigin } from './RequestOrigin'
+import {
+  askedBy,
+  askedFor,
+  callerClaims,
+  commandContext,
+  requestSentence,
+  viaRpc,
+} from './request-words'
+import { pathToSessionKey } from './session-url'
 import { usePhone } from './use-media-query'
 
 /** Whether an approval belongs to (or is visible from) the open session. */
@@ -57,8 +77,7 @@ function errorMessage(error: unknown): string {
 /**
  * One pending approval with its decisions. `highlighted` marks the request a
  * deep link points at (a push notification's `?approval=<id>`): the card is
- * scrolled into view, focused and outlined. `className` adjusts the card's
- * surface for its host (the tray, the inbox, the chat dock).
+ * scrolled into view, focused and outlined.
  */
 export function ApprovalCard({
   item,
@@ -76,6 +95,10 @@ export function ApprovalCard({
   // Why it is denied, sent with Deny only: the agent reads it in the denied
   // call's result. Plugin installs take no reason.
   const [reasonOpen, setReasonOpen] = useState(false)
+  // The tool's own name and the session's key, which the sentence leaves out.
+  const [details, setDetails] = useState(false)
+  const factsId = useId()
+  const reasonId = useId()
   const [reason, setReason] = useState('')
   // A coding agent's question (ACP elicitation): answered with a form, or
   // declined, never allowed "always" or with a reason.
@@ -91,9 +114,20 @@ export function ApprovalCard({
   const answerReady = Object.keys(problems).length === 0
   const canGiveReason = (item.namespace || EXEC) !== 'plugin' && !ask
   const ref = useRef<HTMLLIElement>(null)
-  const command = approvalCommand(item)
+  // Once for each request, not at each letter of a reason: whoever asks chooses how long
+  // these are.
+  const { command, detail, asked, claims, forAgent, context } = useMemo(
+    () => ({
+      command: approvalCommand(item),
+      detail: approvalDetail(item),
+      asked: requestSentence(item),
+      claims: callerClaims(item),
+      forAgent: askedFor(item),
+      context: commandContext(item),
+    }),
+    [item],
+  )
   const gateWarning = gateWarningOf(item)
-  const detail = approvalDetail(item)
   const tool = item.toolName || item.title || item.namespace || EXEC
   const rpc = useRpc()
   const { pathname } = useLocation()
@@ -122,7 +156,8 @@ export function ApprovalCard({
     setBusy(true)
     setError(null)
     try {
-      const why = action === 'deny' ? reason.trim() : ''
+      // Only what one sees: a field that was closed again sends nothing.
+      const why = action === 'deny' && reasonOpen ? reason.trim() : ''
       const unlocked = await (payload
         ? approvalMonitor.resolve(item, action, undefined, payload)
         : why
@@ -149,104 +184,106 @@ export function ApprovalCard({
       .then(() => toast.success(t('webShell.trayCopied')))
       .catch(() => toast.error(t('webShell.trayCopyFailed')))
 
+  const sentence = ask
+    ? askedBy(ask.agent || t('webShell.questionAgent'), 'webShell.questionFrom')
+    : asked
+
   return (
-    <li
+    <RequestCard
       ref={ref}
       tabIndex={highlighted ? -1 : undefined}
       data-approval-id={item.id}
       data-highlighted={highlighted ? '' : undefined}
-      className={cn(
-        'flex min-w-0 flex-col gap-2.5 rounded-card border border-border bg-surface-1 p-3 shadow-card',
-        highlighted && 'border-accent ring-2 ring-accent',
-        className,
-      )}
+      className={className}
+      icon={ask ? <HelpCircle /> : undefined}
+      title={<RequestTitle {...sentence} />}
+      aside={
+        <>
+          {item.sessionKey && !onScreen ? (
+            <RequestSession sessionKey={item.sessionKey} label={t('webShell.trayOpenSession')} />
+          ) : null}
+          <Button
+            size="icon-sm"
+            variant="ghost"
+            aria-expanded={details}
+            aria-controls={factsId}
+            aria-label={t('webShell.trayDetails')}
+            title={t('webShell.trayDetails')}
+            onClick={() => setDetails(!details)}
+            className="req-more"
+          >
+            <ChevronDown />
+          </Button>
+        </>
+      }
     >
-      <div className="flex items-start gap-2.5">
-        <span
-          aria-hidden
-          className="mt-0.5 grid size-7 shrink-0 place-items-center rounded-md border border-border bg-surface-2 text-text-muted [&_svg]:size-3.5"
-        >
-          {ask ? <HelpCircle /> : <Terminal />}
-        </span>
-        {/* w-0: the truncated lines must not set the card's min-content width,
-            or a narrow host (the inbox at 360 px) is pushed off screen. */}
-        <div className="w-0 min-w-0 flex-1">
-          {ask ? (
-            <p className="truncate text-[0.8125rem] font-semibold tracking-tight">
-              {t('webShell.questionFrom', { agent: ask.agent || t('webShell.questionAgent') })}
-            </p>
-          ) : (
-            <p className="truncate font-mono text-[0.8125rem] font-semibold tracking-tight">
-              {tool}
-            </p>
-          )}
-          {item.agent && !ask ? (
-            <p className="truncate text-small text-text-muted">
-              {t('webShell.trayAgent', { agent: item.agent })}
-            </p>
-          ) : null}
-          {item.sessionKey ? (
-            <p className="truncate text-small text-text-muted">
-              {t('webShell.traySession', { session: item.sessionKey })}
-            </p>
-          ) : null}
-        </div>
-        {item.sessionKey ? (
-          <Link
-            to={sessionKeyToPath(item.sessionKey)}
-            viewTransition
-            className="target -mt-0.5 -mr-1 inline-flex h-7 shrink-0 items-center gap-0.5 rounded-md px-1.5 text-small font-medium text-accent underline-offset-2 hover:underline"
-          >
-            {t('webShell.trayOpenSession')}
-            <ArrowUpRight className="size-3.5" aria-hidden />
-          </Link>
+      {/* Always there to be heard, seen once asked for. */}
+      <p id={factsId} className={details ? 'req-facts' : 'sr-only'}>
+        {ask ? null : <span>{inPieces(tool)}</span>}
+        {/* What a caller says of itself stands below, as its word. */}
+        {item.agent && !ask && !viaRpc(item) ? (
+          <span>{t('webShell.trayAgent', { agent: item.agent })}</span>
         ) : null}
-      </div>
-      {ask ? (
-        <HarnessQuestionFields
-          formId={formId}
-          ask={ask}
-          answers={answers}
-          problems={problems}
-          disabled={busy}
-          onChange={setAnswers}
-          onSubmit={sendAnswer}
-        />
-      ) : command || detail ? (
-        <div className="group/cmd relative">
-          <pre
-            tabIndex={0}
-            className={`scroll-contained max-h-28 rounded-md border border-border bg-surface-inset py-2 pl-2.5 text-small whitespace-pre-wrap shadow-inset [overflow-wrap:anywhere] ${command ? 'pr-9' : 'pr-2.5'}`}
-          >
-            {command || detail}
-          </pre>
-          {command ? (
-            <Button
-              size="icon-sm"
-              variant="ghost"
-              aria-label={t('webShell.trayCopyCommand')}
-              title={t('webShell.trayCopyCommand')}
-              onClick={copy}
-              className="absolute top-1 right-1 text-text-muted hover:text-text"
-            >
-              <Copy />
-            </Button>
-          ) : null}
-        </div>
+        {item.sessionKey && !viaRpc(item) ? (
+          <span>{inPieces(t('webShell.traySession', { session: item.sessionKey }))}</span>
+        ) : null}
+      </p>
+      {item.sessionKey && !onScreen && !viaRpc(item) ? (
+        <RequestOrigin sessionKey={item.sessionKey} />
       ) : null}
+      {claims.map((claim) => (
+        <p key={claim} className="req-note">
+          {claim}
+        </p>
+      ))}
+      {forAgent ? <p className="req-note">{t('webShell.askedFor', { agent: forAgent })}</p> : null}
+      {ask ? (
+        <div className="req-body">
+          <HarnessQuestionFields
+            formId={formId}
+            ask={ask}
+            answers={answers}
+            problems={problems}
+            disabled={busy}
+            onChange={setAnswers}
+            onSubmit={sendAnswer}
+          />
+        </div>
+      ) : command || detail ? (
+        <RequestCommand
+          text={command || detail}
+          action={
+            command ? (
+              <Button
+                size="icon-sm"
+                variant="ghost"
+                aria-label={t('webShell.trayCopyCommand')}
+                title={t('webShell.trayCopyCommand')}
+                onClick={copy}
+                className="req-copy"
+              >
+                <Copy />
+              </Button>
+            ) : null
+          }
+        />
+      ) : null}
+      {command && context.length > 0 ? <RequestContext lines={context} /> : null}
       {gateWarning ? (
-        <p role="note" className="text-small text-warn [overflow-wrap:anywhere]">
+        <p role="note" className="req-warning">
           {gateWarning}
         </p>
       ) : null}
       {error ? (
-        <p role="alert" className="anim-fade-in text-small text-danger">
+        <p role="alert" className="req-note anim-fade-in text-danger">
           {error}
         </p>
       ) : null}
-      {offline.reason ? <p className="text-small text-text-muted">{offline.reason}</p> : null}
+      {offline.reason ? <p className="req-note">{offline.reason}</p> : null}
       {reasonOpen ? (
         <input
+          ref={answerField}
+          id={reasonId}
           type="text"
           value={reason}
           maxLength={DENY_REASON_MAX}
@@ -256,15 +293,15 @@ export function ApprovalCard({
           placeholder={t('webShell.trayDenyReasonPlaceholder')}
           onChange={(e) => setReason(e.target.value)}
           onKeyDown={(e) => {
-            if (e.key === 'Enter' && !busy && !offline.disabled) void decide('deny')
+            if (enterAnswers(e) && !busy && !offline.disabled) void decide('deny')
           }}
-          className="h-8 rounded-md border border-border bg-surface-inset px-2 text-small"
+          className="req-reason"
         />
       ) : null}
       {ask ? (
-        <div className="flex flex-wrap items-center gap-1.5">
+        <Decisions>
           <Button
-            size="sm"
+            data-act="once"
             variant="primary"
             disabled={busy || offline.disabled || !answerReady}
             onClick={sendAnswer}
@@ -272,19 +309,18 @@ export function ApprovalCard({
             {ask.kind === 'url' ? t('webShell.questionContinue') : t('webShell.questionSend')}
           </Button>
           <Button
-            size="sm"
-            variant="outline"
+            data-act="deny"
+            variant="danger-soft"
             disabled={busy || offline.disabled}
             onClick={() => void decide('deny')}
-            className="ml-auto border-danger/50 text-danger hover:border-danger hover:bg-danger/10"
           >
             {t('webShell.questionDecline')}
           </Button>
-        </div>
+        </Decisions>
       ) : (
-        <div className="flex flex-wrap items-center gap-1.5">
+        <Decisions>
           <Button
-            size="sm"
+            data-act="once"
             variant="primary"
             disabled={busy || offline.disabled}
             onClick={() => void decide('once')}
@@ -293,7 +329,7 @@ export function ApprovalCard({
           </Button>
           {offerUnlock ? (
             <Button
-              size="sm"
+              data-act="unlock"
               variant="secondary"
               disabled={busy || offline.disabled}
               onClick={() => void decide('unlock')}
@@ -303,7 +339,7 @@ export function ApprovalCard({
           ) : null}
           {canAlwaysAllow(item) ? (
             <Button
-              size="sm"
+              data-act="always"
               variant="secondary"
               disabled={busy || offline.disabled}
               onClick={() => void decide('always')}
@@ -313,7 +349,7 @@ export function ApprovalCard({
           ) : null}
           {canBypass(item) ? (
             <Button
-              size="sm"
+              data-act="bypass"
               variant="secondary"
               disabled={busy || offline.disabled}
               onClick={() => void decide('bypass')}
@@ -321,32 +357,29 @@ export function ApprovalCard({
               {t('webShell.trayBypass')}
             </Button>
           ) : null}
-          {canGiveReason && !reasonOpen ? (
+          {canGiveReason ? (
             <Button
-              size="sm"
+              data-act="reason"
               variant="ghost"
               disabled={busy || offline.disabled}
-              onClick={() => setReasonOpen(true)}
-              className="ml-auto text-text-muted hover:text-text"
+              aria-expanded={reasonOpen}
+              aria-controls={reasonOpen ? reasonId : undefined}
+              onClick={() => setReasonOpen(!reasonOpen)}
             >
               {t('webShell.trayDenyAddReason')}
             </Button>
           ) : null}
           <Button
-            size="sm"
-            variant="outline"
+            data-act="deny"
+            variant="danger-soft"
             disabled={busy || offline.disabled}
             onClick={() => void decide('deny')}
-            className={cn(
-              'border-danger/50 text-danger hover:border-danger hover:bg-danger/10',
-              (!canGiveReason || reasonOpen) && 'ml-auto',
-            )}
           >
             {t('webShell.trayDeny')}
           </Button>
-        </div>
+        </Decisions>
       )}
-    </li>
+    </RequestCard>
   )
 }
 
@@ -365,40 +398,6 @@ function publishTrayStack(el: HTMLElement | null) {
   return () => {
     observer.disconnect()
     root.removeProperty('--tray-stack')
-  }
-}
-
-/**
- * Marks which edges of a scroller hide content (`data-scroll-fade` = `start`,
- * `end` or `both`), so the stylesheet can fade them: a tray body cut off by
- * its capped height otherwise reads as a card chopped at the bottom.
- */
-function trackScrollEdges(el: HTMLElement | null) {
-  if (!el) return
-  const update = () => {
-    const before = el.scrollTop > 1
-    const after = el.scrollHeight - el.clientHeight - el.scrollTop > 1
-    const edge = before && after ? 'both' : before ? 'start' : after ? 'end' : null
-    if (edge) el.dataset.scrollFade = edge
-    else delete el.dataset.scrollFade
-  }
-  update()
-  el.addEventListener('scroll', update, { passive: true })
-  // The body's own box stops changing once it is capped, so watch the cards
-  // too (an error line, a card added or resolved).
-  const resize = typeof ResizeObserver === 'undefined' ? null : new ResizeObserver(update)
-  const watch = () => {
-    resize?.disconnect()
-    resize?.observe(el)
-    for (const child of el.children) resize?.observe(child)
-  }
-  watch()
-  const mutations = new MutationObserver(watch)
-  mutations.observe(el, { childList: true })
-  return () => {
-    el.removeEventListener('scroll', update)
-    resize?.disconnect()
-    mutations.disconnect()
   }
 }
 
@@ -455,10 +454,10 @@ export function ApprovalTray() {
       aria-label={t('webShell.trayLabel')}
       data-collapsed={collapsed || undefined}
       className={cn(
-        'approval-tray fixed z-[calc(var(--z-drawer)-1)] flex flex-col overflow-hidden border border-transparent bg-surface-overlay [view-transition-name:agentos-tray]',
+        'approval-tray fixed z-[calc(var(--z-drawer)-1)] flex flex-col overflow-hidden [view-transition-name:agentos-tray]',
         collapsed
           ? 'w-auto max-w-[calc(100vw-1rem)] rounded-full'
-          : 'w-[min(calc(100vw-1rem),var(--tray-width))] rounded-overlay max-sm:w-auto',
+          : 'w-[min(calc(100vw-1rem),var(--tray-width))] rounded-[var(--panel-radius)] max-sm:w-auto',
       )}
     >
       <span role="status" aria-live="polite" className="sr-only">
@@ -466,8 +465,8 @@ export function ApprovalTray() {
       </span>
       <div
         className={cn(
-          'flex shrink-0 items-center gap-2.5 bg-[linear-gradient(180deg,color-mix(in_oklab,var(--warn)_10%,transparent),transparent)]',
-          collapsed ? 'py-1.5 pr-1.5 pl-2' : 'border-b border-border py-2.5 pr-2 pl-3',
+          'flex shrink-0 items-center gap-2.5',
+          collapsed ? 'py-1.5 pr-1.5 pl-2' : 'pt-3 pr-2.5 pb-2 pl-3.5',
         )}
       >
         <span
@@ -475,7 +474,7 @@ export function ApprovalTray() {
           className="relative grid size-7 shrink-0 place-items-center rounded-full bg-warn/15 text-warn"
         >
           <ShieldAlert className="size-4" data-status-icon />
-          <span className="absolute -top-0.5 -right-0.5 flex rounded-full bg-surface-overlay p-0.5">
+          <span className="absolute -top-0.5 -right-0.5 flex rounded-full bg-surface-1 p-0.5">
             <span data-live className="status-dot motion-status size-1.5" />
           </span>
         </span>
@@ -486,7 +485,7 @@ export function ApprovalTray() {
           )}
         </div>
         {collapsed ? (
-          <span className="max-w-40 truncate rounded-full border border-border bg-surface-2 px-2 font-mono text-small leading-5 text-text-muted max-sm:hidden">
+          <span className="max-w-40 truncate font-mono text-small text-text-muted max-sm:hidden">
             {firstTool}
           </span>
         ) : null}
@@ -496,7 +495,7 @@ export function ApprovalTray() {
           aria-expanded={!collapsed}
           aria-label={collapsed ? t('webShell.trayExpand') : t('webShell.trayCollapse')}
           onClick={() => setChoice(!collapsed)}
-          className={cn('text-text-muted hover:text-text', collapsed && 'rounded-full')}
+          className="text-text-muted hover:text-text"
         >
           <ChevronDown
             className={cn(
@@ -507,13 +506,9 @@ export function ApprovalTray() {
         </Button>
       </div>
       {collapsed ? null : (
-        <ul
-          ref={trackScrollEdges}
-          role="list"
-          className="tray-body anim-fade-in scroll-contained flex min-h-0 flex-col gap-2 p-2.5"
-        >
+        <ul ref={trackScrollEdges} role="list" className="req-list anim-fade-in scroll-contained">
           {items.map((item) => (
-            <ApprovalCard key={item.id} item={item} className="anim-enter bg-surface-2" />
+            <ApprovalCard key={item.id} item={item} className="anim-enter" />
           ))}
         </ul>
       )}

@@ -38,7 +38,6 @@
   --accent-hover: #d9ff40;
   --accent-tint: rgb(204 255 0 / 0.08); /* active nav, selected row wash */
   --accent-glow: rgb(204 255 0 / 0.3);
-  --accent-gradient: linear-gradient(180deg, #dbff4d 0%, #ccff00 55%, #bdec00 100%);
 
   --ok: #4ade80;
   --ok-fg: #0e0f12;
@@ -76,10 +75,16 @@
   --elevation-overlay:
     inset 0 1px 0 0 rgb(255 255 255 / 0.06), 0 4px 8px rgb(0 0 0 / 0.3),
     0 20px 48px -8px rgb(0 0 0 / 0.6);
-  --elevation-primary: inset 0 1px 0 0 rgb(255 255 255 / 0.45), 0 1px 2px rgb(0 0 0 / 0.4);
-  --elevation-primary-hover:
-    inset 0 1px 0 0 rgb(255 255 255 / 0.5), 0 1px 2px rgb(0 0 0 / 0.4),
-    0 4px 18px -2px rgb(204 255 0 / 0.3);
+
+  /* The fill of a button that is not the primary one: a wash, so it lies on the
+     page, a panel, a strip and a dialog alike. Red for one that asks to refuse
+     or delete, with its own ink. */
+  --btn-soft: rgb(236 238 241 / 0.09);
+  --btn-soft-hover: rgb(236 238 241 / 0.15);
+  --danger-soft: rgb(248 113 113 / 0.13);
+  --danger-soft-hover: rgb(248 113 113 / 0.21);
+  --danger-soft-fg: #fca5a5;
+  --segment: #3b4047; /* the choice in a segmented control */
 
   /* The list pane beside the menu, and the tint of its current row. */
   --pane-bg: linear-gradient(180deg, #1b1d10 0%, #101210 45%, #181e1c 100%) #101210;
@@ -126,7 +131,6 @@
   --accent-hover: #435900;
   --accent-tint: rgb(77 102 0 / 0.08);
   --accent-glow: rgb(77 102 0 / 0.24);
-  --accent-gradient: linear-gradient(180deg, #5b7a00 0%, #4d6600 60%, #455c00 100%);
 
   --ok: #166534;
   --ok-fg: #ffffff;
@@ -159,10 +163,13 @@
   --elevation-card: 0 1px 2px rgb(23 25 20 / 0.05), 0 1px 1px rgb(23 25 20 / 0.02);
   --elevation-card-hover: 0 2px 4px rgb(23 25 20 / 0.04), 0 12px 28px -8px rgb(23 25 20 / 0.14);
   --elevation-overlay: 0 4px 8px rgb(23 25 20 / 0.05), 0 18px 44px -8px rgb(23 25 20 / 0.18);
-  --elevation-primary: inset 0 1px 0 0 rgb(255 255 255 / 0.18), 0 1px 2px rgb(23 25 20 / 0.18);
-  --elevation-primary-hover:
-    inset 0 1px 0 0 rgb(255 255 255 / 0.2), 0 1px 2px rgb(23 25 20 / 0.18),
-    0 4px 16px -2px rgb(77 102 0 / 0.3);
+
+  --btn-soft: rgb(22 24 29 / 0.07);
+  --btn-soft-hover: rgb(22 24 29 / 0.12);
+  --danger-soft: rgb(185 28 28 / 0.1);
+  --danger-soft-hover: rgb(185 28 28 / 0.16);
+  --danger-soft-fg: #991b1b;
+  --segment: #ffffff;
 
   --pane-bg: #ffffff;
   --row-current: rgb(77 102 0 / 0.13);

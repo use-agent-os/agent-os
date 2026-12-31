@@ -1,4 +1,4 @@
-import { ArrowDown, Loader2 } from 'lucide-react'
+import { ArrowDown } from 'lucide-react'
 import { useCallback, useContext, useEffect, useRef, useState } from 'react'
 import { t } from '@/i18n'
 import '@/i18n/en/webChat'
@@ -10,6 +10,7 @@ import { EmptyConversation } from '../ChatStage'
 import type { TranscriptState, Turn } from '../model/types'
 import { AgentNameContext, ChatActionsContext } from './context'
 import { useFollowScroll } from './follow'
+import { WorkingDots } from '../WorkingDots'
 import { TurnView } from './TurnView'
 
 /**
@@ -132,10 +133,10 @@ export function TranscriptView(props: TranscriptViewProps) {
           <div className="chat-column chat-turns flex min-h-full flex-col">
             {state.hasMore ? (
               <p
-                className="flex items-center justify-center gap-1.5 text-small text-text-muted"
+                className="flex items-center justify-center gap-2.5 text-small text-text-muted"
                 role="status"
               >
-                <Loader2 className="motion-status size-3.5 animate-spin" aria-hidden />
+                <WorkingDots />
                 {t('webChat.loadOlder')}
               </p>
             ) : null}
@@ -190,7 +191,7 @@ export function TranscriptView(props: TranscriptViewProps) {
             variant="secondary"
             size="sm"
             onClick={follow.resume}
-            className="chat-latest-button pointer-events-auto rounded-full pr-3.5 pl-3"
+            className="chat-latest-button pointer-events-auto"
           >
             <ArrowDown />
             {t('webChat.latest')}

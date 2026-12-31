@@ -173,7 +173,7 @@ export function ChatHeader(props: ChatHeaderProps) {
                     ?.writeText(sessionKey)
                     .then(() => toast.success(t('webChat.headerIdCopied')))
                 }}
-                className="chat-meta-chip chat-id-chip target max-w-32"
+                className="press btn-soft chat-meta-chip chat-id-chip target max-w-32"
               >
                 <span className="sr-only">{`${t('webChat.headerCopyId')}: `}</span>
                 <span className="truncate">{shortId}</span>

@@ -429,7 +429,7 @@ function ActiveFilters({ filters, onClear }: { filters: SessionFilters; onClear:
           key={chip.key}
           type="button"
           onClick={() => setFilters({ [chip.key]: chip.key === 'text' ? '' : null })}
-          className="press target inline-flex items-center gap-1 rounded-full border border-accent/30 bg-accent-tint px-2 text-small text-text hover:border-accent/60"
+          className="press btn-soft target inline-flex items-center gap-1 rounded-full px-2.5 text-small"
         >
           {chip.label}
           <X className="size-3" aria-hidden />
@@ -783,7 +783,7 @@ function SessionItem(props: ItemProps) {
                   aria-label={
                     expanded ? t('webShell.sessionCollapse') : t('webShell.sessionExpand')
                   }
-                  className="target inline-flex items-center justify-center rounded text-text-muted hover:text-text"
+                  className="target inline-flex items-center justify-center rounded-full text-text-muted hover:text-text"
                 >
                   <ChevronRight
                     className={cn(
@@ -923,7 +923,7 @@ function SessionItem(props: ItemProps) {
                     variant="ghost"
                     aria-label={t('webShell.rowActions', { title })}
                     disabled={busy}
-                    className="absolute top-[3px] right-1 h-6 opacity-0 group-focus-within:opacity-100 group-hover:opacity-100 hover:bg-surface-overlay focus-visible:opacity-100 data-[state=open]:bg-surface-overlay data-[state=open]:opacity-100 touch:static touch:h-11 touch:opacity-100"
+                    className="absolute top-[3px] right-1 h-6 opacity-0 group-focus-within:opacity-100 group-hover:opacity-100 focus-visible:opacity-100 data-[state=open]:opacity-100 touch:static touch:h-11 touch:opacity-100"
                   >
                     <MoreHorizontal />
                   </Button>

@@ -96,7 +96,7 @@ export function ToolbarChip({
     <button
       type="button"
       data-collapse={collapse || undefined}
-      className={cn('chat-tool-chip target', className)}
+      className={cn('btn-soft chat-tool-chip target', className)}
       {...props}
     >
       {icon}
@@ -131,7 +131,7 @@ export function ToolbarButton({
       aria-label={collapse ? label : undefined}
       aria-pressed={pressed}
       data-collapse={collapse || undefined}
-      className={cn('chat-tool-chip chat-tool-action target', className)}
+      className={cn('btn-soft chat-tool-chip chat-tool-action target', className)}
       {...props}
     >
       {icon}

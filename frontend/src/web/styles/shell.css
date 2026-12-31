@@ -62,6 +62,7 @@
   width: 44px;
   height: var(--rail-item, 44px);
   border-radius: var(--chat-radius-inner);
+  background-color: transparent;
   color: inherit;
 }
 .rail-item svg {
@@ -85,11 +86,9 @@
   margin-top: 4px;
   border-radius: 9999px;
   background: var(--accent);
-  box-shadow: none;
 }
 .rail-new:hover {
   background: var(--accent-hover);
-  box-shadow: none;
 }
 .rail-new svg {
   width: 21px;
@@ -455,14 +454,6 @@
 .app-shell[data-foot='bar'] {
   --shell-bottom: calc(var(--phone-bar) + env(safe-area-inset-bottom));
 }
-/* An approval card and a long message are together taller than what the keyboard
-   leaves: then the card goes under the composer, not Send under the keyboard. */
-.app-shell[data-foot='keyboard'] .chat-column:has(.chat-composer) {
-  position: sticky;
-  bottom: 0;
-  z-index: 1;
-  background: var(--surface-0);
-}
 /* The page under Sessions or More has no docked bar to keep clear. */
 .app-shell[data-covered] {
   --tray-clearance: 0px;
@@ -538,26 +529,6 @@
     margin-right: calc(var(--tray-width) + 2 * var(--float-inset));
   }
 }
-/* The tray body scrolls inside the capped height; an edge that hides cards
-   fades out (ApprovalTray.tsx sets data-scroll-fade), so a card cut by the
-   cap reads as "more below" rather than as a broken card. */
-.tray-body[data-scroll-fade] {
-  --fade-start: 0px;
-  --fade-end: 0px;
-  mask-image: linear-gradient(
-    to bottom,
-    transparent,
-    #000 var(--fade-start),
-    #000 calc(100% - var(--fade-end)),
-    transparent
-  );
-}
-.tray-body:is([data-scroll-fade='start'], [data-scroll-fade='both']) {
-  --fade-start: 1.25rem;
-}
-.tray-body:is([data-scroll-fade='end'], [data-scroll-fade='both']) {
-  --fade-end: 2.5rem;
-}
 @media (max-width: 639.98px) {
   .approval-tray:not([data-collapsed]) {
     left: var(--float-inset);
@@ -596,39 +567,19 @@
   outline-offset: 2px;
 }
 
-/* The approval tray arrives from below with a spring and a warn glow that
-   settles once: an approval is a high-attention moment. */
+/* The approval tray: a panel like the list pane, over the page. Its hairline and
+   shadow only part it from what it covers. It arrives from below with a spring. */
 .approval-tray {
-  animation: approval-tray-in var(--duration-spring) var(--ease-spring) both;
+  background: var(--pane-bg);
   box-shadow:
-    var(--elevation-overlay),
-    0 0 0 1px color-mix(in oklab, var(--warn) 32%, transparent);
-}
-.approval-tray::before {
-  content: '';
-  position: absolute;
-  inset: -1px;
-  border-radius: inherit;
-  pointer-events: none;
-  box-shadow: 0 0 0 4px color-mix(in oklab, var(--warn) 22%, transparent);
-  opacity: 0;
-  animation: approval-tray-flare var(--duration-enter) var(--ease-out) var(--duration-base) both;
+    0 0 0 1px var(--border-strong),
+    0 8px 24px -12px hsl(var(--shadow-color) / 0.25);
+  animation: approval-tray-in var(--duration-spring) var(--ease-spring) both;
 }
 @keyframes approval-tray-in {
   from {
     opacity: 0;
     transform: translateY(16px) scale(0.97);
-  }
-}
-@keyframes approval-tray-flare {
-  0% {
-    opacity: 0;
-  }
-  40% {
-    opacity: 1;
-  }
-  100% {
-    opacity: 0;
   }
 }
 
@@ -698,7 +649,7 @@
     forced-color-adjust: none;
     background: CanvasText;
   }
-  :is(.rail, .list-pane) {
+  :is(.rail, .list-pane, .approval-tray, .req-panel) {
     border: 1px solid CanvasText;
   }
   .palette-item[data-selected='true'] {
@@ -810,15 +761,9 @@ span:has(+ .session-filter) {
     padding-right: 28px;
   }
 }
-.session-row > button[aria-haspopup] {
-  border-radius: 9999px;
-}
 .session-rename {
   height: 32px;
   padding-inline: 12px;
-  border-radius: 9999px;
-}
-.session-row form > button {
   border-radius: 9999px;
 }
 /* Empty and failed lists sit in a soft dashed card, as the thread's notes. */
@@ -827,9 +772,6 @@ span:has(+ .session-filter) {
   border: 1px dashed var(--border-strong);
   border-radius: var(--chat-radius-card);
   background: color-mix(in oklab, var(--surface-2), transparent 55%);
-}
-.session-list :is(.empty-state, .error-strip) button {
-  border-radius: 9999px;
 }
 .session-list .error-strip {
   border-radius: var(--chat-radius-inner);
@@ -842,9 +784,6 @@ span:has(+ .session-filter) {
   border-color: color-mix(in oklab, var(--border-control), transparent 40%);
   background-color: color-mix(in oklab, var(--surface-overlay), transparent 4%);
   backdrop-filter: blur(18px) saturate(1.2);
-}
-.session-dialog button {
-  border-radius: 9999px;
 }
 .session-dialog-tile {
   display: grid;

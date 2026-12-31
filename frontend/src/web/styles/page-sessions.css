@@ -107,34 +107,22 @@
     max-width: 22rem;
   }
 
-  /* A filter chip: dashed until it holds a value, then solid and tinted. */
+  /* A filter: a button that opens its values, in the accent once it holds one. */
   .sx-chip {
     display: inline-flex;
     align-items: center;
     gap: 0.375rem;
     height: 2rem;
     max-width: 100%;
-    padding: 0 0.5rem 0 0.625rem;
-    border: 1px dashed var(--border-control);
+    padding: 0 0.625rem 0 0.75rem;
     border-radius: 9999px;
-    background: transparent;
-    color: var(--text);
     font-size: var(--text-small);
     font-weight: 500;
     white-space: nowrap;
   }
-  .sx-chip:hover {
-    border-style: solid;
-    background: var(--surface-2);
-  }
-  .sx-chip[data-state='open'] {
-    border-style: solid;
-    background: var(--surface-3);
-  }
   .sx-chip[data-active] {
-    border-style: solid;
-    border-color: color-mix(in oklab, var(--accent) 50%, var(--border-control));
-    background: var(--accent-tint);
+    background: var(--accent-soft);
+    color: var(--accent);
   }
   .sx-chip-icon {
     display: inline-flex;
@@ -506,7 +494,6 @@
     padding: 0 0.375rem;
     border-radius: 9999px;
     background: var(--accent);
-    background-image: var(--accent-gradient);
     color: var(--accent-fg);
     font-size: var(--text-small);
     font-weight: 600;

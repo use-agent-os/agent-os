@@ -460,7 +460,6 @@ export function AutomationEditor({
                         size="sm"
                         variant="outline"
                         aria-pressed={form.cron.trim() === p.cron}
-                        className="rounded-full aria-pressed:border-accent/40 aria-pressed:bg-accent-tint aria-pressed:text-accent"
                         onClick={() => set('cron', p.cron)}
                       >
                         {p.label}
