@@ -206,7 +206,7 @@ def add_vendored_logo(frontend: Path) -> Path:
     logo_dir.mkdir()
     (logo_dir / "mark.svg").write_text("<svg/>\n", encoding="utf-8")
     license_path = logo_dir / "LICENSE.txt"
-    license_path.write_text("Logo license fixture.\n", encoding="utf-8")
+    license_path.write_bytes(b"Logo license fixture.\n")
     return license_path
 
 
