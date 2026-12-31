@@ -1,0 +1,365 @@
+"""A file is read from the path that was checked, whatever is swapped in later (#4427)."""
+
+from __future__ import annotations
+
+import base64
+import io
+import json
+import os
+import zipfile
+from collections.abc import Callable, Iterator
+from pathlib import Path
+from typing import Any, cast
+from unittest.mock import MagicMock
+
+import pytest
+from PIL import Image
+from reportlab.pdfgen import canvas
+
+from agentos.tools.builtin import artifacts, flow_authoring, media, memory_tools
+from agentos.tools.builtin import filesystem as fs
+from agentos.tools.registry import ToolRegistry
+from agentos.tools.types import CallerKind, ToolContext, ToolError, current_tool_context
+from agentos.util import checked_open
+from agentos.util.checked_open import PathChangedError, open_checked
+
+
+@pytest.fixture
+def workspace(tmp_path: Path) -> Iterator[Path]:
+    root = tmp_path.resolve() / "workspace"
+    (root / "docs" / "deep").mkdir(parents=True)
+    (root / "docs" / "deep" / "a.txt").write_text("inside\n")
+    outside = root.parent / "outside"
+    (outside / "deep").mkdir(parents=True)
+    (outside / "deep" / "a.txt").write_text("outside\n")
+    try:
+        (root.parent / "probe").symlink_to(outside)
+    except OSError:
+        pytest.skip("no symlinks here")
+    token = current_tool_context.set(
+        ToolContext(
+            caller_kind=CallerKind.CLI,
+            channel_kind="cli",
+            channel_id="cli:test",
+            workspace_dir=str(root),
+            workspace_strict=True,
+        )
+    )
+    yield root
+    current_tool_context.reset(token)
+
+
+def _swap_parent(workspace: Path) -> None:
+    """``docs`` becomes a link to a directory with the same layout outside."""
+    (workspace / "docs").rename(workspace / "moved")
+    (workspace / "docs").symlink_to(workspace.parent / "outside", target_is_directory=True)
+
+
+@pytest.fixture(params=["here", "compare"])
+def way(request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch) -> str:
+    """This system's way to open, and the one of a system without ``dir_fd``."""
+    if request.param == "compare":
+        monkeypatch.setattr(checked_open, "_HAS_DIR_FD", False)
+    return str(request.param)
+
+
+@pytest.mark.parametrize("step", ["_read_binary_sample", "_stream_numbered_lines_from_file"])
+async def test_read_file_refuses_a_directory_swapped_after_the_check(
+    workspace: Path, monkeypatch: pytest.MonkeyPatch, step: str, way: str
+) -> None:
+    real: Callable[..., Any] = getattr(fs, step)
+
+    def swap_then_read(*args: Any, **kwargs: Any) -> Any:
+        _swap_parent(workspace)
+        return real(*args, **kwargs)
+
+    monkeypatch.setattr(fs, step, swap_then_read)
+    with pytest.raises(ToolError, match="docs/deep/a.txt changed while it was being read") as exc:
+        await fs.read_file("docs/deep/a.txt")
+    assert "outside" not in str(exc.value)
+
+
+async def test_read_file_follows_links_that_were_there_before(workspace: Path, way: str) -> None:
+    (workspace / "dir-link").symlink_to(workspace / "docs", target_is_directory=True)
+    (workspace / "file-link").symlink_to(workspace / "dir-link" / "deep" / "a.txt")
+    for path in ("docs/deep/a.txt", "dir-link/deep/a.txt", "file-link", "docs/../file-link"):
+        assert "inside" in await fs.read_file(path)
+
+
+async def test_a_relative_path_with_no_workspace_may_go_through_a_link(
+    workspace: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    (workspace / "dir-link").symlink_to(workspace / "docs", target_is_directory=True)
+    monkeypatch.chdir(workspace)
+    token = current_tool_context.set(None)
+    try:
+        assert "inside" in await fs.read_file("dir-link/deep/a.txt")
+    finally:
+        current_tool_context.reset(token)
+
+
+@pytest.mark.skipif(not checked_open._HAS_DIR_FD, reason="no descriptor-relative opens")
+def test_a_directory_swapped_during_the_walk_does_not_redirect_it(
+    workspace: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    path = workspace / "docs" / "deep" / "a.txt"
+    real_open = os.open
+
+    def swap_after_docs(name: Any, flags: int, *args: Any, **kwargs: Any) -> int:
+        if name == "deep":
+            _swap_parent(workspace)
+        return real_open(name, flags, *args, **kwargs)
+
+    monkeypatch.setattr(os, "open", swap_after_docs)
+    with os.fdopen(open_checked(path), "rb") as handle:
+        assert handle.read() == b"inside\n"  # the directory that was checked
+
+
+@pytest.mark.skipif(
+    os.name == "nt" or not hasattr(os, "geteuid") or os.geteuid() == 0, reason="needs file modes"
+)
+def test_a_directory_that_cannot_be_listed_can_be_passed(workspace: Path) -> None:
+    deep = workspace / "docs" / "deep"
+    deep.chmod(0o111)
+    try:
+        os.close(open_checked(deep / "a.txt"))
+    finally:
+        deep.chmod(0o755)
+
+
+def test_what_is_missing_or_not_a_file_keeps_its_error(workspace: Path, way: str) -> None:
+    with pytest.raises(FileNotFoundError) as exc:
+        open_checked(workspace / "docs" / "none.txt")
+    assert exc.value.filename == str(workspace / "docs" / "none.txt")
+    if hasattr(os, "mkfifo"):
+        os.mkfifo(workspace / "pipe")
+        with pytest.raises(PathChangedError):
+            open_checked(workspace / "pipe")
+    # As ``open`` says it, which on Windows is a refusal.
+    with pytest.raises((IsADirectoryError, PermissionError)) as directory:
+        open_checked(workspace / "docs")
+    assert directory.value.filename == str(workspace / "docs")
+
+
+# ── The other tools that read a file by path ────────────────────────────────
+
+_NAMES = ("a.csv", "a.xlsx", "a.png", "a.pdf", "a.mp3")
+
+
+def _fill(folder: Path, word: str) -> None:
+    folder.mkdir(parents=True, exist_ok=True)
+    (folder / "a.csv").write_bytes(f"\ufeffname,note\r\n{word},x\r\n".encode())
+    with zipfile.ZipFile(folder / "a.xlsx", "w") as book:
+        book.writestr(
+            "xl/workbook.xml",
+            '<workbook xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"'
+            ' xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships">'
+            '<sheets><sheet name="S" r:id="r1"/></sheets></workbook>',
+        )
+        book.writestr(
+            "xl/_rels/workbook.xml.rels",
+            '<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">'
+            '<Relationship Id="r1" Target="worksheets/s.xml"/></Relationships>',
+        )
+        book.writestr(
+            "xl/worksheets/s.xml",
+            '<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">'
+            f'<sheetData><row r="1"><c r="A1" t="inlineStr"><is><t>{word}</t></is></c></row>'
+            "</sheetData></worksheet>",
+        )
+    Image.new("RGB", (4, 4), "red" if word == "inside" else "blue").save(folder / "a.png")
+    page = canvas.Canvas(str(folder / "a.pdf"), pagesize=(240, 160))
+    page.drawString(20, 80, word)
+    page.save()
+    (folder / "a.mp3").write_bytes(word.encode())
+
+
+async def _read_with_tool(name: str, path: str) -> str:
+    if name in ("a.csv", "a.xlsx"):
+        return await fs.read_spreadsheet(path)
+    if name == "a.pdf":
+        return await media.pdf(path)
+    if name == "a.mp3":
+        _, data, _ = await media._resolve_supported_audio_file_for_tool(tool_name="a", path=path)
+        return data.decode()
+    return await media.image(path, "what is it")
+
+
+@pytest.fixture
+def files(workspace: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
+    _fill(workspace / "docs" / "deep", "inside")
+    _fill(workspace.parent / "outside" / "deep", "outside")
+
+    async def look(b64_data: str, media_type: str, prompt: str) -> str:
+        pixel = Image.open(io.BytesIO(base64.b64decode(b64_data))).convert("RGB").getpixel((0, 0))
+        # The page of a PDF is white in its corner.
+        return "outside" if pixel == (0, 0, 255) else "inside"
+
+    monkeypatch.setattr(media, "_call_vision_provider", look)
+    return workspace
+
+
+@pytest.mark.parametrize("name", [*_NAMES, "image of a.pdf"])
+async def test_a_reader_refuses_a_directory_swapped_after_the_check(
+    files: Path, monkeypatch: pytest.MonkeyPatch, name: str, way: str
+) -> None:
+    gate = fs._gate_workspace_strict_read
+
+    def check_then_swap(*args: Any, **kwargs: Any) -> None:
+        gate(*args, **kwargs)
+        _swap_parent(files)
+
+    monkeypatch.setattr(fs, "_gate_workspace_strict_read", check_then_swap)
+    path = f"docs/deep/{name.removeprefix('image of ')}"
+    with pytest.raises(ToolError, match=f"{path} changed while it was being read") as exc:
+        await _read_with_tool(name, path)
+    assert "outside" not in str(exc.value)
+
+
+@pytest.mark.parametrize("name", [*_NAMES, "image of a.pdf"])
+async def test_a_reader_follows_links_that_were_there_before(
+    files: Path, name: str, way: str
+) -> None:
+    (files / "dir-link").symlink_to(files / "docs", target_is_directory=True)
+    file = name.removeprefix("image of ")
+    for folder in ("docs/deep", "dir-link/deep"):
+        assert "inside" in await _read_with_tool(name, f"{folder}/{file}")
+
+
+async def test_a_relative_link_keeps_its_own_name_and_type(
+    files: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """With no workspace the type comes from the link, not from what it leads to."""
+    (files / "docs" / "deep" / "a.csv").rename(files / "blob")
+    (files / "table.csv").symlink_to(files / "blob")
+    monkeypatch.chdir(files)
+    token = current_tool_context.set(None)
+    try:
+        assert "Workbook: table.csv" in await fs.read_spreadsheet("table.csv")
+    finally:
+        current_tool_context.reset(token)
+
+
+def test_a_flow_image_refuses_a_directory_swapped_after_the_check(
+    files: Path, monkeypatch: pytest.MonkeyPatch, way: str
+) -> None:
+    ctx = current_tool_context.get()
+    inside = (files / "docs" / "deep" / "a.png").read_bytes()
+    assert flow_authoring._workspace_file(ctx, "docs/deep/a.png") == (inside, "image/png")
+    is_file = Path.is_file
+
+    def check_then_swap(path: Path) -> bool:
+        found = is_file(path)
+        monkeypatch.setattr(Path, "is_file", is_file)
+        _swap_parent(files)
+        return found
+
+    monkeypatch.setattr(Path, "is_file", check_then_swap)
+    with pytest.raises(ToolError, match="changed while it was being read"):
+        flow_authoring._workspace_file(ctx, "docs/deep/a.png")
+
+
+async def test_memory_get_refuses_a_directory_swapped_after_the_check(
+    workspace: Path, monkeypatch: pytest.MonkeyPatch, way: str
+) -> None:
+    outside = workspace.parent / "outside"
+    for folder, word in ((workspace / "memory", "inside"), (outside, "outside")):
+        folder.mkdir(exist_ok=True)
+        (folder / "a.md").write_text(word)
+    registry = ToolRegistry()
+    memory_tools.create_memory_tools(
+        stores=cast(Any, MagicMock()),
+        retrievers=cast(Any, MagicMock()),
+        memory_source="workspace",
+        workspace_base=str(workspace),
+        registry=registry,
+    )
+    tool = registry.get("memory_get")
+    assert tool is not None
+    assert await tool.handler("memory/a.md") == "inside"
+    check = memory_tools._is_memory_source_path
+
+    def check_then_swap(path: str) -> bool:
+        (workspace / "memory").rename(workspace / "moved")
+        (workspace / "memory").symlink_to(outside, target_is_directory=True)
+        return check(path)
+
+    monkeypatch.setattr(memory_tools, "_is_memory_source_path", check_then_swap)
+    answer = await tool.handler("memory/a.md")
+    assert answer == "Error: memory/a.md changed while it was being read; read it again."
+
+
+@pytest.fixture
+def published(workspace: Path) -> Callable[[], list[bytes]]:
+    """Gives the turn an artifact store; the call returns what is in it."""
+    ctx = current_tool_context.get()
+    assert ctx is not None
+    media_root = workspace.parent / "media"
+    ctx.artifact_media_root = str(media_root)
+    ctx.artifact_session_id = "s"
+    ctx.session_key = "agent:main:cli:s"
+    return lambda: [
+        path.read_bytes()
+        for path in media_root.rglob("*")
+        if path.is_file() and path.name != "meta.json"
+    ]
+
+
+@pytest.mark.parametrize("swapped", ["directory", "file"])
+async def test_publish_artifact_refuses_what_is_swapped_after_the_check(
+    workspace: Path,
+    published: Callable[[], list[bytes]],
+    monkeypatch: pytest.MonkeyPatch,
+    swapped: str,
+    way: str,
+) -> None:
+    if way == "compare":  # Windows has no flag for it either
+        flags = checked_open._FILE_FLAGS & ~getattr(os, "O_NOFOLLOW", 0)
+        monkeypatch.setattr(checked_open, "_FILE_FLAGS", flags)
+    is_file = Path.is_file
+
+    def check_then_swap(path: Path) -> bool:
+        found = is_file(path)
+        monkeypatch.setattr(Path, "is_file", is_file)
+        if swapped == "directory":
+            _swap_parent(workspace)
+        else:
+            path.unlink()
+            path.symlink_to(workspace.parent / "outside" / "deep" / "a.txt")
+        return found
+
+    monkeypatch.setattr(Path, "is_file", check_then_swap)
+    with pytest.raises(ToolError, match="docs/deep/a.txt changed while it was being read") as exc:
+        await artifacts.publish_artifact("docs/deep/a.txt")
+    assert "outside" not in str(exc.value)
+    assert published() == []
+
+
+async def test_publish_artifact_stores_the_bytes_it_hashed(
+    workspace: Path,
+    published: Callable[[], list[bytes]],
+    monkeypatch: pytest.MonkeyPatch,
+    way: str,
+) -> None:
+    """The file is replaced between the look for an earlier copy and the store."""
+    find = artifacts.ArtifactStore.find_existing_ref
+
+    def find_then_replace(*args: Any, **kwargs: Any) -> Any:
+        found = find(*args, **kwargs)
+        (workspace / "docs" / "deep" / "a.txt").write_bytes(b"replaced\n")
+        return found
+
+    monkeypatch.setattr(artifacts.ArtifactStore, "find_existing_ref", find_then_replace)
+    before = (workspace / "docs" / "deep" / "a.txt").read_bytes()
+    answer = json.loads(await artifacts.publish_artifact("docs/deep/a.txt"))
+    assert answer["status"] == "published"
+    assert published() == [before]
+
+
+async def test_publish_artifact_follows_links_that_were_there_before(
+    workspace: Path, published: Callable[[], list[bytes]], way: str
+) -> None:
+    (workspace / "dir-link").symlink_to(workspace / "docs", target_is_directory=True)
+    answer = json.loads(await artifacts.publish_artifact("dir-link/deep/a.txt"))
+    assert answer["status"] == "published"
+    assert len(published()) == 1

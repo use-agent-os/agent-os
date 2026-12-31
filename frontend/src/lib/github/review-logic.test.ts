@@ -259,7 +259,7 @@ describe('what holds a change', () => {
     )
     const blocked = (reason: string) => status({ change: { state: 'blocked', reason } })
     expect(holdOf(here, blocked('not_available'))?.title).toBe(
-      'This release cannot change code yet',
+      'The gateway’s release cannot change code yet',
     )
     // What holds all of GitHub work holds changes too.
     expect(holdOf(here, blocked('restart_needed'))?.command).toBe('agentos gateway restart')
@@ -314,8 +314,8 @@ describe('a decision the gateway did not take', () => {
     expect(refusalOf(refused('work.operator_required', { via: 'window' }))).toMatchObject({
       unproved: { via: 'window' },
     })
-    const held = refusalOf(refused('work.change_held', { reason: 'not_available' }))
-    expect(held.text).toContain('This release cannot change code yet')
+    const held = refusalOf(refused('work.change_held', { reason: 'disabled' }))
+    expect(held.text).toContain('Changing code on request is turned off. Set it to true.')
     expect(held.over).toBeUndefined()
     const other = refusalOf(refused('work.change_terms_changed'))
     expect(other).toMatchObject({ over: true })

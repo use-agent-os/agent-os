@@ -172,11 +172,13 @@ export function ApprovalCard({
             or a narrow host (the inbox at 360 px) is pushed off screen. */}
         <div className="w-0 min-w-0 flex-1">
           {ask ? (
-            <p className="truncate text-[13px] font-semibold tracking-tight">
+            <p className="truncate text-[0.8125rem] font-semibold tracking-tight">
               {t('webShell.questionFrom', { agent: ask.agent || t('webShell.questionAgent') })}
             </p>
           ) : (
-            <p className="truncate font-mono text-[13px] font-semibold tracking-tight">{tool}</p>
+            <p className="truncate font-mono text-[0.8125rem] font-semibold tracking-tight">
+              {tool}
+            </p>
           )}
           {item.agent && !ask ? (
             <p className="truncate text-small text-text-muted">
@@ -456,7 +458,7 @@ export function ApprovalTray() {
         'approval-tray fixed z-[calc(var(--z-drawer)-1)] flex flex-col overflow-hidden border border-transparent bg-surface-overlay [view-transition-name:agentos-tray]',
         collapsed
           ? 'w-auto max-w-[calc(100vw-1rem)] rounded-full'
-          : 'w-[min(calc(100vw-1rem),400px)] rounded-overlay max-sm:w-auto',
+          : 'w-[min(calc(100vw-1rem),var(--tray-width))] rounded-overlay max-sm:w-auto',
       )}
     >
       <span role="status" aria-live="polite" className="sr-only">

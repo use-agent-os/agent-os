@@ -49,6 +49,14 @@ def normalize_agent_id(agent_id: str | None) -> str:
     return "main" if normalized == "default" else normalized
 
 
+def names_an_agent(agent_id: str) -> bool:
+    """Whether *agent_id* holds anything an agent id can be made of.
+
+    ``normalize_agent_id`` turns a text without it (``"!!!"``) into ``main``.
+    """
+    return bool(_LEADING_TRAILING_DASHES.sub("", _INVALID_CHARS.sub("-", agent_id.lower())))
+
+
 @lru_cache(maxsize=512)
 def normalize_account_id(account_id: str) -> str:
     lower = account_id.strip().lower()

@@ -136,6 +136,10 @@ STATELESS_TURN_AUTHORITY = replace(API_TURN_AUTHORITY, denied_tools=STATELESS_DE
 #: agent's namespace: ``agent:<agent_id>:openai-...``. A throwaway session is
 #: ``agent:<agent_id>:openai:<uuid>``, which a client never names.
 API_SESSION_PREFIX = "openai-"
+# What may follow it in the session header. No ``:``, so a name never reads as
+# another kind of session key; the one exception is the key this gateway made
+# for a ``user`` and echoed, which a client may send back.
+_SESSION_NAME = re.compile(r"[A-Za-z0-9._-]+|user:[0-9a-f]{32}")
 #: ``SessionNode.origin`` of a session this API created. The header may name
 #: an existing session only when it carries this mark, so a key that happens
 #: to match the prefix but was made elsewhere is still refused.
@@ -372,9 +376,8 @@ def session_key_for(
         own = f"{namespace}{API_SESSION_PREFIX}"
         if (
             not key.startswith(own)
-            or len(key) == len(own)
             or len(key) > _MAX_SESSION_KEY_CHARS
-            or any(ch.isspace() or not ch.isprintable() for ch in key)
+            or not _SESSION_NAME.fullmatch(key, len(own))
         ):
             raise _invalid_session_key(own)
         return key, False
@@ -393,7 +396,8 @@ def session_key_for(
 def _invalid_session_key(own: str) -> OpenAIError:
     return OpenAIError(
         400,
-        f"X-AgentOS-Session-Key must name a session this API keeps for the agent ({own}...)",
+        f"X-AgentOS-Session-Key must name a session this API keeps for the agent: {own}<name>, "
+        "where <name> is letters, digits, '.', '_' and '-' only",
         openai_code="invalid_session_key",
     )
 
@@ -781,7 +785,7 @@ async def read_bounded_body(request: Request, *, limit: int, timeout_s: float) -
 
     too_large = OpenAIError(
         413,
-        f"request body exceeds {limit} bytes",
+        f"request body exceeds {limit} bytes ([gateway.http] max_body_bytes)",
         openai_code="request_too_large",
     )
     declared = declared_content_length(request)

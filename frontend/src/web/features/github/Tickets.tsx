@@ -4,10 +4,19 @@ import { Link, useSearchParams } from 'react-router'
 import { formatNumber, t } from '@/i18n'
 import '@/i18n/en/webGithub'
 import { plain } from '@/lib/github/logic'
-import { nextStep, rowNote, stageOf, threadOf } from '@/lib/github/tickets'
+import { isHeld } from '@/lib/github/hold'
+import {
+  changesWait,
+  heldWhy,
+  listNote,
+  nextStep,
+  rowNote,
+  stageOf,
+  threadOf,
+} from '@/lib/github/tickets'
 import { useEvents } from '@/lib/github/use-work'
 import { stageGlyph } from '@/lib/github/words'
-import type { WorkTicket } from '@/lib/protocol/work.generated'
+import type { WorkStatusResult, WorkTicket } from '@/lib/protocol/work.generated'
 import { StatusGlyph } from '@/views/activity/StatusGlyph'
 import { Button } from '@/web/components/ui/button'
 import { LoadingRegion, Skeleton } from '@/web/components/ui/states'
@@ -25,8 +34,8 @@ export interface RowContext {
   now: number
   /** The repository that is read: its threads are named by number alone. */
   repo: string | null
-  /** Requests for a change wait for now. */
-  changesWait: boolean
+  /** Whether changes are held, and why. */
+  status: WorkStatusResult | undefined
   open: string | null
   onToggle: (ticketId: string) => void
   onStop: (ticket: WorkTicket) => void
@@ -71,8 +80,11 @@ function Detail({ ticket, id, context }: { ticket: WorkTicket; id: string; conte
   const comments = useEvents(ticket.ticketId, COMMENTS)
   const thread = threadOf(ticket, repo)
   const rows = comments.data?.rows
-  const said = rowNote(ticket, repo)
-  const next = nextStep(ticket, repo, context.changesWait)
+  const waits = isHeld(ticket, context.status)
+  const said = rowNote(ticket, repo, waits)
+  const next = nextStep(ticket, repo, changesWait(context.status), waits)
+  const held = heldWhy(ticket, context.status)
+  const setting = held?.setting ?? said?.setting
   return (
     <div
       id={id}
@@ -80,8 +92,9 @@ function Detail({ ticket, id, context }: { ticket: WorkTicket; id: string; conte
       aria-label={t('webGithub.detailLabelFor', { thread })}
       className="gh-detail"
     >
+      {held ? <p className="gh-next">{`${held.title}. ${held.fix}`}</p> : null}
       {next ? <p className="gh-next">{next}</p> : null}
-      {said?.setting ? <Setting name={said.setting} /> : null}
+      {setting ? <Setting name={setting} /> : null}
       <h4 className="gh-label">{t('webGithub.commentsTitle')}</h4>
       {comments.isError ? (
         <ReadError title={t('webGithub.commentsError')} query={comments} />
@@ -130,7 +143,7 @@ export function TicketRow({ ticket, context }: { ticket: WorkTicket; context: Ro
   const open = context.open === ticket.ticketId
   const thread = threadOf(ticket, repo)
   const needsYou = ticket.stage === 'needs_you'
-  const said = rowNote(ticket, repo)
+  const said = listNote(ticket, repo, context.status, open)
   const login = plain(ticket.openedBy)
   const asked = login ? t('webGithub.askedBy', { login }) : t('webGithub.askedBySomeone')
   return (
@@ -172,7 +185,9 @@ export function TicketRow({ ticket, context }: { ticket: WorkTicket; context: Ro
             </div>
           ) : null}
           <div className="gh-meta">
-            {needsYou || said?.stage ? null : <span className="gh-stage">{stageOf(ticket)}</span>}
+            {needsYou || said?.stage ? null : (
+              <span className="gh-stage">{stageOf(ticket, isHeld(ticket, context.status))}</span>
+            )}
             <span>
               <bdi>{asked}</bdi>
             </span>

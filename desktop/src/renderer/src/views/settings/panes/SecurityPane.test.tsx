@@ -2,6 +2,7 @@ import { act, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import type { AuthResult, BiometricsInfo } from '@shared/app'
 import { DEFAULT_SETTINGS, type SettingsPatch, type TouchIdMode } from '@shared/settings'
+import { needsTouchId } from '~/lib/biometric-gate'
 import { useSettings } from '~/stores/settings'
 import { SecurityPane } from './SecurityPane'
 
@@ -47,6 +48,17 @@ describe('SecurityPane', () => {
     expect(update).toHaveBeenLastCalledWith({ security: { touchId: 'all' } })
     expect(screen.queryByText(/no Touch ID sensor/)).toBeNull()
   })
+
+  it.each(['off', 'high', 'all'] as const)(
+    'says what becomes of approving a change for GitHub: %s',
+    async (mode) => {
+      setMode(mode)
+      biometrics.mockResolvedValue({ available: true })
+      render(<SecurityPane />)
+      const said = await screen.findByText(/approving a change for GitHub/)
+      expect(/act on the click/.test(said.textContent!)).toBe(!needsTouchId(mode, 'publish'))
+    },
+  )
 
   it('is disabled with an explanation on a Mac without Touch ID', async () => {
     biometrics.mockResolvedValue({ available: false })

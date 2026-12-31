@@ -302,7 +302,6 @@ are released under AgentOS's repository license (Apache-2.0; see `LICENSE`):
 - `musebook`
 - `nano-pdf`
 - `pdf-toolkit`
-- `poolsdotfun-token-launcher`
 - `pptx`
 - `robinhood-agentic-trading`
 - `robinhood-chain-stocks`

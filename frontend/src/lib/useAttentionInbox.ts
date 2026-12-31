@@ -22,6 +22,7 @@ import { readableActivity, useActivityInbox } from '@/lib/activity-inbox'
 import { useSetupPending } from '@/lib/useSetupPending'
 import { useConnection } from '@/stores/connection'
 import { attentionCount, buildAttentionItems, type AttentionItem } from '@/lib/attention-inbox'
+import { useIntegrityAlerts } from '@/lib/integrity-alerts'
 import { usePairingRequests, waitingPairingRequests } from '@/lib/pairing-requests'
 import { usePendingQuestions } from '@/lib/pending-questions'
 import {
@@ -63,6 +64,7 @@ export function useRuntimeIssues(host?: AttentionHost): RuntimeIssue[] {
     })),
   )
   const mcpSignIn = useMcpSignIn((s) => s.servers)
+  const integrity = useIntegrityAlerts((s) => s.alerts)
   const canRestartGateway = host?.canRestartGateway ?? false
   const updateError = host?.updateError ?? null
   return useMemo(
@@ -73,8 +75,9 @@ export function useRuntimeIssues(host?: AttentionHost): RuntimeIssue[] {
         host: { canRestartGateway },
         updateError,
         mcpSignIn,
+        integrity,
       }),
-    [rpcState, signals, canRestartGateway, updateError, mcpSignIn],
+    [rpcState, signals, canRestartGateway, updateError, mcpSignIn, integrity],
   )
 }
 
@@ -89,7 +92,7 @@ export function useAttentionInbox(host?: AttentionHost): AttentionInbox {
   const hidden = useActivityInbox((s) => s.hidden)
   const pairingItems = usePairingRequests((s) => s.items)
   const pairingHidden = usePairingRequests((s) => s.hidden)
-  const { tickets, more } = useWaitingTickets()
+  const { tickets, more, held } = useWaitingTickets()
   return useMemo(() => {
     const activity = readableActivity({ items: activityItems, hidden })
     const pairings = waitingPairingRequests({ items: pairingItems, hidden: pairingHidden })
@@ -103,6 +106,7 @@ export function useAttentionInbox(host?: AttentionHost): AttentionInbox {
       activity,
       pairings,
       tickets,
+      held,
     })
     return { items, count: attentionCount(items), more, issues }
   }, [
@@ -117,6 +121,7 @@ export function useAttentionInbox(host?: AttentionHost): AttentionInbox {
     pairingItems,
     pairingHidden,
     tickets,
+    held,
     more,
   ])
 }

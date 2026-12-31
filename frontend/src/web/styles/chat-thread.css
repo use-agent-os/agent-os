@@ -91,7 +91,7 @@
     gap: 10px;
     min-width: 0;
     min-height: 26px;
-    font-size: 14px;
+    font-size: 0.875rem;
     letter-spacing: -0.005em;
   }
   .chat-ident-model {
@@ -102,8 +102,8 @@
     background: color-mix(in oklab, var(--surface-1), transparent 30%);
     color: var(--text-muted);
     font-family: var(--font-mono);
-    font-size: 12px;
-    line-height: 20px;
+    font-size: 0.75rem;
+    line-height: 1.25rem;
     text-overflow: ellipsis;
     white-space: nowrap;
   }
@@ -262,7 +262,7 @@
     border-radius: 9999px;
     background: color-mix(in oklab, var(--warn), transparent 90%);
     color: var(--warn);
-    font-size: 12px;
+    font-size: 0.75rem;
     font-weight: 500;
   }
 
@@ -334,7 +334,7 @@
     overflow: hidden;
     color: var(--text-muted);
     font-family: var(--font-mono);
-    font-size: 12px;
+    font-size: 0.75rem;
     text-overflow: ellipsis;
     white-space: nowrap;
   }
@@ -343,7 +343,7 @@
     flex-shrink: 0;
     align-items: center;
     gap: 5px;
-    font-size: 12px;
+    font-size: 0.75rem;
   }
 
   /* The node: the tool's icon in a small tile. */
@@ -405,7 +405,7 @@
   }
   .chat-details-label {
     margin-bottom: 4px;
-    font-size: 12px;
+    font-size: 0.75rem;
     font-weight: 500;
     letter-spacing: 0.01em;
     color: var(--text-muted);
@@ -417,7 +417,7 @@
     box-shadow: var(--inset-shadow);
     padding: 8px 10px;
     font-family: var(--font-mono);
-    font-size: 12px;
+    font-size: 0.75rem;
     line-height: 1.6;
     white-space: pre-wrap;
     overflow-wrap: anywhere;
@@ -445,7 +445,7 @@
     border-radius: 9999px;
     background: var(--surface-1);
     color: var(--text-muted);
-    font-size: 13px;
+    font-size: 0.8125rem;
     font-weight: 500;
     transition:
       background-color var(--duration-fast) var(--ease-out),
@@ -543,7 +543,7 @@
     align-items: flex-start;
     gap: 8px;
     color: var(--text-muted);
-    font-size: 13px;
+    font-size: 0.8125rem;
     line-height: 1.5;
   }
   .chat-notice > svg {
@@ -576,7 +576,7 @@
     background: color-mix(in oklab, var(--surface-1), transparent 40%);
     color: var(--text-muted);
     font-family: var(--font-sans);
-    font-size: 13px;
+    font-size: 0.8125rem;
     white-space: pre-wrap;
   }
   .chat-rule {
@@ -599,7 +599,7 @@
     align-items: center;
     gap: 10px;
     margin-bottom: 12px;
-    font-size: 14px;
+    font-size: 0.875rem;
     font-weight: 600;
   }
   .chat-card-header > h3 {
@@ -625,7 +625,7 @@
   .chat-kv {
     display: grid;
     grid-template-columns: auto minmax(0, 1fr);
-    font-size: 12px;
+    font-size: 0.75rem;
   }
   .chat-kv dt,
   .chat-kv dd {
@@ -715,7 +715,7 @@
   .chat-harness-mono {
     color: color-mix(in oklab, var(--harness-tint) 62%, var(--foreground));
     font-family: var(--font-mono);
-    font-size: 10.5px;
+    font-size: 0.65625rem;
     font-weight: 700;
     letter-spacing: 0.02em;
   }
@@ -778,8 +778,8 @@
     background: var(--surface-2);
     color: var(--text-muted);
     font-family: var(--font-mono);
-    font-size: 12px;
-    line-height: 20px;
+    font-size: 0.75rem;
+    line-height: 1.25rem;
   }
 
   /* ---- Approval dock ----------------------------------------------------- */
@@ -799,7 +799,7 @@
     gap: 8px;
     padding: 2px 8px 8px 4px;
     color: var(--warn);
-    font-size: 13px;
+    font-size: 0.8125rem;
     font-weight: 600;
   }
   .chat-approval-icon {
@@ -818,7 +818,7 @@
 
   .chat-overline {
     color: var(--text-muted);
-    font-size: 12px;
+    font-size: 0.75rem;
     font-weight: 500;
     letter-spacing: 0.02em;
   }
@@ -882,7 +882,7 @@
     border-radius: 9999px;
     border: 1px solid var(--border);
     color: var(--text-muted);
-    font-size: max(12px, calc(13px * var(--text-scale)));
+    font-size: max(0.75rem, calc(0.8125rem * var(--text-scale)));
     transition:
       color var(--duration-fast) var(--ease-out),
       border-color var(--duration-fast) var(--ease-out);
@@ -983,7 +983,7 @@
 }
 .chat-approval li[data-approval-id] > div:first-child p:first-child {
   font-family: inherit;
-  font-size: 14px;
+  font-size: 0.875rem;
   letter-spacing: normal;
 }
 .chat-approval li[data-approval-id] pre,

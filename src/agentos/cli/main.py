@@ -961,7 +961,7 @@ def gateway_status(
         None,
         "--port",
         "-p",
-        help="Port to inspect (default: config port, usually 18791)",
+        help="Port to inspect (default: the running gateway's port, else the config port)",
     ),
     bind: str | None = typer.Option(
         None,
@@ -1047,7 +1047,7 @@ def gateway_stop(
         None,
         "--port",
         "-p",
-        help="Port to stop (default: config port, usually 18791)",
+        help="Port to stop (default: the running gateway's port, else the config port)",
     ),
     bind: str | None = typer.Option(
         None,
@@ -1085,7 +1085,7 @@ def gateway_restart(
         None,
         "--port",
         "-p",
-        help="Port to restart (default: config port, usually 18791)",
+        help="Port to restart (default: the running gateway's port, else the config port)",
     ),
     bind: str | None = typer.Option(
         None,
@@ -1125,6 +1125,17 @@ def gateway_restart(
         json_output=json_output,
         bind_mode=bind_mode,
     )
+
+
+@gateway_app.command("api-key")
+def gateway_api_key(
+    name: str = typer.Argument(..., help="A name to know the key by, e.g. the client it is for"),
+    json_output: bool = typer.Option(False, "--json", help="Emit machine-readable JSON"),
+) -> None:
+    """Make an API key for the OpenAI-compatible endpoints and print its config entry."""
+    from agentos.cli.gateway_cmd import make_api_key
+
+    make_api_key(name=name, json_output=json_output)
 
 
 # ── top-level commands ────────────────────────────────────────────────────────

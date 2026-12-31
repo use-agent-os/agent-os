@@ -246,6 +246,66 @@ describe('AgentsPane', () => {
     await waitFor(() => expect(screen.queryByRole('dialog', { name: 'Edit research' })).toBeNull())
   })
 
+  it('saves an agent’s own subagent limit and keeps its other subagent settings', async () => {
+    // Another client added a delegate after this list was read.
+    const since = { allow_agents: ['research', 'ops'], archive_after_minutes: 30 }
+    listing = [MAIN, { ...RESEARCH, subagents: { allow_agents: ['ops'] } }]
+    renderPane()
+    await loaded()
+    fireEvent.click(screen.getByRole('button', { name: 'Edit research' }))
+    const sheet = within(screen.getByRole('dialog', { name: 'Edit research' }))
+    const field = sheet.getByLabelText('Subagents at once')
+    expect(field).toHaveValue('')
+    for (const bad of ['0', '1.5', '-2', 'two']) {
+      fireEvent.change(field, { target: { value: bad } })
+      fireEvent.click(sheet.getByRole('button', { name: 'Save changes' }))
+      expect(sheet.getByRole('alert')).toHaveTextContent('whole number from 1')
+      expect(field).toHaveFocus()
+    }
+    expect(calls('agents.update')).toEqual([])
+
+    listing = [MAIN, { ...RESEARCH, subagents: since }]
+    fireEvent.change(field, { target: { value: '4' } })
+    fireEvent.click(sheet.getByRole('button', { name: 'Save changes' }))
+    await waitFor(() =>
+      expect(calls('agents.update')).toEqual([
+        { id: 'research', subagents: { ...since, max_concurrent_children: 4 } },
+      ]),
+    )
+  })
+
+  it('clears the subagent limit back to the gateway default', async () => {
+    listing = [MAIN, { ...RESEARCH, subagents: { allow_agents: [], max_concurrent_children: 5 } }]
+    renderPane()
+    await loaded()
+    fireEvent.click(screen.getByRole('button', { name: 'Edit research' }))
+    const sheet = within(screen.getByRole('dialog', { name: 'Edit research' }))
+    const field = sheet.getByLabelText('Subagents at once')
+    expect(field).toHaveValue('5')
+    fireEvent.click(sheet.getByRole('button', { name: 'Save changes' }))
+    expect(sheet.getByRole('status')).toHaveTextContent('Nothing to save')
+    fireEvent.change(field, { target: { value: '' } })
+    fireEvent.click(sheet.getByRole('button', { name: 'Save changes' }))
+    await waitFor(() =>
+      expect(calls('agents.update')).toEqual([{ id: 'research', subagents: { allow_agents: [] } }]),
+    )
+  })
+
+  it('creates an agent with its own subagent limit', async () => {
+    renderPane()
+    await loaded()
+    fireEvent.click(screen.getByRole('button', { name: 'New agent' }))
+    const sheet = within(screen.getByRole('dialog', { name: 'New agent' }))
+    fireEvent.change(sheet.getByLabelText('Agent ID'), { target: { value: 'lead' } })
+    fireEvent.change(sheet.getByLabelText('Subagents at once'), { target: { value: ' 3 ' } })
+    fireEvent.click(sheet.getByRole('button', { name: 'Create agent' }))
+    await waitFor(() =>
+      expect(calls('agents.create')).toEqual([
+        { id: 'lead', subagents: { max_concurrent_children: 3 } },
+      ]),
+    )
+  })
+
   it('asks before throwing away an edit, and Escape never reaches Settings', async () => {
     const sheetKeys: string[] = []
     renderPane((key) => sheetKeys.push(key))

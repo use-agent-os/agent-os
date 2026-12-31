@@ -166,6 +166,13 @@ Web or CLI session runs elevated (`bypass`) by default and is not affected.
 A subagent's spawn follows [Subagents and teams](#subagents-and-teams).
 See [Delegated Work and Caller Authority](tools-and-sandbox.md#delegated-work-and-caller-authority).
 
+The files copied for a harness session under `<media>/acp-attachments/` are
+deleted whenever AgentOS removes that session: with `sessions.delete`, or when
+old sessions are pruned or reaped. A copy that cannot be deleted (a file still
+open on Windows) is logged and does not stop the removal. Resetting the session
+keeps its copies, because the harness goes on with the same conversation, which
+still links to them; they go when the session is removed.
+
 The child session key looks like `agent:main:acp:1a2b3c4d`. After spawning,
 the agent calls `sessions_yield`; the harness's final answer comes back to
 the parent as a completion message with a stats line such as
@@ -472,9 +479,10 @@ directory. Automatic eviction uses the same checks. The gateway then runs
 worktree. No other gateway call converts files, so a filter added while one
 runs is not used. Hooks named in the config
 (`hook.<name>.command`, Git 2.54 and later) are read right before each call
-and switched off by name; cutting a worktree and deleting its branch update
-refs in the shared git directory, so a hook added to the config in that
-moment can still run there. When the names cannot be read, or one cannot be
+and switched off by name. Cutting a worktree and deleting its branch update
+refs, which runs hooks, so these calls use a copy of the config without them,
+and a hook added in that moment does not run. This needs symlinks: on a
+Windows account that cannot make them, such a hook can still run. When the names cannot be read, or one cannot be
 switched off (it holds `=`, a line break or bytes that are not valid UTF-8),
 the gateway runs
 no git there: the spawn fails with `ACP_WORKTREE_GIT_CONFIG_REFUSED`, and the

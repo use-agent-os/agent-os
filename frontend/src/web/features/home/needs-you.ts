@@ -1,5 +1,6 @@
 import { t, tPlural } from '@/i18n'
 import '@/i18n/en/webActivity'
+import '@/i18n/en/webGithub'
 import '@/i18n/en/webPagesOverview'
 import '@/i18n/en/webSetup'
 import type { ActivityItem } from '@/lib/activity-inbox'
@@ -10,7 +11,7 @@ import {
   type AttentionReads,
   type ReadState,
 } from '@/lib/attention-reads'
-import { ticketLabel, ticketLine, ticketPath } from '@/lib/github/waiting'
+import { heldLabel, heldLine, ticketLabel, ticketLine, ticketPath } from '@/lib/github/waiting'
 import { waitingGlyph } from '@/lib/github/words'
 import type { WorkTicket } from '@/lib/protocol/work.generated'
 import type { IssueKind, RuntimeIssue } from '@/lib/runtime-issues'
@@ -183,6 +184,8 @@ export function needsState({
 }
 
 function issuePath(issue: RuntimeIssue): string {
+  // What to do about it, and its dismissal, are in the Inbox.
+  if (issue.kind === 'integrity') return '/inbox'
   switch (issue.actions.find((a) => a.kind === 'open_settings')?.settings) {
     case 'connection':
       return '/settings/gateway'
@@ -264,6 +267,14 @@ export function needsRow(item: AttentionItem): NeedsRow {
         meta: line(t('webPagesOverview.inboxKindQuestion'), grouped(item)),
       }
     case 'github': {
+      if (item.held) {
+        return {
+          ...waiting,
+          to: '/github',
+          title: heldLabel(item.held),
+          meta: line(t('webGithub.title'), heldLine(item.held)),
+        }
+      }
       const ticket = item.ticket!
       return {
         ...waiting,

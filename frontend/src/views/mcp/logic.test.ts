@@ -1,9 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import {
-  ROBINHOOD_MCP_URL,
   createServerDraft,
   normalizeWorkspace,
-  robinhoodPresentation,
   serverFromDraft,
   serverPresentation,
   validateServerDraft,
@@ -21,6 +19,129 @@ const HTTP_SERVER: McpServerConfig = {
   oauth: true,
   tool_timeout_seconds: 30,
 }
+
+describe('editing a configured server', () => {
+  /** An entry with every field the gateway knows, and one it may add later. */
+  const FULL_STDIO = {
+    name: 'files',
+    enabled: false,
+    transport: 'stdio',
+    command: 'npx',
+    args: ['-y', 'fs server', 'C:\\Program Files\\docs', '', 'say "it\'s"', 'two\nlines'],
+    cwd: '~/work',
+    url: null,
+    env: { API_KEY: '[redacted]', MODE: 'ro' },
+    headers: {},
+    oauth: false,
+    tool_timeout_seconds: 45,
+    connect_timeout_seconds: 20,
+    tool_filter: { include: ['read_*'], exclude: ['read_secret'] },
+    defer_loading: true,
+    future_field: { nested: [1, 2] },
+  } satisfies McpServerConfig & { future_field: unknown }
+
+  const FULL_HTTP = {
+    ...FULL_STDIO,
+    name: 'remote',
+    transport: 'streamable_http',
+    command: null,
+    args: [],
+    cwd: null,
+    url: 'https://example.com/mcp',
+    env: {},
+    headers: { Authorization: '[redacted]', 'X-Team': 'platform' },
+    oauth: true,
+  } satisfies McpServerConfig & { future_field: unknown }
+
+  const edit = (server: McpServerConfig) =>
+    createServerDraft({ ...server, originalName: server.name })
+
+  it.each([FULL_STDIO, FULL_HTTP, { ...FULL_HTTP, transport: 'sse' as const }])(
+    'gives back an unedited $transport entry exactly, key order included',
+    (server) => {
+      expect(JSON.stringify(serverFromDraft(edit(server)))).toBe(JSON.stringify(server))
+    },
+  )
+
+  it('changes only the field that was edited', () => {
+    expect(serverFromDraft({ ...edit(FULL_STDIO), timeout: '90' })).toEqual({
+      ...FULL_STDIO,
+      tool_timeout_seconds: 90,
+    })
+    expect(serverFromDraft({ ...edit(FULL_HTTP), name: 'renamed' })).toEqual({
+      ...FULL_HTTP,
+      name: 'renamed',
+    })
+    expect(serverFromDraft({ ...edit(FULL_HTTP), oauth: false })).toEqual({
+      ...FULL_HTTP,
+      oauth: false,
+    })
+  })
+
+  it('drops the fields of the old transport and keeps the rest', () => {
+    const { enabled, tool_filter, defer_loading, connect_timeout_seconds, future_field } =
+      FULL_STDIO
+    const kept = {
+      enabled,
+      tool_filter,
+      defer_loading,
+      connect_timeout_seconds,
+      future_field,
+      tool_timeout_seconds: 45,
+    }
+    const url = 'https://example.com/mcp'
+    expect(serverFromDraft({ ...edit(FULL_STDIO), transport: 'streamable_http', url })).toEqual({
+      ...kept,
+      name: 'files',
+      transport: 'streamable_http',
+      command: null,
+      args: [],
+      cwd: null,
+      env: {},
+      url,
+      headers: {},
+      oauth: false,
+    })
+    expect(serverFromDraft({ ...edit(FULL_HTTP), transport: 'stdio', command: 'npx' })).toEqual({
+      ...kept,
+      name: 'remote',
+      transport: 'stdio',
+      command: 'npx',
+      args: [],
+      cwd: null,
+      env: {},
+      url: null,
+      headers: {},
+      oauth: false,
+    })
+    // Both are HTTP: the headers still apply, OAuth does not.
+    expect(serverFromDraft({ ...edit(FULL_HTTP), transport: 'sse' })).toEqual({
+      ...FULL_HTTP,
+      transport: 'sse',
+      oauth: false,
+    })
+  })
+
+  it('reads quoted arguments and refuses an open quote', () => {
+    const args = (text: string) =>
+      serverFromDraft({ ...createServerDraft({ transport: 'stdio' }), args: text }).args
+    expect(args('  -y  "my docs" --name=\'a b\' "" C:\\tmp\n--last ')).toEqual([
+      '-y',
+      'my docs',
+      '--name=a b',
+      '',
+      'C:\\tmp',
+      '--last',
+    ])
+    const open = createServerDraft({ name: 'local', transport: 'stdio', command: 'npx' })
+    open.args = '--path "my docs'
+    expect(validateServerDraft(open, [])).toEqual({ args: 'Close the open quote.' })
+    // The field is not on screen for a remote server, so it cannot block one.
+    expect(
+      validateServerDraft({ ...open, transport: 'sse', url: 'https://example.com' }, []),
+    ).toEqual({})
+  })
+})
 
 describe('MCP view logic', () => {
   it('normalizes missing configuration and indexes runtime status', () => {
@@ -67,7 +188,7 @@ describe('MCP view logic', () => {
     })
   })
 
-  it('derives connection and Robinhood presentation from live status', () => {
+  it('derives the connection state from live status', () => {
     expect(serverPresentation(HTTP_SERVER, undefined, false).label).toBe('Paused')
     expect(
       serverPresentation(HTTP_SERVER, { name: 'docs', authenticated: false }, true).label,
@@ -79,15 +200,6 @@ describe('MCP view logic', () => {
         true,
       ),
     ).toMatchObject({ tone: 'connected', toolCount: 2 })
-
-    const robinhood = { ...HTTP_SERVER, name: 'robinhood', url: ROBINHOOD_MCP_URL }
-    expect(
-      robinhoodPresentation(
-        [robinhood],
-        { robinhood: { name: 'robinhood', connected: true, tools: ['trade'] } },
-        true,
-      ),
-    ).toMatchObject({ tone: 'connected', detail: '1 live tool', tools: '1 registered' })
   })
 
   it('does not claim a connection state when live MCP status is unavailable', () => {
@@ -95,13 +207,6 @@ describe('MCP view logic', () => {
       tone: 'unavailable',
       label: 'Status unavailable',
       toolCount: 0,
-    })
-
-    const robinhood = { ...HTTP_SERVER, name: 'robinhood', url: ROBINHOOD_MCP_URL }
-    expect(robinhoodPresentation([robinhood], {}, true, false)).toMatchObject({
-      tone: 'unavailable',
-      label: 'Status unavailable',
-      action: 'Review connection',
     })
   })
 })

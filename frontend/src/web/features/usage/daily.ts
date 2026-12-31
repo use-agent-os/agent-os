@@ -19,6 +19,8 @@ export interface DailySums {
 
 export interface DailyDay extends DailySums {
   date: string
+  /** Calls were made on this day that could not be recorded (absent from an older gateway). */
+  missedCalls?: boolean
 }
 
 export interface DailyModel extends DailySums {
@@ -121,11 +123,28 @@ export function dailyCoverage(daily: DailyUsage): DailyCoverage {
   return { kind: 'full' }
 }
 
-/** Whether a day of the range ends before the first record: nothing on it was recorded. */
-export function dayUnrecorded(day: string, coverage: DailyCoverage): boolean {
+/**
+ * Whether nothing on a day of the range was recorded: it ends before the first
+ * record, or none of the calls made on it could be recorded.
+ */
+export function dayUnrecorded(
+  day: Pick<DailyDay, 'date' | 'modelCalls' | 'missedCalls'>,
+  coverage: DailyCoverage,
+): boolean {
   if (coverage.kind === 'none') return true
+  if (day.missedCalls && day.modelCalls === 0) return true
   if (coverage.kind === 'full') return false
-  return day < localIsoDate(coverage.since)
+  return day.date < localIsoDate(coverage.since)
+}
+
+/** Whether a day has figures that leave out calls made on it: they are too low. */
+export function dayIncomplete(day: Pick<DailyDay, 'modelCalls' | 'missedCalls'>): boolean {
+  return !!day.missedCalls && day.modelCalls > 0
+}
+
+/** On how many days of the range calls were lost: with any, its totals are too low. */
+export function missedDays(daily: DailyUsage): number {
+  return daily.days.filter((day) => day.missedCalls).length
 }
 
 /** The Usage page's by-model grid, from the range's per-model sums. */

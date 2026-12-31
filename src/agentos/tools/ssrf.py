@@ -175,6 +175,37 @@ def assert_address_allowed_for_fetch(
         raise SSRFBlockedError(_blocked_message(hostname, addr, reason))
 
 
+def assert_url_names_no_metadata_endpoint(url: str) -> str | None:
+    """The part of :func:`assert_not_metadata_endpoint` that needs no DNS.
+
+    Raises :class:`SSRFBlockedError` for a metadata hostname or a literal
+    metadata address. Returns the hostname that is left to resolve, or ``None``.
+    """
+    try:
+        parsed = urlparse(url)
+    except ValueError:
+        return None
+    hostname = (parsed.hostname or "").strip().lower().rstrip(".")
+    if not hostname:
+        return None
+    if is_metadata_hostname(hostname):
+        raise SSRFBlockedError(
+            f"Blocked request to {hostname}: cloud metadata endpoints serve instance "
+            "credentials and are never a valid agent target."
+        )
+
+    try:
+        literal = ipaddress.ip_address(hostname.strip("[]"))
+    except ValueError:
+        return hostname
+    if _is_metadata_address(literal):
+        raise SSRFBlockedError(
+            f"Blocked request to {hostname}: link-local/metadata addresses serve "
+            "instance credentials and are never a valid agent target."
+        )
+    return None
+
+
 def assert_not_metadata_endpoint(url: str) -> None:
     """Raise :class:`SSRFBlockedError` if *url* targets a cloud metadata service.
 
@@ -188,31 +219,9 @@ def assert_not_metadata_endpoint(url: str) -> None:
     will fail on its own, and failing closed here would take the tool offline
     whenever DNS is unavailable.
     """
-    try:
-        parsed = urlparse(url)
-    except ValueError:
+    hostname = assert_url_names_no_metadata_endpoint(url)
+    if hostname is None:
         return
-    hostname = (parsed.hostname or "").strip().lower().rstrip(".")
-    if not hostname:
-        return
-    if is_metadata_hostname(hostname):
-        raise SSRFBlockedError(
-            f"Blocked request to {hostname}: cloud metadata endpoints serve instance "
-            "credentials and are never a valid agent target."
-        )
-
-    try:
-        literal = ipaddress.ip_address(hostname.strip("[]"))
-    except ValueError:
-        literal = None
-    if literal is not None:
-        if _is_metadata_address(literal):
-            raise SSRFBlockedError(
-                f"Blocked request to {hostname}: link-local/metadata addresses serve "
-                "instance credentials and are never a valid agent target."
-            )
-        return
-
     try:
         infos = socket.getaddrinfo(hostname, None)
     except (socket.gaierror, UnicodeError, ValueError):

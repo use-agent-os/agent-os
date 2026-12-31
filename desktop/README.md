@@ -78,6 +78,7 @@ desktop/
     │   ├── context-menu.ts   #   native right-click menu (Copy / Paste …)
     │   ├── security.ts       #   Touch ID prompt; clipboard-scrub.ts blanks a copied key
     │   ├── app-version.ts    #   the CalVer the packaged app carries (appCalver)
+    │   ├── child-output.ts   #   a child process's output read to its end, in bounded time
     │   ├── tray/             #   menu bar status item: pure menu builder, summary validation, Tray
     │   ├── ipc/              #   one file per IPC domain, registered in index.ts
     │   ├── settings/store.ts #   atomic JSON settings in userData/
@@ -139,9 +140,9 @@ desktop/
             ├── views/settings/ # Settings sheet: SettingsPanel (grouped icon rail with
             │                 #   search + attention dots, then the section), sections.ts,
             │                 #   one pane per section in panes/ (overview, providers, router,
-            │                 #   memory, capabilities, skills, agents, channels, environment, trading,
+            │                 #   memory, capabilities, skills, mcp, agents, channels, environment, trading,
             │                 #   gateway, appearance, notifications, security, behaviour,
-            │                 #   shortcuts, advanced, about), overview/, memory/ and
+            │                 #   shortcuts, advanced, about), overview/, memory/, mcp/ and
             │                 #   capabilities/ for the larger ones, parts.tsx, logic.ts,
             │                 #   channels-logic.ts, agents-logic.ts
             ├── components/   #   Sidebar + SidebarResizer, sidebar/ (session
@@ -598,7 +599,7 @@ renderer URL with `?fake=install`, `?fake=update` or `?fake=failure`
 (`stores/bootstrap.ts`, development builds only).
 
 The managed gateway's stdout/stderr are appended to
-`~/Library/Logs/AgentOS/gateway.log` (a header per spawn), the file Settings ›
+`~/Library/Logs/agentos-desktop/gateway.log` (a header per spawn), the file Settings ›
 Advanced › App logs opens. Session names the gateway seeds before the titler
 runs (`WebChat`, `Chat`, …; `lib/session-name.ts` mirrors the gateway's
 placeholder list) render as "New session".
@@ -783,7 +784,7 @@ still need a Mac: only `desktop-release.yml` runs them.
   Everything crosses `window.agentos`, typed by `shared/ipc.ts`.
 - `lib/desktop-api.ts` provides a localStorage-backed fallback so the renderer
   also runs in a plain browser tab and in vitest.
-- Settings live in `~/Library/Application Support/AgentOS/settings.json`
+- Settings live in `~/Library/Application Support/agentos-desktop/settings.json`
   (Electron `userData`), validated by `shared/settings.ts` on every read.
 - Desktop-only copy goes through `~/i18n`'s `t()`; copy that belongs to the
   shared chat surface stays in the console's catalog (`@/i18n`).

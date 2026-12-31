@@ -10,6 +10,7 @@ import {
   type StageInfo,
   type StageProgress,
 } from '@shared/bootstrap'
+import { outputRead } from '../child-output'
 import { hardenedEnv, lastJson } from '../updates/engine-updater'
 
 type Listener = (state: BootstrapState) => void
@@ -255,16 +256,20 @@ export class BootstrapRunner {
         timedOut = true
         this.kill(child)
       }, timeoutMs)
-      const finish = (code: number | null) => {
+      const ended = () => {
         clearTimeout(timer)
         if (this.child === child) this.child = null
-        resolve({ code, timedOut, stdout, stderr })
       }
       child.once('error', (e) => {
         stderr += `\n${e.message}`
-        finish(null)
+        ended()
+        resolve({ code: null, timedOut, stdout, stderr })
       })
-      child.once('exit', (code) => finish(code))
+      child.once('exit', async (code) => {
+        ended()
+        await outputRead(child)
+        resolve({ code, timedOut, stdout, stderr })
+      })
     })
   }
 

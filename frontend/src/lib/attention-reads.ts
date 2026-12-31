@@ -20,6 +20,8 @@ export const ATTENTION_SOURCES = [
   'setup',
   'mcp',
   'github',
+  /** What holds changes for GitHub tickets until the owner ends it. */
+  'held',
 ] as const
 
 export type AttentionSource = (typeof ATTENTION_SOURCES)[number]

@@ -983,6 +983,7 @@ class TurnRecovery:
                     text,
                     mode="followup",
                     run_kind=str(recovery.origin.run_kind or "default"),
+                    no_memory_capture=(_details(recovery.origin).get("no_memory_capture") is True),
                     update_envelope_cache=False,
                     idempotency_key=f"{RECOVERY_KEY}:{recovery.origin_task_id}",
                     persisted_user_message_id=continuation_id,

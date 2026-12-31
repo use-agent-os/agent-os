@@ -332,7 +332,7 @@
 
   /* Chat prose, composer, tool rows and side panels scale with the text-size
      preference; interface chrome (text-ui) does not. */
-  --text-prose: calc(15px * var(--text-scale));
+  --text-prose: calc(0.9375rem * var(--text-scale));
 }
 
 @theme {
@@ -346,9 +346,9 @@
   --radius-card: 12px;
   --radius-overlay: 16px;
 
-  --text-ui: 14px;
+  --text-ui: 0.875rem;
   --text-ui--line-height: 1.45;
-  --text-small: 12px; /* the floor: nothing renders smaller */
+  --text-small: 0.75rem; /* the floor: nothing renders smaller */
   --text-small--line-height: 1.4;
 
   /* Hierarchy: page title > section title > body; stat figures stand out;
@@ -356,19 +356,19 @@
      which sets narrower and a touch smaller than Inter at the same size and
      has no optical-size axis, so display sizes take a little more size and
      tighter tracking by hand. */
-  --text-title: 24px;
+  --text-title: 1.5rem;
   --text-title--line-height: 1.2;
   --text-title--letter-spacing: -0.024em;
   --text-title--font-weight: 600;
-  --text-section: 15px;
+  --text-section: 0.9375rem;
   --text-section--line-height: 1.4;
   --text-section--letter-spacing: -0.01em;
   --text-section--font-weight: 600;
-  --text-stat: 30px;
+  --text-stat: 1.875rem;
   --text-stat--line-height: 1.1;
   --text-stat--letter-spacing: -0.03em;
   --text-stat--font-weight: 600;
-  --text-label: 12px;
+  --text-label: 0.75rem;
   --text-label--line-height: 1.35;
   --text-label--letter-spacing: 0.005em;
   --text-label--font-weight: 500;

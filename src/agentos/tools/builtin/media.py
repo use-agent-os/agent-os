@@ -58,6 +58,7 @@ from agentos.tools.types import (
     UnsupportedURLSchemeError,
     current_tool_context,
 )
+from agentos.util.checked_open import PathChangedError, open_checked
 
 _SUPPORTED_IMAGE_FORMATS = {"png", "jpg", "jpeg", "gif", "webp"}
 _SUPPORTED_AUDIO_FORMATS = {"aac", "flac", "m4a", "mp3", "mp4", "mpeg", "ogg", "wav", "webm"}
@@ -148,7 +149,10 @@ async def image(path: str, prompt: str = "Describe this image") -> str:
         if path_block is not None:
             return json.dumps(path_block)
         _gate_media_strict_read("image", p, path)
-        image_bytes, media_type = await _read_image_file(path)
+        try:
+            image_bytes, media_type = await _read_image_file(path, p)
+        except PathChangedError as exc:
+            raise _media_path_changed_error("image", path) from exc
 
     # Validate not corrupt using Pillow
     try:
@@ -180,8 +184,9 @@ async def image(path: str, prompt: str = "Describe this image") -> str:
     return json.dumps({"description": description, "model": model_used, "path": path})
 
 
-async def _read_image_file(path: str) -> tuple[bytes, str]:
-    p = _resolve_media_path(path)
+async def _read_image_file(path: str, resolved: Path | None = None) -> tuple[bytes, str]:
+    """*resolved* is the path the checks were made on; it is not looked up again."""
+    p = resolved if resolved is not None else _resolve_media_path(path)
     if not p.exists():
         raise SafeToolError(
             f"Image path is not accessible by the image tool: {path}. "
@@ -201,7 +206,7 @@ async def _read_image_file(path: str) -> tuple[bytes, str]:
             f"Supported: {', '.join(sorted(_SUPPORTED_IMAGE_FORMATS))}"
         )
     loop = asyncio.get_running_loop()
-    image_bytes: bytes = await loop.run_in_executor(None, p.read_bytes)
+    image_bytes: bytes = await loop.run_in_executor(None, _read_checked_bytes, p)
     if len(image_bytes) > _IMAGE_SIZE_LIMIT:
         raise SafeToolError("Image exceeds 20MB size limit")
     media_type = _ext_to_mime(ext)
@@ -214,11 +219,13 @@ def _render_pdf_first_page_png(path: Path) -> bytes:
     except Exception as exc:  # pragma: no cover - dependency is provided by pdfplumber
         raise ToolError("PDF image analysis requires pypdfium2 to render pages") from exc
 
+    source = None
     pdf = None
     page = None
     bitmap = None
     try:
-        pdf = pdfium.PdfDocument(str(path))
+        source = os.fdopen(open_checked(path), "rb")
+        pdf = pdfium.PdfDocument(source)
         if len(pdf) < 1:
             raise ToolError(f"PDF has no pages: {path}")
         page = pdf[0]
@@ -227,12 +234,12 @@ def _render_pdf_first_page_png(path: Path) -> bytes:
         out = io.BytesIO()
         image.save(out, format="PNG")
         return out.getvalue()
-    except ToolError:
+    except (ToolError, PathChangedError):
         raise
     except Exception as exc:
         raise ToolError(f"Failed to render PDF first page: {path}") from exc
     finally:
-        for obj in (bitmap, page, pdf):
+        for obj in (bitmap, page, pdf, source):
             close = getattr(obj, "close", None)
             if close is not None:
                 close()
@@ -251,6 +258,17 @@ def _resolve_media_path(path: str) -> Path:
     if ctx and ctx.workspace_dir:
         return (Path(ctx.workspace_dir).expanduser() / candidate).resolve(strict=False)
     return candidate.resolve(strict=False)
+
+
+def _read_checked_bytes(path: Path) -> bytes:
+    with os.fdopen(open_checked(path), "rb") as handle:
+        return handle.read()
+
+
+def _media_path_changed_error(tool_name: str, original_path: str) -> SafeToolError:
+    from agentos.tools.builtin.filesystem import _path_changed_error
+
+    return _path_changed_error(tool_name, original_path)
 
 
 def _sensitive_media_path_block(tool_name: str, resolved: Path, original_path: str) -> dict | None:
@@ -705,7 +723,7 @@ async def pdf(
 
     def _extract() -> dict[str, Any]:
         try:
-            with pdfplumber.open(str(p)) as doc:
+            with os.fdopen(open_checked(p), "rb") as handle, pdfplumber.open(handle) as doc:
                 total_pages = len(doc.pages)
 
                 # Resolve page indices (0-based)
@@ -723,6 +741,8 @@ async def pdf(
                 return {"total_pages": total_pages, "text": extracted}
         except ToolError:
             raise
+        except PathChangedError as exc:
+            raise _media_path_changed_error("pdf", path) from exc
         except Exception as exc:
             err_msg = str(exc).lower()
             if "password" in err_msg or "encrypted" in err_msg:
@@ -1029,7 +1049,10 @@ async def _resolve_supported_audio_file_for_tool(
             f"Unsupported audio format: {ext}. Supported: {', '.join(sorted(allowed_formats))}"
         )
     loop = asyncio.get_running_loop()
-    audio_bytes: bytes = await loop.run_in_executor(None, resolved.read_bytes)
+    try:
+        audio_bytes: bytes = await loop.run_in_executor(None, _read_checked_bytes, resolved)
+    except PathChangedError as exc:
+        raise _media_path_changed_error(tool_name, path) from exc
     if len(audio_bytes) > _AUDIO_SIZE_LIMIT:
         raise ToolError("Audio file exceeds 100MB size limit")
     resolve_mime = mime_type_resolver if mime_type_resolver is not None else _audio_mime_type

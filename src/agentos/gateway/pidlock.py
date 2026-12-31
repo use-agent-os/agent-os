@@ -65,8 +65,10 @@ _read_pid_from_path = read_pid_from_path
 class GatewayPidLock:
     """Exclusive PID-file lock for one gateway instance per STATE_DIR."""
 
-    def __init__(self, state_dir: str | Path) -> None:
+    def __init__(self, state_dir: str | Path, *, port: int | None = None) -> None:
         self._state_dir = Path(state_dir)
+        #: Recorded for ``agentos gateway restart`` / ``stop`` / ``status``.
+        self._port = port
         self._pid_path = self._state_dir / _PID_FILENAME
         self._lock_path = self._state_dir / _LOCK_FILENAME
         self._lock_fh: IO[bytes] | None = None
@@ -88,7 +90,8 @@ class GatewayPidLock:
         2. If gateway.pid still exists it belongs to a gateway that died without
            cleaning up (the holder would have kept the lock): log a warning and
            overwrite it.
-        3. Write pid + start_ts (ISO 8601) to gateway.pid, fsync.
+        3. Write pid + start_ts (ISO 8601), and the port if known, to
+           gateway.pid, fsync.
         4. Register atexit cleanup.
         """
         self._state_dir.mkdir(parents=True, exist_ok=True)
@@ -178,6 +181,8 @@ class GatewayPidLock:
             "pid": os.getpid(),
             "start_ts": datetime.datetime.now(datetime.UTC).isoformat(),
         }
+        if self._port:
+            self._written["port"] = self._port
         payload = json.dumps(self._written).encode()
         # Write to the pid file (not the lock file) so readers can open it freely.
         with open(str(self._pid_path), "wb") as f:

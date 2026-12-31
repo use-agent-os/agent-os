@@ -36,8 +36,9 @@ import type { AttentionItem, AttentionKind } from '@/lib/attention-inbox'
 import { copyWithFallback } from '@/lib/clipboard'
 import { controlPath } from '@/lib/control-base'
 import { gate, requireConnection, type Gate } from '@/lib/disabled-reason'
-import { ticketLabel, ticketLine, ticketPath } from '@/lib/github/waiting'
+import { heldLabel, heldLine, ticketLabel, ticketLine, ticketPath } from '@/lib/github/waiting'
 import { waitingGlyph } from '@/lib/github/words'
+import { dismissIssue } from '@/lib/integrity-alerts'
 import { loadMcpSignIn, startMcpSignIn } from '@/lib/mcp-sign-in'
 import type { PairingRequest } from '@/lib/pairing-requests'
 import { loadPairingRequests, resolvePairingRequest } from '@/lib/pairing-sync'
@@ -52,6 +53,7 @@ import {
 import { useRuntimeSignals } from '@/lib/runtime-signals'
 import { useAttentionInbox } from '@/lib/useAttentionInbox'
 import { cn } from '@/lib/utils'
+import type { HeldChanges } from '@/lib/waiting-tickets'
 import { loadWaitingTickets } from '@/lib/waiting-tickets-sync'
 import { approvalCommand, approvalMonitor, permissionSourceHint } from '@/services/approval-monitor'
 import {
@@ -333,6 +335,33 @@ function ItemRow({
           </div>
         </div>
       </div>
+    </article>
+  )
+}
+
+/** Changes that wait for the owner's setup: one row for all of them, and the page says the rest. */
+function HeldItem({ item, held }: { item: AttentionItem; held: HeldChanges }) {
+  const kind = t('webGithub.title')
+  const title = heldLabel(held)
+  return (
+    <article
+      aria-label={t('webPagesOverview.inboxItemLabel', { kind, title })}
+      data-kind={item.kind}
+      data-ov-tone="warn"
+      className="ib-row"
+    >
+      <Link to="/github" viewTransition className={ROW_HEAD}>
+        <RowHead
+          item={item}
+          title={title}
+          icon={<GitPullRequest />}
+          kind={kind}
+          tone="warn"
+          state="needs_you"
+          preview={heldLine(held)}
+        />
+        <ChevronRight aria-hidden className="size-4 shrink-0 text-text-muted" />
+      </Link>
     </article>
   )
 }
@@ -753,7 +782,6 @@ function IssueItem({
   const rpc = useRpc()
   const navigate = useNavigate()
   const retry = useRuntimeSignals((s) => s.retry)
-  const dismiss = useDismissedIssues((s) => s.dismiss)
   const [stepsOpen, setStepsOpen] = useState(false)
   const [signingIn, setSigningIn] = useState(false)
 
@@ -791,8 +819,11 @@ function IssueItem({
         if (path) void navigate(path)
         return
       }
+      case 'open_trading':
+        void navigate('/trading')
+        return
       case 'dismiss':
-        dismiss(issue.id)
+        dismissIssue(issue)
         return
       default:
         // restart_gateway is only offered to a host that can run it.
@@ -1143,6 +1174,7 @@ export function InboxPage() {
       )
     if (item.kind === 'question')
       return <QuestionItem item={item} answer={answer} open={open} onToggle={onToggle} />
+    if (item.held) return <HeldItem item={item} held={item.held} />
     if (item.ticket) return <TicketItem item={item} ticket={item.ticket} />
     if (item.activity) return <ActivityRowItem item={item} open={open} onToggle={onToggle} />
     if (item.issue)

@@ -225,7 +225,9 @@ approval tray at the bottom right of every page. It can collapse to a count but
 stays until every request is resolved. It starts collapsed on phones and on
 chat pages (the open session has its own approval card above the composer, and
 the expanded tray would cover the newest lines); once you expand or collapse
-it, that choice holds as you move between pages.
+it, that choice holds as you move between pages. In a window at least 1440 px
+wide the expanded tray stands beside the page, which gets narrower to make
+room; in a smaller window it floats over the page's lower right corner.
 
 A coding agent's question (a harness asking in the middle of its turn, see
 [ACP harnesses](acp-agents.md#permission-modes)) comes through the same card,
@@ -299,7 +301,7 @@ Chat is the center of the console; everything else is a page in the rail's
 | Page | Route | Use it for |
 | --- | --- | --- |
 | Chat | `/chat/…` | Run and resume sessions, follow tool activity, read artifacts and cards, compact. |
-| Home | `/home` | Under a greeting and one status pill, three regions. **Needs you** lists up to five items (three on a phone) from the Inbox, each a link to where it is dealt with: first what waits on you (approvals, trades, setup and pairing requests, questions, GitHub tickets that need you, runtime errors), then what is only to review (finished children, failed or held-back scheduled runs, warnings), then **Open Inbox** with the total. It reads "All clear" only while the page is connected, the doctor report and every list the Inbox is made of (approvals, questions, finished work and scheduled runs, trades, setup and pairing requests, MCP sign-ins, GitHub tickets) have been read on that connection, the report has nothing to fix and nothing waits. A list the gateway does not offer, or trading being off, counts as read, and so do GitHub tickets when the gateway takes the connection for an agent’s. A gateway that is stopping, or too busy to answer, does not. Otherwise it says that it is checking, is not connected, or cannot confirm because a read failed; approvals and questions known to wait that could not be loaded are counted. **Refresh**, beside Health, reads all of them again. **Health**: readiness (checks passing as a ring; when not ready, the findings that Needs you does not already show, each leading to Health), provider and route, uptime and version. **Activity**: sessions (how many run, how many are stored, by channel, and when they were last active over the past day), a countdown to the next scheduled job run, usage (today's tokens and spend, plus how many sessions were active today) with a chart of tokens per session, and last a live event feed. Each figure loads on its own and links to its detail. |
+| Home | `/home` | Under a greeting and one status pill, three regions. **Needs you** lists up to five items (three on a phone) from the Inbox, each a link to where it is dealt with: first what waits on you (approvals, trades, setup and pairing requests, questions, requested changes that wait for your setup, GitHub tickets that need you, runtime errors), then what is only to review (finished children, failed or held-back scheduled runs, warnings), then **Open Inbox** with the total. It reads "All clear" only while the page is connected, the doctor report and every list the Inbox is made of (approvals, questions, finished work and scheduled runs, trades, setup and pairing requests, MCP sign-ins, GitHub tickets and what holds changes for them) have been read on that connection, the report has nothing to fix and nothing waits. A list the gateway does not offer, or trading being off, counts as read, and so do GitHub tickets when the gateway takes the connection for an agent’s. A gateway that is stopping, or too busy to answer, does not. Otherwise it says that it is checking, is not connected, or cannot confirm because a read failed; approvals and questions known to wait that could not be loaded are counted. **Refresh**, beside Health, reads all of them again. **Health**: readiness (checks passing as a ring; when not ready, the findings that Needs you does not already show, each leading to Health), provider and route, uptime and version. **Activity**: sessions (how many run, how many are stored, by channel, and when they were last active over the past day), a countdown to the next scheduled job run, usage (today's tokens and spend, plus how many sessions were active today) with a chart of tokens per session, and last a live event feed. Each figure loads on its own and links to its detail. |
 | Sessions | `/sessions` | Every session in one list: a summary line (the total, an open/completed/failed/aborted breakdown and how many are executing now), search and filter menus for agent and status, a lifecycle chip per row, inline rename, a row menu with Open chat and Open in new tab, bulk delete, a new-session dialog that can create an agent, orphan flags. |
 | Task Manager | `/tasks` | Every turn, subagent, coding agent and scheduled run that is waiting or running in any session, what it is doing (the tool it is in, or a coding agent's step kind), how long it has run, its session's tokens and cost, the session that started it, and Stop; then what just finished. See [Task Manager](#task-manager). |
 | Usage | `/usage` | Spend in a range as the lead figure, with sessions, the average and the token mix (input, output, cache read, cache write) as one stacked bar; spend by day for a dated range; the top sessions charted beside spend by model (a ring and a ranked list); spend by agent; the sessions table; CSV export. The sessions table fits its card: a narrower one drops the cache columns, a phone-width one shows each session as a card of labelled values. |
@@ -313,7 +315,8 @@ Chat is the center of the console; everything else is a page in the rail's
 gateway's per-call usage records (`usage.daily`, see
 [Usage and Cost](usage-and-cost.md#usage-per-day)), and says how many sessions
 were active today. When the records began part way through today it says
-since when. Before the first record (right after an upgrade), and on a gateway
+since when, and when calls made today could not be recorded it says that the
+figures are too low. Before the first record (right after an upgrade), and on a gateway
 without the records, it shows the all-time per-session totals instead and is
 titled "Usage, all time".
 
@@ -324,7 +327,10 @@ dated range the lead figure, the token mix and the model rollup count only the
 usage inside the range, summed from the per-call records per local day, and a
 spend-by-day chart shows each day. Usage from before the first record has no
 time of its own: those days are drawn as "Not recorded" and a note says when
-the records start. Before any record exists, and for All time, the page uses
+the records start. A later day whose calls could not be recorded is drawn the
+same way; a day without calls shows $0. A day with only some of its calls
+recorded is striped and marked "Incomplete", and a note says on how many days
+calls were lost, because the range's figures are then too low. Before any record exists, and for All time, the page uses
 the sessions' lifetime totals. The page leads with the spend in range and
 where its cost comes from; the model rollup shows each model's share of spend
 as a ring and a ranked list. A **By agent** panel splits the same spend per
@@ -539,7 +545,10 @@ announced to screen readers:
   ready for review", `/github?review=<ticketId>`), else to the ticket
   (`/github?ticket=<id>`). One whose run, change or reply failed has the cross of a
   failure in place of the raised hand. The title is text from GitHub, shown as plain text with a
-  mark for characters that show nothing or turn the text around.
+  mark for characters that show nothing or turn the text around. Before them, one
+  entry says that requested changes wait for your setup, whatever their number, with
+  the reason (see [Changing code](github-work.md#when-no-change-is-made)). It leads to
+  the GitHub page.
 - **Finished work**: subagent and coding-agent runs that ended (done or
   failed) in the last 7 days and that you have not read, newest first, each
   with the start of its last reply (shown as plain text: it is the agent's
@@ -557,12 +566,25 @@ announced to screen readers:
   enabled OAuth MCP server that is not signed in ("Sign in to <name>"), with
   **Sign in** (`mcp.oauth.start`, which opens the provider's sign-in page and
   returns through `/mcp/oauth/callback`) and a link to Settings › MCP. It
-  leaves the inbox once the server is signed in. Each offers the actions that fit it:
+  leaves the inbox once the server is signed in. `integrity` is the gateway's
+  `trading.integrity.alert`: an order, a DCA plan, a price trigger or the list of
+  [paired devices](remote-access.md#paired-devices) did not match its seal, and the
+  gateway refused it. Each offers the actions that fit it:
   the doctor's fix steps in place (each command with a copy button), a jump
   to the right settings screen,
   **Retry connection**, and **Dismiss** (for this browser session only).
-  While the console is offline only the connection issue is listed; the
-  last doctor report is not repeated as if it were current.
+  While the console is offline only the connection issue and the integrity
+  alerts are listed; the last doctor report is not repeated as if it were current.
+
+An integrity alert says what failed and what to do, with **Open Trading** or, for
+paired devices, **Open settings**. The gateway announces an order, plan or trigger
+once and cannot be asked about it later, so that entry is kept in the browser, per
+gateway and across reloads, until you **Dismiss** it. The one about paired devices
+has no **Dismiss**: it leaves by itself once `devices.list` says the list is
+verified, and only a connection that may not read the list can dismiss it. The same
+alert again, as on a reconnect, does not add a second entry. A browser that was
+connected as a paired device is cut off by that alert, and reads the reason on the
+screen that asks it to pair.
 
 Approvals come from the same store as Settings › Approvals, which the gateway
 keeps current with `approval.requested` / `approval.resolved` events (one
@@ -837,20 +859,26 @@ the steps and an example. The page cannot save the setup.
 
 - **The source**: one line with the repository, the agent's account, the agent,
   the mode, the last read and the next one. It says "Reading" only when the
-  gateway answered, read GitHub within the last 10 minutes and reads it again
-  within 10; else "Waiting to read" (GitHub asked for a pause, or
-  `poll_seconds` is long), "Starting to read" or "Last known:". When it is
+  gateway answered and reads GitHub about every 10 minutes or more often; else
+  "Waiting to read" (GitHub asked for a pause, `poll_seconds` is over 10
+  minutes, or a read is overdue), "Starting to read" or "Last known:". When it is
   held back or the last read failed, the page gives the reason in plain words,
   what to do about it and the setting, with the commands that approve and apply
   an edit of it.
-- **Needs you**: tickets that wait for you, with why and the next step. "Nothing
+- **Needs you**: tickets that wait for you, with why and the next step. While
+  changes are held for a reason that you have to end, and a ticket waits for that,
+  it says so first, once for all of them: why, what to do and the setting. Not so
+  when you switched changes off. "Nothing
   needs you" is said only when the source line says "Reading" and the gateway
-  answered that no ticket is in that stage; else it is "No ticket needs you".
+  answered that neither is the case; else it is "No ticket needs you".
 - **Tickets**: all others: working, answered and stopped ones, newest first, with
   a filter (`?show=`). Each has its thread, who asked, its stage and its age, with
   links to the thread, the reply and the session of the latest run. Opening one
   (`?ticket=<id>`) lists its comments with what was decided and why; the page
-  says so when the linked ticket is not in the lists shown.
+  says so when the linked ticket is not in the lists shown. That, and that there
+  are no tickets yet, is said only once every list was read. The keyboard follows
+  a ticket that moves to another list, also while the command palette or another
+  dialog is open: it is at the ticket when that closes.
 - **Decisions**: every comment that was decided, the latest first. **Would
   accept** is marked "not run": nothing happened for that comment.
 - **Stop ticket** says what it does to a ticket in its present stage and asks
@@ -861,9 +889,9 @@ the steps and an example. The page cannot save the setup.
 
 ### Reviewing a change
 
-**Not available yet:** this release makes no change of the code (see
-[GitHub work](github-work.md#changing-code-not-available-yet)), so no ticket has
-one and nothing leads to this page, also not from Home or the Inbox.
+An allowed person can ask for a change of the code in an issue once you have switched
+that on: see [Changing code](github-work.md#changing-code). While changes are held, a
+ticket with such a request names the reason, and what to do about it when it is opened.
 
 A ticket with a change has **Review change**. While the change is ready, the entry of
 its ticket on Home and in the [Inbox](#attention-inbox) leads to it as well. Both open
@@ -1009,7 +1037,8 @@ Press `g`, then a destination key within **1.5 seconds**:
 > [!NOTE]
 > Single-key shortcuts and chords are ignored while focus is in a text field
 > and while a dialog is open. `Mod+` shortcuts (the palette, the sidebar, the
-> overview, New session, the workspace panel, Switch agent) also work from the composer.
+> overview, New session, the workspace panel, Switch agent) also work from the
+> composer.
 
 ## Settings
 
@@ -1044,7 +1073,7 @@ edited. Appearance and other browser-only preferences apply at once.
 | Capabilities | Providers & Routers | The language model (provider, current values, router support), Pilot Router mode, judge / safety-net / Jev settings, translation cap and the tier table including the image tier, subscription logins. Every model is picked from the provider's own list, with a search field. |
 | Capabilities | Web search | Web search and X search setup, X search sign-in. |
 | Capabilities | Skills | Installed, partner and community skills; install, remove, update, dependencies, missing env keys. |
-| Capabilities | MCP | The runtime toggle, servers, connect and disconnect, OAuth. |
+| Capabilities | MCP | The runtime toggle, servers and presets, connect and disconnect, OAuth. |
 | Capabilities | Memory | Curated memory, the knowledge base, raw sources, search, reindex, embeddings. |
 | Capabilities | Learning | Owner-only review of habits learned from your own conversations: the on/off consent, suggestions waiting for review (accept, edit to a fixed variant, dismiss), accepted preferences (revoke), corrections, workflow skill drafts for download, and **Clear everything**. A paired device signs every change. |
 | Capabilities | Media | Image generation and audio. |
@@ -1169,21 +1198,34 @@ than as a save failure.
 
 Open **Settings › MCP** to add and manage external MCP connections. The
 screen supports local `stdio`, legacy SSE, and Streamable HTTP servers. Remote
-servers can use custom headers or OAuth. OAuth tokens are stored separately
+servers can use custom headers or OAuth. Editing a server changes only the
+fields in the form: `enabled`, `cwd`, `env`, `tool_filter` and its other keys
+stay as they are. Changing between a local process and HTTP drops the keys that
+only the old transport uses. Arguments are separated by spaces; put one that
+contains spaces in quotes. OAuth tokens are stored separately
 from `config.toml` in the AgentOS state directory. AgentOS applies mode `0600`
 inside a `0700` directory on POSIX systems; Windows uses the current user's
 state-directory ACL.
 
-The featured Robinhood Trading connection uses:
+The runtime switch and a one-line summary come first, then **Configured
+servers** with their state and actions. **Add server** opens a dialog that
+starts from **Custom** or from a preset. A preset fills in the form and shows
+what the server is for, how it signs in, its setup guide and its risk. It
+connects nothing by itself: **Apply** stages the server, **Save** writes it, and
+**Authorize** on its row signs in. If a server already uses the preset's
+endpoint, whatever its name, the dialog edits that one. If another server has
+the preset's name, the new one gets a number.
+
+The Robinhood agentic trading preset adds `robinhood-trading`:
 
 ```text
 https://agent.robinhood.com/mcp/trading
 ```
 
-It is configured as Streamable HTTP with OAuth. Saving the connection opens the
-provider authorization flow and loads its tools without requiring a gateway
-restart. Agentic trading involves significant risk. Review the server's access
-and action permissions before authorizing it.
+It is configured as Streamable HTTP with OAuth, and its tools load without a
+gateway restart. Its brokerage warning also stays on the server's row until it
+is connected. Agentic trading involves significant risk. Review the server's
+access and action permissions before authorizing it.
 
 ### Skills
 

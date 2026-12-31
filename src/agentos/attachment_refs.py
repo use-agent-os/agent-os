@@ -4,7 +4,9 @@ from __future__ import annotations
 
 import hashlib
 import os
+import re
 import secrets
+import shutil
 from pathlib import Path
 from typing import Any
 
@@ -55,6 +57,29 @@ def is_attachment_ref(attachment: Any) -> bool:
 
 def transcript_material_dir(media_root: Path, session_id: str) -> Path:
     return Path(media_root) / "transcripts" / session_id
+
+
+#: A session id as ``SessionManager`` makes them.
+_SESSION_UUID = re.compile(r"[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}")
+
+
+def session_material_dir(media_root: Path, session_id: Any) -> Path | None:
+    """The material directory only the session *session_id* writes to, or ``None``.
+
+    ``None`` when there is none on disk, and for anything but a session UUID:
+    channel turns and ``agentos agent`` store under the last part of the session
+    key (``main``, a chat id), a directory several sessions share.
+    """
+    if not isinstance(session_id, str) or not _SESSION_UUID.fullmatch(session_id):
+        return None
+    folder = transcript_material_dir(media_root, session_id)
+    return folder if folder.is_dir() and not folder.is_symlink() else None
+
+
+def remove_session_material(folder: Path) -> bool:
+    """Delete *folder* (:func:`session_material_dir`); whether it is gone. Blocking file IO."""
+    shutil.rmtree(folder, ignore_errors=True)
+    return not os.path.lexists(folder)
 
 
 def _validate_sha256(value: Any) -> str:

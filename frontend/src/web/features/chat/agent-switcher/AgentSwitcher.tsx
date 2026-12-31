@@ -91,7 +91,7 @@ export function AgentSwitcher({
   const [open, setOpen] = useState(false)
   // Opened from the keyboard: the search takes focus even on a coarse pointer.
   const [byKeyboard, setByKeyboard] = useState(false)
-  // Bumped whenever the switcher closes (or goes away, or the agent changes):
+  // Bumped whenever the switcher opens or closes (or goes away, or the agent changes):
   // a lookup started under an older value never navigates, even while the
   // sheet's exit animation keeps the panel mounted.
   const session = useRef(0)
@@ -109,7 +109,7 @@ export function AgentSwitcher({
     return () => {
       session.current += 1
     }
-  }, [current])
+  }, [current, open])
   const name =
     agents.data?.find((a) => a.id === current)?.name ??
     current ??
@@ -212,6 +212,7 @@ export function AgentSwitcher({
       current={current}
       onPick={onPick}
       close={() => changeOpen(false)}
+      open={open}
       session={session}
       autoFocusSearch={!coarse || byKeyboard}
     />
@@ -313,7 +314,7 @@ function Row({
       </span>
       <span className="flex min-w-0 flex-1 flex-col">
         <span className="flex items-baseline gap-2">
-          <span className="truncate text-[13.5px] font-medium">{agent.name}</span>
+          <span className="truncate text-[0.84375rem] font-medium">{agent.name}</span>
           {off ? (
             <span className="text-small text-text-muted">{t('webChat.switchOff')}</span>
           ) : null}
@@ -371,12 +372,14 @@ function SwitcherPanel({
   current,
   onPick,
   close,
+  open,
   session,
   autoFocusSearch,
 }: {
   current: string | null
   onPick?(agentId: string): void
   close(): void
+  open: boolean
   /** The switcher's open-state counter; see AgentSwitcher. */
   session: RefObject<number>
   autoFocusSearch: boolean
@@ -396,7 +399,16 @@ function SwitcherPanel({
   // panel is mounted and still open (the chat page is keyed by session, so
   // another chat replaces the panel).
   const [pendingId, setPendingId] = useState<string | null>(null)
-  const lookingUp = useRef(false)
+  // The ticket of the last lookup. It holds up another one only while it is
+  // current: one left over from before the switcher closed does not.
+  const lookingUp = useRef<number | null>(null)
+  // Reopened before the exit animation ended, the panel is the same one: the row
+  // that was pending when it closed is not any more.
+  const [wasOpen, setWasOpen] = useState(open)
+  if (open !== wasOpen) {
+    setWasOpen(open)
+    if (open) setPendingId(null)
+  }
   const alive = useRef(true)
   useEffect(() => {
     alive.current = true
@@ -416,7 +428,7 @@ function SwitcherPanel({
 
   const choose = (id: string, fresh: boolean) => {
     const agent = options.find((a) => a.id === id)
-    if (!agent || isOff(agent) || (lookingUp.current && !fresh)) return
+    if (!agent || isOff(agent) || (lookingUp.current === session.current && !fresh)) return
     const newChat = `/new?agent=${encodeURIComponent(id)}`
     if (onPick) {
       close()
@@ -427,7 +439,6 @@ function SwitcherPanel({
       // Also while a lookup is pending: closing bumps the ticket, so its late
       // answer never navigates.
       close()
-      lookingUp.current = false
       setPendingId(null)
       return navigate(newChat)
     }
@@ -438,13 +449,13 @@ function SwitcherPanel({
     }
     // Not in the loaded window: ask the gateway for this agent's own sessions.
     const ticket = session.current
-    lookingUp.current = true
+    lookingUp.current = ticket
     setPendingId(id)
     fetchNewestSessionFor(rpc, id)
       .catch(() => undefined)
       .then((found) => {
-        lookingUp.current = false
-        // Closed (or gone, or another agent) meanwhile: leave the user where they are.
+        // Closed (or gone, or another agent) meanwhile: leave the user where
+        // they are, and a newer lookup alone.
         if (!alive.current || session.current !== ticket) return
         close()
         navigate(found ? sessionKeyToPath(found.key) : newChat)
@@ -520,7 +531,7 @@ function SwitcherPanel({
           aria-describedby={hintId}
           autoComplete="off"
           spellCheck={false}
-          className="h-11 w-full border-b border-border bg-transparent pr-14 pl-10 text-[14px] outline-none placeholder:text-text-muted focus:border-ring max-md:text-base"
+          className="h-11 w-full border-b border-border bg-transparent pr-14 pl-10 text-[0.875rem] outline-none placeholder:text-text-muted focus:border-ring max-md:text-base"
         />
         <Kbd className="absolute top-1/2 right-3 -translate-y-1/2 max-sm:hidden">
           {formatCombo(AGENT_SWITCH_KEY)}
@@ -578,7 +589,7 @@ function SwitcherPanel({
             type="button"
             aria-disabled={write.disabled || undefined}
             aria-describedby={write.reason ? reasonId : undefined}
-            className="target flex min-h-8 flex-1 cursor-pointer items-center gap-2 rounded-[8px] px-2.5 text-[13.5px] hover:bg-surface-3 aria-disabled:cursor-not-allowed aria-disabled:opacity-50 aria-disabled:hover:bg-transparent touch:min-h-11 [&_svg]:size-4 [&_svg]:text-text-muted"
+            className="target flex min-h-8 flex-1 cursor-pointer items-center gap-2 rounded-[8px] px-2.5 text-[0.84375rem] hover:bg-surface-3 aria-disabled:cursor-not-allowed aria-disabled:opacity-50 aria-disabled:hover:bg-transparent touch:min-h-11 [&_svg]:size-4 [&_svg]:text-text-muted"
             onClick={() => {
               if (write.disabled) return
               close()
@@ -590,7 +601,7 @@ function SwitcherPanel({
           </button>
           <button
             type="button"
-            className="target flex min-h-8 cursor-pointer items-center gap-2 rounded-[8px] px-2.5 text-[13.5px] hover:bg-surface-3 touch:min-h-11 [&_svg]:size-4 [&_svg]:text-text-muted"
+            className="target flex min-h-8 cursor-pointer items-center gap-2 rounded-[8px] px-2.5 text-[0.84375rem] hover:bg-surface-3 touch:min-h-11 [&_svg]:size-4 [&_svg]:text-text-muted"
             onClick={() => {
               close()
               navigate('/settings/agents')

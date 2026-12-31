@@ -16,7 +16,7 @@ import { useRuntimeSignals } from '@/lib/runtime-signals'
 import { RpcError } from '@/lib/ws-rpc'
 import { TooltipProvider } from '@/web/components/ui/tooltip'
 import { FakeRpc } from '@/test/fake-rpc'
-import { FakeWork, move, ticket } from '@/test/web-github'
+import { FakeWork, move, status, ticket } from '@/test/web-github'
 import { NOW, resetShellState, shellRpc } from '@/test/web-shell'
 import { mandate, tradeApproval } from '@/test/web-trading'
 import { webRoutes } from '@/web/app/WebApp'
@@ -30,6 +30,26 @@ vi.mock('@/lib/ws-rpc', async (original) => ({
     }
   },
 }))
+
+/** The sync modules that do not load, by a name each exports. */
+const chunks = vi.hoisted(() => ({ gone: new Set<string>() }))
+vi.mock('@/lib/load-on-hello', async (original) => {
+  const { loadOnHello } = await original<typeof import('@/lib/load-on-hello')>()
+  const load: typeof loadOnHello = (rpc, module, ready, failed) =>
+    loadOnHello(
+      rpc,
+      async () => {
+        const loaded = await module()
+        if (Object.keys(loaded as object).some((name) => chunks.gone.has(name))) {
+          throw new TypeError('Failed to fetch dynamically imported module')
+        }
+        return loaded
+      },
+      ready,
+      failed,
+    )
+  return { loadOnHello: load }
+})
 
 const CLEAR = /all clear|all systems ready|nothing waits on you/i
 const initialSignals = useRuntimeSignals.getState()
@@ -61,6 +81,10 @@ const READY = ticket(7, {
   stageReason: 'change_ready',
   change: { attempt: 1, state: 'ready' },
 })
+
+/** Ticket 9, whose change waits while changes are held. */
+const HELD = ticket(9, { stage: 'queued', stageReason: 'change_held' })
+const holds = (reason: string) => status({ change: { state: 'blocked', reason } })
 
 /** Each source: how to answer it, and one item of it with the text its row shows. */
 const SOURCES: Record<
@@ -156,10 +180,19 @@ const SOURCES: Record<
     row: /Sign in to linear/,
   },
   github: {
-    answer: (fn) => rpc.handle('work.tickets', fn),
+    answer: (fn) =>
+      rpc.handle('work.tickets', ({ stage }: { stage?: string }) =>
+        stage === 'needs_you' ? fn() : { tickets: stage === 'queued' ? [HELD] : [] },
+      ),
     empty: { tickets: [], nextCursor: null },
     one: () => ({ tickets: [READY], nextCursor: null }),
     row: /Question 7/,
+  },
+  held: {
+    answer: (fn) => rpc.handle('work.status', fn),
+    empty: status(),
+    one: () => holds('check_command_missing'),
+    row: /1 requested change waits for your setup/,
   },
 }
 
@@ -235,6 +268,7 @@ beforeAll(async () => {
 
 beforeEach(() => {
   resetShellState()
+  chunks.gone.clear()
   // Nothing has been read yet here: the providers do the reading.
   useAttentionReads.setState({}, true)
   useRuntimeSignals.setState(initialSignals, true)
@@ -292,7 +326,15 @@ describe('Home says "All clear" once every source has answered', () => {
   }, 15_000)
 
   it('counts a list the gateway does not offer, or trading being off, as answered', async () => {
-    for (const s of ['questions', 'activity', 'pairing', 'setup', 'mcp', 'github'] as const) {
+    for (const s of [
+      'questions',
+      'activity',
+      'pairing',
+      'setup',
+      'mcp',
+      'github',
+      'held',
+    ] as const) {
       SOURCES[s].answer(() => Promise.reject(refused('METHOD_NOT_FOUND')))
     }
     SOURCES.trades.answer(() => Promise.reject(refused('trading.disabled')))
@@ -303,7 +345,7 @@ describe('Home says "All clear" once every source has answered', () => {
 
   it('does not wait for lists the hello leaves out', async () => {
     rpc.methods = ['doctor.status', 'sessions.questions', 'activity.inbox']
-    for (const s of ['pairing', 'mcp', 'github'] as const) {
+    for (const s of ['pairing', 'mcp', 'github', 'held'] as const) {
       SOURCES[s].answer(() => Promise.reject(refused('METHOD_NOT_FOUND')))
     }
     open()
@@ -336,6 +378,48 @@ describe('Home says "All clear" once every source has answered', () => {
     expect(await says(/Which branch\?/)).toBeInTheDocument()
     await othersRead()
     act(() => rpc.emit('task.queued', { session_key: 'agent:main:webchat:q' }))
+    expect(await says('All clear')).toBeInTheDocument()
+  }, 15_000)
+})
+
+describe('Home and an integrity alert', () => {
+  const ORDER = { kind: 'order', id: 'ord_1', verdict: 'mismatch', message: 'ord_1 was changed' }
+
+  it('leads to the Inbox, and is "All clear" again only once it is dismissed there', async () => {
+    open()
+    await up()
+    expect(await says('All clear')).toBeInTheDocument()
+    act(() => rpc.emit('trading.integrity.alert', ORDER))
+    expect(await says('An order failed its integrity check')).toBeInTheDocument()
+    expect(screen.queryByText(CLEAR)).toBeNull()
+    // Told again on a reconnect: still the one.
+    await drop()
+    await up()
+    act(() => rpc.emit('trading.integrity.alert', ORDER))
+    await othersRead()
+    expect(screen.queryByText(CLEAR)).toBeNull()
+
+    const user = userEvent.setup()
+    await user.click(
+      within(await region()).getByRole('link', { name: /An order failed its integrity check/ }),
+    )
+    expect(await screen.findByRole('button', { name: 'Open Trading' })).toBeInTheDocument()
+    expect(screen.getAllByText('An order failed its integrity check')).toHaveLength(1)
+    await user.click(screen.getByRole('button', { name: 'Dismiss' }))
+    await user.click(screen.getByRole('link', { name: /^Home/ }))
+    expect(await says('All clear')).toBeInTheDocument()
+  }, 20_000)
+
+  it('about paired devices goes when the gateway says its list is verified', async () => {
+    rpc.handle('devices.list', { devices: [], state: 'tampered' })
+    open()
+    await up()
+    // As the gateway does it: the alert follows the hello.
+    act(() => rpc.emit('trading.integrity.alert', { kind: 'devices', id: 'wallets/devices.json' }))
+    expect(await says('The list of paired devices failed its integrity check')).toBeInTheDocument()
+    await drop()
+    rpc.handle('devices.list', { devices: [], state: 'verified' })
+    await up()
     expect(await says('All clear')).toBeInTheDocument()
   }, 15_000)
 })
@@ -395,6 +479,41 @@ describe('Home waits for each source', () => {
     expect(await says(/git push/)).toBeInTheDocument()
   }, 15_000)
 
+  it('does not take an approvals answer asked for before the reconnect', async () => {
+    const old = later()
+    approvals = old.answer
+    open()
+    await up()
+    await othersRead('approvals')
+    await drop()
+    const read = later()
+    approvals = read.answer
+    await up()
+    await othersRead('approvals')
+    // The old list was empty; what arrived since is only in the new one.
+    await old.land(SOURCES.approvals.empty)
+    await waitFor(() => expect(useAttentionReads.getState().approvals).toBeDefined())
+    expect(await says('Checking what needs you…')).toBeInTheDocument()
+    expect(screen.queryByText(CLEAR)).toBeNull()
+    await read.land(SOURCES.approvals.one())
+    expect(await says(/git push/)).toBeInTheDocument()
+  }, 15_000)
+
+  it('approvals that cannot be read after a reconnect take "all clear" back', async () => {
+    open()
+    await up()
+    expect(await says('All clear')).toBeInTheDocument()
+    await drop()
+    approvals = () => 500
+    await up()
+    expect(await says('Can’t confirm what needs you')).toBeInTheDocument()
+    expect(screen.queryByText(CLEAR)).toBeNull()
+    await drop()
+    answerWith('approvals', SOURCES.approvals.one())
+    await up()
+    expect(await says(/git push/)).toBeInTheDocument()
+  }, 15_000)
+
   it('does not take an old doctor report for one of this connection', async () => {
     open()
     await up()
@@ -413,6 +532,59 @@ describe('Home waits for each source', () => {
     expect(await says('Checking what needs you…')).toBeInTheDocument()
     expect(screen.queryByText(CLEAR)).toBeNull()
   }, 15_000)
+})
+
+describe('Home when a sync module does not load', () => {
+  const MODULES = [
+    ['pairing', 'bindPairingRequests'],
+    ['mcp', 'bindMcpSignIn'],
+    ['activity', 'bindActivityInbox'],
+    ['setup', 'startSetupSync'],
+    ['github', 'bindWaitingTickets'],
+  ] as const
+  /** What the same module reads, and so has not either. */
+  const besides = (source: AttentionSource) => (source === 'github' ? (['held'] as const) : [])
+
+  it.each(MODULES)(
+    '%s: says it cannot confirm, and Refresh loads it',
+    async (source, name) => {
+      chunks.gone.add(name)
+      answerWith(source, SOURCES[source].one())
+      open()
+      await up()
+      await othersRead(...besides(source))
+      expect(await says('Can’t confirm what needs you')).toBeInTheDocument()
+      expect(screen.queryByText(CLEAR)).toBeNull()
+
+      chunks.gone.clear()
+      await refresh()
+      expect(await says(SOURCES[source].row)).toBeInTheDocument()
+      expect(within(await region()).queryByText(/could not be read/)).toBeNull()
+    },
+    15_000,
+  )
+
+  it.each(MODULES)(
+    '%s: a reconnect tries again, and says so again while it fails',
+    async (source, name) => {
+      chunks.gone.add(name)
+      open()
+      await up()
+      expect(await says('Can’t confirm what needs you')).toBeInTheDocument()
+      await drop()
+      await up()
+      await othersRead(...besides(source))
+      expect(await says('Can’t confirm what needs you')).toBeInTheDocument()
+      expect(screen.queryByText(CLEAR)).toBeNull()
+      await drop()
+      chunks.gone.clear()
+      await up()
+      await othersRead()
+      expect(await says('All clear')).toBeInTheDocument()
+      expect(useAttentionReads.getState()[source]).toMatchObject({ failed: false })
+    },
+    15_000,
+  )
 })
 
 describe('Home and the GitHub tickets that need the owner', () => {
@@ -442,10 +614,9 @@ describe('Home and the GitHub tickets that need the owner', () => {
     expect(link).toHaveAttribute('href', '/github?review=t7')
     expect(screen.getByText('1 waiting')).toBeInTheDocument()
     expect(rpc.callsTo('work.tickets')).toEqual([{ stage: 'needs_you', limit: 100 }])
-    // Nothing else of GitHub work is asked for here.
-    expect(rpc.calls.map((call) => call.method).filter((m) => m.startsWith('work.'))).toEqual([
-      'work.tickets',
-    ])
+    // Nothing else of GitHub work is asked for here, but whether changes are held.
+    const asked = rpc.calls.map((call) => call.method).filter((m) => m.startsWith('work.'))
+    expect(asked.sort()).toEqual(['work.status', 'work.tickets'])
   }, 15_000)
 
   it('leads any other ticket to itself, says why it waits, and nothing about changes', async () => {
@@ -665,6 +836,50 @@ describe('Home and the GitHub tickets that need the owner', () => {
     expect(
       within(await region()).getByRole('link', { name: 'Open Inbox 4 items' }),
     ).toBeInTheDocument()
+  }, 15_000)
+
+  it('has one entry for a hold that waits for the owner, before the tickets, and lets it go', async () => {
+    const work = gateway(READY)
+    const two = [HELD, ticket(10, { stage: 'queued', stageReason: 'change_held' })]
+    const read = rpc.handlers.get('work.tickets')!
+    let queue = two
+    rpc.handle('work.tickets', (params: Record<string, unknown>) =>
+      params.stage === 'queued' ? { tickets: queue } : read(params),
+    )
+    answerWith('held', holds('check_command_missing'))
+    open()
+    await up()
+    const link = await row(/2 requested changes wait for your setup/)
+    expect(link).toHaveTextContent('GitHub · No check is set up for a change')
+    expect(link.querySelector<HTMLElement>('.status-glyph')!.dataset.state).toBe('needs_you')
+    expect(await shown()).toEqual(['/github', '/github?review=t7'])
+    expect(screen.getByText('2 waiting')).toBeInTheDocument()
+
+    // Nothing waits for it any more, though it lasts.
+    queue = []
+    work.tickets = []
+    await changed('tickets')
+    expect(await says('All clear')).toBeInTheDocument()
+    // The gateway says with "source" that changes are held for another reason.
+    queue = two
+    answerWith('held', holds('cannot_confine'))
+    await changed('source')
+    expect(await row(/This machine cannot close the check off/)).toBeInTheDocument()
+    answerWith('held', SOURCES.held.empty)
+    await changed('source')
+    expect(await says('All clear')).toBeInTheDocument()
+  }, 15_000)
+
+  it('is not "all clear" before the gateway said whether changes are held', async () => {
+    const read = later()
+    SOURCES.held.answer(read.answer)
+    open()
+    await up()
+    await othersRead('held')
+    expect(await says('Checking what needs you…')).toBeInTheDocument()
+    expect(screen.queryByText(CLEAR)).toBeNull()
+    await read.land(status())
+    expect(await says('All clear')).toBeInTheDocument()
   }, 15_000)
 
   it('shows a hostile title as one line of text with its hidden characters marked', async () => {

@@ -313,8 +313,8 @@ def _api_derived_route(base: RouteEnvelope) -> RouteEnvelope:
     the request ended, when the runtime has dropped the cached route and *base*
     is the bare ``SYSTEM`` fallback (an interactive ``AGENT`` turn). It runs as
     the API turn did: its own caller kind, unattended, no reply target. An
-    unattended API or subagent route already cached for the session is kept (a
-    subagent's session keeps its spawn route). Never a client message, so the
+    unattended API or subagent route is kept (a subagent's session runs on its
+    spawn route, cached or rebuilt from the ledger). Never a client message, so the
     ``api_message`` provenance is not carried over.
     """
     if base.interaction_mode != InteractionMode.UNATTENDED or base.source_kind not in (
@@ -467,6 +467,13 @@ class SubagentCompletionEvent:
 def _attempt_id_of(task: _RuntimeTask) -> str | None:
     value = task.envelope.metadata.get(ATTEMPT_METADATA_KEY)
     return value if isinstance(value, str) and value else None
+
+
+def _child_task_cause(envelope: RouteEnvelope) -> str | None:
+    """The task a child's turn follows from: the one that sent it this message, or spawned it."""
+    sent = peer_envelope.from_provenance(envelope.input_provenance)
+    cause = sent.source_task_id if sent is not None else envelope.metadata.get("parent_task_id")
+    return cause if isinstance(cause, str) and cause else None
 
 
 def _parent_session_of(task: _RuntimeTask) -> str | None:
@@ -1117,6 +1124,10 @@ class TaskRuntime:
         ``model_override`` is the provider model for this turn alone, ahead of
         the session's and the agent's (``TaskRun.model_override``).
 
+        ``no_memory_capture`` keeps the turn out of long-term memory. A child's
+        turn is kept out as well when the turn that spawned it, or sent it this
+        message, was.
+
         ``harness_binding`` is the sender of a turn on a coding-harness session
         (``TaskRun.harness_binding``). It is on the task's ledger row, so a
         message queued again after a restart keeps its sender.
@@ -1144,6 +1155,9 @@ class TaskRuntime:
             agent_id=normalize_agent_id(envelope.agent_id),
             session_key=canonicalize_session_key(envelope.session_key),
         )
+        if not no_memory_capture and run_kind in _CHILD_RUN_KINDS:
+            caused_by = _child_task_cause(envelope)
+            no_memory_capture = await self._task_skips_memory(caused_by) if caused_by else False
         queue_mode = mode or "followup"
         mode_reason: str | None = None
         if (
@@ -1763,7 +1777,8 @@ class TaskRuntime:
 
         *harness_binding* is the sender of a turn on a coding-harness session
         (:meth:`enqueue`). Without one, a turn that *origin_task_id* or
-        *owner_turn_id* caused on its own session keeps that turn's.
+        *owner_turn_id* caused on its own session keeps that turn's. A turn
+        either of them caused also skips memory capture when that turn did.
         """
         if mode not in ("followup", STEER_QUEUE_MODE, PREEMPT_QUEUE_MODE):
             raise ValueError(f"send mode must be followup, steer or preempt (got {mode!r})")
@@ -1776,6 +1791,7 @@ class TaskRuntime:
         caused_by = origin_task_id or owner_turn_id
         if harness_binding is None and caused_by:
             harness_binding = await self._task_harness_binding(caused_by, session_key)
+        no_memory_capture = await self._task_skips_memory(caused_by) if caused_by else False
         wake_unlock: UnlockRef | None = None
         if authority is None and origin_task_id:
             authority = await self._task_ceiling(origin_task_id)
@@ -1794,7 +1810,12 @@ class TaskRuntime:
         if idempotency_key is None:
             if child_route is not None:
                 return await self._send_as_child(
-                    child_route, message, provenance, stream_event_sink, exchange=exchange
+                    child_route,
+                    message,
+                    provenance,
+                    stream_event_sink,
+                    exchange=exchange,
+                    no_memory_capture=no_memory_capture,
                 )
             return await self._send(
                 session_key,
@@ -1809,6 +1830,7 @@ class TaskRuntime:
                 deferred_input=deferred_input,
                 wake_unlock=wake_unlock,
                 harness_binding=harness_binding,
+                no_memory_capture=no_memory_capture,
             )
         async with self._idempotent_send_lock:
             existing = await self._task_with_idempotency_key(session_key, idempotency_key)
@@ -1822,6 +1844,7 @@ class TaskRuntime:
                     stream_event_sink,
                     idempotency_key=idempotency_key,
                     exchange=exchange,
+                    no_memory_capture=no_memory_capture,
                 )
             return await self._send(
                 session_key,
@@ -1837,6 +1860,7 @@ class TaskRuntime:
                 deferred_input=deferred_input,
                 wake_unlock=wake_unlock,
                 harness_binding=harness_binding,
+                no_memory_capture=no_memory_capture,
             )
 
     def _note_wake_unlock(self, task_id: str, envelope: RouteEnvelope) -> None:
@@ -2102,6 +2126,7 @@ class TaskRuntime:
         *,
         idempotency_key: str | None = None,
         exchange: dict[str, Any] | None = None,
+        no_memory_capture: bool = False,
     ) -> TaskHandle:
         envelope = replace(route, input_provenance=provenance or route.input_provenance)
         envelope = _in_exchange(envelope, exchange)
@@ -2110,6 +2135,7 @@ class TaskRuntime:
             message,
             mode="followup",
             run_kind=run_kinds.SUBAGENT,
+            no_memory_capture=no_memory_capture,
             stream_event_sink=stream_event_sink,
             update_envelope_cache=False,
             idempotency_key=idempotency_key,
@@ -2195,6 +2221,18 @@ class TaskRuntime:
             return None
         return authority_from_stored_metadata(details.get("metadata"))
 
+    async def _task_skips_memory(self, task_id: str) -> bool:
+        """Whether the turn *task_id* was queued to leave nothing in long-term memory.
+
+        Read as :meth:`_task_ceiling` reads the ceiling, a ledger error included.
+        """
+        live = self._tasks.get(task_id)
+        if live is not None:
+            return live.no_memory_capture
+        row = await self._storage.get_agent_task(task_id)
+        details = getattr(row, "details", None)
+        return isinstance(details, dict) and details.get("no_memory_capture") is True
+
     async def _task_harness_binding(self, task_id: str, session_key: str) -> dict[str, Any] | None:
         """Who queued the harness turn *task_id*, when it ran on *session_key*.
 
@@ -2249,6 +2287,7 @@ class TaskRuntime:
         expected_running_task_id: str | None = None,
         wake_unlock: UnlockRef | None = None,
         harness_binding: dict[str, Any] | None = None,
+        no_memory_capture: bool = False,
     ) -> TaskHandle:
         cached = self._last_envelope_by_session.get(session_key)
         if cached is not None:
@@ -2282,6 +2321,10 @@ class TaskRuntime:
                 )
             )
             if authority.caller_kind == API_REQUESTER:
+                if base.source_kind is not SourceKind.SUBAGENT:
+                    # A route someone else's turn left on a subagent session (you
+                    # wrote to it in the console) is not the child's own.
+                    base = await self._subagent_session_route(session_key) or base
                 base = _api_derived_route(base)
             metadata = {key: value for key, value in base.metadata.items() if key != "elevated"}
             metadata[AUTHORITY_METADATA_KEY] = authority_to_metadata(
@@ -2303,6 +2346,7 @@ class TaskRuntime:
                 bound,
                 message,
                 mode=mode,
+                no_memory_capture=no_memory_capture,
                 expected_running_task_id=expected_running_task_id,
                 deferred_input=deferred_input,
                 stream_event_sink=stream_event_sink,
@@ -2323,6 +2367,7 @@ class TaskRuntime:
                 envelope,
                 message,
                 mode=mode,
+                no_memory_capture=no_memory_capture,
                 expected_running_task_id=expected_running_task_id,
                 deferred_input=deferred_input,
                 stream_event_sink=stream_event_sink,
@@ -2338,6 +2383,7 @@ class TaskRuntime:
                 cached,
                 message,
                 mode=mode,
+                no_memory_capture=no_memory_capture,
                 expected_running_task_id=expected_running_task_id,
                 deferred_input=deferred_input,
                 stream_event_sink=stream_event_sink,
@@ -2354,6 +2400,7 @@ class TaskRuntime:
             ephemeral,
             message,
             mode=mode,
+            no_memory_capture=no_memory_capture,
             expected_running_task_id=expected_running_task_id,
             deferred_input=deferred_input,
             stream_event_sink=stream_event_sink,

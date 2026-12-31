@@ -130,6 +130,9 @@ All of this happens inside the trigger runner (`_trigger_fire`,
    the `leg` given, else the **nearest** leg (the smaller `|distancePct|`
    at the last price; `sl` when no price is known). The sibling goes on hold
    as in 1. The desk words it *Sell now* (`sell`) / *Notify now* (`alert`).
+   A request signed by a paired browser must name the `leg`. The chat card
+   sends the leg it shows as the nearest; when it knows no price it names
+   none, and a paired browser fires such a bracket from the Trading page.
 4. A release or a stop of the sibling is a trigger state change: it emits
    `trading.trigger.changed` for the sibling and `trading.bracket.changed`
    once for the group.

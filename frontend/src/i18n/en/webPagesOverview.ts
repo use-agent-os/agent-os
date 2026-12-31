@@ -40,6 +40,7 @@ export const webPagesOverview = defineNamespace('webPagesOverview', {
   homeUsage: 'Usage, all time',
   homeUsageToday: 'Usage today',
   homeUsageSince: 'Recorded since {time}',
+  homeUsageMissed: 'Too low: some calls today could not be recorded',
   homeUsageNoRecords: 'Per-day records start with the next turn',
   homeUsageLink: 'Details: Usage',
   homeTokens: '{tokens} tokens',
@@ -174,6 +175,13 @@ export const webPagesOverview = defineNamespace('webPagesOverview', {
   usageDailyUnrecordedBar: '{date}: not recorded',
   usageDailyRecorded: 'Spend',
   usageDailyUnrecorded: 'Not recorded',
+  usageDailyIncompleteBar:
+    '{date}: at least {cost}, {tokens} tokens. Some calls were not recorded.',
+  usageDailyIncomplete: 'Incomplete',
+  usageDailyMissed_one:
+    'On {count} day of this range some or all calls could not be recorded, so the range’s spend and tokens are too low.',
+  usageDailyMissed_other:
+    'On {count} days of this range some or all calls could not be recorded, so the range’s spend and tokens are too low.',
   usageNoCostSource: 'No cost source reported',
   // One part of the Spend card's hint per cost source, e.g. "Estimated for 3
   // sessions"; {label} is the source badge's label.

@@ -453,6 +453,8 @@ def _has_unproven_live_change(changed_paths: set[str]) -> bool:
         "push",
         "artifacts",
         "gateway.config_reload",
+        # Read per request by ``gateway.api_keys.api_key_admits``.
+        "gateway.http.api_keys",
         # Read from the live config by every ACP spawn (``tools.builtin.acp_spawn``).
         "acp.agent_permission_modes",
         "acp.owner_worktree_mode",

@@ -363,7 +363,7 @@
     box-shadow: var(--highlight);
     backdrop-filter: blur(10px);
     color: var(--text-muted);
-    font-size: 13px;
+    font-size: 0.8125rem;
     font-weight: 500;
     white-space: nowrap;
     transition:
@@ -421,7 +421,7 @@
     justify-content: center;
     gap: 8px;
     color: var(--text-muted);
-    font-size: 12px;
+    font-size: 0.75rem;
   }
   /* Each hint is a small glass bubble. */
   .stage-hint {
@@ -465,7 +465,7 @@
     background: color-mix(in oklab, var(--surface-1), transparent 15%);
     box-shadow: var(--highlight);
     color: var(--text-muted);
-    font-size: 13px;
+    font-size: 0.8125rem;
   }
   .stage-note > svg {
     width: 16px;
@@ -628,7 +628,7 @@
   @media (max-width: 767px), (pointer: coarse) {
     .chat-composer-input,
     .chat-composer[data-size='hero'] .chat-composer-input {
-      font-size: 16px; /* iOS zooms into smaller inputs */
+      font-size: max(16px, 1rem); /* iOS zooms into smaller inputs */
     }
     .chat-composer[data-size='hero'] .chat-composer-input {
       padding: 16px 18px 6px;
@@ -701,7 +701,7 @@
     border: 1px solid var(--border);
     background: color-mix(in oklab, var(--surface-2), transparent 35%);
     color: var(--text-muted);
-    font-size: max(12px, calc(13px * var(--text-scale)));
+    font-size: max(0.75rem, calc(0.8125rem * var(--text-scale)));
     font-weight: 500;
     white-space: nowrap;
     transition:
@@ -961,7 +961,7 @@
     border-radius: var(--chat-radius-inner);
     background: color-mix(in oklab, var(--surface-2), transparent 25%);
     box-shadow: var(--highlight);
-    font-size: max(12px, calc(12px * var(--text-scale)));
+    font-size: max(0.75rem, calc(0.75rem * var(--text-scale)));
   }
   .chat-chip-thumb {
     display: inline-grid;
@@ -1079,7 +1079,7 @@
     border-radius: 9999px;
     padding: 5px 12px;
     text-align: start;
-    font-size: 15px;
+    font-size: 0.9375rem;
     font-weight: 600;
     letter-spacing: -0.012em;
     transition: background-color var(--duration-fast) var(--ease-out);
@@ -1104,7 +1104,7 @@
     box-shadow: var(--highlight);
     backdrop-filter: blur(10px);
     color: var(--text-muted);
-    font-size: 12px;
+    font-size: 0.75rem;
     font-weight: 500;
     white-space: nowrap;
   }

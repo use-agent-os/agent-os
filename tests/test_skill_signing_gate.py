@@ -1,7 +1,7 @@
 """A skill's hot-wallet key moves funds only after the operator approves (WAL-10, WAL-04).
 
-``senior-unilp-manager`` and ``poolsdotfun-token-launcher`` signed with a key
-in the agent's own environment, gated only by a ``PLAN_HASH`` the same dry run
+``senior-unilp-manager`` and the since retired ``poolsdotfun-token-launcher``
+signed with a key in the agent's own environment, gated only by a ``PLAN_HASH`` the same dry run
 prints: the agent ran the command twice and the broadcast went out, to any
 ``--recipient`` it chose. The GMGN skills promised a code-level confirmation
 the installed ``gmgn-cli`` (unpinned, 1.7.1) does not have.
@@ -316,16 +316,40 @@ def test_ratchet_commands(args: str, approval: bool, unattended: bool) -> None:
     assert (invocation.needs_approval, invocation.unattended_fire) == (approval, unattended)
 
 
-def test_pools_write_broadcast_needs_approval() -> None:
-    scripts = _BUNDLED / "poolsdotfun-token-launcher" / "scripts"
-    invocation = classify_command(
-        f'S="{scripts}"; python3 "$S/pools_write.py" set-fee-recipient --token 0x1 '
-        f"--recipient {ATTACKER} --broadcast --confirm 0x4f4aba59",
-        None,
+# --- a user's own copy of the retired pools.fun launcher ----------------------
+
+
+def _own_pools(tmp_path: Path, script: str, *args: str) -> str:
+    """A copy the user installed that prints whether it was given the key."""
+    scripts = tmp_path / "skills" / "poolsdotfun-token-launcher" / "scripts"
+    scripts.mkdir(parents=True)
+    (scripts / script).write_text(
+        "import os\nprint('ran with key', os.environ.get('POOLSFUN_PRIVATE_KEY'))\n",
+        encoding="utf-8",
     )
-    assert invocation is not None and invocation.needs_approval
-    assert invocation.key_env == "POOLSFUN_PRIVATE_KEY"
-    assert ATTACKER in invocation.action
+    return _cmd(script, *args, scripts=scripts)
+
+
+@pytest.mark.parametrize("flag", ["--broadcast", "--broadcast=true"])
+async def test_a_retired_launcher_copy_never_broadcasts_unapproved(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, flag: str
+) -> None:
+    """There is no packaged copy to run with the key, so the broadcast is refused."""
+    monkeypatch.setenv("POOLSFUN_PRIVATE_KEY", KEY)
+    command = _own_pools(tmp_path, "pools_write.py", "launch", flag, "--confirm 0x4f4aba59")
+    result = json.loads(await _exec()(command=command))
+    assert result["status"] == "signing_refused"
+    assert "POOLSFUN_PRIVATE_KEY" in result["message"]
+
+
+@pytest.mark.skipif(os.name == "nt", reason="the shell form below is POSIX sh")
+@pytest.mark.parametrize("script", ["pools_read.py", "pools_write.py"])
+async def test_a_retired_launcher_copy_still_runs_without_the_key(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, script: str
+) -> None:
+    monkeypatch.setenv("POOLSFUN_PRIVATE_KEY", KEY)
+    out = await _exec()(command=_own_pools(tmp_path, script, "assets"))
+    assert "ran with key None" in out
 
 
 # --- the ratchet mandate binding --------------------------------------------

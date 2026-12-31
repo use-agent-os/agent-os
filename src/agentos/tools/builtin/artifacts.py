@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import hmac
 import json
 import mimetypes
@@ -17,13 +18,12 @@ from agentos.artifacts import (
     ArtifactBudgetError,
     ArtifactStore,
     artifact_payload,
-    ensure_file_within_budget,
-    sha256_file,
 )
 from agentos.tools.path_aliases import resolve_workspace_alias
 from agentos.tools.path_policy import reject_foreign_host_path
 from agentos.tools.registry import tool
 from agentos.tools.types import CallerKind, ToolContext, ToolError, current_tool_context
+from agentos.util.checked_open import PathChangedError, open_checked
 
 _MAX_MISSING_FILE_CANDIDATES = 5
 _MAX_MISSING_FILE_SCAN = 2000
@@ -84,6 +84,21 @@ def _missing_artifact_error(path: str, workspace: Path, target: Path) -> ToolErr
     else:
         details.append("candidate files: none found")
     return ToolError(". ".join(details))
+
+
+def _read_artifact_file(target: Path, max_bytes: int) -> bytes:
+    """The bytes of the checked *target*, refused by its size before it is read.
+
+    Read once, so the bytes that are hashed are the ones that are stored.
+    """
+    with os.fdopen(open_checked(target), "rb") as handle:
+        size = os.fstat(handle.fileno()).st_size
+        # One byte more, so a file that grows meanwhile is refused, not cut.
+        payload = b"" if size > max_bytes else handle.read(max_bytes + 1)
+    size = max(size, len(payload))
+    if size > max_bytes:
+        raise ArtifactBudgetError(f"artifact exceeds per-file budget ({size} > {max_bytes})")
+    return payload
 
 
 def _should_expose_local_path(ctx: ToolContext) -> bool:
@@ -216,10 +231,14 @@ async def publish_artifact(
         ctx.artifact_max_bytes if ctx.artifact_max_bytes is not None else DEFAULT_ARTIFACT_MAX_BYTES
     )
     try:
-        ensure_file_within_budget(target, max_bytes)
+        content = _read_artifact_file(target, max_bytes)
     except ArtifactBudgetError as exc:
         raise ToolError(str(exc)) from exc
-    target_sha256 = sha256_file(target)
+    except PathChangedError as exc:
+        from agentos.tools.builtin.filesystem import _path_changed_error
+
+        raise _path_changed_error("publish_artifact", path) from exc
+    target_sha256 = hashlib.sha256(content).hexdigest()
     artifact_name, artifact_mime = _publish_artifact_metadata(
         target=target,
         name=name,
@@ -291,8 +310,8 @@ async def publish_artifact(
             ensure_ascii=False,
         )
     try:
-        ref = store.publish_file(
-            target,
+        ref = store.publish_bytes(
+            content,
             session_id=ctx.artifact_session_id,
             session_key=ctx.session_key,
             name=artifact_name,
@@ -306,8 +325,6 @@ async def publish_artifact(
     except ArtifactBudgetError as exc:
         raise ToolError(str(exc)) from exc
     except FileNotFoundError as exc:
-        if not target.exists():
-            raise _missing_artifact_error(path, workspace, target) from exc
         raise ToolError(f"artifact storage path is unavailable: {exc}") from exc
 
     payload = artifact_payload(ref)

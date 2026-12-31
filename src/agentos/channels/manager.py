@@ -6,7 +6,7 @@ import asyncio
 import contextlib
 import re
 import time
-from collections.abc import Callable
+from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field
 from typing import Any
 
@@ -70,6 +70,28 @@ CHANNEL_STATES = (
 #: retry loop took over (the channel reads ``retrying``, then ``stuck`` when
 #: the loop gives up, which the health sweep picks up again).
 RESTART_OUTCOMES = ("restarted", "failed", "busy", "terminal", "stopped", "unknown")
+
+
+#: Longest one state announcement (reading the state and sending it) may take
+#: before it is given up, so a hung probe cannot hold the others back forever.
+_ANNOUNCE_TIMEOUT_S = 10.0
+
+#: After an adapter reported a connection change, its next ones are held this
+#: long and announced as one: a connection that keeps dropping right after it
+#: opened must not send two events per attempt.
+_ADAPTER_REPORT_HOLD_S = 5.0
+
+
+def _announced_state(row: dict[str, Any]) -> str:
+    """The state a ``runtime_status`` row is announced as.
+
+    While the dispatch loop waits for its next restart the adapter may still
+    read connected; the channel list shows it as restarting, so ``retrying``.
+    """
+    state = str(row["state"])
+    if row["dispatch_state"] == "restarting" and state in {"connected", "disconnected"}:
+        return "retrying"
+    return state
 
 
 #: Channel types whose send path takes a thread id as the address it delivers
@@ -148,6 +170,18 @@ class ChannelManager:
     # restart attempts.
     _restart_delay_s: float = 30.0
     _max_restart_cycles: int = 3
+    # Told ``(name, state)`` when a channel's state changed (the gateway sends
+    # ``channel.status``). Runs in its own task: a slow or failing listener
+    # never holds up or breaks a channel.
+    _on_state_change: Callable[[str, str], Awaitable[None]] | None = None
+    _announced: dict[str, str] = field(default_factory=dict)
+    _state_dirty: dict[str, None] = field(default_factory=dict)
+    _announce_task: asyncio.Task[None] | None = field(default=None, repr=False)
+    _stopping_all: bool = False
+    # Channels whose adapter reported a change less than the hold ago, and
+    # those of them that reported another one since.
+    _report_holds: dict[str, asyncio.TimerHandle] = field(default_factory=dict, repr=False)
+    _report_again: set[str] = field(default_factory=set)
 
     # ── Factory ──────────────────────────────────────────────
 
@@ -164,6 +198,7 @@ class ChannelManager:
         task_runtime: Any = None,
         rpc_dispatcher: Any = None,
         channel_rpc_context_factory: Callable[[Any], Any] | None = None,
+        on_state_change: Callable[[str, str], Awaitable[None]] | None = None,
     ) -> ChannelManager:
         """Build adapter instances from gateway config entries.
 
@@ -244,6 +279,7 @@ class ChannelManager:
             _channel_types=channel_types,
             _bindings=bindings,
             _unusable_binding_agents=unusable,
+            _on_state_change=on_state_change,
         )
 
     @property
@@ -302,6 +338,76 @@ class ChannelManager:
                 log.info("channel.webhook_route_collected", channel=name, path=route.path)
         return routes
 
+    # ── State changes ────────────────────────────────────────
+
+    def _note_state(self, name: str) -> None:
+        """``name`` may have changed state: announce it if it did.
+
+        Only marks the channel. One task reads the state afterwards, so the
+        steps of one operation collapse into their outcome and a retry that
+        ends where it began announces nothing.
+        """
+        if self._on_state_change is None or self._stopping_all:
+            return
+        self._state_dirty[name] = None
+        if self._announce_task is None or self._announce_task.done():
+            self._announce_task = asyncio.create_task(
+                self._announce_states(), name="channels:announce-states"
+            )
+
+    def _listen_to_adapter(self, name: str, adapter: ManagedChannel) -> None:
+        """Have ``adapter`` tell when its connection drops or returns by itself."""
+        if self._on_state_change is None or not hasattr(adapter, "on_connection_change"):
+            return
+        with contextlib.suppress(Exception):
+            setattr(adapter, "on_connection_change", lambda: self._adapter_reported(name))
+
+    def _adapter_reported(self, name: str) -> None:
+        """The connection of ``name`` changed without the manager doing it.
+
+        The first report is announced at once. Without a task the channel is
+        stopped or on its way through a restart, which announces its outcome.
+        """
+        if self._stopping_all or name not in self._tasks:
+            return
+        if name in self._report_holds:
+            self._report_again.add(name)
+            return
+        self._report_holds[name] = asyncio.get_running_loop().call_later(
+            _ADAPTER_REPORT_HOLD_S, self._end_report_hold, name
+        )
+        self._note_state(name)
+
+    def _end_report_hold(self, name: str) -> None:
+        self._report_holds.pop(name, None)
+        if name in self._report_again:
+            self._report_again.discard(name)
+            self._adapter_reported(name)
+
+    async def _announce_states(self) -> None:
+        while self._state_dirty:
+            name = next(iter(self._state_dirty))
+            del self._state_dirty[name]
+            try:
+                await asyncio.wait_for(self._announce_state(name), timeout=_ANNOUNCE_TIMEOUT_S)
+            except Exception as exc:  # noqa: BLE001 - an event must not affect a channel
+                log.warning(
+                    "channel.state_announce_failed",
+                    channel=name,
+                    error_type=type(exc).__name__,
+                )
+
+    async def _announce_state(self, name: str) -> None:
+        adapter = self._channels.get(name)
+        if adapter is None or self._on_state_change is None:
+            return
+        state = _announced_state(await self._runtime_row(name, adapter))
+        # A channel nothing was announced for yet has not started.
+        if state == self._announced.get(name, "stopped"):
+            return
+        self._announced[name] = state
+        await self._on_state_change(name, state)
+
     # ── Lifecycle ────────────────────────────────────────────
 
     async def start_all(self) -> dict[str, bool]:
@@ -336,6 +442,7 @@ class ChannelManager:
             self._start_failed.pop(name, None)
         else:
             self._start_failed[name] = f"{type(exc).__name__}: {exc}"[:200]
+        self._note_state(name)
 
     def _note_start_success(self, name: str) -> None:
         self._start_errors.pop(name, None)
@@ -382,6 +489,7 @@ class ChannelManager:
 
         adapter = self._channels[name]
         startup_timeout = float(getattr(adapter, "startup_timeout_s", 30.0))
+        self._listen_to_adapter(name, adapter)
         try:
             self._unregister_tool_channel(name, adapter)
             await asyncio.wait_for(adapter.start(), timeout=startup_timeout)
@@ -476,6 +584,7 @@ class ChannelManager:
                 reason = terminal_reason_for(exc)
                 if reason:
                     self._terminal_reasons[name] = reason
+                    self._note_state(name)
                 if attempt < self._max_retries:
                     await asyncio.sleep(backoff)
                     backoff = min(backoff * 2, max_backoff)
@@ -498,6 +607,7 @@ class ChannelManager:
         ``restart_channel``.
         """
         self._dispatch_states[name] = "running"
+        self._note_state(name)
         self._restart_counts.setdefault(name, 0)
         while True:
             await self._run_one_dispatch_cycle(name, key_builder, in_flight=in_flight)
@@ -511,6 +621,7 @@ class ChannelManager:
 
             if self._restart_counts[name] >= self._max_restart_cycles:
                 self._dispatch_states[name] = "dead"
+                self._note_state(name)
                 log.error(
                     "dispatch.restarting_to_dead",
                     channel=name,
@@ -520,6 +631,7 @@ class ChannelManager:
 
             self._restart_counts[name] += 1
             self._dispatch_states[name] = "restarting"
+            self._note_state(name)
             log.warning(
                 "dispatch.exhausted_to_restarting",
                 channel=name,
@@ -528,14 +640,30 @@ class ChannelManager:
             )
             await asyncio.sleep(self._restart_delay_s)
             self._dispatch_states[name] = "running"
+            self._note_state(name)
 
     async def stop_all(self) -> None:
-        """Stop every managed channel (dispatch task + adapter)."""
-        for name in list(self._channels):
-            try:
-                await self.stop_channel(name)
-            except Exception:  # noqa: BLE001 - one broken adapter must not strand the rest.
-                log.exception("channel.stop_failed", channel=name)
+        """Stop every managed channel (dispatch task + adapter).
+
+        Announces no state: the gateway is going down and says so itself.
+        """
+        self._stopping_all = True
+        self._state_dirty.clear()
+        self._report_again.clear()
+        for hold in self._report_holds.values():
+            hold.cancel()
+        self._report_holds.clear()
+        announcing, self._announce_task = self._announce_task, None
+        if announcing is not None:
+            announcing.cancel()
+        try:
+            for name in list(self._channels):
+                try:
+                    await self.stop_channel(name)
+                except Exception:  # noqa: BLE001 - one broken adapter must not strand the rest.
+                    log.exception("channel.stop_failed", channel=name)
+        finally:
+            self._stopping_all = False
         await self._debounce_coordinator.cancel_all()
 
     async def stop_channel(self, name: str) -> None:
@@ -548,6 +676,12 @@ class ChannelManager:
         before the adapter is stopped so no dangling coroutines remain after
         shutdown.
         """
+        try:
+            await self._stop_channel(name)
+        finally:
+            self._note_state(name)
+
+    async def _stop_channel(self, name: str) -> None:
         task = self._tasks.pop(name, None)
         if task and not task.done():
             task.cancel()
@@ -577,8 +711,15 @@ class ChannelManager:
         restart counter is cleared and a single ``dispatch.dead_to_running``
         decision-log entry is emitted before the new dispatch loop spins up.
         """
+        try:
+            await self._restart_channel(name)
+        finally:
+            # The outcome only: "stopped" on the way is not announced.
+            self._note_state(name)
+
+    async def _restart_channel(self, name: str) -> None:
         prev_state = self._dispatch_states.get(name)
-        await self.stop_channel(name)
+        await self._stop_channel(name)
         self._restart_counts[name] = 0
         # An operator restart is the way out of a terminal state: the
         # credentials were presumably fixed. A failure sets it again.
@@ -644,6 +785,7 @@ class ChannelManager:
 
     def _begin_start_retry(self, name: str) -> None:
         self._dispatch_states[name] = "retrying"
+        self._note_state(name)
         self._tasks[name] = asyncio.create_task(
             self._retry_start(name), name=f"channel-start-retry:{name}"
         )
@@ -660,6 +802,7 @@ class ChannelManager:
                 if self._terminal_reasons.get(name):
                     log.error("channel.start_retry_terminal", channel=name, error=str(exc))
                     self._dispatch_states[name] = "stopped"
+                    self._note_state(name)
                     return
                 log.warning(
                     "channel.start_retry_failed",
@@ -676,6 +819,7 @@ class ChannelManager:
             log.info("channel.start_recovered", channel=name, attempt=attempt)
             return
         self._dispatch_states[name] = "dead"
+        self._note_state(name)
         log.error("channel.start_retry_exhausted", channel=name)
 
     async def runtime_status(self) -> dict[str, dict[str, Any]]:
@@ -688,46 +832,58 @@ class ChannelManager:
         """
         out: dict[str, dict[str, Any]] = {}
         for name, adapter in self._channels.items():
-            connected = False
-            extra: dict[str, Any] = {}
-            try:
-                health = await adapter.health_check()
-                connected = bool(getattr(health, "connected", False))
-                extra = dict(getattr(health, "extra", None) or {})
-            except Exception:  # noqa: BLE001 - a broken probe reads as disconnected
-                connected = False
-            terminal = self._terminal_reasons.get(name) or extra.get("terminal_reason")
-            dispatch_state = self._dispatch_states.get(name, "unknown")
-            task = self._tasks.get(name)
-            if extra.get("blocked"):
-                state = "blocked"
-                terminal = terminal or f"blocked: {extra.get('blocked')}"
-            elif terminal:
-                state = "terminal"
-            elif dispatch_state == "retrying" and task is not None and not task.done():
-                state = "retrying"
-            elif dispatch_state == "dead" or (
-                task is not None and task.done() and dispatch_state in {"running", "retrying"}
-            ):
-                state = "stuck"
-            elif task is None:
-                state = "start_failed" if name in self._start_failed else "stopped"
-            elif not connected:
-                state = "disconnected"
-            else:
-                state = "connected"
-            out[name] = {
-                "state": state,
-                "connected": connected,
-                "dispatch_state": dispatch_state,
-                "transport": getattr(adapter, "transport_name", None) or extra.get("transport"),
-                "started_at": self._started_at.get(name),
-                "last_event_at": self._last_event_at.get(name),
-                "terminal_reason": str(terminal) if terminal else None,
-                "start_error": self._start_failed.get(name),
-                "in_flight": self.in_flight_count(name),
-            }
+            row = await self._runtime_row(name, adapter)
+            out[name] = row
+            # An adapter without ``on_connection_change`` (a plugin's, for
+            # example) does not tell when its connection drops or returns; it
+            # is noticed here, on the next read.
+            if _announced_state(row) != self._announced.get(name, "stopped"):
+                self._note_state(name)
         return out
+
+    async def _runtime_row(self, name: str, adapter: ManagedChannel) -> dict[str, Any]:
+        """One channel's row of :meth:`runtime_status`."""
+        connected = False
+        extra: dict[str, Any] = {}
+        try:
+            health = await adapter.health_check()
+            connected = bool(getattr(health, "connected", False))
+            extra = dict(getattr(health, "extra", None) or {})
+        except Exception:  # noqa: BLE001 - a broken probe reads as disconnected
+            connected = False
+        terminal = self._terminal_reasons.get(name) or extra.get("terminal_reason")
+        dispatch_state = self._dispatch_states.get(name, "unknown")
+        task = self._tasks.get(name)
+        if extra.get("blocked"):
+            state = "blocked"
+            terminal = terminal or f"blocked: {extra.get('blocked')}"
+        elif terminal:
+            state = "terminal"
+        elif dispatch_state == "retrying" and task is not None and not task.done():
+            state = "retrying"
+        elif dispatch_state == "dead" or (
+            task is not None and task.done() and dispatch_state in {"running", "retrying"}
+        ):
+            state = "stuck"
+        elif task is None:
+            state = "start_failed" if name in self._start_failed else "stopped"
+        elif not connected:
+            state = "disconnected"
+        else:
+            state = "connected"
+        return {
+            "state": state,
+            "connected": connected,
+            # The adapter is still trying on its own (see ``maintenance.sweep``).
+            "reconnecting": bool(extra.get("reconnecting")),
+            "dispatch_state": dispatch_state,
+            "transport": getattr(adapter, "transport_name", None) or extra.get("transport"),
+            "started_at": self._started_at.get(name),
+            "last_event_at": self._last_event_at.get(name),
+            "terminal_reason": str(terminal) if terminal else None,
+            "start_error": self._start_failed.get(name),
+            "in_flight": self.in_flight_count(name),
+        }
 
     # ── Health ───────────────────────────────────────────────
 

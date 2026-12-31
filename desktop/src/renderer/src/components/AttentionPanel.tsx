@@ -8,6 +8,7 @@ import { composeAskAnswer } from '@/lib/ask-questions'
 import type { AttentionItem, AttentionMember } from '@/lib/attention-inbox'
 import { refreshAttention, useAttentionReads, type AttentionRead } from '@/lib/attention-reads'
 import { gate, requireConnection, type Gate } from '@/lib/disabled-reason'
+import { dismissIssue } from '@/lib/integrity-alerts'
 import { usePendingQuestions } from '@/lib/pending-questions'
 import {
   useDismissedIssues,
@@ -161,7 +162,7 @@ function AttentionPopover({ id, onClose }: { id: string; onClose: () => void }) 
                 <SetupProposalCard proposal={item.setup} />
               ) : item.kind === 'question' ? (
                 <QuestionRow item={item} answer={answer} onNavigate={onClose} />
-              ) : item.ticket && TicketRow ? (
+              ) : item.kind === 'github' && TicketRow ? (
                 <TicketRow item={item} onNavigate={onClose} />
               ) : item.activity ? (
                 <ActivityRow item={item} onNavigate={onClose} />
@@ -227,7 +228,7 @@ function MarkAllRead() {
 
 /** Reads the tickets once more, and the way to the page that says what is wrong. */
 function TicketsAgain({ onNavigate }: { onNavigate: () => void }) {
-  const read = useAttentionReads((s) => s.github)
+  const read = useAttentionReads((s) => (s.held?.failed ? s.held : s.github))
   // Until an answer of any kind takes the place of the one that failed.
   const [asked, setAsked] = useState<AttentionRead | null>(null)
   const busy = !!read && asked === read
@@ -614,7 +615,7 @@ function IssueRow({
   onNavigate: () => void
 }) {
   const retry = useRuntimeSignals((s) => s.retry)
-  const dismiss = useDismissedIssues((s) => s.dismiss)
+  const navigate = useNavigate()
   const restart = useGateway((s) => s.restart)
   const restarting = useGateway((s) => s.busy)
   const openSettings = useUi((s) => s.openSettings)
@@ -636,8 +637,12 @@ function IssueRow({
         onNavigate()
         openSettings(SETTINGS_FOR[action.settings ?? 'connection'])
         return
+      case 'open_trading':
+        onNavigate()
+        void navigate('/trading')
+        return
       case 'dismiss':
-        dismiss(issue.id)
+        dismissIssue(issue)
     }
   }
 

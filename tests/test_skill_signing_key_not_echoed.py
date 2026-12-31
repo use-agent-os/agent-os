@@ -7,8 +7,8 @@ the top-level handler printed ``str(exc)`` to stderr — the agent's tool output
 the transcript and, for the ratchet cron job, the job log. Sixty-three correct
 nibbles out of 64 is a brute-forceable key.
 
-This pins every entry point that resolves a signer, in both hot-wallet skills,
-and the shared ``normalize_private_key`` helper the write path signs through.
+This pins every entry point that resolves a signer, and the
+``normalize_private_key`` helper the write path signs through.
 """
 
 from __future__ import annotations
@@ -23,7 +23,6 @@ import pytest
 
 _BUNDLED = Path(__file__).resolve().parents[1] / "src" / "agentos" / "skills" / "bundled"
 _UNILP = _BUNDLED / "senior-unilp-manager" / "scripts"
-_POOLS = _BUNDLED / "poolsdotfun-token-launcher" / "scripts"
 
 # Dummy values, never real keys: the right length, one non-hex character.
 _NIBBLES = "5" * 63 + "g"
@@ -53,7 +52,6 @@ def _run(script: Path, argv: list[str], env_name: str, key: str) -> subprocess.C
     env[env_name] = key
     # Point the dotenv loader at nothing so a developer's real ~/.agentos/.env is never read.
     env["UNILP_ENV"] = str(Path(os.devnull))
-    env["POOLSFUN_ENV"] = str(Path(os.devnull))
     env["HOME"] = env["USERPROFILE"] = str(Path(env.get("AGENTOS_STATE_DIR") or script.parent))
     return subprocess.run(
         [sys.executable, str(script), *argv],
@@ -99,15 +97,10 @@ def test_unilp_custom_signer_env_never_prints_its_value() -> None:
     assert not _leaks(result.stdout + result.stderr, value)
 
 
-@pytest.mark.parametrize(
-    ("scripts", "module", "env_name"),
-    [(_UNILP, "unilp", "UNIV4_LP_PRIVATE_KEY"), (_POOLS, "poolsfun", "POOLSFUN_PRIVATE_KEY")],
-)
 @pytest.mark.parametrize("key", _BAD_KEYS)
-def test_resolve_signer_address_refuses_without_echo(
-    scripts, module, env_name, key, monkeypatch
-) -> None:
-    chains = _load(scripts, f"{module}.chains")
+def test_resolve_signer_address_refuses_without_echo(key, monkeypatch) -> None:
+    env_name = "UNIV4_LP_PRIVATE_KEY"
+    chains = _load(_UNILP, "unilp.chains")
     monkeypatch.setattr(chains, "_env_loaded", True)
     monkeypatch.setenv(env_name, key)
     with pytest.raises(RuntimeError) as caught:
@@ -116,12 +109,11 @@ def test_resolve_signer_address_refuses_without_echo(
     assert not _leaks(str(caught.value), key)
 
 
-@pytest.mark.parametrize(("scripts", "module"), [(_UNILP, "unilp"), (_POOLS, "poolsfun")])
 @pytest.mark.parametrize("key", _BAD_KEYS)
-def test_normalize_private_key_error_carries_no_key_material(scripts, module, key) -> None:
+def test_normalize_private_key_error_carries_no_key_material(key) -> None:
     """The signing path calls this directly, bypassing ``resolve_private_key``."""
-    account = _load(scripts, f"{module}.account")
-    secp = _load(scripts, f"{module}.secp256k1")
+    account = _load(_UNILP, "unilp.account")
+    secp = _load(_UNILP, "unilp.secp256k1")
     for call in (
         lambda: account.normalize_private_key(key),
         lambda: account.account_from_private_key(key),
@@ -132,9 +124,8 @@ def test_normalize_private_key_error_carries_no_key_material(scripts, module, ke
         assert not _leaks(str(caught.value), key), str(caught.value)
 
 
-@pytest.mark.parametrize(("scripts", "module"), [(_UNILP, "unilp"), (_POOLS, "poolsfun")])
-def test_a_valid_dummy_key_still_resolves(scripts, module) -> None:
-    account = _load(scripts, f"{module}.account")
+def test_a_valid_dummy_key_still_resolves() -> None:
+    account = _load(_UNILP, "unilp.account")
     key = "0x" + "5" * 64
     address = account.account_from_private_key(key)["address"]
     assert address.startswith("0x") and len(address) == 42

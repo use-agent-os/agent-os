@@ -143,6 +143,8 @@ class FakeChain:
     fail_balance_of: set[str] = field(default_factory=set)
     #: Tokens whose own contract reverts ``balanceOf``, on a node that is fine.
     revert_balance_of: set[str] = field(default_factory=set)
+    #: Tokens whose symbol, name and decimals the node fails to read (it is busy).
+    fail_metadata: set[str] = field(default_factory=set)
     #: Whether Multicall3 is deployed; without it a call to its address answers ``0x``.
     multicall_deployed: bool = True
     #: Tokens whose ``balanceOf`` answers no data at all, as a call to no contract does.
@@ -337,6 +339,8 @@ class FakeChain:
             if sender and self.get_erc20(to, sender) < int(data[74:138], 16):
                 raise _RpcFailError("execution reverted: ERC20: transfer amount exceeds balance")
             return _enc_uint(1)
+        if to in self.fail_metadata and selector in (SEL_SYMBOL, SEL_NAME, SEL_DECIMALS):
+            raise _RpcFailError("execution timeout", -32000)
         meta = self.tokens.get(to)
         if selector == SEL_SYMBOL:
             return _enc_string(meta[0]) if meta else "0x"
@@ -749,6 +753,10 @@ def bridge_expected_out(amount: int, *, scale: float = 1.0) -> int:
     return int(net * BRIDGE_RATE * scale)
 
 
+#: The id each bridge's deposit contract is registered under on AgentOSBridge.
+BRIDGE_SOURCE_IDS = {"relay": "relay", "across": "across-v5"}
+
+
 def bridge_calldata(
     *,
     source: str,
@@ -909,7 +917,7 @@ class FakeDexBridge:
                         "chainId": origin,
                         "to": self.bridge,
                         "data": bridge_calldata(
-                            source=source,
+                            source=BRIDGE_SOURCE_IDS[source],
                             token=sell_token,
                             amount=amount,
                             net=net,

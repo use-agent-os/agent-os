@@ -168,8 +168,11 @@ def test_what_a_setup_is_missing(
     assert (change.change_policy(work, available=available) is not None) is asked
 
 
-def test_nothing_can_be_asked_for_in_this_release() -> None:
-    assert change.CHANGES_AVAILABLE is False
+def test_a_change_can_be_asked_for_only_where_the_owner_switched_it_on() -> None:
+    assert change.CHANGES_AVAILABLE is True
+    work = WorkConfig.model_validate({"github": {"allowed_users": [{"id": ALICE}]}})
+    assert change.setup_reason(work, available=change.CHANGES_AVAILABLE) == "disabled"
+    assert change.change_policy(work, available=change.CHANGES_AVAILABLE) is None
 
 
 @pytest.mark.parametrize(
