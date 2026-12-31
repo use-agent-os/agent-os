@@ -17,6 +17,8 @@ from reportlab.pdfgen import canvas
 
 from agentos.tools.builtin import filesystem as fs
 from agentos.tools.builtin import flow_authoring, media, memory_tools
+from agentos.tools.builtin import patch as patch_tool
+from agentos.tools.read_tracking import record_file_seen
 from agentos.tools.registry import ToolRegistry
 from agentos.tools.types import CallerKind, ToolContext, ToolError, current_tool_context
 from agentos.util import checked_open
@@ -286,3 +288,127 @@ async def test_memory_get_refuses_a_directory_swapped_after_the_check(
     monkeypatch.setattr(memory_tools, "_is_memory_source_path", check_then_swap)
     answer = await tool.handler("memory/a.md")
     assert answer == "Error: memory/a.md changed while it was being read; read it again."
+
+
+# ── What an edit or a patch reads before it writes ──────────────────────────
+
+# The tools under the sandbox wrapper, which needs a configured runtime.
+_edit_file = cast(Any, fs.edit_file).__wrapped__.__wrapped__
+_apply_patch = cast(Any, patch_tool.apply_patch).__wrapped__.__wrapped__
+_CHANGED = "a.txt changed while it was being read; nothing was written"
+
+
+def _outside_is_untouched(workspace: Path) -> bool:
+    return (workspace.parent / "outside" / "deep" / "a.txt").read_text() == "outside\n"
+
+
+async def test_edit_file_refuses_a_directory_swapped_after_the_check(
+    workspace: Path, monkeypatch: pytest.MonkeyPatch, way: str
+) -> None:
+    require = fs._require_current_view
+
+    def check_then_swap(*args: Any, **kwargs: Any) -> None:
+        require(*args, **kwargs)
+        _swap_parent(workspace)
+
+    await fs.read_file("docs/deep/a.txt")
+    monkeypatch.setattr(fs, "_require_current_view", check_then_swap)
+    with pytest.raises(ToolError, match=_CHANGED):
+        await _edit_file("docs/deep/a.txt", "side", "x")
+    assert _outside_is_untouched(workspace)
+
+
+def _update(path: str) -> str:
+    return f"*** Begin Patch\n*** Update File: {path}\n@@\n-inside\n+changed\n*** End Patch"
+
+
+async def test_apply_patch_refuses_a_directory_swapped_after_the_check(
+    workspace: Path, monkeypatch: pytest.MonkeyPatch, way: str
+) -> None:
+    validate, plan = patch_tool._validate_path, patch_tool._plan_ops
+    planning = False
+
+    def plan_with_swap(*args: Any, **kwargs: Any) -> Any:
+        nonlocal planning
+        planning = True
+        return plan(*args, **kwargs)
+
+    def check_then_swap(*args: Any, **kwargs: Any) -> Path:
+        resolved: Path = validate(*args, **kwargs)
+        if planning:
+            _swap_parent(workspace)
+        return resolved
+
+    monkeypatch.setattr(patch_tool, "_plan_ops", plan_with_swap)
+    monkeypatch.setattr(patch_tool, "_validate_path", check_then_swap)
+    with pytest.raises(ToolError, match=f"Update File: docs/deep/{_CHANGED}") as exc:
+        await _apply_patch(_update("docs/deep/a.txt"))
+    assert "outside" not in str(exc.value)
+    assert _outside_is_untouched(workspace)
+
+
+@pytest.mark.parametrize("op", ["update", "delete"])
+async def test_apply_patch_refuses_a_directory_swapped_before_the_write(
+    workspace: Path, monkeypatch: pytest.MonkeyPatch, way: str, op: str
+) -> None:
+    commit = patch_tool._commit_staged
+
+    def swap_then_commit(staged: Any) -> None:
+        _swap_parent(workspace)
+        commit(staged)
+
+    monkeypatch.setattr(patch_tool, "_commit_staged", swap_then_commit)
+    text = _update("docs/deep/a.txt")
+    if op == "delete":
+        text = "*** Begin Patch\n*** Delete File: docs/deep/a.txt\n*** End Patch"
+    first = text.replace("*** Begin Patch\n", "*** Begin Patch\n*** Add File: new.txt\n+new\n")
+    with pytest.raises(ToolError, match=f"File: docs/deep/{_CHANGED}"):
+        await _apply_patch(first)
+    assert _outside_is_untouched(workspace)
+    assert not (workspace / "new.txt").exists()  # rolled back
+
+
+async def test_edits_follow_links_that_were_there_before_and_keep_the_bytes(
+    workspace: Path, way: str
+) -> None:
+    target = workspace / "docs" / "deep" / "a.txt"
+    (workspace / "dir-link").symlink_to(workspace / "docs", target_is_directory=True)
+    (workspace / "file-link").symlink_to(workspace / "dir-link" / "deep" / "a.txt")
+    for path in ("docs/deep/a.txt", "dir-link/deep/a.txt", "file-link"):
+        target.write_bytes("\ufeffinside é\r\ninside\r\nlast".encode())
+        await fs.read_file(path)
+        await _edit_file(path, "last", "end")
+        assert target.read_bytes() == "\ufeffinside é\r\ninside\r\nend".encode()
+        await _apply_patch(_update(path))
+        assert target.read_bytes() == "\ufeffinside é\r\nchanged\r\nend".encode()
+        assert (workspace / "file-link").is_symlink()
+
+
+async def test_edit_file_with_no_workspace_may_go_through_a_link(
+    workspace: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    (workspace / "dir-link").symlink_to(workspace / "docs", target_is_directory=True)
+    monkeypatch.chdir(workspace)
+    token = current_tool_context.set(None)
+    try:
+        record_file_seen(Path("dir-link/deep/a.txt"))
+        assert "Edited dir-link/deep/a.txt" in await _edit_file(
+            "dir-link/deep/a.txt", "inside", "changed"
+        )
+    finally:
+        current_tool_context.reset(token)
+    assert (workspace / "docs" / "deep" / "a.txt").read_text() == "changed\n"
+
+
+async def test_edits_keep_the_errors_of_a_directory_and_of_bad_text(
+    workspace: Path, way: str
+) -> None:
+    (workspace / "bad.txt").write_bytes(b"\xff inside\n")
+    record_file_seen(workspace / "bad.txt")
+    record_file_seen(workspace / "docs")
+    with pytest.raises(UnicodeDecodeError):
+        await _edit_file("bad.txt", "inside", "x")
+    with pytest.raises((IsADirectoryError, PermissionError)):
+        await _edit_file("docs", "inside", "x")
+    with pytest.raises((IsADirectoryError, PermissionError), match="Update File: docs"):
+        await _apply_patch(_update("docs"))
