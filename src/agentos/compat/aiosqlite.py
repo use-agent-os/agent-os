@@ -398,6 +398,10 @@ async def _connect_impl(db_path: str, *args: Any, **kwargs: Any) -> Connection:
                 native.connect(db_path, **kwargs),
                 timeout=_AIOSQLITE_TIMEOUT_SECONDS,
             )
+        except sqlite3.Error:
+            # SQLite's own answer about this file (it cannot be opened, say):
+            # it says nothing about aiosqlite, and the fallback would get it too.
+            raise
         except Exception:
             _prefer_native = False
     return await _connect_sqlite3(db_path, **kwargs)
