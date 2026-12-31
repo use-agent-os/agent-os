@@ -37,7 +37,7 @@ import {
 } from '@/web/features/chat/chat-unlock'
 import { HarnessQuestionFields } from './HarnessQuestionFields'
 import { useDisplayedConnection } from './use-displayed-connection'
-import { enterSends, holdAnswers } from './answer-hold'
+import { answerField, enterAnswers } from './answer-press'
 import {
   Decisions,
   RequestCard,
@@ -159,11 +159,6 @@ export function ApprovalCard({
       : decide('once'))
   }
 
-  const toggleReason = () => {
-    holdAnswers()
-    setReasonOpen(!reasonOpen)
-  }
-
   const copy = () =>
     void copyWithFallback(command)
       .then(() => toast.success(t('webShell.trayCopied')))
@@ -270,6 +265,7 @@ export function ApprovalCard({
       {offline.reason ? <p className="req-note">{offline.reason}</p> : null}
       {reasonOpen ? (
         <input
+          ref={answerField}
           id={reasonId}
           type="text"
           value={reason}
@@ -280,7 +276,7 @@ export function ApprovalCard({
           placeholder={t('webShell.trayDenyReasonPlaceholder')}
           onChange={(e) => setReason(e.target.value)}
           onKeyDown={(e) => {
-            if (enterSends(e) && !busy && !offline.disabled) void decide('deny')
+            if (enterAnswers(e) && !busy && !offline.disabled) void decide('deny')
           }}
           className="req-reason"
         />
@@ -351,7 +347,7 @@ export function ApprovalCard({
               disabled={busy || offline.disabled}
               aria-expanded={reasonOpen}
               aria-controls={reasonOpen ? reasonId : undefined}
-              onClick={toggleReason}
+              onClick={() => setReasonOpen(!reasonOpen)}
             >
               {t('webShell.trayDenyAddReason')}
             </Button>

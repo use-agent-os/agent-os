@@ -16,7 +16,7 @@ import { t } from '@/i18n'
 import '@/i18n/en/webShell'
 import { cn } from '@/lib/utils'
 import '@/web/styles/request.css'
-import { heldPresses, holdAnswers } from './answer-hold'
+import { answerRow } from './answer-press'
 import { WHO, type RequestSentence } from './request-words'
 import { sessionKeyToPath } from './session-url'
 
@@ -40,7 +40,6 @@ export function RequestCard({
 }) {
   return (
     <li className={cn('req', className)} {...props}>
-      <CardMoves />
       <div className="req-head">
         <span aria-hidden className="req-mark">
           {icon ?? <ShieldAlert />}
@@ -51,26 +50,6 @@ export function RequestCard({
       {children}
     </li>
   )
-}
-
-/**
- * Holds the answers (answer-hold.ts) when a card comes or goes, or its size changes:
- * what it shows, or how wide it is. The answers of its neighbours move with it.
- */
-function CardMoves() {
-  const at = useRef<HTMLSpanElement>(null)
-  useLayoutEffect(() => {
-    holdAnswers()
-    const card = at.current?.parentElement
-    const observer =
-      card && typeof ResizeObserver !== 'undefined' ? new ResizeObserver(holdAnswers) : null
-    if (card) observer?.observe(card)
-    return () => {
-      observer?.disconnect()
-      holdAnswers()
-    }
-  }, [])
-  return <span ref={at} hidden />
 }
 
 /** Who wants what, the name in bold. */
@@ -176,10 +155,15 @@ const roomFor = (count: number) => (count <= 4 ? 31 : count === 5 ? 39 : 49)
 /**
  * The answers: one row with room, else in columns so that none stands alone in its
  * row (request.css). Each child says with `data-act` which one it is, and they are in
- * the document in the order they are seen in, for Tab and for a screen reader.
+ * the document in the order they are seen in, for Tab and for a screen reader. React
+ * gives the focus back to one it moves. Which presses they take: answer-press.ts.
  */
 export function Decisions({ children, ...props }: ComponentProps<'div'>) {
   const at = useRef<HTMLDivElement>(null)
+  const keep = useCallback((el: HTMLDivElement | null) => {
+    at.current = el
+    return answerRow(el)
+  }, [])
   const [row, setRow] = useState(false)
   const answers = Children.toArray(children).filter(
     (child): child is ReactElement<{ 'data-act'?: string }> => isValidElement(child),
@@ -200,20 +184,10 @@ export function Decisions({ children, ...props }: ComponentProps<'div'>) {
     return () => observer.disconnect()
   }, [count])
 
-  // React gives the focus back to an answer it moves in the document.
-  useLayoutEffect(holdAnswers, [row, count])
-
   const order = row ? IN_ROW : IN_COLUMNS
   const place = (child: (typeof answers)[number]) => order.indexOf(child.props['data-act'] ?? '')
   return (
-    <div
-      ref={at}
-      className="req-acts"
-      data-count={count}
-      data-row={row || undefined}
-      {...heldPresses}
-      {...props}
-    >
+    <div ref={keep} className="req-acts" data-count={count} data-row={row || undefined} {...props}>
       {answers.sort((a, b) => place(a) - place(b))}
     </div>
   )

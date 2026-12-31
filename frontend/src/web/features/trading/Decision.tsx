@@ -1,6 +1,7 @@
 import { t } from '@/i18n'
 import '@/i18n/en/webTrading'
 import { Button } from '@/web/components/ui/button'
+import { answerRow } from '@/web/shell/answer-press'
 import { Decisions } from '@/web/shell/RequestCard'
 import { DECISIONS, useCanWrite, useTradingWrite, type DecisionKind } from './writes'
 
@@ -67,7 +68,11 @@ export function Decision({
   return card ? (
     <Decisions data-testid="trd-decision">{answers}</Decisions>
   ) : (
-    <div className="flex shrink-0 flex-wrap items-center gap-2" data-testid="trd-decision">
+    <div
+      ref={answerRow}
+      className="flex shrink-0 flex-wrap items-center gap-2"
+      data-testid="trd-decision"
+    >
       {answers}
     </div>
   )

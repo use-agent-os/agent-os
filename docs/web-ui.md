@@ -1964,9 +1964,11 @@ lines** opens it in place. **Allow once** and the other ways to allow are at the
 start of the row, **Add a reason** and **Deny** at its end. Where the card is
 narrow, on a phone and in the tray, they stand in columns with **Deny** first; Tab
 follows what one sees in both. **Add a reason** opens a field and closes it again;
-a reason goes out only with **Deny**, and only while its field is open. For half a
-second after the answers have moved, because a reason opened or a request came or
-went, they take no press, so a double click cannot answer what slid under it. **Allow and switch to Auto** is
+a reason goes out only with **Deny**, and only while its field is open. An answer
+takes a press only when it has stood in its place for half a second, and when no
+other press on anything else began in that time. So the second click of a double
+click, on an attachment that goes away for example, cannot answer what slid under
+it. The buttons on the Trading page work the same way. **Allow and switch to Auto** is
 offered only for a request raised under Ask: under Auto or Bypass permissions
 it would change nothing, since Auto still asks before what cannot be undone
 and before secret files. Neither it nor **Always allow** is offered where the
@@ -1982,8 +1984,7 @@ shown, since an answer could not be delivered. A pending approval from another
 session waits in the approval tray at the bottom right of every page; it can
 collapse to a count but stays until every request is resolved, so the rest of
 the console and its shortcuts stay usable. Deciding several approvals one after
-another sends every decision made more than half a second after the last card
-went. The [attention inbox](#attention-inbox) lists the same approvals next to
+another sends every decision made more than half a second after the one before. The [attention inbox](#attention-inbox) lists the same approvals next to
 agent questions and runtime issues.
 
 ## Scheduled jobs

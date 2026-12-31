@@ -5,7 +5,7 @@ import { fireEvent, screen, waitFor, within } from '@testing-library/react'
 import { toast } from 'sonner'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import '@/test/web'
-import { renderWeb } from '@/test/render-web'
+import { answersFree, renderWeb } from '@/test/render-web'
 import { NO_DEVICE_GATE, useDeviceGate } from '@/lib/device-gate'
 import { useConnection } from '@/stores/connection'
 import { mandate, order, tradingRpc, vaultStatus } from '@/test/web-trading'
@@ -102,6 +102,7 @@ describe('approving and rejecting on a paired browser', () => {
     await openOrders()
     expect(await screen.findByRole('note')).toHaveTextContent(/asks for your passkey/)
     const row = await screen.findByTestId('trd-order')
+    await answersFree()
     fireEvent.click(within(row).getByRole('button', { name: 'Approve' }))
     await waitFor(() =>
       expect(rpc.callsTo('trading.orders.approve')).toEqual([
@@ -120,6 +121,10 @@ describe('approving and rejecting on a paired browser', () => {
     renderWeb(<TradingPage />, { rpc })
     await openOrders()
     const row = await screen.findByTestId('trd-order')
+    // Not at once: the row has just come (shell/answer-press.ts).
+    fireEvent.click(within(row).getByRole('button', { name: 'Reject' }))
+    await answersFree()
+    expect(rpc.callsTo('trading.orders.reject')).toEqual([])
     fireEvent.click(within(row).getByRole('button', { name: 'Reject' }))
     await waitFor(() => expect(rpc.callsTo('trading.orders.reject')).toEqual([{ orderId: 'w1' }]))
     await waitFor(() => expect(toast.success).toHaveBeenCalledWith('Rejected'))
@@ -139,6 +144,7 @@ describe('approving and rejecting on a paired browser', () => {
     await openOrders()
     const row = await screen.findByTestId('trd-order')
     expect(within(row).getByRole('button', { name: 'Reject all 3' })).toBeInTheDocument()
+    await answersFree()
     fireEvent.click(within(row).getByRole('button', { name: 'Approve all 3' }))
     // The batch's digest is read by the signer (`passkey-request.ts`), not guessed here.
     await waitFor(() => expect(rpc.callsTo('trading.orders.approve')).toEqual([{ orderId: 'b1' }]))
@@ -152,12 +158,14 @@ describe('approving and rejecting on a paired browser', () => {
     renderWeb(<TradingPage />, { rpc })
     await openAutomations()
     const row = await screen.findByTestId('trd-automation-dca')
+    await answersFree()
     fireEvent.click(within(row).getByRole('button', { name: 'Approve' }))
     await waitFor(() =>
       expect(rpc.callsTo('trading.dca.approve')).toEqual([
         { mandateId: 'dca_1', approvalDigest: 'd-dca' },
       ]),
     )
+    await answersFree()
     fireEvent.click(within(row).getByRole('button', { name: 'Reject' }))
     await waitFor(() => expect(rpc.callsTo('trading.dca.reject')).toEqual([{ mandateId: 'dca_1' }]))
   })
@@ -185,6 +193,7 @@ describe('approving and rejecting on a paired browser', () => {
     await openOrders()
     const row = await screen.findByTestId('trd-order')
     const approve = within(row).getByRole('button', { name: 'Approve' })
+    await answersFree()
     fireEvent.click(approve)
     await waitFor(() => expect(rpc.callsTo('trading.orders.approve')).toHaveLength(1))
     await waitFor(() => expect(approve).toBeEnabled())
@@ -202,6 +211,7 @@ describe('approving and rejecting on a paired browser', () => {
     renderWeb(<TradingPage />, { rpc })
     await openOrders()
     const row = await screen.findByTestId('trd-order')
+    await answersFree()
     fireEvent.click(within(row).getByRole('button', { name: 'Approve' }))
     await waitFor(() =>
       expect(toast.error).toHaveBeenCalledWith('The terms changed since they were shown.'),

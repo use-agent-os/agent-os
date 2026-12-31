@@ -10,7 +10,7 @@ import {
   type HarnessQuestion,
 } from '@/services/harness-question'
 import { Input } from '@/web/components/ui/input'
-import { enterSends } from './answer-hold'
+import { answerField, enterAnswers } from './answer-press'
 
 const OPTION = 'flex items-start gap-2 text-small [overflow-wrap:anywhere]'
 
@@ -112,6 +112,7 @@ function QuestionField({
       {legend}
       {description}
       <Input
+        ref={answerField}
         size="sm"
         type={question.secret ? 'password' : 'text'}
         inputMode={numeric ? (question.type === 'integer' ? 'numeric' : 'decimal') : undefined}
@@ -123,7 +124,7 @@ function QuestionField({
         value={typeof value === 'string' ? value : ''}
         onChange={(e) => set(e.target.value)}
         onKeyDown={(e) => {
-          if (enterSends(e)) onSubmit()
+          if (enterAnswers(e)) onSubmit()
         }}
       />
       {hint ? (

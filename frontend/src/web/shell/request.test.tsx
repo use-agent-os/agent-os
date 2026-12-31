@@ -6,9 +6,8 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { approvalMonitor, type Approval } from '@/services/approval-monitor'
 import { useConnection } from '@/stores/connection'
 import { answersFree, renderWeb, testQueryClient } from '@/test/render-web'
-import { HOLD_MS } from './answer-hold'
+import { HOLD_MS } from './answer-press'
 import { ApprovalCard } from './ApprovalTray'
-import { RequestCard } from './RequestCard'
 import { SESSIONS_QUERY_KEY } from './session-data'
 
 const KEY = 'agent:builder:webchat:a'
@@ -444,10 +443,32 @@ function Swap({ before, after }: { before: ReactNode; after: ReactNode }) {
   )
 }
 
-describe('answers that just moved', () => {
+describe('answers that just moved, or a hand that was just elsewhere', () => {
   const resolve = vi.fn<typeof approvalMonitor.resolve>()
+  /** jsdom lays nothing out: the answers stand below each other, `shifted` px down. */
+  let shifted = 0
   beforeEach(() => {
-    vi.useFakeTimers({ shouldAdvanceTime: true })
+    vi.useFakeTimers({
+      shouldAdvanceTime: true,
+      toFake: [
+        'setTimeout',
+        'clearTimeout',
+        'setInterval',
+        'clearInterval',
+        'performance',
+        'requestAnimationFrame',
+        'cancelAnimationFrame',
+      ],
+    })
+    shifted = 0
+    vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockImplementation(function (
+      this: HTMLElement,
+    ) {
+      const nth = [...document.querySelectorAll('.req-acts > *')].indexOf(this)
+      const top = shifted + nth * 44
+      const box = { x: 0, y: top, left: 0, top, width: 100, height: 36, right: 100 }
+      return { ...box, bottom: top + 36, toJSON: () => box }
+    })
     resolve.mockReset().mockResolvedValue(null)
     vi.spyOn(approvalMonitor, 'resolve').mockImplementation(resolve)
   })
@@ -520,15 +541,72 @@ describe('answers that just moved', () => {
     expect(resolve).toHaveBeenCalledTimes(1)
   })
 
-  it('take none after a card without answers came above them', async () => {
+  // A panel that stands on its foot moves its answers without a change of any size.
+  it.each(Object.entries(PRESS))(
+    'take no %s where they moved to, and do later',
+    async (_, press) => {
+      const user = setup()
+      renderWeb(<ApprovalCard item={five} />)
+      later()
+      shifted = 40
+      await press(user, button('Allow once'))
+      expect(resolve).not.toHaveBeenCalled()
+      later()
+      await press(user, button('Allow once'))
+      expect(resolve).toHaveBeenCalledTimes(1)
+    },
+  )
+
+  it('take a press half a second after the last move, however long they moved', async () => {
     const user = setup()
-    const card = <ApprovalCard key="a" item={five} />
-    const other = <RequestCard key="b" title="An order to decide elsewhere" />
-    const view = renderWeb(<Swap before={[card]} after={[other, card]} />)
-    later()
-    act(() => view.container.querySelector('i')!.click())
+    renderWeb(<ApprovalCard item={five} />)
+    // Slowly: never as much as a pixel at a time.
+    for (let i = 0; i < 200; i += 1) {
+      shifted += 0.4
+      later(16)
+    }
     await user.click(button('Allow once'))
     expect(resolve).not.toHaveBeenCalled()
+    // The time runs from the move, not from the press that finds it.
+    shifted += 40
+    later(HOLD_MS + 50)
+    await user.click(button('Allow once'))
+    expect(resolve).toHaveBeenCalledTimes(1)
+  })
+
+  it.each(Object.entries(PRESS))(
+    'take no %s of a hand that was just elsewhere',
+    async (_, press) => {
+      const user = setup()
+      renderWeb(
+        <>
+          <button>Elsewhere</button>
+          <ApprovalCard item={five} />
+        </>,
+      )
+      later()
+      await user.click(button('Elsewhere'))
+      // Nor the third click of three, though the second was on this very answer.
+      await press(user, button('Allow once'))
+      await press(user, button('Allow once'))
+      expect(resolve).not.toHaveBeenCalled()
+      later()
+      await press(user, button('Allow once'))
+      expect(resolve).toHaveBeenCalledTimes(1)
+    },
+  )
+
+  it('take a click that assistive technology sends, also after a press that did not count', async () => {
+    const user = setup()
+    renderWeb(<ApprovalCard item={five} />)
+    // A press that did not count, let go on something else, is over.
+    await user.pointer({ keys: '[MouseLeft>]', target: button('Deny') })
+    await user.pointer({ keys: '[/MouseLeft]', target: document.body })
+    fireEvent.keyDown(button('Deny'), { key: ' ' })
+    fireEvent.keyUp(document.body, { key: ' ' })
+    later()
+    act(() => button('Deny').click())
+    expect(resolve).toHaveBeenCalledTimes(1)
   })
 
   it('do not count a press that began before the time was over', async () => {
