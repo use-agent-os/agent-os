@@ -6,6 +6,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
 ## [Unreleased]
 
+## [2026.12.31] - 2026-12-31
+
 ### Added
 - **Ask for a change of the code on GitHub.** Somebody on a list of yours writes
   `@your-agent change: …` in an issue. The agent writes the change in a copy of the
