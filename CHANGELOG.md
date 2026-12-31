@@ -35,6 +35,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
   [`docs/web-ui.md`](docs/web-ui.md#approvals).
 
 ### Fixed
+- **Web console: a very long warning no longer keeps the page still.** A patch names
+  its files in the warning of its approval, and one file name of 100,000 Arabic letters
+  stopped every page for many seconds before the request could be denied. The whole
+  warning is still there, and it is drawn in less than a second.
 - **Image Flows: an approval starts with the real price.** When an agent's run needs your
   approval, the prompt showed the flow's name and the values the agent changed before the
   price, so an agent could write a lower price there and you read that one first. The
