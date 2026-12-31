@@ -141,6 +141,7 @@ const results = {
   matrix: [],
   axe: [],
   keyboard: [],
+  cramped: [],
   reducedMotion: [],
   forcedColors: [],
   deepLinks: [],
@@ -1386,6 +1387,142 @@ const MOTION_ROUTES = [
   "/inbox",
 ];
 
+/**
+ * What only a layout shows: windows too low or too narrow for everything the
+ * shell floats and docks. Each check returns what is wrong, or nothing.
+ */
+const inWindow = (el) => {
+  el.scrollIntoView({ block: "nearest" });
+  const r = el.getBoundingClientRect();
+  const [x, y] = [r.x + r.width / 2, r.y + r.height / 2];
+  const hit = document.elementFromPoint(x, y);
+  const ok = hit && (hit === el || el.contains(hit) || hit.contains(el));
+  return ok ? null : `${el.textContent.trim().slice(0, 30)} @${Math.round(y)}`;
+};
+const hidden = (page, selector) =>
+  page
+    .locator(selector)
+    .evaluateAll(
+      (els, src) => els.map(new Function(`return ${src}`)()).filter(Boolean),
+      inWindow.toString(),
+    );
+
+const CRAMPED = [
+  {
+    id: "menus-in-more",
+    size: { width: 740, height: 360 },
+    path: "/home",
+    async check(page) {
+      await page.getByRole("button", { name: "More" }).click();
+      const more = page.getByRole("region", { name: "More" });
+      const wrong = [];
+      for (const name of [/^Status and account/, /^Agent:/]) {
+        await more.getByRole("button", { name }).click();
+        await page.getByRole("menu").waitFor({ timeout: 4000 });
+        await page.waitForTimeout(400);
+        wrong.push(
+          ...(await hidden(
+            page,
+            '[role=menu] [role^=menuitem], [data-testid="truth-summary"]',
+          )),
+        );
+        await page.keyboard.press("Escape");
+        await page.getByRole("menu").waitFor({ state: "detached" });
+      }
+      return wrong;
+    },
+  },
+  {
+    id: "tray-over-a-chat",
+    size: { width: 390, height: 400 },
+    path: SESSION,
+    async check(page) {
+      const open = page.getByRole("button", { name: "Show pending approvals" });
+      const wrong = await hidden(
+        page,
+        '.approval-tray button[aria-expanded="false"]',
+      );
+      await open.click();
+      await page.waitForTimeout(500);
+      const buttons = ".approval-tray .tray-body button";
+      if ((await page.locator(buttons).count()) < 3) wrong.push("no decisions");
+      return wrong.concat(await hidden(page, buttons));
+    },
+  },
+  {
+    id: "pane-gives-way",
+    size: { width: 768, height: 900 },
+    path: "/home",
+    check: (page) =>
+      page.evaluate(() => {
+        const main = document.querySelector("main").clientWidth;
+        const pane = document.querySelector(".list-pane").offsetWidth;
+        const said = document.querySelector(".pane-resizer").ariaValueNow;
+        return [
+          main < 440 && `the page has ${main} px`,
+          pane !== Number(said) && `the pane is ${pane} px and says ${said}`,
+        ].filter(Boolean);
+      }),
+  },
+  {
+    id: "row-menu-button",
+    size: { width: 1280, height: 800 },
+    path: "/home",
+    async check(page) {
+      const row = page.locator(".list-pane .session-row").first();
+      await row.hover();
+      await page.waitForTimeout(300);
+      return row.evaluate((el) => {
+        const button = el.querySelector(":scope > button[aria-haspopup]");
+        const b = button.getBoundingClientRect();
+        const title = el.querySelector(".session-title");
+        return [
+          getComputedStyle(button).opacity !== "1" && "the button is not shown",
+          title.getBoundingClientRect().right > b.left && "it covers the title",
+        ].filter(Boolean);
+      });
+    },
+  },
+  {
+    // A window made lower with the mouse is no on-screen keyboard.
+    id: "lower-window-keeps-the-bar",
+    size: { width: 600, height: 900 },
+    mouse: true,
+    path: SESSION,
+    async check(page) {
+      await page.locator("[data-composer-input]").click();
+      await page.setViewportSize({ width: 600, height: 700 });
+      await page.waitForTimeout(600);
+      const bar = page.getByRole("navigation", { name: "Main navigation" });
+      return (await bar.isVisible()) ? [] : ["the bar is gone"];
+    },
+  },
+];
+
+async function auditCramped(browser) {
+  for (const c of CRAMPED) {
+    const context = await browser.newContext({
+      viewport: c.size,
+      hasTouch: c.size.width < 768 && !c.mouse,
+      isMobile: c.size.width < 768 && !c.mouse,
+      reducedMotion: "reduce",
+    });
+    const page = await context.newPage();
+    const entry = { id: c.id };
+    try {
+      await page.goto(BASE + c.path);
+      await settle(page);
+      entry.problems = await c.check(page);
+    } catch (error) {
+      entry.problems = [String(error.message || error)];
+    }
+    entry.pass = entry.problems.length === 0;
+    if (!entry.pass) fail("cramped", entry);
+    results.cramped.push(entry);
+    await context.close();
+  }
+}
+
 async function auditReducedMotion(browser) {
   for (const vp of [DESKTOP, PHONE]) {
     const context = await newContext(browser, {
@@ -1775,6 +1912,7 @@ async function auditDeepLinks(browser) {
     if (runs("matrix")) await auditMatrix(browser);
     if (runs("targets")) await auditFineTargets(browser);
     if (runs("keyboard")) await auditKeyboard(browser);
+    if (runs("cramped")) await auditCramped(browser);
     if (runs("motion")) await auditReducedMotion(browser);
     if (runs("forced")) await auditForcedColors(browser);
     if (runs("deep")) await auditDeepLinks(browser);
@@ -1797,6 +1935,7 @@ async function auditDeepLinks(browser) {
     ).length,
     axeModerate: results.axe.filter((v) => v.impact === "moderate").length,
     keyboardFailed: results.keyboard.filter((k) => !k.pass).length,
+    crampedFailed: results.cramped.filter((k) => !k.pass).length,
     reducedMotionFailed: results.reducedMotion.filter((k) => !k.pass).length,
     forcedColorsFailed: results.forcedColors.filter((k) => !k.pass).length,
     deepLinksFailed: [...results.deepLinks, ...results.basePath].filter(

@@ -74,7 +74,8 @@ by a clipping box, a page header description squeezed beside its actions on a
 phone, segmented-control text off centre in its box, target sizes, a
 keyboard-only pass (visible focus at
 3:1, no trap outside modals, Escape closes the top layer and focus returns to
-the opener), reduced motion, forced colors, deep links with reload, and legacy
+the opener), menus, the approval tray, the pane and the phone's bar in windows
+too low or too narrow for them, reduced motion, forced colors, deep links with reload, and legacy
 redirects. Screenshots and `results-*.json` land in `/tmp/agentos-ui-audit`:
 
 ```sh
@@ -82,8 +83,8 @@ npm --prefix frontend exec -- playwright install chromium
 AGENTOS_WEBUI_UI_AUDIT=1 uv run pytest tests/functional/test_webui_ui_audit.py -q -s
 ```
 
-`AUDIT_ONLY` (`matrix`, `targets`, `keyboard`, `motion`, `forced`, `deep`) and
-`AUDIT_VIEWPORTS` (`360`, `768`, `1280`) run a subset.
+`AUDIT_ONLY` (`matrix`, `targets`, `keyboard`, `cramped`, `motion`, `forced`,
+`deep`) and `AUDIT_VIEWPORTS` (`360`, `768`, `1280`) run a subset.
 
 For hot reload during frontend work, run the gateway and Vite together:
 
@@ -148,7 +149,7 @@ The console is chat-first. On screens 768 px wide and wider it has three columns
   macOS), hides and shows it. **View all** at its head opens the Sessions page.
   Drag its edge (or focus the edge and use the arrow keys) to resize it; the
   width is remembered by the browser. In a narrow window the pane is drawn
-  narrower, down to 240 px, so the page keeps 440. A fresh load always starts
+  narrower, down to 240 px, so the page keeps 440 px. A fresh load always starts
   with the pane open. Settings has its own section list, so the pane steps aside while a
   Settings page is open (**Sessions** still reopens it) and comes back when you
   leave.
@@ -233,9 +234,9 @@ Below 768 px a bar at the bottom takes the place of the menu and the pane:
   history: Back then goes to where you were before. Choosing an agent or a
   theme keeps More open.
 - While the on-screen keyboard is open the bar steps aside, so the composer sits
-  right above the keyboard. The console takes the keyboard for open when a text
-  field has the focus and the visible part of the page is at least 120 px lower
-  than before.
+  right above the keyboard. The console takes the keyboard for open while a text
+  field has the focus and at least 120 px of the window are covered or, on a
+  touch screen, gone. A window made lower with the mouse keeps its bar.
 - Home, New session and Settings greet or list rather than say their name, so on
   a phone the shell writes it above them.
 
