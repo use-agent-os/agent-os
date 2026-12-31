@@ -331,6 +331,10 @@ def _range_report(
     path = Path(export_path) if export_path else None
     if csv_output or (path is not None and path.suffix.lower() == ".csv"):
         text = _range_csv(rows, by_agent=by_agent)
+        note = _missed_line(report)
+        if by_agent and note:
+            # The days have a column for it; which agents were hit is not known.
+            typer.echo(note, err=True)
     else:
         text = json.dumps(report, indent=2)
     if path is not None:
@@ -375,6 +379,9 @@ def _range_payload(payload: dict[str, Any], *, by_agent: bool) -> dict[str, Any]
     and so a day on which calls were made but none could be recorded. Their
     usage is not known, so their figures are ``null`` here and
     ``recorded`` is false; so is ``totals`` when no day of the range is recorded.
+
+    ``missedCalls`` on a day, or on the report for the whole range, says that
+    calls are missing from the figures: they are too low.
     """
     since = payload.get("recordedSince")
     first_day = None
@@ -402,20 +409,26 @@ def _range_payload(payload: dict[str, Any], *, by_agent: bool) -> dict[str, Any]
         report["byAgent"] = payload.get("agents") or []
     else:
         report["days"] = days
+    report["missedCalls"] = any(day["missedCalls"] for day in days)
     covered = any(day["recorded"] for day in days)
     report["totals"] = payload.get("totals") if covered else None
     return report
 
 
 def _range_csv(rows: list[dict[str, Any]], *, by_agent: bool) -> str:
-    """One record per row; the figures of a day that was not recorded are empty."""
+    """One record per row; the figures of a day that was not recorded are empty.
+
+    A day's last column says whether calls are missing from its figures.
+    """
     f = io.StringIO()
     writer = csv.writer(f)
     fields = [*_SUM_FIELDS, *([("Sessions", "sessions")] if by_agent else []), ("Cost", "costUsd")]
-    writer.writerow(["Agent" if by_agent else "Date", *(name for name, _ in fields)])
+    header = ["Agent" if by_agent else "Date", *(name for name, _ in fields)]
+    writer.writerow(header if by_agent else [*header, "MissedCalls"])
     for row in rows:
         label = row["agentId"] if by_agent else row["date"]
-        writer.writerow([label, *(row.get(key) for _, key in fields)])
+        record = [label, *(row.get(key) for _, key in fields)]
+        writer.writerow(record if by_agent else [*record, str(row["missedCalls"]).lower()])
     return f.getvalue()
 
 
@@ -451,19 +464,39 @@ def _render_range_table(
         table.add_row(
             name,
             *(f"{int(row.get(key) or 0):,}" for _, key in columns),
-            f"${float(row.get('costUsd') or 0.0):.6f}",
+            _cost_text(row),
         )
     console.print(table)
     totals = report["totals"]
     if totals is None:
         console.print("[dim]total: not recorded[/dim]")
     else:
-        console.print(f"[dim]total: ${float(totals.get('costUsd') or 0.0):.6f}[/dim]")
+        total = _cost_text({**totals, "missedCalls": report["missedCalls"]})
+        console.print(f"[dim]total: {total}[/dim]")
+        note = _missed_line(report)
+        if note:
+            console.print(f"[dim]{note}[/dim]")
     if report["recordedSince"] is None:
         console.print("[dim]Per-call history starts with the next model call.[/dim]")
     else:
         basis = _basis_line({"source": "records", "recordedSince": report["recordedSince"]})
         console.print(f"[dim]{basis}[/dim]")
+
+
+def _cost_text(figures: dict[str, Any]) -> str:
+    """A cost, as a lower bound where calls are missing from it."""
+    text = f"${float(figures.get('costUsd') or 0.0):.6f}"
+    return f"at least {text}" if figures.get("missedCalls") else text
+
+
+def _missed_line(report: dict[str, Any]) -> str | None:
+    """Say that the range's figures are incomplete, so a low total is not read as all of it."""
+    if not report["missedCalls"]:
+        return None
+    return (
+        "Incomplete: some calls in this range could not be recorded, "
+        "so tokens, calls and cost are too low."
+    )
 
 
 def _truncated_line(shown: int, *, grouped: bool = False) -> str:

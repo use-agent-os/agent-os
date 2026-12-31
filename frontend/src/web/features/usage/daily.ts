@@ -137,6 +137,16 @@ export function dayUnrecorded(
   return day.date < localIsoDate(coverage.since)
 }
 
+/** Whether a day has figures that leave out calls made on it: they are too low. */
+export function dayIncomplete(day: Pick<DailyDay, 'modelCalls' | 'missedCalls'>): boolean {
+  return !!day.missedCalls && day.modelCalls > 0
+}
+
+/** On how many days of the range calls were lost: with any, its totals are too low. */
+export function missedDays(daily: DailyUsage): number {
+  return daily.days.filter((day) => day.missedCalls).length
+}
+
 /** The Usage page's by-model grid, from the range's per-model sums. */
 export function dailyModelGrid(models: readonly DailyModel[]): ModelGrid {
   const totalCost = models.reduce((sum, m) => sum + m.costUsd, 0)

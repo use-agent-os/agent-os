@@ -2612,8 +2612,13 @@ Usage page shows. They differ from the other views:
   could be recorded, is shown as "not recorded", not as $0.
   In `--json` that day has `recorded: false` and `null` figures (empty cells in
   CSV), and `totals` is `null` when nothing in the range was recorded. A day
-  after the first record without calls shows $0. `missedCalls: true` on a
-  recorded day says that some of its calls are not in its figures.
+  after the first record without calls shows $0.
+- A day with only some of its calls recorded is incomplete: its cost reads "at
+  least $…", and so does the total of a range with lost calls, with a line that
+  says why. In `--json`, `missedCalls: true` marks such a day, and at the top
+  level the range; in the CSV of `--daily` the last column, `MissedCalls`, does.
+  Which agent made the lost calls is not known, so `--by-agent --csv` prints
+  that line on stderr instead.
 - Usage with no agent id is listed as "Unattributed" (`agentId: ""`).
 - Usage across all agents is yours: from an agent's shell they are refused
   (`usage.operator_required`), even with the agent's token.

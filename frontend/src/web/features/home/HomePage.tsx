@@ -60,6 +60,7 @@ import {
   dailyCoverage,
   dailyParams,
   fetchDailyUsage,
+  missedDays,
   type DailyUsage,
 } from '@/web/features/usage/daily'
 import { useDocumentVisible, useSessionsList } from '@/web/shell/session-data'
@@ -152,7 +153,8 @@ export function homeUsageFigures(rows: UsageRow[], now: number = Date.now()) {
  * Today's figures from the gateway's per-call records (`usage.daily` for the
  * local day), or null where there are none to read: a gateway that predates
  * them, keeps none, or has not recorded a call yet. `since` is set when the
- * records began after local midnight, so the figure covers only part of today.
+ * records began after local midnight, so the figure covers only part of today;
+ * `missed` when calls made today could not be recorded, so it is too low.
  */
 export function homeTodayFigures(daily: DailyUsage | null | undefined) {
   if (!daily?.totals) return null
@@ -162,6 +164,7 @@ export function homeTodayFigures(daily: DailyUsage | null | undefined) {
     tokens: daily.totals.totalTokens,
     cost: daily.totals.costUsd,
     since: coverage.kind === 'partial' ? coverage.since : null,
+    missed: missedDays(daily) > 0,
   }
 }
 
@@ -1265,6 +1268,11 @@ export function HomePage() {
                     </span>
                   ) : daily.data?.recording && !today ? (
                     <span className="basis-full">{t('webPagesOverview.homeUsageNoRecords')}</span>
+                  ) : null}
+                  {today?.missed ? (
+                    <span className="basis-full text-warn">
+                      {t('webPagesOverview.homeUsageMissed')}
+                    </span>
                   ) : null}
                 </div>
               </div>
