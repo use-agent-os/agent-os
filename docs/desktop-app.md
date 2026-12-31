@@ -717,7 +717,7 @@ switched on that cannot work, such as a missing key.
 | Group | Sections |
 | --- | --- |
 | (top) | Overview |
-| Agent | Providers, Pilot Router, Memory, Capabilities, Skills, Agents, Channels, Environment, Trading |
+| Agent | Providers, Pilot Router, Memory, Capabilities, Skills, MCP, Agents, Channels, Environment, Trading |
 | App | Gateway, Appearance, Notifications, Security, Behaviour, Shortcuts |
 | More | Advanced, About |
 
@@ -767,6 +767,16 @@ when Settings closes.
 - **Skills** opens on a summary strip (installed, ready, needs setup, offered
   to the agent); **Needs setup** opens the Skills panel on those skills, and a card lists
   where skills come from.
+- **MCP** shows the [MCP servers](mcp.md) the gateway connects to: transport,
+  state, sign-in, the tools each one registered (with the server's own name
+  for each) and, for a server that is down, the last error and the next
+  attempt. **Use MCP servers**, each server's switch and **Remove** wait for
+  **Save**; nothing is connected or disconnected before that. A disabled
+  server keeps its settings and is never connected. **Disconnect** is for now
+  only: the server stays enabled, and the gateway connects it again when it
+  next starts. If the configuration changed while you were editing, the page
+  says so and saves only after you confirm. To add or edit a server, change
+  its tool filter or sign in to it, use **Open web console**.
 - **Agents** is the Web UI's Agents screen inside the app: every agent the
   gateway runs under a summary strip (agents, custom, switched off), each
   with its ID, model, tools and skills. **New agent** opens a sheet for the

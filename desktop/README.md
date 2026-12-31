@@ -140,9 +140,9 @@ desktop/
             ├── views/settings/ # Settings sheet: SettingsPanel (grouped icon rail with
             │                 #   search + attention dots, then the section), sections.ts,
             │                 #   one pane per section in panes/ (overview, providers, router,
-            │                 #   memory, capabilities, skills, agents, channels, environment, trading,
+            │                 #   memory, capabilities, skills, mcp, agents, channels, environment, trading,
             │                 #   gateway, appearance, notifications, security, behaviour,
-            │                 #   shortcuts, advanced, about), overview/, memory/ and
+            │                 #   shortcuts, advanced, about), overview/, memory/, mcp/ and
             │                 #   capabilities/ for the larger ones, parts.tsx, logic.ts,
             │                 #   channels-logic.ts, agents-logic.ts
             ├── components/   #   Sidebar + SidebarResizer, sidebar/ (session
