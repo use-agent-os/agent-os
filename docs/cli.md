@@ -1564,7 +1564,7 @@ feed price is unpriced and waits, whatever the token it buys is worth —
 orders in flight included; 0 switches agent swaps off) is
 rejected, `expectedOutRaw` or not; `--slippage` above `trading.agent_max_slippage_pct` (default 5) is
 refused with `trading.slippage_too_high`. `agentos trade approve` /
-`reject`, `hide` / `unhide`, `probe --api-key`, `sync --full` and every
+`reject`, `hide` / `unhide`, `sync --full` and every
 vault command except `status`, `list` and `balances` fail from an agent's
 connection with `trading.operator_required`; `config set` on any `trading.`
 key is refused from an agent too (the gateway rejects the write as an
@@ -1877,8 +1877,7 @@ state errors (`INVALID_ARGUMENT`, `trading.bracket.invalid`,
 every error is `{"error": …}` on stderr and writes no card.
 
 `[trading]` config keys (each also an environment variable with the
-`AGENTOS_TRADING_` prefix): `enabled`, `provider` (`aggregator` |
-`uniswap`), `aggregator_base_url` (default
+`AGENTOS_TRADING_` prefix): `enabled`, `aggregator_base_url` (default
 `https://agg.useagentos.dev`), `aggregator_trusted_spenders` (list of 0x
 addresses, default empty: contracts an aggregator quote may name as the
 approval spender and swap or bridge target on top of the built-in AgentOS
