@@ -544,6 +544,9 @@ agentos config set permissions.mode ask
 agentos gateway restart
 ```
 
+Settings › Approvals in the web console and in the desktop app holds the same
+setting.
+
 For one run, or one session:
 
 ```sh

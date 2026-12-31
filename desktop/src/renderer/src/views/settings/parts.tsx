@@ -320,6 +320,7 @@ export function Choices<T extends string>({
   onChange,
   columns = 2,
   disabled,
+  arrows,
 }: {
   label: string
   value: T | null
@@ -327,9 +328,31 @@ export function Choices<T extends string>({
   onChange: (value: T) => void
   columns?: 1 | 2 | 3
   disabled?: boolean
+  /** One Tab stop for the group; the arrow keys pick, as in a native radio group. */
+  arrows?: boolean
 }) {
+  const stop = options.some((o) => o.value === value) ? value : options[0]?.value
+  function onKey(e: React.KeyboardEvent) {
+    const step = { ArrowDown: 1, ArrowRight: 1, ArrowUp: -1, ArrowLeft: -1 }[e.key]
+    if (!step) return
+    const radios = Array.from(
+      e.currentTarget.querySelectorAll<HTMLButtonElement>('[role="radio"]:not(:disabled)'),
+    )
+    const from = radios.findIndex((radio) => radio === e.target)
+    if (from < 0) return
+    e.preventDefault()
+    const next = radios[(from + step + radios.length) % radios.length]
+    next?.focus()
+    next?.click()
+  }
   return (
-    <div role="radiogroup" aria-label={label} className="stg-choices" data-columns={columns}>
+    <div
+      role="radiogroup"
+      aria-label={label}
+      className="stg-choices"
+      data-columns={columns}
+      onKeyDown={arrows ? onKey : undefined}
+    >
       {options.map((opt) => (
         <button
           key={opt.value}
@@ -337,6 +360,7 @@ export function Choices<T extends string>({
           role="radio"
           aria-checked={opt.value === value}
           disabled={disabled || opt.disabled}
+          tabIndex={arrows && opt.value !== stop ? -1 : undefined}
           className="stg-choice app-no-drag"
           onClick={() => onChange(opt.value)}
         >
