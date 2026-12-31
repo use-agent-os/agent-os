@@ -32,7 +32,12 @@ from agentos.tools.types import (
     current_tool_context,
 )
 from agentos.tools.write_tracking import record_workspace_file_write
-from agentos.util.checked_open import PathChangedError, open_checked
+from agentos.util.checked_open import (
+    PathChangedError,
+    open_checked,
+    remove_checked,
+    write_checked,
+)
 
 log = structlog.get_logger(__name__)
 
@@ -1154,15 +1159,13 @@ def _commit_staged(staged: list[_StagedOp]) -> None:
             if item.path not in backups:
                 backups[item.path] = _read_backup(item.path)
             if item.content is None:
-                item.path.unlink()
+                remove_checked(item.path)
                 continue
             new_dirs.extend(reversed(_missing_ancestors(item.path)))
-            item.path.parent.mkdir(parents=True, exist_ok=True)
-            # newline="" so the staged text is the sole authority on line
+            # Bytes, so the staged text is the sole authority on line
             # endings: an update keeps the file's own convention and an add
             # keeps the patch's, instead of both being rewritten to os.linesep.
-            with item.path.open("w", encoding="utf-8", newline="") as handle:
-                handle.write(item.content)
+            write_checked(item.path, item.content.encode("utf-8"), parents=True)
     except OSError as exc:
         _restore(backups, new_dirs)
         label = current.label if current is not None else "patch"
@@ -1177,15 +1180,14 @@ def _restore(backups: dict[Path, bytes | None], new_dirs: list[Path]) -> None:
         try:
             if original is None:
                 if path.is_file():
-                    path.unlink()
+                    remove_checked(path)
             else:
-                path.parent.mkdir(parents=True, exist_ok=True)
-                path.write_bytes(original)
+                write_checked(path, original, parents=True)
         except OSError:  # pragma: no cover - rollback is best effort
             log.warning("patch.rollback_failed", path=str(path))
     for directory in reversed(new_dirs):
         try:
-            directory.rmdir()
+            remove_checked(directory, directory=True)
         except OSError:  # non-empty or already gone — leave it
             break
 

@@ -25,7 +25,7 @@ from agentos.tools.registry import ToolRegistry
 from agentos.tools.types import CallerKind, ToolContext, ToolError, current_tool_context
 from agentos.tools.write_tracking import record_workspace_file_write
 from agentos.util import checked_open
-from agentos.util.checked_open import PathChangedError, open_checked
+from agentos.util.checked_open import PathChangedError, open_checked, write_checked
 
 
 @pytest.fixture
@@ -369,6 +369,175 @@ async def test_apply_patch_refuses_a_directory_swapped_before_the_write(
         await _apply_patch(first)
     assert _outside_is_untouched(workspace)
     assert not (workspace / "new.txt").exists()  # rolled back
+
+
+# ── The write itself ────────────────────────────────────────────────────────
+
+_write_file = cast(Any, fs.write_file).__wrapped__.__wrapped__
+
+
+def _outside_files(workspace: Path) -> list[str]:
+    outside = workspace.parent / "outside"
+    return sorted(p.relative_to(outside).as_posix() for p in outside.rglob("*"))
+
+
+def _swap_before(monkeypatch: pytest.MonkeyPatch, module: Any, name: str, swap: Any) -> None:
+    real = getattr(module, name)
+
+    def swap_then_run(*args: Any, **kwargs: Any) -> Any:
+        monkeypatch.setattr(module, name, real)
+        swap()
+        return real(*args, **kwargs)
+
+    monkeypatch.setattr(module, name, swap_then_run)
+
+
+@pytest.mark.parametrize("path", ["docs/deep/a.txt", "docs/deep/new.txt", "docs/more/new.txt"])
+async def test_write_file_refuses_a_directory_swapped_after_the_check(
+    workspace: Path, monkeypatch: pytest.MonkeyPatch, way: str, path: str
+) -> None:
+    await fs.read_file("docs/deep/a.txt")
+    _swap_before(monkeypatch, fs, "write_checked", lambda: _swap_parent(workspace))
+    with pytest.raises(ToolError, match=f"{path} changed while it was being written"):
+        await _write_file(path, "new\n")
+    assert _outside_is_untouched(workspace)
+    assert _outside_files(workspace) == ["deep", "deep/a.txt"]
+
+
+async def test_write_file_refuses_a_file_swapped_for_a_link_after_the_check(
+    workspace: Path, monkeypatch: pytest.MonkeyPatch, way: str
+) -> None:
+    if way == "compare":  # Windows has no flag for it either
+        flags = checked_open._WRITE_FLAGS & ~getattr(os, "O_NOFOLLOW", 0)
+        monkeypatch.setattr(checked_open, "_WRITE_FLAGS", flags)
+    target = workspace / "docs" / "deep" / "a.txt"
+
+    def swap() -> None:
+        target.unlink()
+        target.symlink_to(workspace.parent / "outside" / "deep" / "a.txt")
+
+    await fs.read_file("docs/deep/a.txt")
+    _swap_before(monkeypatch, fs, "write_checked", swap)
+    with pytest.raises(ToolError, match="changed while it was being written"):
+        await _write_file("docs/deep/a.txt", "new\n")
+    assert _outside_is_untouched(workspace)
+
+
+async def test_edit_file_refuses_a_directory_swapped_after_the_read(
+    workspace: Path, monkeypatch: pytest.MonkeyPatch, way: str
+) -> None:
+    await fs.read_file("docs/deep/a.txt")
+    _swap_before(monkeypatch, fs, "_splice_edit", lambda: _swap_parent(workspace))
+    with pytest.raises(ToolError, match="docs/deep/a.txt changed while it was being written"):
+        await _edit_file("docs/deep/a.txt", "inside", "changed")
+    assert _outside_is_untouched(workspace)
+    assert (workspace / "moved" / "deep" / "a.txt").read_text() == "inside\n"
+
+
+@pytest.mark.parametrize("op", ["add", "update", "delete"])
+async def test_apply_patch_refuses_a_directory_swapped_after_the_backup(
+    workspace: Path, monkeypatch: pytest.MonkeyPatch, way: str, op: str
+) -> None:
+    step = "remove_checked" if op == "delete" else "write_checked"
+    _swap_before(monkeypatch, patch_tool, step, lambda: _swap_parent(workspace))
+    body = {
+        "add": "*** Add File: docs/deep/new.txt\n+new",
+        "update": "*** Update File: docs/deep/a.txt\n@@\n-inside\n+changed",
+        "delete": "*** Delete File: docs/deep/a.txt",
+    }[op]
+    with pytest.raises(ToolError, match="nothing was written"):
+        await _apply_patch(f"*** Begin Patch\n{body}\n*** End Patch")
+    assert _outside_is_untouched(workspace)
+    assert _outside_files(workspace) == ["deep", "deep/a.txt"]
+
+
+async def test_a_rollback_does_not_follow_a_directory_swapped_since(
+    workspace: Path, monkeypatch: pytest.MonkeyPatch, way: str
+) -> None:
+    """The second write fails; undoing the first must not reach the link."""
+    real = patch_tool.write_checked
+
+    def swap_then_fail(path: Path, data: bytes, **kwargs: Any) -> None:
+        if path.name != "second.txt":
+            real(path, data, **kwargs)
+            return
+        monkeypatch.setattr(patch_tool, "write_checked", real)
+        (workspace.parent / "outside" / "deep" / "first.txt").write_text("outside\n")
+        (workspace.parent / "outside" / "made").mkdir()
+        _swap_parent(workspace)
+        raise PermissionError(13, "locked")
+
+    monkeypatch.setattr(patch_tool, "write_checked", swap_then_fail)
+    with pytest.raises(PermissionError, match="second.txt"):
+        await _apply_patch(
+            "*** Begin Patch\n"
+            "*** Update File: docs/deep/a.txt\n@@\n-inside\n+changed\n"
+            "*** Add File: docs/deep/first.txt\n+new\n"
+            "*** Add File: docs/made/x.txt\n+new\n"
+            "*** Add File: second.txt\n+new\n"
+            "*** End Patch"
+        )
+    assert _outside_is_untouched(workspace)
+    assert _outside_files(workspace) == ["deep", "deep/a.txt", "deep/first.txt", "made"]
+
+
+@pytest.mark.skipif(not checked_open._HAS_DIR_FD, reason="no descriptor-relative opens")
+def test_a_directory_swapped_during_the_walk_does_not_redirect_a_write(
+    workspace: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    real_open = os.open
+
+    def swap_after_docs(name: Any, flags: int, *args: Any, **kwargs: Any) -> int:
+        fd = real_open(name, flags, *args, **kwargs)
+        if name == "docs":
+            monkeypatch.setattr(os, "open", real_open)
+            _swap_parent(workspace)
+        return fd
+
+    monkeypatch.setattr(os, "open", swap_after_docs)
+    write_checked(workspace / "docs" / "new" / "b.txt", b"mine", parents=True)
+    assert (workspace / "moved" / "new" / "b.txt").read_bytes() == b"mine"
+    assert _outside_files(workspace) == ["deep", "deep/a.txt"]
+
+
+async def test_writes_follow_links_that_were_there_before(workspace: Path, way: str) -> None:
+    (workspace / "dir-link").symlink_to(workspace / "docs", target_is_directory=True)
+    (workspace / "file-link").symlink_to(workspace / "docs" / "deep" / "a.txt")
+    (workspace / "dangling").symlink_to(workspace / "docs" / "later.txt")
+    await _write_file("dir-link/x/y/new.txt", "é\r\nend\n")
+    assert (workspace / "docs" / "x" / "y" / "new.txt").read_bytes() == "é\r\nend\n".encode()
+    await fs.read_file("file-link")
+    await _write_file("file-link", "x")  # shorter than what was there
+    assert (workspace / "docs" / "deep" / "a.txt").read_bytes() == b"x"
+    await _write_file("dangling", "made")
+    assert (workspace / "docs" / "later.txt").read_bytes() == b"made"
+    assert (workspace / "file-link").is_symlink() and (workspace / "dangling").is_symlink()
+
+
+@pytest.mark.skipif(os.name == "nt", reason="POSIX modes and hard links")
+async def test_a_write_keeps_the_mode_and_the_other_names_of_a_file(
+    workspace: Path, way: str
+) -> None:
+    script = workspace / "run.sh"
+    script.write_text("old\n")
+    script.chmod(0o750)
+    os.link(script, workspace / "same.sh")
+    await fs.read_file("run.sh")
+    await _write_file("run.sh", "new\n")
+    assert script.stat().st_mode & 0o777 == 0o750
+    assert (workspace / "same.sh").read_text() == "new\n"
+    await _write_file("plain.txt", "x")
+    (workspace / "reference.txt").write_text("x")
+    assert (workspace / "plain.txt").stat().st_mode == (workspace / "reference.txt").stat().st_mode
+
+
+async def test_a_file_in_place_of_a_directory_is_not_called_a_change(
+    workspace: Path, way: str
+) -> None:
+    with pytest.raises((NotADirectoryError, FileExistsError)):
+        await _write_file("docs/deep/a.txt/b.txt", "x")
+    with pytest.raises((IsADirectoryError, PermissionError)):
+        await _write_file("docs/deep", "x")
 
 
 async def test_edits_follow_links_that_were_there_before_and_keep_the_bytes(
