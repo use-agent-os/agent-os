@@ -9,6 +9,7 @@ import os
 import zipfile
 from collections.abc import Callable, Iterator
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any, cast
 from unittest.mock import MagicMock
 
@@ -19,6 +20,7 @@ from reportlab.pdfgen import canvas
 from agentos.tools.builtin import artifacts, flow_authoring, media, memory_tools
 from agentos.tools.builtin import filesystem as fs
 from agentos.tools.builtin import patch as patch_tool
+from agentos.tools.builtin import web as web_tool
 from agentos.tools.read_tracking import record_file_seen
 from agentos.tools.registry import ToolRegistry
 from agentos.tools.types import CallerKind, ToolContext, ToolError, current_tool_context
@@ -582,6 +584,92 @@ async def test_edits_keep_the_errors_of_a_directory_and_of_bad_text(
         await _edit_file("docs", "inside", "x")
     with pytest.raises((IsADirectoryError, PermissionError), match="Update File: docs"):
         await _apply_patch(_update("docs"))
+
+
+# ── Files made by other tools ───────────────────────────────────────────────
+
+
+async def _make_file(monkeypatch: pytest.MonkeyPatch, tool: str, name: str) -> None:
+    """Have *tool* write ``b"made"`` to ``deep/<name>`` in its directory (:func:`_made_in`)."""
+    if tool == "http_request":
+        await web_tool._save_http_response_body(b"made", f"deep/{name}")
+        return
+    made = SimpleNamespace(provider="p", model="m", mime_type="", response_format="mp3")
+    if tool == "tts":
+        made.audio_bytes = b"made"
+        await media._write_generated_audio_payload(
+            cast(Any, made), output_path=f"docs/deep/{name}", prefix="speech", artifact_source=tool
+        )
+        return
+
+    async def generate(**_kwargs: Any) -> Any:
+        return SimpleNamespace(image_bytes=b"made", revised_prompt=None, **vars(made))
+
+    monkeypatch.setattr(media, "_image_generation_config", SimpleNamespace(enabled=True))
+    monkeypatch.setattr(media, "_resolve_image_generation_candidates", lambda *_args: ["p/m"])
+    monkeypatch.setattr(media, "generate_with_fallbacks", generate)
+    await media.image_generate("a dummy", filename=f"docs/deep/{name}")
+
+
+def _made_in(workspace: Path, tool: str) -> Path:
+    return workspace / (".fetch" if tool == "http_request" else "docs")
+
+
+_MAKERS = pytest.mark.parametrize("tool", ["http_request", "image_generate", "tts"])
+
+
+@_MAKERS
+async def test_a_made_file_is_not_written_through_a_directory_swapped_after_the_check(
+    workspace: Path,
+    published: Callable[[], list[bytes]],
+    monkeypatch: pytest.MonkeyPatch,
+    way: str,
+    tool: str,
+) -> None:
+    directory = _made_in(workspace, tool)
+    (directory / "deep").mkdir(parents=True, exist_ok=True)
+
+    def swap() -> None:
+        directory.rename(workspace / "moved")
+        directory.symlink_to(workspace.parent / "outside", target_is_directory=True)
+
+    _swap_before(monkeypatch, fs, "write_checked", swap)
+    with pytest.raises(ToolError, match=f"{tool} blocked: .*changed while it was being written"):
+        await _make_file(monkeypatch, tool, "new.bin")
+    assert _outside_files(workspace) == ["deep", "deep/a.txt"]
+    assert published() == []
+
+
+@_MAKERS
+async def test_a_made_file_may_go_through_a_link_that_was_there_before(
+    workspace: Path, monkeypatch: pytest.MonkeyPatch, way: str, tool: str
+) -> None:
+    directory = _made_in(workspace, tool)
+    (directory / "real").mkdir(parents=True)
+    if (directory / "deep").exists():
+        (directory / "deep").rename(workspace / "old")
+    (directory / "deep").symlink_to(directory / "real", target_is_directory=True)
+    await _make_file(monkeypatch, tool, "more/new.bin")
+    assert (directory / "real" / "more" / "new.bin").read_bytes() == b"made"
+
+
+@pytest.mark.parametrize("tool", ["image_generate", "tts"])
+async def test_the_made_bytes_are_published_whatever_is_swapped_in_after_the_write(
+    workspace: Path,
+    published: Callable[[], list[bytes]],
+    monkeypatch: pytest.MonkeyPatch,
+    tool: str,
+) -> None:
+    real = fs.write_checked
+
+    def write_then_swap(path: Path, data: bytes, **kwargs: Any) -> None:
+        real(path, data, **kwargs)
+        path.unlink()
+        path.symlink_to(workspace.parent / "outside" / "deep" / "a.txt")
+
+    monkeypatch.setattr(fs, "write_checked", write_then_swap)
+    await _make_file(monkeypatch, tool, "new.bin")
+    assert published() == [b"made"]
 
 
 @pytest.fixture

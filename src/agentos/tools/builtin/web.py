@@ -16,7 +16,7 @@ from agentos.env import trust_env as _trust_env
 from agentos.redact import credential_text_marker, secret_header_marker, secret_literal_marker
 from agentos.sandbox.integration import sandboxed
 from agentos.search.types import SearchProviderError, SearchResult
-from agentos.tools.builtin.filesystem import gate_confined_write
+from agentos.tools.builtin.filesystem import _write_checked, gate_confined_write
 from agentos.tools.path_policy import reject_foreign_host_path
 from agentos.tools.registry import tool
 from agentos.tools.ssrf import assert_not_gateway_endpoint, assert_not_metadata_endpoint
@@ -176,7 +176,7 @@ def _resolve_fetch_output_path(digest: str, output_path: str | None) -> Path:
     return resolved
 
 
-def _save_http_response_body(raw_body: bytes, output_path: str | None) -> tuple[Path, str]:
+async def _save_http_response_body(raw_body: bytes, output_path: str | None) -> tuple[Path, str]:
     digest = hashlib.sha256(raw_body).hexdigest()
     path = _resolve_fetch_output_path(digest, output_path)
     gate_confined_write("http_request", path, output_path or str(path))
@@ -184,8 +184,7 @@ def _save_http_response_body(raw_body: bytes, output_path: str | None) -> tuple[
         raise ToolError("output_path already exists")
     if output_path is None and path.exists():
         return path, digest
-    path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_bytes(raw_body)
+    await _write_checked("http_request", path, raw_body, output_path or str(path), parents=True)
     record_workspace_file_write(path)
     return path, digest
 
@@ -338,7 +337,7 @@ async def http_request(
     should_save = output_path is not None
 
     if should_save:
-        saved_path, digest = _save_http_response_body(raw_body, output_path)
+        saved_path, digest = await _save_http_response_body(raw_body, output_path)
         # Decode first, then cut: ``_TEXT_BODY_LIMIT`` counts characters where
         # the no-``output_path`` branch below applies it, and cutting the bytes
         # instead made the same cap mean a third as much text on a page that is
