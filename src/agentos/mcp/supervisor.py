@@ -228,7 +228,7 @@ class MCPSupervisor:
                     "mcp.reconnect_failed",
                     server=config.name,
                     attempt=state.attempts,
-                    error=error,
+                    error=state.last_error,
                     next_retry_seconds=backoff.peek(),
                 )
                 continue
