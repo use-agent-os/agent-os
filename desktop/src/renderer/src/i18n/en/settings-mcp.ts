@@ -29,7 +29,7 @@ export const mcp = {
   'settings.mcp.empty.title': 'No MCP servers yet',
   'settings.mcp.empty.body':
     'Add a remote server by its address, or a local one by the command that starts it.',
-  'settings.mcp.manage': 'To sign in to a server, use the web console.',
+  'settings.mcp.manage': 'You sign in to a server on its own page, in your browser.',
   'settings.mcp.add': 'Add server',
 
   'settings.mcp.enable.label': 'Enable {name}',
@@ -41,7 +41,25 @@ export const mcp = {
   'settings.mcp.disconnect.label': 'Disconnect {name}',
   'settings.mcp.disconnecting': 'Disconnecting…',
   'settings.mcp.signIn': 'Sign in…',
-  'settings.mcp.signIn.label': 'Sign in to {name} in the web console',
+  'settings.mcp.signIn.label': 'Sign in to {name} in your browser',
+  'settings.mcp.signIn.starting': 'Opening…',
+  'settings.mcp.signIn.waiting':
+    'Finish the sign-in in your browser. If you closed the page or said no there, cancel and start again.',
+  'settings.mcp.signIn.token':
+    'If the web console asks for the gateway’s token on the way back, enter it and the sign-in goes on.',
+  'settings.mcp.signIn.connecting': 'Signed in. The gateway is loading its tools.',
+  'settings.mcp.signIn.cancel': 'Cancel sign-in',
+  'settings.mcp.signIn.cancel.label': 'Cancel the sign-in to {name}',
+  'settings.mcp.signIn.noConsole':
+    'A sign-in comes back through the gateway’s web console, and the app did not find it at its usual address. Use Open web console above and sign in there.',
+  'settings.mcp.signIn.noPage':
+    'The gateway gave no sign-in page for this server. Try again, or sign in from the web console.',
+  'settings.mcp.signIn.notOpened':
+    'The browser did not open. Try again, or sign in from the web console.',
+  'settings.mcp.signIn.expired': 'The sign-in was not finished in time. Start it again.',
+  'settings.mcp.signOut': 'Sign out',
+  'settings.mcp.signOut.label': 'Sign out of {name}',
+  'settings.mcp.signingOut': 'Signing out…',
   'settings.mcp.edit.label': 'Edit {name}',
   'settings.mcp.remove.label': 'Remove {name}',
   'settings.mcp.undo': 'Undo',
@@ -118,7 +136,7 @@ export const mcp = {
   'settings.mcp.preset.custom': 'Custom',
   'settings.mcp.preset.custom.blurb': 'An address or a command of your own.',
   'settings.mcp.preset.oauth':
-    'You sign in on the provider’s page, from the web console, after you save.',
+    'You sign in on the provider’s page, in your browser, after you save.',
   'settings.mcp.preset.guide': 'Setup guide',
   'settings.mcp.preset.existing': 'Already set up as {name}. Applying this form edits that server.',
 
@@ -144,4 +162,6 @@ export const mcp = {
   'settings.mcp.field.timeout': 'Tool timeout (seconds)',
   'settings.mcp.toast.connected': '{name} connected',
   'settings.mcp.toast.disconnected': '{name} disconnected for now',
+  'settings.mcp.toast.signedIn': 'Signed in to {name}',
+  'settings.mcp.toast.signedOut': 'Signed out of {name}',
 } as const

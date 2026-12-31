@@ -1,9 +1,11 @@
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
+import { toast } from 'sonner'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { STOPPED_GATEWAY } from '@shared/gateway'
 import { useConnection } from '@/stores/connection'
 import { useGateway } from '~/stores/gateway'
+import { useSignIns } from '../mcp/sign-in'
 import { useDraftStore } from '../memory/drafts'
 import { McpPane } from './McpPane'
 
@@ -19,6 +21,9 @@ vi.mock('~/lib/desktop-api', () => ({
   desktopApi: () => ({ app: { openExternal } }),
   isDesktop: () => true,
 }))
+
+const bootstrap = vi.fn()
+vi.mock('@/lib/bootstrap', () => ({ fetchBootstrap: () => bootstrap() }))
 
 const FILES = {
   name: 'files',
@@ -57,9 +62,12 @@ let gateway: {
   servers: Entry[]
   up: Set<string>
   signedIn: Set<string>
+  /** Sign-ins the gateway waits for: state -> server. */
+  pending: Map<string, string>
   retry: Record<string, object>
   flags: Record<string, unknown>
 }
+let started = 0
 /** Methods that fail, with what they fail with. */
 let failing: Record<string, unknown>
 
@@ -99,8 +107,23 @@ async function fake(method: string, params?: Record<string, unknown>): Promise<u
     case 'mcp.connect':
       gateway.up.add(name)
       return { connected: true }
+    case 'mcp.oauth.start': {
+      const state = `secret-state-${++started}`
+      gateway.pending.set(state, name)
+      return {
+        connected: false,
+        authorizationRequired: true,
+        authorizationUrl: `https://login.example.com/authorize?state=${state}`,
+        state,
+      }
+    }
+    case 'mcp.oauth.complete':
+      if (!gateway.pending.delete(String(params?.state))) throw new Error('no longer pending')
+      return { connected: false, authorizationRequired: true, tools: [] }
     case 'mcp.oauth.clear':
-      if (!params?.url) throw new Error(`MCP server not found: ${name}`)
+      if (!params?.url && !gateway.servers.some((s) => s.name === name)) {
+        throw new Error(`MCP server not found: ${name}`)
+      }
       gateway.signedIn.delete(name)
       gateway.up.delete(name)
       return { cleared: true }
@@ -149,6 +172,7 @@ beforeEach(() => {
     servers: [FILES, DOCS, FEED],
     up: new Set(['files']),
     signedIn: new Set(),
+    pending: new Map(),
     retry: {},
     flags: {},
   }
@@ -156,6 +180,10 @@ beforeEach(() => {
   rpcCall.mockReset()
   rpcCall.mockImplementation(fake)
   openExternal.mockReset()
+  started = 0
+  bootstrap.mockReset()
+  bootstrap.mockResolvedValue({ base_path: '/control', auth_mode: 'none' })
+  useSignIns.setState({ waits: {} })
   useDraftStore.setState({ drafts: {} })
   useConnection.setState({ state: 'connected' })
   connectTo('http://127.0.0.1:18791')
@@ -193,8 +221,7 @@ describe('McpPane', () => {
     expect(docs.getByText('Streamable HTTP')).toBeInTheDocument()
     expect(docs.getByText('Sign-in needed')).toBeInTheDocument()
     expect(docs.queryByRole('button', { name: /^Connect/ })).toBeNull()
-    click(docs.getByRole('button', { name: 'Sign in to docs in the web console' }))
-    expect(openExternal).toHaveBeenCalledTimes(1)
+    expect(docs.getByRole('button', { name: 'Sign in to docs in your browser' })).toBeEnabled()
     expect(document.body).not.toHaveTextContent('hidden')
 
     const feed = await row('feed')
@@ -679,5 +706,186 @@ describe('McpPane', () => {
     await row('files')
     expect(calls('mcp.connect')).toEqual([])
     expect(useDraftStore.getState().drafts).toEqual({})
+  })
+})
+
+/** What the browser does: the console on the gateway completes the sign-in. */
+function browserFinishes(state: string) {
+  const name = gateway.pending.get(state)
+  if (!name) throw new Error('no longer pending')
+  gateway.pending.delete(state)
+  gateway.signedIn.add(name)
+  gateway.up.add(name)
+}
+
+describe('signing in', () => {
+  const start = async (name = 'docs') => {
+    const server = await row(name)
+    click(await server.findByRole('button', { name: `Sign in to ${name} in your browser` }))
+    await server.findByRole('button', { name: `Cancel the sign-in to ${name}` })
+    return server
+  }
+  const focusWindow = () => act(() => void window.dispatchEvent(new Event('focus')))
+
+  it('opens the provider’s page, returns to the gateway’s console and reads the state again', async () => {
+    bootstrap.mockResolvedValue({ base_path: '/console', auth_mode: 'none' })
+    renderPane()
+    const docs = await start()
+    expect(calls('mcp.oauth.start')).toEqual([
+      { name: 'docs', redirectUri: 'http://127.0.0.1:18791/console/mcp/oauth/callback' },
+    ])
+    expect(openExternal.mock.calls).toEqual([
+      ['https://login.example.com/authorize?state=secret-state-1'],
+    ])
+    expect(docs.getByText(/Finish the sign-in in your browser/)).toBeInTheDocument()
+    expect(docs.queryByText(/gateway’s token/)).toBeNull()
+    // What it was started for does not change under it.
+    for (const name of ['Edit docs', 'Remove docs']) {
+      expect(docs.getByRole('button', { name })).toBeDisabled()
+    }
+    expect(docs.getByRole('switch', { name: 'Enable docs' })).toBeDisabled()
+    expect(document.body).not.toHaveTextContent('secret-state')
+
+    browserFinishes('secret-state-1')
+    focusWindow()
+    expect(await docs.findByText('Connected')).toBeInTheDocument()
+    expect(docs.getByText('Signed in')).toBeInTheDocument()
+    expect(toast.success).toHaveBeenCalledWith('Signed in to docs')
+    expect(docs.getByRole('button', { name: 'Edit docs' })).toBeEnabled()
+    // The app never completes one itself.
+    expect(calls('mcp.oauth.complete')).toEqual([])
+  })
+
+  it('says when the browser may ask for the gateway’s token', async () => {
+    bootstrap.mockResolvedValue({ base_path: '/control', auth_mode: 'token' })
+    renderPane()
+    expect((await start()).getByText(/asks for the gateway’s token/)).toBeInTheDocument()
+  })
+
+  it('reads the state while it waits, and stops when the time is up', async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true })
+    try {
+      renderPane()
+      const docs = await start()
+      const before = calls('mcp.status').length
+      await act(() => vi.advanceTimersByTimeAsync(30_000))
+      expect(calls('mcp.status').length).toBeGreaterThan(before + 5)
+      await act(() => vi.advanceTimersByTimeAsync(600_000))
+      expect(docs.getByRole('alert')).toHaveTextContent(/not finished in time/)
+      expect(docs.getByRole('button', { name: 'Sign in to docs in your browser' })).toBeEnabled()
+      const after = calls('mcp.status').length
+      await act(() => vi.advanceTimersByTimeAsync(60_000))
+      expect(calls('mcp.status')).toHaveLength(after)
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('ends the sign-in on the gateway when it is cancelled, and can start another', async () => {
+    renderPane()
+    let docs = await start()
+    click(docs.getByRole('button', { name: 'Cancel the sign-in to docs' }))
+    await docs.findByRole('button', { name: 'Sign in to docs in your browser' })
+    expect(calls('mcp.oauth.complete')).toEqual([{ state: 'secret-state-1', error: 'cancelled' }])
+    await waitFor(() =>
+      expect(docs.getByRole('button', { name: 'Sign in to docs in your browser' })).toBeEnabled(),
+    )
+    docs = await start()
+    expect(() => browserFinishes('secret-state-1')).toThrow()
+    expect([...gateway.pending]).toEqual([['secret-state-2', 'docs']])
+  })
+
+  it('keeps two servers apart, and a sign-in while the page is closed', async () => {
+    gateway.servers = [DOCS, { ...DOCS, name: 'wiki', url: 'https://wiki.example.com/mcp' }]
+    const first = renderPane()
+    await start('docs')
+    await start('wiki')
+    first.unmount()
+    browserFinishes('secret-state-2')
+    renderPane()
+    const wiki = await row('wiki')
+    expect(await wiki.findByText('Connected')).toBeInTheDocument()
+    const docs = await row('docs')
+    expect(docs.getByText('Sign-in needed')).toBeInTheDocument()
+    click(docs.getByRole('button', { name: 'Cancel the sign-in to docs' }))
+    await waitFor(() =>
+      expect(calls('mcp.oauth.complete')).toEqual([
+        { state: 'secret-state-1', error: 'cancelled' },
+      ]),
+    )
+  })
+
+  it('opens nothing for a gateway that was left while it started', async () => {
+    let answer = () => {}
+    rpcCall.mockImplementation(async (method: string, params?: Record<string, unknown>) => {
+      const res = await fake(method, params)
+      if (method === 'mcp.oauth.start') await new Promise<void>((done) => (answer = done))
+      return res
+    })
+    renderPane()
+    const docs = await row('docs')
+    click(await docs.findByRole('button', { name: 'Sign in to docs in your browser' }))
+    await waitFor(() => expect(calls('mcp.oauth.start')).toHaveLength(1))
+    act(() => connectTo('http://127.0.0.1:18999'))
+    await act(async () => answer())
+    expect(openExternal).not.toHaveBeenCalled()
+    expect(useSignIns.getState().waits).toEqual({})
+  })
+
+  it('leaves a sign-in that waits with its own gateway', async () => {
+    renderPane()
+    await start()
+    act(() => connectTo('http://127.0.0.1:18999'))
+    const docs = await row('docs')
+    expect(
+      await docs.findByRole('button', { name: 'Sign in to docs in your browser' }),
+    ).toBeEnabled()
+    expect(calls('mcp.oauth.complete')).toEqual([])
+  })
+
+  it('points to the web console where the sign-in could not come back', async () => {
+    bootstrap.mockRejectedValue(new Error('bootstrap failed: 404'))
+    renderPane()
+    const docs = await row('docs')
+    click(await docs.findByRole('button', { name: 'Sign in to docs in your browser' }))
+    expect(await docs.findByRole('alert')).toHaveTextContent(/Use Open web console above/)
+    expect(calls('mcp.oauth.start')).toEqual([])
+    expect(openExternal).not.toHaveBeenCalled()
+  })
+
+  it('does not quote the address when the browser does not open', async () => {
+    openExternal.mockRejectedValue(new Error('cannot open https://x?state=secret-state-1'))
+    renderPane()
+    const docs = await row('docs')
+    click(await docs.findByRole('button', { name: 'Sign in to docs in your browser' }))
+    expect(await docs.findByRole('alert')).toHaveTextContent(/The browser did not open/)
+    expect(document.body).not.toHaveTextContent('secret-state')
+    expect(gateway.pending.size).toBe(0)
+  })
+
+  it('opens no address that is not a web page', async () => {
+    rpcCall.mockImplementation(async (method: string, params?: Record<string, unknown>) =>
+      method === 'mcp.oauth.start'
+        ? { authorizationUrl: 'file:///etc/hosts', state: 'x' }
+        : fake(method, params),
+    )
+    renderPane()
+    const docs = await row('docs')
+    click(await docs.findByRole('button', { name: 'Sign in to docs in your browser' }))
+    expect(await docs.findByRole('alert')).toHaveTextContent(/gave no sign-in page/)
+    expect(openExternal).not.toHaveBeenCalled()
+  })
+
+  it('signs out, which disconnects the server', async () => {
+    gateway.signedIn.add('docs')
+    gateway.up.add('docs')
+    renderPane()
+    const docs = await row('docs')
+    click(await docs.findByRole('button', { name: 'Sign out of docs' }))
+    expect(await docs.findByText('Sign-in needed')).toBeInTheDocument()
+    expect(docs.getByText('Not signed in')).toBeInTheDocument()
+    expect(calls('mcp.oauth.clear')).toEqual([{ name: 'docs' }])
+    expect(docs.queryByRole('button', { name: 'Sign out of docs' })).toBeNull()
+    expect((await row('files')).queryByRole('button', { name: /^Sign out/ })).toBeNull()
   })
 })
