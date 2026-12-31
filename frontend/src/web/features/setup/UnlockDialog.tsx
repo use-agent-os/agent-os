@@ -5,7 +5,6 @@ import { t } from '@/i18n'
 import '@/i18n/en/webSetup'
 import { copyWithFallback } from '@/lib/clipboard'
 import {
-  operatorAuthFor,
   reauthenticate,
   readOperatorProof,
   readOperatorSecret,
@@ -131,10 +130,10 @@ export function UnlockDialog() {
     setValue('')
     // Its button is off now: the next try starts in the field.
     field.current?.focus()
-    reauthenticate(rpc, operatorAuthFor(rpc.currentUrl))
+    reauthenticate(rpc)
   }
 
-  const retry = () => reauthenticate(rpc, held ? operatorAuthFor(rpc.currentUrl) : null)
+  const retry = () => reauthenticate(rpc)
 
   return (
     <Dialog open={open} onOpenChange={(next) => (next ? undefined : close())}>

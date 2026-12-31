@@ -8,6 +8,7 @@ import {
   readStoredToken,
   storeToken,
 } from '@/lib/credentials'
+import { operatorAuthFor } from '@/lib/operator-proof'
 import { useRuntimeSignals, handshakeFailure, shutdownNotice } from '@/lib/runtime-signals'
 import { RpcError } from '@/lib/ws-rpc'
 import { useConnection } from '@/stores/connection'
@@ -70,7 +71,7 @@ describe('Connect screen', () => {
     await user.type(url, 'ws://10.0.0.2:18791/ws')
     await user.type(screen.getByLabelText('Gateway token'), 'wrong')
     await user.click(screen.getByRole('button', { name: 'Connect' }))
-    expect(connect).toHaveBeenCalledWith('ws://10.0.0.2:18791/ws', 'wrong')
+    expect(connect).toHaveBeenCalledWith('ws://10.0.0.2:18791/ws', 'wrong', operatorAuthFor)
     expect(readStoredToken()).toBe('wrong')
     act(() => {
       useConnection.getState().setState('disconnected')
@@ -127,7 +128,7 @@ describe('Connect screen', () => {
     await user.clear(screen.getByLabelText('WebSocket URL'))
     await user.type(screen.getByLabelText('WebSocket URL'), 'ws://10.0.0.2:18791/ws')
     await user.click(screen.getByRole('button', { name: 'Connect' }))
-    expect(connect).toHaveBeenLastCalledWith('ws://10.0.0.2:18791/ws', 'tok')
+    expect(connect).toHaveBeenLastCalledWith('ws://10.0.0.2:18791/ws', 'tok', operatorAuthFor)
     expect(screen.queryByRole('alert')).not.toBeInTheDocument()
   })
 
@@ -196,7 +197,7 @@ describe('gateway URL from a link', () => {
     expect(dialog).toHaveTextContent('only after it connects')
     expect(connect).not.toHaveBeenCalled()
     await user.click(within(dialog).getByRole('button', { name: 'Connect to other.example:8443' }))
-    expect(connect).toHaveBeenCalledWith('wss://other.example:8443/ws', undefined)
+    expect(connect).toHaveBeenCalledWith('wss://other.example:8443/ws', undefined, operatorAuthFor)
     // Saved only once that gateway completes a handshake.
     expect(localStorage.getItem('agentos.wsUrl')).toBeNull()
     act(() => {
@@ -216,7 +217,7 @@ describe('gateway URL from a link', () => {
     const dialog = await screen.findByRole('alertdialog')
     await user.click(within(dialog).getByRole('button', { name: 'Connect to evil.example' }))
     expect(connect).toHaveBeenCalledTimes(1)
-    expect(connect).toHaveBeenCalledWith('wss://evil.example/ws', undefined)
+    expect(connect).toHaveBeenCalledWith('wss://evil.example/ws', undefined, operatorAuthFor)
     expect(JSON.stringify(connect.mock.calls)).not.toContain('token-for-this-gateway')
     // Nor does any later request (REST auth header) carry it there.
     expect(readStoredToken()).toBe('')
@@ -234,7 +235,7 @@ describe('gateway URL from a link', () => {
     const dialog = await screen.findByRole('alertdialog')
     expect(dialog).toHaveTextContent('The token in the link is sent to other.example')
     await user.click(within(dialog).getByRole('button', { name: 'Connect to other.example' }))
-    expect(connect).toHaveBeenCalledWith('wss://other.example/ws', 'link-token')
+    expect(connect).toHaveBeenCalledWith('wss://other.example/ws', 'link-token', operatorAuthFor)
     expect(readStoredToken()).toBe('link-token')
   })
 
@@ -262,7 +263,11 @@ describe('gateway URL from a link', () => {
     expect(screen.getByText('Gateway: remote.example')).toBeInTheDocument()
     await user.type(screen.getByLabelText('Gateway token'), 'remote-token')
     await user.click(screen.getByRole('button', { name: 'Connect' }))
-    expect(connect).toHaveBeenLastCalledWith('wss://remote.example/ws', 'remote-token')
+    expect(connect).toHaveBeenLastCalledWith(
+      'wss://remote.example/ws',
+      'remote-token',
+      operatorAuthFor,
+    )
     expect(localStorage.getItem('agentos.wsUrl')).toBeNull()
     act(() => {
       useConnection.getState().setState('connected')

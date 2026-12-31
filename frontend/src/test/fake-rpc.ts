@@ -1,5 +1,5 @@
 // A scriptable stand-in for WsRpcClient, for the web console's tests.
-import type { WsRpcClient, RpcState } from '@/lib/ws-rpc'
+import type { ExtraAuth, WsRpcClient, RpcState } from '@/lib/ws-rpc'
 
 type Handler = (params: Record<string, unknown>) => unknown | Promise<unknown>
 
@@ -79,11 +79,11 @@ export class FakeRpc {
     return Promise.resolve()
   }
 
-  /** Records the credentials of each connect (a console unlock reconnects with new ones). */
+  /** Records what each connect presents (a console unlock reconnects with new ones). */
   reauthCalls: (Record<string, string> | null)[] = []
-  connect(url?: string, _token?: string | null, auth?: Record<string, string> | null): void {
+  connect(url?: string, _token?: string | null, auth?: ExtraAuth): void {
     if (url) this.currentUrl = url
-    this.reauthCalls.push(auth ?? null)
+    this.reauthCalls.push((typeof auth === 'function' ? auth(this.currentUrl) : auth) ?? null)
   }
   disconnect(): void {}
   reconnect(): void {}

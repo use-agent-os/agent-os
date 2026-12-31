@@ -68,7 +68,7 @@ export function RememberedBrowsers() {
     setError(null)
     try {
       await forgetRemembered(rpc, browser)
-      if (browser.current) reauthenticate(rpc, null)
+      if (browser.current) reauthenticate(rpc)
       else await load()
     } catch (e) {
       setError(t('webSetup.forgetFailed', { message: e instanceof Error ? e.message : String(e) }))
