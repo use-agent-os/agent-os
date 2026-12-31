@@ -51,6 +51,10 @@ os.environ.setdefault("AGENTOS_OPENROUTER_LIVE_PRICING", "0")
 # (``agentos.gateway.contract``): a params or result mismatch fails the call
 # with CONTRACT_VIOLATION, so the existing dispatch tests prove the specs.
 os.environ.setdefault("AGENTOS_RPC_CONTRACT", "strict")
+# One connect slower than this (1 s by default) moves the whole process to the
+# sqlite3 fallback. On a busy CI runner that made later tests in the same worker
+# run on a backend they are not about; the tests of the fallback ask for it.
+os.environ.setdefault("AGENTOS_AIOSQLITE_CONNECT_TIMEOUT_SEC", "30")
 
 
 import pytest  # noqa: E402
