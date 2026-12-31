@@ -581,6 +581,11 @@ the API's route too, unattended, and also records `api` as who asked.
   here. `agentos cron add` and `cron update` from the turn's own shell are
   refused too.
 - **Artifacts** are delivered without local paths in the reply.
+- **No skill changes.** `skill_create`, `skill_edit`, `skill_delete`,
+  `skill_install_community` and `install_skill_deps` are not offered: skills
+  are shared by every agent and their instructions reach your own later turns,
+  and the last one installs packages on the host. `skill_list`, `skill_view`
+  and `skill_search_community` still work.
 - Approvals, setup and config changes, and trades still wait for you in the
   console or the desktop app, as they do for an agent. The turn runs
   unattended, like a cron job: `ask_user`, `agents_list`,
