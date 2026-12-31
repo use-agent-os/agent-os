@@ -510,7 +510,11 @@ function toNum(
   return n
 }
 
-/** — parse one cron field (lists, ranges, steps, names). */
+/**
+ * parse one cron field (lists, ranges, steps, names), read the way the
+ * scheduler's own parser does. A field whose `max` is 7 is the day of week:
+ * Sunday is both 0 and 7 there, and the set holds it as 0.
+ */
 export function parseField(
   field: string,
   min: number,
@@ -519,6 +523,7 @@ export function parseField(
 ): CronField {
   if (field === '*' || field === '?') return { all: true }
   const out = new Set<number>()
+  const isDow = max === 7
   field.split(',').forEach((part) => {
     let stepStr = '1'
     let core = part
@@ -539,21 +544,32 @@ export function parseField(
       const nb = toNum(b, names)
       lo = na as number
       hi = nb as number
+      // "sat-sun": a range that ends on Sunday ends on 7.
+      if (isDow && nb === 0 && na !== null && na > 0 && na < 7) hi = 7
     } else {
       const n = toNum(core, names)
       lo = hi = n as number
+      if (slash >= 0 && n !== null) {
+        // "5/15" has no end of its own: it steps on to the end of the field.
+        hi = max
+        if (isDow) {
+          // Seven days, 0-6. Starting on the last one means the whole week.
+          hi = 6
+          if (n >= 6) lo = 0
+        }
+      }
     }
     if (lo === null || hi === null || lo > max || hi < min) return
     lo = Math.max(min, lo)
     hi = Math.min(max, hi)
-    for (let v = lo; v <= hi; v += step) out.add(v)
+    for (let v = lo; v <= hi; v += step) out.add(isDow && v === 7 ? 0 : v)
   })
   return { all: false, set: out }
 }
 
 /**
  * parse a 5-field cron expression; returns null on any
- * malformed input (wrong field count or a throwing field). 7→0 folds Sunday.
+ * malformed input (wrong field count or a throwing field).
  */
 export function parseCron(expr: string): ParsedCron | null {
   if (!expr) return null
@@ -587,11 +603,7 @@ export function parseCron(expr: string): ParsedCron | null {
     const hour = parseField(parts[1]!, 0, 23)
     const dom = parseField(parts[2]!, 1, 31)
     const month = parseField(parts[3]!, 1, 12, monthNames)
-    const dow = parseField(parts[4]!, 0, 6, dowNames)
-    if (!dow.all && dow.set!.has(7)) {
-      dow.set!.delete(7)
-      dow.set!.add(0)
-    }
+    const dow = parseField(parts[4]!, 0, 7, dowNames)
     return { minute, hour, dom, month, dow, raw: expr }
   } catch {
     return null
