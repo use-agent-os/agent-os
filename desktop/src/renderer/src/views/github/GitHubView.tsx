@@ -6,14 +6,17 @@ import { t as tShared, tPlural } from '@/i18n'
 import '@/i18n/en/webGithub'
 import { useGatewayMethods, usePageVisible } from '@/lib/gateway-methods'
 import { freshest, paceOf, showFrom, type Group, type Show } from '@/lib/github/logic'
-import { spelled } from '@/lib/github/marks'
+import { Shown, spelled } from '@/lib/github/marks'
 import { useOwnerProof } from '@/lib/github/owner-proof'
 import { threadOf } from '@/lib/github/tickets'
 import { useKeepFocus } from '@/lib/github/use-keep-focus'
 import { olderOf, rowsOf, useAllTickets, type TicketQuery } from '@/lib/github/use-tickets'
 import { useSlow } from '@/lib/github/use-slow'
-import { useEvents, useWorkLive, useWorkStatus } from '@/lib/github/use-work'
+import { useEvents, useHeldChanges, useWorkLive, useWorkStatus } from '@/lib/github/use-work'
+import { heldLabel } from '@/lib/github/waiting'
+import { changeHoldText } from '@/lib/github/words'
 import type { WorkTicket } from '@/lib/protocol/work.generated'
+import type { HeldChanges } from '@/lib/waiting-tickets'
 import { t } from '~/i18n'
 import { useNow } from '~/lib/use-now'
 import { useConnection } from '@/stores/connection'
@@ -22,7 +25,7 @@ import { OfflineScreen, useWorkspaceOffline } from '~/views/workspace/offline'
 import { Seg, Wait } from '~/views/workspace/parts'
 import { Decisions, RECENT } from './Decisions'
 import { WaitingToBePaired } from './owner'
-import { Older, ReadError } from './parts'
+import { Older, ReadError, Setting } from './parts'
 import { Review } from './Review'
 import { Setup } from './Setup'
 import { Source } from './Source'
@@ -120,39 +123,64 @@ function State() {
   )
 }
 
+/** What holds changes until the owner does something about it: said once, whatever waits. */
+function Held({ held }: { held: HeldChanges }) {
+  const why = changeHoldText(held.reason)
+  return (
+    <div data-hold={held.reason} className="ghv-held">
+      <p className="ghv-held__kicker">{heldLabel(held)}</p>
+      <h3 className="ghv-trouble__title">{why.title}</h3>
+      <p>{why.fix}</p>
+      {why.setting ? <Setting name={why.setting} /> : null}
+      {why.detail ? (
+        <code className="ghv-held__word">
+          <Shown name>{why.detail}</Shown>
+        </code>
+      ) : null}
+    </div>
+  )
+}
+
 /** What needs you: the page's one raised surface, or one line saying nothing does. */
 function NeedsYou({
   query,
   rows,
+  hold,
   reading,
   context,
 }: {
   query: TicketQuery
   /** Its tickets; none before the first answer. */
   rows: readonly WorkTicket[] | undefined
+  /** What waits for a hold that only the owner can end; null while there is no such hold. */
+  hold: ReturnType<typeof useHeldChanges>
   /** GitHub is being read: what was asked by now is on the page. */
   reading: boolean
   context: RowContext
 }) {
   const connected = !context.stale
+  const held = hold?.data
+  const items = !!rows?.length || !!held
+  // Of both reads it takes the answer to say that nothing needs the owner.
+  const failed = [query, hold].find((read) => read?.isError)
   const title = (
-    <h2 id="ghv-needs" className={rows?.length ? 'ghv-heading' : 'sr-only'}>
+    <h2 id="ghv-needs" className={items ? 'ghv-heading' : 'sr-only'}>
       {tShared('webGithub.needsTitle')}
     </h2>
   )
-  if (!rows || (query.isError && !rows.length)) {
+  if (!items && (!rows || failed || hold?.isPending)) {
     return (
       <section aria-labelledby="ghv-needs" data-area="needs" data-state="unknown">
         {title}
-        {query.isError ? (
-          <ReadError title={tShared('webGithub.needsError')} query={query} />
+        {failed ? (
+          <ReadError title={tShared('webGithub.needsError')} query={failed} />
         ) : (
           <Wait label={tShared('webGithub.needsLoading')} />
         )}
       </section>
     )
   }
-  if (!rows.length) {
+  if (!items) {
     const Icon = connected ? Check : CloudOff
     return (
       <section
@@ -187,12 +215,15 @@ function NeedsYou({
         {title}
         {connected ? null : <p className="ghv-note">{tShared('webGithub.needsStale')}</p>}
       </header>
-      {query.isError ? <ReadError title={tShared('webGithub.needsError')} query={query} /> : null}
-      <ul role="list" className="ghv-list">
-        {rows.map((ticket) => (
-          <TicketRow key={ticket.ticketId} ticket={ticket} context={context} />
-        ))}
-      </ul>
+      {failed ? <ReadError title={tShared('webGithub.needsError')} query={failed} /> : null}
+      {held ? <Held held={held} /> : null}
+      {rows?.length ? (
+        <ul role="list" className="ghv-list">
+          {rows.map((ticket) => (
+            <TicketRow key={ticket.ticketId} ticket={ticket} context={context} />
+          ))}
+        </ul>
+      ) : null}
       {query.data?.next ? (
         <Older
           label={tShared('webGithub.olderIn', { group: tShared('webGithub.needsTitle') })}
@@ -228,6 +259,7 @@ function Work({
 
   useWorkLive(visible)
   const status = useWorkStatus()
+  const hold = useHeldChanges(status.data)
   const [stopping, setStopping] = useState<WorkTicket | null>(null)
   // The dialog says what a stop does to the ticket as it is now, so it needs the
   // list the ticket is in, whatever the filter shows.
@@ -304,6 +336,7 @@ function Work({
   const shownRows = (queries: readonly TicketQuery[]) =>
     rowsOf(queries).filter((row) => latest.get(row.ticketId) === row)
   const needs = shownRows([tickets.needs])
+  const count = needs.length + (hold?.data ? 1 : 0)
   const listed = shown.flatMap((group) => groups[group])
   const loading = listed.some((query) => !query.data && !query.isError)
   const failed = listed.find((query) => query.isError)
@@ -363,11 +396,11 @@ function Work({
           <p>{tShared('webGithub.subtitle')}</p>
         </div>
         <div className="ghv-head__state" role="status">
-          {needs.length ? (
+          {count ? (
             <span className="mac-chip" data-tone="warn">
               {tickets.needs.data?.next
-                ? tShared('webGithub.needCountMore', { count: needs.length })
-                : tPlural('webGithub.needCount', needs.length)}
+                ? tShared('webGithub.needCountMore', { count })
+                : tPlural('webGithub.needCount', count)}
             </span>
           ) : null}
           {connected ? null : <span className="mac-chip">{t('github.notConnected')}</span>}
@@ -394,6 +427,7 @@ function Work({
               <NeedsYou
                 query={tickets.needs}
                 rows={tickets.needs.data && needs}
+                hold={hold}
                 reading={status.data?.state === 'ready' && pace === 'reading'}
                 context={context}
               />

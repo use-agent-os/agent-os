@@ -376,7 +376,8 @@ On GitHub:
 
 4. **Ask for something small in an issue.** The ticket on the **GitHub** page goes from
    "The agent is working" to "A change is ready for you to look at", with **Review
-   change**. If it says that changes are held, open it: it names the reason and what to do.
+   change**. If changes are held, the page says so under **Needs you**, with the reason and
+   what to do.
 
 A check starts with little. `HOME` is an empty `/tmp`, and `PATH` has the folders of the
 system only, so name a tool in a virtual environment by its whole path, such as
@@ -476,8 +477,11 @@ and ask again.
 ### When no change is made
 
 While changes are held, a request waits (`change_held`) and goes on by itself
-afterwards. Questions are answered meanwhile, also in the same thread. The opened ticket
-says why and what to do, and `work.status` names the reason in `change`:
+afterwards. Questions are answered meanwhile, also in the same thread. The ticket says why,
+and what to do once you open it. `work.status` names the reason in `change`. Of the reasons
+below, all but `disabled`, `not_available` and `repository_changed` are yours to end: the
+GitHub page says so at its top while a ticket waits, Home, the Inbox and the macOS app
+list it once, and the app notifies you.
 
 | Reason | Fix |
 | --- | --- |

@@ -4,10 +4,11 @@ import { Link, useSearchParams } from 'react-router'
 import { formatNumber, t as tShared } from '@/i18n'
 import '@/i18n/en/webGithub'
 import { Shown } from '@/lib/github/marks'
+import { isHeld } from '@/lib/github/hold'
 import {
   changesWait,
   heldWhy,
-  isHeld,
+  listNote,
   nextStep,
   rowNote,
   stageOf,
@@ -156,8 +157,7 @@ export function TicketRow({ ticket, context }: { ticket: WorkTicket; context: Ro
   const open = context.open === ticket.ticketId
   const thread = threadOf(ticket, repo)
   const needsYou = ticket.stage === 'needs_you'
-  const held = isHeld(ticket, context.status)
-  const said = rowNote(ticket, repo, held)
+  const said = listNote(ticket, repo, context.status, open)
   const login = ticket.openedBy?.trim()
   return (
     <li className="ghv-ticket" data-stage={ticket.stage} data-open={open || undefined}>
@@ -193,7 +193,7 @@ export function TicketRow({ ticket, context }: { ticket: WorkTicket; context: Ro
           ) : null}
           <div className="ghv-meta">
             {needsYou || said?.stage ? null : (
-              <span className="ghv-stage">{stageOf(ticket, held)}</span>
+              <span className="ghv-stage">{stageOf(ticket, isHeld(ticket, context.status))}</span>
             )}
             <span>
               {login ? (

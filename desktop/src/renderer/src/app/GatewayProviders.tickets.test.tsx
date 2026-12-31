@@ -411,6 +411,186 @@ describe('"Nothing needs you"', () => {
   })
 })
 
+describe('a hold of changes that waits for the owner', () => {
+  const queued = (number: number, extra: Partial<WorkTicket> = {}) =>
+    ticket(number, { stage: 'queued', stageReason: 'change_held', ...extra })
+  const holds = (reason: string, extra = {}) =>
+    status({ change: { state: 'blocked', reason }, ...extra })
+  const WAITS = '1 requested change waits for your setup'
+
+  it('is one row, before the tickets, and leads to the page', async () => {
+    work.status = holds('check_command_missing')
+    work.tickets = [failedRun(7), queued(8), queued(9)]
+    await start()
+    expect(names()).toEqual(['2 requested changes wait for your setup', 'acme/site#7 Question 7'])
+    expect(rows()[0]).toHaveTextContent('No check is set up for a change')
+    expect(button()).toHaveAccessibleName('Needs you (2)')
+    fireEvent.click(within(rows()[0]!).getByRole('link'))
+    expect(where.path).toBe('/github')
+    expect(useAttentionPanel.getState().open).toBe(false)
+  })
+
+  it('takes "Nothing needs you" back, and gives it once the hold is over', async () => {
+    work.tickets = [queued(8)]
+    work.status = holds('git_not_found')
+    await start()
+    expect(names()).toEqual([WAITS])
+    expect(list()).not.toHaveTextContent('Nothing needs you')
+    work.status = withChanges()
+    await changed('source')
+    expect(list()).toHaveTextContent('Nothing needs you')
+  })
+
+  it('that could not be read is not taken for none', async () => {
+    rpc.handle('work.status', () => {
+      throw coded('UNAVAILABLE', 'busy')
+    })
+    await start()
+    expect(list()).toHaveTextContent('Can’t tell what needs you')
+    rpc.handle('work.status', () => structuredClone(work.status))
+    fireEvent.click(within(list()).getByRole('button', { name: 'Try again' }))
+    await settled()
+    expect(list()).toHaveTextContent('Nothing needs you')
+  })
+
+  it.each([
+    ['changes are switched off', status()],
+    ['all of GitHub work is held', holds('git_not_found', { state: 'held', reason: 'safe_mode' })],
+    ['the ticket is of another repository', holds('git_not_found', { repo: 'acme/new' })],
+  ])('is neither listed nor told while %s', async (_name, now) => {
+    await start()
+    work.status = now
+    work.tickets = [queued(8)]
+    await changed('source', 'tickets')
+    expect(list()).toHaveTextContent('Nothing needs you')
+    expect(shown).toEqual([])
+  })
+
+  it('is told once, whatever joins it', async () => {
+    work.status = holds('check_command_missing')
+    await start()
+    work.tickets = [queued(8)]
+    await changed()
+    expect(said()).toEqual([[WAITS, 'No check is set up for a change', undefined]])
+    expect(shown[0]!.target).toEqual({ type: 'github' })
+    work.tickets.push(queued(9))
+    await changed()
+    await changed('source')
+    expect(shown).toHaveLength(1)
+  })
+
+  it('is told for another reason, and not again after a restart that finds the same', async () => {
+    work.tickets = [queued(8)]
+    work.status = holds('check_command_missing')
+    await start()
+    expect(shown).toEqual([])
+    // The check is set, and now the machine lacks something. First it was not looked at yet.
+    await drop()
+    work.status = withChanges()
+    await hello()
+    await settled()
+    work.status = holds('cannot_confine')
+    await changed('source')
+    expect(said().map(([, why]) => why)).toEqual([
+      'This machine cannot close the check off from the rest of it',
+    ])
+    await drop()
+    work.status = withChanges()
+    await hello()
+    await settled()
+    work.status = holds('cannot_confine')
+    await changed('source')
+    expect(names()).toEqual([WAITS])
+    expect(shown).toHaveLength(1)
+  })
+
+  it('is told again for the same ticket and reason after a run, and not over a restart', async () => {
+    const one = queued(8)
+    work.tickets = [one]
+    work.status = withChanges()
+    await start()
+    work.status = holds('cannot_confine')
+    await changed('source')
+    expect(said()).toEqual([[WAITS, expect.stringContaining('This machine'), undefined]])
+
+    // Fixed, and the change is written. That is told as any other.
+    work.status = withChanges()
+    const change = { attempt: 2, state: 'ready' as const }
+    move(one, 'needs_you', { stageReason: 'change_ready', attempt: 2, change })
+    await changed('source', 'tickets')
+    expect(shown).toHaveLength(2)
+
+    // Another version is asked for in the same thread, and the machine lacks it again.
+    move(one, 'queued', {
+      stageReason: 'change_held',
+      change: { attempt: 2, state: 'superseded' },
+    })
+    work.status = holds('cannot_confine')
+    await changed('source', 'tickets')
+    expect(shown).toHaveLength(3)
+    expect(said()[2]).toEqual(said()[0])
+
+    // The gateway starts again and looks at its machine once more.
+    await drop()
+    work.status = withChanges()
+    await hello()
+    await settled()
+    work.status = holds('cannot_confine')
+    await changed('source')
+    expect(names()).toEqual([WAITS])
+    expect(shown).toHaveLength(3)
+  })
+
+  it('that waited already is not told after a first read that failed', async () => {
+    work.tickets = [queued(8)]
+    rpc.handle('work.status', () => {
+      throw coded('UNAVAILABLE', 'busy')
+    })
+    await start()
+    work.status = holds('git_not_found')
+    rpc.handle('work.status', () => structuredClone(work.status))
+    await changed('source')
+    expect(names()).toEqual([WAITS])
+    expect(shown).toEqual([])
+  })
+
+  it('is not told of another gateway either while the tickets cannot be read', async () => {
+    const busy = () => {
+      const list = rpc.handlers.get('work.tickets')!
+      rpc.handle('work.tickets', (params: Record<string, unknown>) => {
+        if (params.stage === 'needs_you') throw coded('UNAVAILABLE', 'busy')
+        return list(params)
+      })
+    }
+    busy()
+    await start()
+    await drop()
+    work = gateway()
+    work.status = holds('git_not_found', { repo: 'other/repo', accountLogin: 'other-bot' })
+    work.tickets = [queued(8, { repo: 'other/repo' })]
+    busy()
+    await hello()
+    await settled()
+    expect(names()).toEqual([WAITS])
+    expect(shown).toEqual([])
+  })
+
+  it('is not told of another gateway, nor with details that are switched off', async () => {
+    notifications({ sound: false, preview: false })
+    await start()
+    await drop()
+    work.status = holds('git_not_found', { repo: 'other/repo', accountLogin: 'other-bot' })
+    work.tickets = [queued(8, { repo: 'other/repo' })]
+    await hello()
+    await settled()
+    expect(names()).toEqual([WAITS])
+    expect(shown).toEqual([])
+    work.status = { ...work.status, change: { state: 'blocked', reason: 'cannot_confine' } }
+    await changed('source')
+    expect(said()).toEqual([[WAITS, undefined, undefined]])
+  })
+})
+
 it.each([
   ['an older gateway', ['work.tickets', 'activity.inbox']],
   ['one that does not list its methods', null],
@@ -436,7 +616,8 @@ it('asks for the list and the state once for a connection, and never on a timer'
     await start()
     await act(() => vi.advanceTimersByTimeAsync(20 * 60_000))
     expect(minutes).toBe(20)
-    expect(rpc.asked.sort()).toEqual(['work.status', 'work.tickets'])
+    // The state for two things: which gateway this is, and whether it holds changes.
+    expect(rpc.asked.sort()).toEqual(['work.status', 'work.status', 'work.tickets'])
   } finally {
     vi.useRealTimers()
   }
@@ -740,13 +921,14 @@ describe('a notification', () => {
       await settled()
       await settled()
       expect(asked()).toBe(before)
+      // Each time once more for whether changes are held.
       await changed()
-      expect(asked()).toBe(before + 1)
+      expect(asked()).toBe(before + 2)
       speaks()
       await changed()
-      expect(asked()).toBe(before + 2)
+      expect(asked()).toBe(before + 4)
       await changed()
-      expect(asked()).toBe(before + 2)
+      expect(asked()).toBe(before + 5)
     })
 
     it('does not come when it turns out to be another one', async () => {

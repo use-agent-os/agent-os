@@ -4,10 +4,11 @@ import { Link, useSearchParams } from 'react-router'
 import { formatNumber, t } from '@/i18n'
 import '@/i18n/en/webGithub'
 import { plain } from '@/lib/github/logic'
+import { isHeld } from '@/lib/github/hold'
 import {
   changesWait,
   heldWhy,
-  isHeld,
+  listNote,
   nextStep,
   rowNote,
   stageOf,
@@ -142,8 +143,7 @@ export function TicketRow({ ticket, context }: { ticket: WorkTicket; context: Ro
   const open = context.open === ticket.ticketId
   const thread = threadOf(ticket, repo)
   const needsYou = ticket.stage === 'needs_you'
-  const held = isHeld(ticket, context.status)
-  const said = rowNote(ticket, repo, held)
+  const said = listNote(ticket, repo, context.status, open)
   const login = plain(ticket.openedBy)
   const asked = login ? t('webGithub.askedBy', { login }) : t('webGithub.askedBySomeone')
   return (
@@ -186,7 +186,7 @@ export function TicketRow({ ticket, context }: { ticket: WorkTicket; context: Ro
           ) : null}
           <div className="gh-meta">
             {needsYou || said?.stage ? null : (
-              <span className="gh-stage">{stageOf(ticket, held)}</span>
+              <span className="gh-stage">{stageOf(ticket, isHeld(ticket, context.status))}</span>
             )}
             <span>
               <bdi>{asked}</bdi>

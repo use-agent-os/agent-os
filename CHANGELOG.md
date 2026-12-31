@@ -32,6 +32,14 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
   [`docs/http-api.md`](docs/http-api.md).
 
 ### Fixed
+- **GitHub page: a requested change that waits for your setup needs you.** While
+  changes are held for a reason only you can end, such as a missing
+  `check_command`, the page said "Nothing needs you" and named the reason only in
+  the opened ticket. The web console and the macOS app now say it once at the top
+  of the page, with why and what to do, and the closed ticket names the reason.
+  Home, the Inbox and the app's **Needs you** have one entry for it, and the app
+  sends one notification. See
+  [`docs/github-work.md`](docs/github-work.md#when-no-change-is-made).
 - **`senior-unilp-manager`: an RPC provider's key stays out of error messages.**
   When a provider's refusal repeated the RPC URL or its key, `lp_read.py`,
   `lp_write.py` and `ratchet.py` printed it as it came, into the transcript and

@@ -4,10 +4,11 @@ import { describe, expect, it } from 'vitest'
 import { FakeRpc } from '@/test/fake-rpc'
 import { FakeWork, status, ticket } from '@/test/github-work'
 import { providersFor } from '@/test/providers'
+import { isHeld } from './hold'
 import {
   changesWait,
   heldWhy,
-  isHeld,
+  listNote,
   nextStep,
   rowNote,
   stageOf,
@@ -15,6 +16,7 @@ import {
   threadOf,
 } from './tickets'
 import { olderOf, rowsOf, useAllTickets } from './use-tickets'
+import { useHeldChanges } from './use-work'
 import { ticketWhy } from './words'
 
 const HERE = 'acme/site'
@@ -163,6 +165,26 @@ describe('a change that waits because changes are held', () => {
     },
   )
 
+  it('names the reason on the closed row; the opened one has it in full below', () => {
+    const now = held('check_command_missing')
+    const why = 'Held: No check is set up for a change'
+    expect(listNote(queued, HERE, now, false)).toEqual({ stage: 'Waiting for a run', why })
+    expect(listNote(approved, HERE, now, false)).toEqual({
+      stage: 'The approved change waits',
+      why,
+    })
+    expect(listNote(queued, HERE, held('disabled'), false)!.why).toBe(
+      'Held: Changing code on request is turned off',
+    )
+    for (const one of [queued, approved])
+      expect(listNote(one, HERE, now, true)).toEqual(rowNote(one, HERE, true))
+    // All of GitHub work is held: the page says why, above the tickets.
+    const all = { state: 'held', reason: 'safe_mode', change: now.change } as const
+    expect(listNote(queued, HERE, status(all), false)).toEqual(rowNote(queued, HERE, true))
+    const failed = ticket(7, { stage: 'needs_you', stageReason: 'run_failed' })
+    expect(listNote(failed, HERE, now, false)).toEqual(rowNote(failed, HERE))
+  })
+
   it('says nothing where no change waits, or something else is in the way', () => {
     const { change } = held('cannot_confine')
     expect(heldWhy(queued, undefined)).toBeNull()
@@ -254,5 +276,21 @@ describe('the lists of tickets', () => {
     expect(olderOf(Object.values(result.current))).toEqual([result.current.answered])
     rerender({ all: true })
     await waitFor(() => expect(new Set(read()).size).toBe(6))
+  })
+})
+
+describe('what waits for a hold of changes', () => {
+  it('is not read to the end for a page that is gone', async () => {
+    const rpc = new FakeRpc()
+    let answer!: (value: unknown) => void
+    rpc.handle('work.tickets', () => new Promise((resolve) => (answer = resolve)))
+    const { wrapper } = providersFor(rpc)
+    const now = status({ change: { state: 'blocked', reason: 'git_not_found' } })
+    const { unmount } = renderHook(() => useHeldChanges(now), { wrapper })
+    await waitFor(() => expect(rpc.callsTo('work.tickets')).toHaveLength(1))
+    unmount()
+    answer({ tickets: [], nextCursor: '5:5' })
+    await new Promise((done) => setTimeout(done, 20))
+    expect(rpc.callsTo('work.tickets')).toHaveLength(1)
   })
 })

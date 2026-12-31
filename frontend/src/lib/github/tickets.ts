@@ -1,11 +1,11 @@
 import { t } from '@/i18n'
 import '@/i18n/en/webGithub'
 import type { WorkStatusResult, WorkTicket } from '@/lib/protocol/work.generated'
+import { isHeld, publishes } from './hold'
 import { plain, threadName } from './logic'
 import {
   changeHoldText,
   errorText,
-  publishes,
   replyTrouble,
   stageText,
   ticketWhy,
@@ -82,16 +82,6 @@ export const changesWait = (status: WorkStatusResult | undefined): boolean =>
   status?.change.state === 'blocked' && status.change.reason !== 'not_available'
 
 /**
- * Whether changes are held, alone or with all of GitHub work, and one of this ticket waits
- * for that: to be written, or to be published.
- */
-export function isHeld(ticket: WorkTicket, status: WorkStatusResult | undefined): boolean {
-  const here = ticket.repo.toLowerCase() === status?.repo?.toLowerCase()
-  const waits = ticket.stageReason === 'change_held' || publishes(ticket)
-  return here && waits && status?.change.state !== 'ready'
-}
-
-/**
  * Why, and what to do about it. Null while all of GitHub work is held, as the page says that
  * once, above the tickets.
  */
@@ -101,6 +91,22 @@ export const heldWhy = (
 ): FixText | null =>
   status && !status.reason && isHeld(ticket, status) ? changeHoldText(status.change.reason) : null
 
+/**
+ * {@link rowNote} for a row in the list. A closed one names what holds the change of its
+ * ticket; an opened one says that in full below.
+ */
+export function listNote(
+  ticket: WorkTicket,
+  repo: string | null,
+  status: WorkStatusResult | undefined,
+  open: boolean,
+): RowNote | null {
+  const held = isHeld(ticket, status)
+  const why = open ? null : heldWhy(ticket, status)
+  if (!why) return rowNote(ticket, repo, held)
+  return { stage: stageOf(ticket, held), why: t('webGithub.whyHeld', { why: why.title }) }
+}
+
 /** What a run can fail with, one for an answer and one for a change alike. */
 const RUN_FAILED = /^(timed_out|run_failed|no_answer|interrupted)$/
 /** What a reply can fail with. */
@@ -109,7 +115,7 @@ const REPLY_FAILED = /^(delivery_timeout|reply_.*)$/
 /**
  * The next step in full, for a ticket that is opened; null where there is none to say.
  * *waits*: {@link changesWait}. The gateway does not say of a ticket whether one waits there.
- * *held*: {@link isHeld}.
+ * *held*: `isHeld`.
  */
 export function nextStep(
   ticket: WorkTicket,

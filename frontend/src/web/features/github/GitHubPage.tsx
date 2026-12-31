@@ -17,9 +17,12 @@ import {
 import { threadOf } from '@/lib/github/tickets'
 import { useKeepFocus } from '@/lib/github/use-keep-focus'
 import { olderOf, rowsOf, useAllTickets, type TicketQuery } from '@/lib/github/use-tickets'
-import { useEvents, useWorkLive, useWorkStatus } from '@/lib/github/use-work'
+import { useEvents, useHeldChanges, useWorkLive, useWorkStatus } from '@/lib/github/use-work'
+import { heldLabel } from '@/lib/github/waiting'
+import { changeHoldText } from '@/lib/github/words'
 import type { WorkTicket } from '@/lib/protocol/work.generated'
 import { useNow } from '@/lib/useNow'
+import type { HeldChanges } from '@/lib/waiting-tickets'
 import { Badge } from '@/web/components/ui/badge'
 import { Card } from '@/web/components/ui/card'
 import { PageHeader } from '@/web/components/ui/page-header'
@@ -36,7 +39,7 @@ import { useDocumentVisible } from '@/web/shell/session-data'
 import { useDisplayedConnection } from '@/web/shell/use-displayed-connection'
 import '@/web/styles/page-github.css'
 import { Decisions, RECENT } from './Decisions'
-import { Older, ReadError } from './parts'
+import { Older, ReadError, Setting } from './parts'
 import { Setup } from './Setup'
 import { Source } from './Source'
 import { StopDialog } from './StopDialog'
@@ -54,10 +57,25 @@ import { useUnlockBar } from './use-unlock'
 /** Times on the page are relative: how often they move. */
 const TICK_MS = 5_000
 
+/** What holds changes until the owner does something about it: said once, whatever waits. */
+function Held({ held }: { held: HeldChanges }) {
+  const why = changeHoldText(held.reason)
+  return (
+    <div data-hold={held.reason} className="gh-held">
+      <p className="gh-notice-kicker">{heldLabel(held)}</p>
+      <h3 className="gh-notice-title">{why.title}</h3>
+      <p>{why.fix}</p>
+      {why.setting ? <Setting name={why.setting} /> : null}
+      {why.detail ? <code className="gh-command">{plain(why.detail)}</code> : null}
+    </div>
+  )
+}
+
 /** What needs you: the page's one raised surface, or one line saying nothing does. */
 function NeedsYou({
   query,
   rows,
+  hold,
   connected,
   reading,
   context,
@@ -65,22 +83,28 @@ function NeedsYou({
   query: TicketQuery
   /** Its tickets; none before the first answer. */
   rows: readonly WorkTicket[] | undefined
+  /** What waits for a hold that only the owner can end; null while there is no such hold. */
+  hold: ReturnType<typeof useHeldChanges>
   connected: boolean
   /** GitHub is being read: what was asked by now is on the page. */
   reading: boolean
   context: RowContext
 }) {
+  const held = hold?.data
+  const items = !!rows?.length || !!held
+  // Of both reads it takes the answer to say that nothing needs the owner.
+  const failed = [query, hold].find((read) => read?.isError)
   const title = (
-    <h2 id="gh-needs" className={rows?.length ? 'gh-needs-title' : 'sr-only'}>
+    <h2 id="gh-needs" className={items ? 'gh-needs-title' : 'sr-only'}>
       {t('webGithub.needsTitle')}
     </h2>
   )
-  if (!rows || (query.isError && !rows.length)) {
+  if (!items && (!rows || failed || hold?.isPending)) {
     return (
       <section aria-labelledby="gh-needs" data-area="needs" data-state="unknown">
         {title}
-        {query.isError ? (
-          <ReadError title={t('webGithub.needsError')} query={query} />
+        {failed ? (
+          <ReadError title={t('webGithub.needsError')} query={failed} />
         ) : (
           <LoadingRegion label={t('webGithub.needsLoading')}>
             <Skeleton className="h-9 max-w-xs" />
@@ -89,7 +113,7 @@ function NeedsYou({
       </section>
     )
   }
-  if (!rows.length) {
+  if (!items) {
     return (
       <section
         aria-labelledby="gh-needs"
@@ -132,12 +156,15 @@ function NeedsYou({
           {title}
           {connected ? null : <p className="gh-note">{t('webGithub.needsStale')}</p>}
         </header>
-        {query.isError ? <ReadError title={t('webGithub.needsError')} query={query} /> : null}
-        <ul role="list" className="gh-list">
-          {rows.map((ticket) => (
-            <TicketRow key={ticket.ticketId} ticket={ticket} context={context} />
-          ))}
-        </ul>
+        {failed ? <ReadError title={t('webGithub.needsError')} query={failed} /> : null}
+        {held ? <Held held={held} /> : null}
+        {rows?.length ? (
+          <ul role="list" className="gh-list">
+            {rows.map((ticket) => (
+              <TicketRow key={ticket.ticketId} ticket={ticket} context={context} />
+            ))}
+          </ul>
+        ) : null}
         {query.data?.next ? (
           <Older
             label={t('webGithub.olderIn', { group: t('webGithub.needsTitle') })}
@@ -160,6 +187,7 @@ export function GitHubPage() {
 
   useWorkLive(visible)
   const status = useWorkStatus()
+  const hold = useHeldChanges(status.data)
   const [stopping, setStopping] = useState<WorkTicket | null>(null)
   // The dialog says what a stop does to the ticket as it is now, so it needs the
   // list the ticket is in, whatever the filter shows.
@@ -240,6 +268,7 @@ export function GitHubPage() {
     [tickets.needs, ...listed].every((query) => query.data && !query.isError) &&
     ![...needs, ...shownRows(listed)].some((ticket) => ticket.ticketId === open)
 
+  const count = needs.length + (hold?.data ? 1 : 0)
   const code = errorCode(status.error)
   const header = (
     <PageHeader
@@ -247,11 +276,11 @@ export function GitHubPage() {
       description={t('webGithub.subtitle')}
       badge={
         <>
-          {needs.length ? (
+          {count ? (
             <Badge tone="warn" dot>
               {tickets.needs.data?.next
-                ? t('webGithub.needCountMore', { count: needs.length })
-                : tPlural('webGithub.needCount', needs.length)}
+                ? t('webGithub.needCountMore', { count })
+                : tPlural('webGithub.needCount', count)}
             </Badge>
           ) : null}
           {!connected && status.data ? <StaleBadge /> : null}
@@ -351,6 +380,7 @@ export function GitHubPage() {
                 <NeedsYou
                   query={tickets.needs}
                   rows={tickets.needs.data && needs}
+                  hold={hold}
                   connected={connected}
                   reading={status.data?.state === 'ready' && pace === 'reading'}
                   context={context}

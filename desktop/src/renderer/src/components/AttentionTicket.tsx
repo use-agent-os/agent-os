@@ -2,8 +2,9 @@ import { Link } from 'react-router'
 import { t as tShared } from '@/i18n'
 import '@/i18n/en/webGithub'
 import { Shown } from '@/lib/github/marks'
-import { ticketLabel, ticketLine } from '@/lib/github/waiting'
+import { heldLabel, heldLine, ticketLabel, ticketLine } from '@/lib/github/waiting'
 import { waitingGlyph } from '@/lib/github/words'
+import type { HeldChanges } from '@/lib/waiting-tickets'
 import { StatusGlyph, activityStateLabel } from '@/views/activity/StatusGlyph'
 import { t } from '~/i18n'
 import {
@@ -21,6 +22,7 @@ import {
  */
 export function AttentionTicket({ item, onNavigate }: TicketRowProps) {
   const changes = useGitHubNeeds((s) => s.changes)
+  if (item.held) return <Held held={item.held} onNavigate={onNavigate} />
   if (!item.ticket) return null
   const ticket = shownTicket(item.ticket, changes)
   const state = waitingGlyph(ticket)
@@ -50,6 +52,28 @@ export function AttentionTicket({ item, onNavigate }: TicketRowProps) {
           </span>
         </span>
         <span className="attn__detail">{ticketLine(ticket)}</span>
+      </Link>
+    </article>
+  )
+}
+
+/** Changes that wait for the owner's setup: one row for all of them. The page has what to do. */
+function Held({ held, onNavigate }: { held: HeldChanges; onNavigate: () => void }) {
+  const label = heldLabel(held)
+  return (
+    <article
+      className="attn__item attn__item--link"
+      data-tone="warn"
+      data-kind="github"
+      aria-label={label}
+    >
+      <Link to="/github" title={label} className="attn__open" onClick={onNavigate}>
+        <span className="attn__item-head">
+          <StatusGlyph state="needs_you" label={activityStateLabel('needs_you')} />
+          <span className="attn__kind">{t('sidebar.github')}</span>
+          <span className="attn__item-title">{label}</span>
+        </span>
+        <span className="attn__detail">{heldLine(held)}</span>
       </Link>
     </article>
   )
