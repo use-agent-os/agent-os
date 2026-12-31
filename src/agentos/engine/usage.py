@@ -508,6 +508,22 @@ def _ensure_usage_records(conn: sqlite3.Connection) -> None:
         )
 
 
+def _saved_missed_slots(conn: sqlite3.Connection, low_ms: int, high_ms: int) -> list[int]:
+    """The quarter hours in ``low_ms``..``high_ms`` (exclusive) the file has lost rows for."""
+    # Absent from a file that could not be written when the gateway started.
+    if not conn.execute(
+        "SELECT 1 FROM sqlite_master WHERE name = 'missed_usage_records'"
+    ).fetchone():
+        return []
+    return [
+        slot
+        for (slot,) in conn.execute(
+            "SELECT slot FROM missed_usage_records WHERE slot >= ? AND slot < ?",
+            (low_ms // _DAY_SLOT_MS, high_ms // _DAY_SLOT_MS),
+        )
+    ]
+
+
 def _create_usage_records(path: str) -> None:
     """Open ``path`` (creating the file) and give it the ``usage_records`` schema."""
     conn = sqlite3.connect(path)
@@ -2059,6 +2075,22 @@ class UsageTracker:
         )
         return int(first) if first is not None else None
 
+    def missed_calls(self, *, start_date: str | None = None, end_date: str | None = None) -> bool:
+        """Whether a call made in the range (UTC days, as in ``query_usage``) has its row lost.
+
+        Only the time of a lost row is kept, so this cannot be narrowed to a
+        session, agent, channel, tool or skill. False without a ``db_path``.
+        """
+        if self._records is None:
+            return False
+        low_ms, last_ms = self._date_bounds_ms(start_date, end_date)
+        high_ms = last_ms + 1
+        # Taken before the file is read: one saved in between is then in both.
+        unsaved = self._records.missed_slots()
+        if any(low_ms <= slot * _DAY_SLOT_MS < high_ms for slot in unsaved):
+            return True
+        return bool(self._read_records(lambda conn: _saved_missed_slots(conn, low_ms, high_ms)))
+
     def daily_usage(self, *, start: date, end: date, tz: tzinfo) -> dict[str, Any] | None:
         """Usage from ``usage_records`` for ``start``..``end``, days cut at midnight in ``tz``.
 
@@ -2131,17 +2163,7 @@ class UsageTracker:
             ).fetchone()
             (recorded_since,) = conn.execute("SELECT MIN(created_at) FROM usage_records").fetchone()
             missed = {day_of(slot) for slot in unsaved}
-            # Absent from a file that could not be written when the gateway started.
-            if conn.execute(
-                "SELECT 1 FROM sqlite_master WHERE name = 'missed_usage_records'"
-            ).fetchone():
-                missed.update(
-                    day_of(slot)
-                    for (slot,) in conn.execute(
-                        "SELECT slot FROM missed_usage_records WHERE slot >= ? AND slot < ?",
-                        (low_ms // _DAY_SLOT_MS, high_ms // _DAY_SLOT_MS),
-                    )
-                )
+            missed.update(day_of(slot) for slot in _saved_missed_slots(conn, low_ms, high_ms))
             return {
                 "days": [
                     {"date": key, **_usage_sums(tuple(sums)), "missedCalls": key in missed}

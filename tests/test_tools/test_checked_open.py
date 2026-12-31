@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import base64
 import io
+import json
 import os
 import zipfile
 from collections.abc import Callable, Iterator
@@ -15,8 +16,8 @@ import pytest
 from PIL import Image
 from reportlab.pdfgen import canvas
 
+from agentos.tools.builtin import artifacts, flow_authoring, media, memory_tools
 from agentos.tools.builtin import filesystem as fs
-from agentos.tools.builtin import flow_authoring, media, memory_tools
 from agentos.tools.builtin import patch as patch_tool
 from agentos.tools.read_tracking import record_file_seen
 from agentos.tools.registry import ToolRegistry
@@ -412,3 +413,79 @@ async def test_edits_keep_the_errors_of_a_directory_and_of_bad_text(
         await _edit_file("docs", "inside", "x")
     with pytest.raises((IsADirectoryError, PermissionError), match="Update File: docs"):
         await _apply_patch(_update("docs"))
+
+
+@pytest.fixture
+def published(workspace: Path) -> Callable[[], list[bytes]]:
+    """Gives the turn an artifact store; the call returns what is in it."""
+    ctx = current_tool_context.get()
+    assert ctx is not None
+    media_root = workspace.parent / "media"
+    ctx.artifact_media_root = str(media_root)
+    ctx.artifact_session_id = "s"
+    ctx.session_key = "agent:main:cli:s"
+    return lambda: [
+        path.read_bytes()
+        for path in media_root.rglob("*")
+        if path.is_file() and path.name != "meta.json"
+    ]
+
+
+@pytest.mark.parametrize("swapped", ["directory", "file"])
+async def test_publish_artifact_refuses_what_is_swapped_after_the_check(
+    workspace: Path,
+    published: Callable[[], list[bytes]],
+    monkeypatch: pytest.MonkeyPatch,
+    swapped: str,
+    way: str,
+) -> None:
+    if way == "compare":  # Windows has no flag for it either
+        flags = checked_open._FILE_FLAGS & ~getattr(os, "O_NOFOLLOW", 0)
+        monkeypatch.setattr(checked_open, "_FILE_FLAGS", flags)
+    is_file = Path.is_file
+
+    def check_then_swap(path: Path) -> bool:
+        found = is_file(path)
+        monkeypatch.setattr(Path, "is_file", is_file)
+        if swapped == "directory":
+            _swap_parent(workspace)
+        else:
+            path.unlink()
+            path.symlink_to(workspace.parent / "outside" / "deep" / "a.txt")
+        return found
+
+    monkeypatch.setattr(Path, "is_file", check_then_swap)
+    with pytest.raises(ToolError, match="docs/deep/a.txt changed while it was being read") as exc:
+        await artifacts.publish_artifact("docs/deep/a.txt")
+    assert "outside" not in str(exc.value)
+    assert published() == []
+
+
+async def test_publish_artifact_stores_the_bytes_it_hashed(
+    workspace: Path,
+    published: Callable[[], list[bytes]],
+    monkeypatch: pytest.MonkeyPatch,
+    way: str,
+) -> None:
+    """The file is replaced between the look for an earlier copy and the store."""
+    find = artifacts.ArtifactStore.find_existing_ref
+
+    def find_then_replace(*args: Any, **kwargs: Any) -> Any:
+        found = find(*args, **kwargs)
+        (workspace / "docs" / "deep" / "a.txt").write_bytes(b"replaced\n")
+        return found
+
+    monkeypatch.setattr(artifacts.ArtifactStore, "find_existing_ref", find_then_replace)
+    before = (workspace / "docs" / "deep" / "a.txt").read_bytes()
+    answer = json.loads(await artifacts.publish_artifact("docs/deep/a.txt"))
+    assert answer["status"] == "published"
+    assert published() == [before]
+
+
+async def test_publish_artifact_follows_links_that_were_there_before(
+    workspace: Path, published: Callable[[], list[bytes]], way: str
+) -> None:
+    (workspace / "dir-link").symlink_to(workspace / "docs", target_is_directory=True)
+    answer = json.loads(await artifacts.publish_artifact("dir-link/deep/a.txt"))
+    assert answer["status"] == "published"
+    assert len(published()) == 1

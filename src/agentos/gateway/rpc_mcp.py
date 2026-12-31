@@ -27,6 +27,10 @@ from agentos.mcp.types import MCPServerConfig
 
 _d = get_dispatcher()
 
+# How long a sign-in waits for the browser to come back. A page the user closed
+# never does, and the flow holds a task, a client and its state until then.
+OAUTH_CALLBACK_TIMEOUT_SECONDS = 600.0
+
 
 @dataclass
 class _PendingOAuth:
@@ -130,7 +134,7 @@ async def _authenticate_and_activate(ctx: RpcContext, flow: _PendingOAuth) -> li
             flow.auth_url.set_result(url)
 
     async def callback_handler() -> tuple[str, str | None]:
-        return await flow.callback
+        return await asyncio.wait_for(flow.callback, OAUTH_CALLBACK_TIMEOUT_SECONDS)
 
     try:
         client = MCPStreamableHTTPClient(
@@ -148,6 +152,12 @@ async def _authenticate_and_activate(ctx: RpcContext, flow: _PendingOAuth) -> li
             _pending_by_state.pop(flow.state, None)
         if _pending_by_server.get(flow.server_name) is flow:
             _pending_by_server.pop(flow.server_name, None)
+
+
+def _flow_ended(task: asyncio.Task[list[str]]) -> None:
+    """Take the error of a flow nobody waits for, or asyncio logs it as never retrieved."""
+    if not task.cancelled():
+        task.exception()
 
 
 async def _authenticated(config: MCPServerConfig) -> bool:
@@ -266,6 +276,7 @@ async def _handle_mcp_oauth_start(params: dict | None, ctx: RpcContext) -> dict[
     )
     _pending_by_server[name] = flow
     flow.task = asyncio.create_task(_authenticate_and_activate(ctx, flow))
+    flow.task.add_done_callback(_flow_ended)
 
     auth_wait = asyncio.create_task(asyncio.wait_for(asyncio.shield(flow.auth_url), 20.0))
     done, _ = await asyncio.wait({auth_wait, flow.task}, return_when=asyncio.FIRST_COMPLETED)
@@ -296,31 +307,39 @@ async def _handle_mcp_oauth_complete(params: dict | None, ctx: RpcContext) -> di
     values = params or {}
     code = str(values.get("code") or "").strip()
     state = str(values.get("state") or "").strip()
-    if not code or not state:
-        raise ValueError("params.code and params.state are required")
+    # The provider sent the browser back without a code, e.g. access_denied.
+    refused = not code and bool(str(values.get("error") or "").strip())
+    if not state or not (code or refused):
+        raise ValueError("params.state and params.code (or params.error) are required")
     flow = _pending_by_state.get(state)
-    if flow is None or flow.task is None:
+    if flow is None or flow.task is None or (refused and flow.callback.done()):
         raise ValueError("OAuth authorization is no longer pending")
+    if refused:
+        flow.task.cancel()
+        # Wait for its cleanup; how the flow ended is what the caller just said.
+        await asyncio.wait({flow.task}, timeout=60.0)
+        return {"connected": False, "authorizationRequired": True, "tools": []}
     if not flow.callback.done():
         flow.callback.set_result((code, state))
-    try:
-        tools = await asyncio.wait_for(flow.task, 60.0)
-    finally:
-        _pending_by_state.pop(state, None)
-        _pending_by_server.pop(flow.server_name, None)
+    # The task drops its own entries as it ends, on a timeout or an error too.
+    tools = await asyncio.wait_for(flow.task, 60.0)
     return {"connected": True, "authorizationRequired": False, "tools": tools}
 
 
 @_d.method("mcp.oauth.clear")
 async def _handle_mcp_oauth_clear(params: dict | None, ctx: RpcContext) -> dict[str, Any]:
     _require_operator(ctx, "mcp.oauth.clear")
-    name = str((params or {}).get("name") or "").strip()
+    values = params or {}
+    name = str(values.get("name") or "").strip()
     if not name:
         raise ValueError("params.name is required")
-    entry = _server_entry(ctx, name)
-    config = _runtime_config(ctx, entry)
-    if config.url:
-        FileOAuthStorage(config.name, config.url, config.state_dir).clear()
+    # A sign-in is stored by name and URL. A client that removed, renamed or
+    # re-pointed a server passes the URL it had, as the entry is gone by now.
+    url = str(values.get("url") or "") or _server_entry(ctx, name).url
+    if ctx.config is None:
+        raise ValueError("No config available")
+    if url:
+        FileOAuthStorage(name, url, ctx.config.state_dir).clear()
     _forget_supervision(name)
     if ctx.tool_registry is not None:
         await mcp_discovery.disconnect_and_unregister(name, ctx.tool_registry)

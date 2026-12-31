@@ -179,7 +179,9 @@ start raised, e.g. no network at login) or `stale-socket` (no inbound event
 for 30 minutes on a socket or polling transport), at most once per two sweeps
 each. A Telegram channel with polling reads `disconnected` when its polls have
 failed for 30 seconds. It keeps polling and comes back by itself, so the sweep
-restarts it only after 30 minutes without an inbound event, as before.
+restarts it only after 30 minutes without an inbound event, as before. The same
+holds for a Discord channel that is reconnecting: it reads `disconnected` from
+its first failed attempt until Discord accepts the login again.
 
 A restart that fails — the network is not back yet right after a wake — never
 leaves the channel stopped: the gateway retries the start with backoff

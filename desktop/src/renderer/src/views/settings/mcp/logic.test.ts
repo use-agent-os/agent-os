@@ -1,7 +1,10 @@
 import { describe, expect, it } from 'vitest'
+import { createServerDraft } from '@/views/mcp/logic'
 import {
   applyDraft,
   draftPatches,
+  draftProblem,
+  editFromForm,
   EMPTY_DRAFT,
   followUps,
   hasDuplicateNames,
@@ -66,7 +69,7 @@ describe('the staged draft', () => {
     expect(pruneDraft(SAVED, { ...same, removed: ['gone'], revision: 'r1' })).toBe(EMPTY_DRAFT)
     expect(isDirty(EMPTY_DRAFT)).toBe(false)
     const kept = pruneDraft(SAVED, { ...same, switches: { files: false }, revision: 'r1' })
-    expect(kept).toEqual({ enabled: null, switches: { files: false }, removed: [], revision: 'r1' })
+    expect(kept).toEqual({ ...EMPTY_DRAFT, switches: { files: false }, revision: 'r1' })
   })
 
   it('keeps what someone else changed since', () => {
@@ -83,18 +86,115 @@ describe('the staged draft', () => {
     expect(plan({ switches: { files: false, docs: true } })).toEqual({
       disconnect: ['files'],
       connect: ['docs'],
+      forget: {},
     })
-    expect(plan({ enabled: false })).toEqual({ disconnect: ['files'], connect: [] })
-    expect(plan({ removed: ['docs'] })).toEqual({ disconnect: ['docs'], connect: [] })
+    expect(plan({ enabled: false })).toEqual({
+      disconnect: ['files'],
+      connect: [],
+      forget: {},
+    })
+    expect(plan({ removed: ['docs'] })).toEqual({
+      disconnect: ['docs'],
+      connect: [],
+      forget: { docs: DOCS.url },
+    })
     expect(followUps({ ...SAVED, enabled: false }, { ...EMPTY_DRAFT, enabled: true })).toEqual({
       disconnect: [],
       connect: ['files'],
+      forget: {},
     })
   })
 
   it('knows when a name does not tell two servers apart', () => {
     expect(hasDuplicateNames(SAVED.servers)).toBe(false)
     expect(hasDuplicateNames([FILES, { ...DOCS, name: 'files' }])).toBe(true)
+  })
+})
+
+describe('a server from the form', () => {
+  const form = (server: McpServer, change: object = {}) => ({
+    ...createServerDraft({ ...server, originalName: server.name }),
+    ...change,
+  })
+  const extra = { ...FILES, connect_timeout_seconds: 20, from_later: { a: 1 } } as McpServer
+
+  it('changes nothing when it is applied as it was opened', () => {
+    for (const server of [FILES, DOCS, extra]) expect(editFromForm(form(server))).toEqual({})
+  })
+
+  it('writes the changed field and every other one as it was read', () => {
+    const edits = { files: editFromForm(form(extra, { command: 'bunx' })) }
+    expect(edits.files).toEqual({ command: 'bunx' })
+    const saved = { enabled: true, servers: [extra, DOCS] }
+    expect(draftPatches(saved, { ...EMPTY_DRAFT, edits })).toEqual({
+      'mcp.servers': [{ ...extra, command: 'bunx' }, DOCS],
+    })
+  })
+
+  it('goes on top of what someone else changed since, and of its own switch', () => {
+    const edits = { files: editFromForm(form(FILES, { timeout: '60' })) }
+    const newer = { enabled: true, servers: [{ ...FILES, args: ['new'] }, DOCS] }
+    const draft = { ...EMPTY_DRAFT, edits, switches: { files: false } }
+    expect(applyDraft(newer, draft).servers[0]).toEqual({
+      ...FILES,
+      args: ['new'],
+      enabled: false,
+      tool_timeout_seconds: 60,
+    })
+  })
+
+  it('is dropped once the saved settings have it, or no longer have the server', () => {
+    const edits = { files: { command: 'npx' }, gone: { command: 'x' } }
+    expect(pruneDraft(SAVED, { ...EMPTY_DRAFT, edits, revision: 'r1' })).toBe(EMPTY_DRAFT)
+    const both = { ...EMPTY_DRAFT, edits: { docs: { name: 'x' } }, removed: ['docs'] }
+    expect(pruneDraft(SAVED, both).edits).toEqual({})
+  })
+
+  it('is not renamed in the save that removes another server', () => {
+    const rename = { ...EMPTY_DRAFT, edits: { files: { name: 'disk' } } }
+    expect(draftProblem(SAVED, rename)).toBeNull()
+    expect(draftProblem(SAVED, { ...rename, removed: ['docs'] })).toBe('mixed')
+    const change = { ...EMPTY_DRAFT, edits: { files: { command: 'x' } }, removed: ['docs'] }
+    expect(draftProblem(SAVED, change)).toBeNull()
+  })
+
+  it('takes no name that a saved server has, nor one twice', () => {
+    const swap = { files: { name: 'docs' }, docs: { name: 'files' } }
+    expect(draftProblem(SAVED, { ...EMPTY_DRAFT, edits: swap })).toBe('name')
+    const added = [{ ...FILES, name: 'disk' }]
+    expect(draftProblem(SAVED, { ...EMPTY_DRAFT, added })).toBeNull()
+    expect(draftProblem(SAVED, { ...EMPTY_DRAFT, added, edits: { files: { name: 'disk' } } })).toBe(
+      'name',
+    )
+    expect(draftProblem(SAVED, { ...EMPTY_DRAFT, added: [FILES], removed: ['files'] })).toBe('name')
+  })
+
+  it('replaces the connection of an enabled one, under its new name if it has one', () => {
+    const plan = (draft: object) => followUps(SAVED, { ...EMPTY_DRAFT, ...draft })
+    expect(plan({ edits: { files: { command: 'x' } } })).toEqual({
+      disconnect: ['files'],
+      connect: ['files'],
+      forget: {},
+    })
+    expect(plan({ edits: { files: { name: 'disk' } } })).toEqual({
+      disconnect: ['files'],
+      connect: ['disk'],
+      forget: {},
+    })
+    expect(plan({ edits: { docs: { url: 'https://x.example' } } })).toEqual({
+      disconnect: ['docs'],
+      connect: [],
+      forget: { docs: DOCS.url },
+    })
+    expect(plan({ edits: { docs: { name: 'manual' } } })).toMatchObject({
+      forget: { docs: DOCS.url },
+    })
+    expect(plan({ edits: { docs: { tool_timeout_seconds: 5 } } })).toMatchObject({ forget: {} })
+    expect(plan({ added: [{ ...FILES, name: 'disk' }] })).toEqual({
+      disconnect: [],
+      connect: ['disk'],
+      forget: {},
+    })
   })
 })
 

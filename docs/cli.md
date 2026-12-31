@@ -118,9 +118,11 @@ For the [OpenAI-compatible API](http-api.md), set `model_override_allowlist`
 in `[gateway.http]` to restrict `X-AgentOS-Model` to exact provider model IDs.
 Omit it to allow all listed models or use `[]` to disable header overrides.
 
-`agentos gateway api-key <name> [--json]` makes an API key for those
+`agentos gateway api-key <name> [--agent <id>] [--json]` makes an API key for those
 endpoints: it prints the key once and the `[[gateway.http.api_keys]]` entry
 (name and hash) to add to the gateway's config, and writes nothing itself.
+`--agent` (repeatable) limits the key to those agents; without it the key reaches
+every agent.
 Apply the entry with `agentos config reload`.
 
 `agentos gateway status` (and `--json`) reports **both** the installed CLI
@@ -411,8 +413,15 @@ installed, installs the **published PyPI release** of
 success (a "successful" upgrade that leaves the daemon on old code is the
 common upgrade regret). Like `agentos gateway restart`, it looks at the port the
 running gateway listens on, and keeps that port and the host it was started on.
-When a gateway runs but does not answer there, the upgrade is installed and the command exits 1 instead of
+A gateway that `agentos gateway start` started and that no longer answers is restarted too.
+When another gateway runs but does not answer there, the upgrade is installed and the command exits 1 instead of
 saying that there is nothing to restart.
+
+A running gateway that was started with another `--config` than the one the
+upgrade targets is never stopped or restarted. The command names that config,
+prints the `agentos gateway restart --config ...` to run and exits 1. On
+Windows, where a running gateway keeps the installed files locked, it says so
+and exits 1 before it installs anything.
 
 The restart, version check and data check run in a fresh interpreter on the
 newly installed code: the `agentos upgrade` process itself still holds the old
@@ -2561,7 +2570,10 @@ totals"; `--json` carries the same as `source` (`records` or
 breakdown rows come back, most recent first; `--limit <n>` (1–5000) changes
 the cap. When more rows match, `--json` carries `truncated: true`, the table
 says so underneath, and CSV/export warn on stderr; the total still covers
-every matching row. If `usage.db`
+every matching row. When a call in the date range could not be recorded, the
+total reads "at least $…", a line under the table (on stderr for CSV) says that
+the figures may be too low, and `--json` carries `missedCalls: true`, whichever
+other filter is set. If `usage.db`
 cannot be read the command fails (`usage.history_unavailable`) rather than
 show lifetime totals; a corrupt `usage.db` is instead renamed to
 `usage.db.corrupt-<UTC time>` and a new one started (see
@@ -2789,7 +2801,8 @@ agentos mcp remove fs
 |---|---|
 | `list` / `status` | Config-only view; `status` adds counts. `--json` rows carry `envKeys`/`headerKeys` (names only, never values). |
 | `add <name>` | Exactly one of `--command` (stdio; with `--arg` repeatable, `--cwd`, `--env K=V` repeatable) or `--url` (`--transport sse\|streamable_http`, default `streamable_http`; `--header K=V`, `--oauth`). `--include`/`--exclude` take globs, repeatable or comma-separated. Also `--tool-timeout`, `--connect-timeout`, `--disabled`, `--replace` (overwrite in place). The first server added switches `mcp.enabled` on; an explicit `mcp.enabled = false` next to existing servers is kept. |
-| `remove` / `enable` / `disable <name>` | Edit one entry; a disabled server is kept but never connected. |
+| `remove <name>` | Delete the entry and its saved OAuth sign-in. |
+| `enable` / `disable <name>` | Edit one entry; a disabled server is kept but never connected. |
 | `probe <name>` | Connect, list tools, mark which the tool filter registers, close. Exit 1 when unreachable. |
 | `doctor <name> [--probe]` | Validate the definition (command on PATH, `cwd` exists, URL shape, misplaced fields), then optionally probe and flag filter patterns that match no tool. Exit 1 on any error. |
 

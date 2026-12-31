@@ -654,6 +654,13 @@ If a channel does not respond:
    `channel.sender_not_admitted` in the gateway log and run `agentos doctor`.
    See [Sender Admission](#sender-admission).
 
+6. A Telegram channel with polling that reads `terminal` stopped because Telegram
+   refused its bot token. Set the token BotFather shows, then restart the channel.
+   When another program polls with the same token, the gateway log has
+   `telegram.poll_error` with `HTTP 409`: stop the other one, or give each its own
+   bot. After a failed poll the channel waits 1 second, then up to 30 seconds, or
+   as long as Telegram asks for.
+
 ---
 
 [Docs index](README.md) · [Product guide](../README.product.md) · [Improve this page](contributing-docs.md) · [Report a docs issue](https://github.com/use-agent-os/agent-os/issues/new?template=docs_report.yml)

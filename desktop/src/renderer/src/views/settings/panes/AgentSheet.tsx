@@ -464,7 +464,13 @@ export function AgentSheet({
   )
 }
 
-function DiscardDialog({ onKeep, onDiscard }: { onKeep: () => void; onDiscard: () => void }) {
+export function DiscardDialog({
+  onKeep,
+  onDiscard,
+}: {
+  onKeep: () => void
+  onDiscard: () => void
+}) {
   const titleId = useId()
   const bodyId = useId()
   return (

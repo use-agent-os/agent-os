@@ -185,6 +185,9 @@ class ConnectionReporter:
         if self._connected == connected:
             return
         self._connected = connected
+        self._report_connection_change()
+
+    def _report_connection_change(self) -> None:
         if self.on_connection_change is None:
             return
         try:

@@ -42,7 +42,12 @@ and the CLI says so under the table (CSV and exports warn on stderr, so the
 data stays parseable); `totalCostUsd` still covers every matching row, not
 just the ones shown. The `usage.cost` RPC takes the same cap as its `limit`
 param and always answers with the `truncated` flag and the `limit` it
-applied (`/api/usage` carries both next to its merged `breakdown`). A read
+applied (`/api/usage` carries both next to its merged `breakdown`). When a call in
+the date range [could not be recorded](#usage-per-day), the answer carries
+`missedCalls: true`, the total reads "at least $…" and a line under the table
+says that the figures may be too low (on stderr for CSV). Which session or
+agent made the lost call is not known, so the other filters do not change this;
+for lifetime session totals it is always `false`. A read
 of `usage.db` that fails is an error (`usage.history_unavailable`), never the
 lifetime totals, unless the file is corrupt: that file is
 [moved aside](#usage-per-day) and the report starts over.

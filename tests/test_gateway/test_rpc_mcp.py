@@ -1,11 +1,13 @@
 from __future__ import annotations
 
+from pathlib import Path
 from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 
 from agentos.gateway.config import GatewayConfig, MCPServerEntry
 from agentos.gateway.rpc import RpcContext, get_dispatcher
+from agentos.mcp.streamable_http import FileOAuthStorage
 from agentos.tools.registry import ToolRegistry
 
 
@@ -216,6 +218,74 @@ async def test_oauth_rpc_completes_pending_browser_flow(
         "tools": ["mcp_portfolio"],
     }
     activate.assert_awaited_once()
+
+
+def _saved_sign_in(tmp_path, name: str, url: str) -> Path:
+    """A token file as a completed sign-in leaves it."""
+    path = FileOAuthStorage(name, url, str(tmp_path)).path
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text('{"tokens": null}', encoding="utf-8")
+    return path
+
+
+async def _clear(ctx: RpcContext, **params: str):
+    return await get_dispatcher().dispatch("r1", "mcp.oauth.clear", params, ctx)
+
+
+@pytest.mark.asyncio
+async def test_oauth_clear_forgets_a_server_that_is_no_longer_configured(tmp_path) -> None:
+    url = "https://gone.example.com/mcp"
+    gone = _saved_sign_in(tmp_path, "gone", url)
+    kept = _saved_sign_in(tmp_path, "robinhood-trading", "https://agent.robinhood.com/mcp/trading")
+
+    # Without its URL the entry, and so its file, cannot be known.
+    assert (await _clear(_ctx(tmp_path), name="gone")).error is not None
+    assert gone.exists()
+
+    result = await _clear(_ctx(tmp_path), name="gone", url=url)
+
+    assert result.error is None
+    assert result.payload == {"cleared": True}
+    assert not gone.exists()
+    assert kept.exists()
+
+
+@pytest.mark.asyncio
+async def test_oauth_clear_with_the_old_url_keeps_the_sign_in_for_the_new_one(tmp_path) -> None:
+    old_url = "https://old.example.com/mcp"
+    old = _saved_sign_in(tmp_path, "robinhood-trading", old_url)
+    new = _saved_sign_in(tmp_path, "robinhood-trading", "https://agent.robinhood.com/mcp/trading")
+
+    result = await _clear(_ctx(tmp_path), name="robinhood-trading", url=old_url)
+
+    assert result.error is None
+    assert not old.exists()
+    assert new.exists()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("name", "url"),
+    [
+        ("../victim", "https://gone.example.com/mcp"),
+        ("..", "../../victim"),
+        ("/etc/victim", "file:///victim"),
+        ("gone", "/../../victim.oauth.json"),
+    ],
+)
+async def test_oauth_clear_only_reaches_files_in_the_token_store(
+    tmp_path, monkeypatch: pytest.MonkeyPatch, name: str, url: str
+) -> None:
+    victim = tmp_path / "victim.oauth.json"
+    victim.write_text("{}", encoding="utf-8")
+    removed: list[Path] = []
+    monkeypatch.setattr(Path, "unlink", lambda self, **_: removed.append(self))
+
+    result = await _clear(_ctx(tmp_path), name=name, url=url)
+
+    assert result.error is None
+    assert [path.resolve().parent for path in removed] == [(tmp_path / "mcp").resolve()]
+    assert victim.exists()
 
 
 @pytest.mark.asyncio

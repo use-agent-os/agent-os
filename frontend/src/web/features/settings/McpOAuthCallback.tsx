@@ -18,7 +18,8 @@ export interface McpOAuthOutcome {
 /**
  * `<base>/mcp/oauth/callback?code=…&state=…` — finish MCP OAuth at the exact
  * path the authorization server returns to, then show Settings › MCP with the
- * outcome (shell spec "MCP OAuth callback path is preserved").
+ * outcome (shell spec "MCP OAuth callback path is preserved"). With `?error=…`
+ * it says so here and ends the sign-in on the gateway.
  */
 export function McpOAuthCallback() {
   const rpc = useRpc()
@@ -52,6 +53,16 @@ export function McpOAuthCallback() {
       cancelled = true
     }
   }, [code, invalid, navigate, oauthState, rpc])
+
+  // The provider refused: tell the gateway, or it waits for a code until its
+  // time limit. What the page shows does not depend on the answer.
+  useEffect(() => {
+    if (!providerError || !oauthState) return
+    void rpc
+      .waitForConnection()
+      .then(() => rpc.call('mcp.oauth.complete', { state: oauthState, error: providerError }))
+      .catch(() => {})
+  }, [oauthState, providerError, rpc])
 
   const message = invalid ?? failure
   return (

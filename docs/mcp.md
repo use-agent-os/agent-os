@@ -24,11 +24,15 @@ Or use **Settings › MCP** in the Web UI, which also handles OAuth sign-in for
 Streamable HTTP servers. **Add server** there starts from an empty form or from
 a preset, such as Robinhood agentic trading; see
 [MCP in the Web UI guide](web-ui.md#mcp). The [desktop app](desktop-app.md#settings)
-has a page to see, enable, connect and remove servers; it opens the Web UI to
-add, edit or sign in to one.
+has the same page, presets included; it opens the Web UI to sign in to a
+server.
 
-Removing a server does not delete its saved OAuth sign-in from the gateway.
-Sign out in the Web UI first if you want that gone too.
+Removing a server also deletes its saved OAuth sign-in from the gateway,
+whether you do it in the Web UI, in the desktop app or with `agentos mcp
+remove`. So does giving a server another name or URL in the Web UI: sign in
+again for the new one. An edit of the config file itself deletes nothing. To
+delete a sign-in and keep the server, use **Sign out** in the Web UI. The
+provider may keep its own record of the access; revoke that there.
 
 ## Configuration
 
@@ -232,8 +236,8 @@ fixture server.
 |---|---|
 | `list [--json]` | Configured servers, from the config file. |
 | `status [--json]` | Same, plus counts and the `mcp.enabled` switch. |
-| `add <name> …` | `--command C [--arg A]… [--cwd D] [--env K=V]…`, or `--url U [--transport sse\|streamable_http] [--header K=V]… [--oauth]`; `--include` / `--exclude` (repeatable or comma-separated), `--tool-timeout`, `--connect-timeout`, `--disabled`, `--replace`. |
-| `remove <name>` | Delete the definition. |
+| `add <name> …` | `--command C [--arg A]… [--cwd D] [--env K=V]…`, or `--url U [--transport sse\|streamable_http] [--header K=V]… [--oauth]`; `--include` / `--exclude` (repeatable or comma-separated), `--tool-timeout`, `--connect-timeout`, `--disabled`, `--replace`. Replacing a server with another URL deletes the sign-in saved for the old one. |
+| `remove <name>` | Delete the definition and the saved OAuth sign-in. A gateway that still runs the server can save a refreshed sign-in again: stop it first, or remove the server in the Web UI. |
 | `enable <name>` / `disable <name>` | Toggle `enabled`. |
 | `probe <name> [--timeout S]` | Connect, list tools, close. Exit 1 if unreachable. |
 | `doctor <name> [--probe]` | Validate (command on `PATH`, `cwd` exists, URL shape, fields that do not apply to the transport), then optionally probe. Exit 1 on any error. |
@@ -271,6 +275,9 @@ change up.
   server refuses the refresh, the saved tokens are dropped and the server waits
   for the user (`build_services.mcp_server_authentication_required` at boot,
   `mcp.reconnect_needs_sign_in` from a background retry, which then stops).
+- **Sign-in.** The gateway waits up to 10 minutes for the browser to come back
+  from the provider. After that, or as soon as the provider refuses (for
+  example, access denied), the sign-in ends: start it again from Settings › MCP.
 - **What is left alone.** OAuth servers that are not signed in wait for the
   user. Disabled servers are never retried. `mcp.connect`, `mcp.disconnect` and
   `mcp.oauth.clear` take a server over from the background retry, and a
@@ -282,7 +289,11 @@ While a retry is pending, `mcp.status` reports it on the server's row:
 "retry": {"reason": "boot", "attempts": 2, "lastError": "timed out", "nextRetryAt": 1763300000.0}
 ```
 
-`reason` is `boot` or `exited`; `nextRetryAt` is a Unix timestamp.
+`reason` is `boot` or `exited`; `nextRetryAt` is a Unix timestamp. `lastError`
+is one line of at most 300 characters, partly in the server's own words. URLs
+in it are cut to their host, and configured header and environment values are
+masked. **Settings › MCP** in the Web UI and the desktop app shows such a server
+as **Reconnecting**, with the last error and the time of the next attempt.
 
 ## Troubleshooting
 

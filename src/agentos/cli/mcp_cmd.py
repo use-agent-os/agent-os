@@ -1,7 +1,8 @@
 """``agentos mcp`` — manage the MCP servers AgentOS connects to as a client.
 
 Every command except ``probe``/``doctor --probe`` reads or writes the config
-file only; no gateway is needed. Writes go through the same
+file only (``remove`` also deletes the server's saved OAuth sign-in); no gateway
+is needed. Writes go through the same
 ``load_config``/``persist_config`` path as ``agentos config set --config``: the
 file is validated, backed up, and rewritten. ``mcp`` is an operator-only root,
 so with a gateway running a change is held until ``agentos config reload``.
@@ -188,6 +189,20 @@ def _parse_pairs(values: list[str], flag: str, *, json_output: bool) -> dict[str
     return pairs
 
 
+def _forget_sign_in(cfg: Any, entry: Any) -> None:
+    """Delete the OAuth sign-in saved for *entry*, which the config no longer has."""
+    from agentos.mcp.streamable_http import FileOAuthStorage
+
+    if not entry.url:
+        return
+    storage = FileOAuthStorage(entry.name, entry.url, cfg.state_dir)
+    try:
+        storage.clear()
+    except OSError as exc:
+        # The config is saved already: say what is left rather than fail.
+        typer.echo(f"Could not delete the saved sign-in {storage.path}: {exc}", err=True)
+
+
 def _persist(cfg: Any, target: Path, *, json_output: bool, name: str, action: str) -> None:
     from agentos.onboarding.config_store import persist_config
 
@@ -337,6 +352,8 @@ def mcp_add(
         name=name,
         action="replaced" if existing is not None else "added",
     )
+    if existing is not None and existing.url != entry.url:
+        _forget_sign_in(cfg, existing)
 
 
 @app.command("remove")
@@ -345,11 +362,12 @@ def mcp_remove(
     config_path: Path | None = _CONFIG_OPTION,
     json_output: bool = _JSON_OPTION,
 ) -> None:
-    """Remove an MCP server definition."""
+    """Remove an MCP server definition and its saved OAuth sign-in."""
     cfg, target = _load(config_path)
-    _require(cfg, name, json_output=json_output)
+    entry = _require(cfg, name, json_output=json_output)
     cfg.mcp.servers = [server for server in cfg.mcp.servers if server.name != name]
     _persist(cfg, target, json_output=json_output, name=name, action="removed")
+    _forget_sign_in(cfg, entry)
 
 
 def _set_enabled(name: str, enabled: bool, config_path: Path | None, json_output: bool) -> None:

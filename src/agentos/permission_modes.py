@@ -558,13 +558,27 @@ class _OneCommandRule(_Rule):
         return any(super(_OneCommandRule, self).search(part) for part in _command_segments(text))
 
 
+_GIT_DELETE = r"\s(?:-[A-Za-z]*d|--delete\b)"
+_GIT_FORCE = r"\s(?:-[A-Za-z]*f|--force\b)"
+
 _IRREVERSIBLE_PATTERNS: tuple[_Rule, ...] = (
     # rm with a recursive or force flag, short (-rf, -fR) or long.
     _RmFlagRule(r"\brm\b(?:\s+\S+)*?\s+(?:-[A-Za-z]*[rRf][A-Za-z]*|--recursive|--force)\b"),
     _OneCommandRule(r"\bgit\s+push\b", r"(?:--force\b|--force-with-lease\b|\s-f\b|\s\+\S+)"),
+    # ``--mirror`` forces every ref and deletes the remote ones not here.
+    _OneCommandRule(r"\bgit\s+push\b", r"\s--mirror\b"),
     _OneCommandRule(r"\bgit\s+reset\b", r"--hard\b"),
-    _OneCommandRule(r"\bgit\s+clean\b", r"\s-[A-Za-z]*f"),
+    _OneCommandRule(r"\bgit\s+clean\b", r"\s(?:-[A-Za-z]*f|--force\b)"),
     _OneCommandRule(r"\bgit\s+branch\b", r"\s-D\b"),
+    # ``-D`` written out: a delete and a force, in either order or as one ``-df``.
+    _OneCommandRule(r"\bgit\s+branch\b", _GIT_DELETE, _GIT_FORCE),
+    _OneCommandRule(r"\bgit\s+branch\b", _GIT_FORCE, _GIT_DELETE),
+    _OneCommandRule(r"\bgit\s+branch\b", r"\s-(?:[A-Za-z]*d[A-Za-z]*f|[A-Za-z]*f[A-Za-z]*d)"),
+    # Deleting a branch by its ref, a worktree with its changes, and what the
+    # reflog keeps (the stash too).
+    _OneCommandRule(r"\bgit\s+update-ref\b", r"\s-d\b"),
+    _OneCommandRule(r"\bgit\s+worktree\s+remove\b", _GIT_FORCE),
+    _OneCommandRule(r"\bgit\s+reflog\s+expire\b", r"\s--expire(?:-unreachable)?=(?:now|all)\b"),
     _Rule(r"\bsudo\b"),
     _chain(r"\bfind\b", r"\s-delete\b"),
     _Rule(r"\bshred\b"),
@@ -665,7 +679,7 @@ _SCRATCH_ROOTS: frozenset[str] = frozenset({"/tmp", "/private/tmp"})
 #: In an ``rm`` the scratch exemption reads, anything the shell would expand
 #: or redirect: a variable, a substitution, a group, history.
 _SCRATCH_RM_UNSAFE_CHARS = frozenset("$`(){}<>!\n\r")
-_RM_PROGRAMS: frozenset[str] = frozenset({"rm", "/bin/rm", "/usr/bin/rm"})
+_RM_PROGRAMS: frozenset[str] = frozenset({"rm", "/bin/rm", "/usr/bin/rm", "grm"})
 _RM_SHORT_FLAGS = frozenset("rRfvdiI")
 _RM_LONG_FLAGS: frozenset[str] = frozenset({"--recursive", "--force", "--verbose", "--dir"})
 _GLOB_CHARS = frozenset("*?[")
@@ -878,6 +892,9 @@ _WRAPPERS: dict[str, frozenset[str]] = {
     "timeout": frozenset({"-s", "-k", "--signal", "--kill-after"}),
     "xargs": _XARGS_OPTIONS_WITH_VALUE,
     "busybox": frozenset(),
+    "toybox": frozenset(),
+    "caffeinate": frozenset({"-t", "-w"}),
+    "arch": frozenset({"-arch", "-d", "-e"}),  # whole words: _skip_wrappers
     "setsid": frozenset(),
     "stdbuf": frozenset({"-i", "-o", "-e", "--input", "--output", "--error"}),
     "chrt": frozenset({"-T", "-P", "-D", "--sched-runtime", "--sched-period", "--sched-deadline"}),
@@ -907,6 +924,18 @@ _WRAPPERS: dict[str, frozenset[str]] = {
          "--uid", "--unit", "--working-directory"}
     ),
 }  # fmt: skip
+#: GNU tools as Homebrew and BSD ports install them, next to the system's own.
+_GNU_NAMES: dict[str, str] = {
+    "g" + name: name
+    for name in (
+        "rm", "unlink", "shred", "dd", "chmod", "chown", "chgrp", "find", "xargs",
+        "env", "nice", "nohup", "stdbuf", "time", "timeout",
+    )
+}  # fmt: skip
+#: Wrappers looked past only to a program the line names: with ``$X`` or a
+#: shell after them (``caffeinate -i $PY x.py``, ``arch -x86_64 zsh``) they are
+#: read as a program with arguments, so they add no :data:`_CANNOT_READ`.
+_PLAIN_WRAPPERS: frozenset[str] = frozenset({"toybox", "caffeinate", "arch", *_GNU_NAMES})
 #: Wrappers that take words of their own between their options and the
 #: command (``timeout 5 rm``, ``chrt -o 0 rm``, ``taskset 0x1 rm``).
 _WRAPPER_OPERANDS: dict[str, int] = {"timeout": 1, "chrt": 1, "taskset": 1, "flock": 1}
@@ -1726,8 +1755,9 @@ class _Lexer:
 
 
 def _program_name(word: _Word) -> str:
-    """The program *word* names, without its directory (``/bin/rm`` is ``rm``)."""
-    return word.text.rsplit("/", 1)[-1]
+    """The program *word* names, without its directory (``/bin/rm`` and ``grm`` are ``rm``)."""
+    name = word.text.rsplit("/", 1)[-1]
+    return _GNU_NAMES.get(name, name)
 
 
 def _shell_name(word: _Word) -> str | None:
@@ -1952,11 +1982,14 @@ def _skip_wrappers(
     ``xargs``. ``command -v rm`` only looks ``rm`` up, so it runs nothing.
     ``env``'s options are read by :func:`_skip_env_options`, and after them
     any word with ``=`` sets a variable, whatever its name, as ``env`` reads it.
+    A wrapper of :data:`_PLAIN_WRAPPERS` is itself the program when what it
+    runs is a shell or not spelled out.
     """
     words = list(words)
     shown: list[str] = []
     assignments: list[_Word] = []
     split = after_env = False
+    plain: tuple[list[_Word], list[str], bool, list[_Word]] | None = None
     i = 0
     while i < len(words):
         word = words[i]
@@ -1978,7 +2011,11 @@ def _skip_wrappers(
         name = _program_name(word)
         options = _WRAPPERS.get(name)
         if options is None:
+            if plain is not None and (_filled_in(word) or _shell_name(word) is not None):
+                return plain
             return words[i:], shown, split, assignments
+        if plain is None and word.text.rsplit("/", 1)[-1] in _PLAIN_WRAPPERS:
+            plain = words[i:], list(shown), split, list(assignments)
         if name == "command" and i + 1 < len(words) and words[i + 1].text in ("-v", "-V"):
             return [], shown, split, assignments
         if name in _SHOWN_WRAPPERS and _SHOWN_WRAPPERS[name] not in shown:
@@ -1997,7 +2034,9 @@ def _skip_wrappers(
             i += 1
             if option == "--":
                 break
-            if _value_follows(option, options) and i < len(words):
+            # ``arch``'s options are words, not clusters: ``-arm64e`` holds no ``-e``.
+            takes_next = option in options if name == "arch" else _value_follows(option, options)
+            if takes_next and i < len(words):
                 i += 1
         given = words[first:i]
         i += _WRAPPER_OPERANDS.get(name, 0)  # ``timeout``'s duration, ``flock``'s file
@@ -3920,6 +3959,7 @@ _ALIASED_NAMES_TRUSTED: frozenset[str] = (
     _RUNS_NO_ARGUMENT
     | _TEXT_FILTERS
     | frozenset(_WRAPPERS)
+    | frozenset(_GNU_NAMES)
     | _KEYWORDS
     | {"git", "set", "function", "coproc"}
 )
