@@ -112,13 +112,22 @@ write failed, or the row was dropped) shows as not recorded, in the console's
 chart and in `agentos cost --daily`. When some of a day's calls were recorded,
 it shows their figures, which are then too low. The gateway keeps the time of
 each lost row in memory until it can write it to `usage.db`: it tries again
-after the next call, every 30 seconds while idle, and when it stops. Some gaps
-leave nothing to go by, so the day still shows as zero:
+after the next call, every 30 seconds while idle, and when it stops.
 
-- the gateway was killed, or stopped, before `usage.db` could be written again;
-- rows were still waiting when a graceful stop ran out of its 5 seconds;
-- the gateway ran with an in-memory session store, which writes no history;
-- an AgentOS version without this record ran after a downgrade.
+The spend ledger behind the budget ceilings (`spend_ledger.db`) shows other
+gaps. When it has more spend for a UTC day than the history has, calls were
+made that day that the history does not have: an older AgentOS version ran
+after a downgrade, or the gateway was killed before it wrote them. That day is
+marked the same way. The ledger does not know the hour, so in another time zone
+both local days that share the UTC day show as not recorded, unless they have
+calls of their own. The day of the first record is not checked.
+
+Some gaps leave nothing to go by, so the day still shows as zero:
+
+- the gateway ran with an in-memory session store, which writes neither file;
+- the lost calls cost nothing (a free or unpriced model), so the ledger has no
+  spend for them;
+- the older version is from before the spend ledger.
 
 By default the history is kept for good. To keep only the last days of it:
 
