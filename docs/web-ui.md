@@ -326,7 +326,8 @@ dated range the lead figure, the token mix and the model rollup count only the
 usage inside the range, summed from the per-call records per local day, and a
 spend-by-day chart shows each day. Usage from before the first record has no
 time of its own: those days are drawn as "Not recorded" and a note says when
-the records start. Before any record exists, and for All time, the page uses
+the records start. A later day whose calls could not be recorded is drawn the
+same way; a day without calls shows $0. Before any record exists, and for All time, the page uses
 the sessions' lifetime totals. The page leads with the spend in range and
 where its cost comes from; the model rollup shows each model's share of spend
 as a ring and a ranked list. A **By agent** panel splits the same spend per

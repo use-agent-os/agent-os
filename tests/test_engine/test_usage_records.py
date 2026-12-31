@@ -444,6 +444,7 @@ def test_recorded_since_is_none_before_the_first_row(tmp_path: Path) -> None:
             "totalTokens": 0,
             "costUsd": 0.0,
             "modelCalls": 0,
+            "missedCalls": False,
         }
     ]
 
@@ -487,6 +488,144 @@ def test_query_usage_answers_one_row_per_session_and_model(tmp_path: Path) -> No
     )
 
 
+def _day_of(tracker: UsageTracker, ms: int | None = None) -> dict[str, Any]:
+    """``daily_usage`` for the UTC day of ``ms`` (default: now)."""
+    at = datetime.now(UTC) if ms is None else datetime.fromtimestamp(ms / 1000, UTC)
+    result = tracker.daily_usage(start=at.date(), end=at.date(), tz=UTC)
+    assert result is not None
+    (day,) = result["days"]
+    return day
+
+
+def _fail_writes(monkeypatch: pytest.MonkeyPatch) -> dict[str, bool]:
+    """While ``down`` is true, no write of the history file succeeds."""
+    state = {"down": True}
+    real_connect = sqlite3.connect
+
+    def connect(*args: Any, **kwargs: Any) -> sqlite3.Connection:
+        writer = threading.current_thread().name == "usage-records-writer"
+        if state["down"] and writer:
+            raise sqlite3.OperationalError("database or disk is full")
+        return real_connect(*args, **kwargs)
+
+    monkeypatch.setattr(usage_module.sqlite3, "connect", connect)
+    return state
+
+
+def test_a_day_whose_calls_could_not_be_written_is_told_from_a_day_without_calls(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    db = tmp_path / "usage.db"
+    tracker = UsageTracker(db_path=str(db))
+    _insert(db, (SESSION, "m", 1, 1, 0.1, _ago_ms(3)))
+    _fail_writes(monkeypatch)
+
+    _add(tracker)
+    assert tracker.flush_records()
+
+    # The gateway that lost them says so even while nothing can be written.
+    lost = _day_of(tracker)
+    assert (lost["missedCalls"], lost["modelCalls"]) == (True, 0)
+    quiet = _day_of(tracker, _ago_ms(1))
+    assert (quiet["missedCalls"], quiet["modelCalls"]) == (False, 0)
+
+
+def test_missed_calls_are_remembered_across_a_restart_once_writes_work_again(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    db = tmp_path / "usage.db"
+    tracker = UsageTracker(db_path=str(db))
+    _insert(db, (SESSION, "m", 1, 1, 0.1, _ago_ms(3)))
+    writes = _fail_writes(monkeypatch)
+    _add(tracker)
+    assert tracker.flush_records()
+
+    writes["down"] = False
+    assert tracker.close()  # no later call: the stop itself writes it down
+
+    assert _day_of(UsageTracker(db_path=str(db)))["missedCalls"] is True
+
+
+def test_missed_calls_are_written_down_without_another_call_or_a_stop(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    db = tmp_path / "usage.db"
+    tracker = UsageTracker(db_path=str(db))
+    writer = tracker._records
+    assert writer is not None
+    writer._IDLE_EXIT_S = 0.01  # type: ignore[misc]
+    writes = _fail_writes(monkeypatch)
+    _add(tracker)
+    assert tracker.flush_records()
+    thread = writer._thread
+    assert thread is not None  # kept while something is left to write down
+
+    writes["down"] = False
+    thread.join(5)
+    assert not thread.is_alive()
+    assert _day_of(UsageTracker(db_path=str(db)))["missedCalls"] is True
+
+
+def test_a_day_with_some_calls_missed_keeps_the_figures_it_has(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    tracker = UsageTracker(db_path=str(tmp_path / "usage.db"))
+    writes = _fail_writes(monkeypatch)
+    _add(tracker)
+    assert tracker.flush_records()
+    writes["down"] = False
+    _add(tracker)
+    assert tracker.flush_records()
+
+    day = _day_of(tracker)
+    assert (day["missedCalls"], day["modelCalls"], day["costUsd"]) == (True, 1, 0.5)
+
+
+def test_a_missed_call_marks_the_callers_local_day(tmp_path: Path) -> None:
+    tracker = UsageTracker(db_path=str(tmp_path / "usage.db"))
+    assert tracker._records is not None
+    with tracker._records._lock:
+        tracker._records._note_missed([(_ms("2026-12-01T23:50:00+00:00"),)])
+
+    def missed(tz: Any) -> list[str]:
+        result = tracker.daily_usage(start=date(2026, 11, 30), end=date(2026, 12, 3), tz=tz)
+        assert result is not None
+        return [d["date"] for d in result["days"] if d["missedCalls"]]
+
+    assert missed(UTC) == ["2026-12-01"]
+    assert missed(ZoneInfo("Europe/Berlin")) == ["2026-12-02"]
+    tracker.close()
+    assert missed(ZoneInfo("Europe/Berlin")) == ["2026-12-02"]
+
+
+def test_a_history_file_without_the_missed_table_still_answers(tmp_path: Path) -> None:
+    """The table is missing when it could not be created at start (a locked file)."""
+    db = tmp_path / "usage.db"
+    tracker = UsageTracker(db_path=str(db))
+    conn = sqlite3.connect(db)
+    with conn:
+        conn.execute("DROP TABLE missed_usage_records")
+    conn.close()
+    _add(tracker)
+    assert tracker.flush_records()
+    day = _day_of(tracker)
+    assert (day["missedCalls"], day["modelCalls"]) == (False, 1)
+
+
+def test_missed_calls_past_the_retention_are_forgotten(tmp_path: Path) -> None:
+    db = tmp_path / "usage.db"
+    tracker = UsageTracker(db_path=str(db), retention_days=30)
+    assert tracker._records is not None
+    with tracker._records._lock:
+        tracker._records._note_missed([(_ago_ms(40),), (_ago_ms(5),)])
+    _add(tracker)
+    tracker.close()
+    conn = sqlite3.connect(db)
+    slots = [r[0] for r in conn.execute("SELECT slot FROM missed_usage_records")]
+    conn.close()
+    assert [slot > _ago_ms(30) // usage_module._DAY_SLOT_MS for slot in slots] == [True]
+
+
 def test_an_idle_writer_thread_exits_and_the_next_row_restarts_it(tmp_path: Path) -> None:
     db = tmp_path / "usage.db"
     tracker = UsageTracker(db_path=str(db))
@@ -526,6 +665,7 @@ def test_a_failed_thread_start_is_retried_by_the_next_row(
     _add(tracker)  # logged, never raised
     assert writer._thread is None
     assert tracker.flush_records(timeout=0.05)  # nothing left waiting
+    assert _day_of(tracker)["missedCalls"] is True
 
     _add(tracker)
     assert tracker.flush_records()
@@ -558,6 +698,7 @@ def test_a_full_queue_drops_its_oldest_rows(tmp_path: Path) -> None:
     kept = [r[0] for r in conn.execute("SELECT input_tokens FROM usage_records ORDER BY id")]
     conn.close()
     assert kept == [1, 4, 5, 6]
+    assert _day_of(tracker)["missedCalls"] is True
 
 
 def test_close_reports_rows_it_could_not_write_in_time(tmp_path: Path) -> None:
@@ -602,10 +743,10 @@ def test_the_first_dropped_row_is_logged_outside_the_lock_even_just_after_boot(
         SimpleNamespace(warning=lambda event, **kw: warned.append((event, writer._lock.locked()))),
     )
 
-    writer.submit(("a",))
-    writer.submit(("b",))  # drops "a"
+    writer.submit(("a", 0))
+    writer.submit(("b", 0))  # drops "a"
 
-    assert list(writer._rows) == [("b",)]
+    assert list(writer._rows) == [("b", 0)]
     assert warned == [("usage_tracker.usage_record_queue_full", False)]
 
 
@@ -631,6 +772,7 @@ def test_a_writer_killed_mid_batch_leaves_flush_idle_and_the_next_row_restarts_i
     writer._write = dies_once.__get__(writer)  # type: ignore[method-assign]
     _add(tracker)
     assert tracker.flush_records(timeout=2)
+    assert _day_of(tracker)["missedCalls"] is True
     first = writer._thread
     if first is not None:
         first.join(5)
