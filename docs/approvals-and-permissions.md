@@ -451,11 +451,14 @@ Details worth knowing:
   what `write_file`, `edit_file` and `apply_patch` read, write and delete, and
   for the files `http_request`, `image_generate` and the audio tools save, the
   notes of `memory_save`, the skills of `skill_create` and `skill_edit`, and the
-  screenshots of `browser`.
+  screenshots of `browser`. `memory_delete`, `skill_delete` and the removal of
+  expired notes delete what was checked in the same way; a link is deleted
+  itself, never what it leads to.
   A link that is there before the
   check works as always, and what is checked is where it leads. On Windows the
   file is compared after it is opened, so a directory swapped more than once in
-  that moment is not caught.
+  that moment is not caught. A delete there compares the path right before, so a
+  directory swapped after that is not caught.
 - An upload that carries a secret in its body or URL is refused in `ask` and
   `auto`, and runs in `bypass`.
 - `ask` means a person answers: with the sandbox off, the approval queue's

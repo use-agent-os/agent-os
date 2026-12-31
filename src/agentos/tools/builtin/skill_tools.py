@@ -36,7 +36,7 @@ from agentos.skills.types import SkillInstallSpec, SkillLayer
 from agentos.tools.builtin.filesystem import _write_checked, gate_confined_write
 from agentos.tools.registry import tool
 from agentos.tools.types import SafeToolError, ToolError
-from agentos.util.checked_open import PathChangedError, open_checked
+from agentos.util.checked_open import PathChangedError, open_checked, remove_tree_checked
 
 if TYPE_CHECKING:
     from agentos.skills.loader import SkillLoader
@@ -1422,8 +1422,6 @@ def create_skill_tools(loader: SkillLoader) -> None:
         defer_loading=True,
     )
     async def skill_delete(name: str) -> str:
-        import shutil
-
         if _loader is None:
             raise ToolError("Skill loader not available")
 
@@ -1444,9 +1442,18 @@ def create_skill_tools(loader: SkillLoader) -> None:
         if not skill_dir.exists():
             raise ToolError(f"Skill directory missing: {skill_dir}")
 
-        gate_confined_write("skill_delete", skill_dir / "SKILL.md", str(skill_dir))
-        shutil.rmtree(skill_dir)
-        _loader.invalidate_cache()
+        # Not resolved to its end: a skill directory that is a link is refused.
+        source = skill_dir.parent.resolve() / skill_dir.name
+        gate_confined_write("skill_delete", source / "SKILL.md", str(skill_dir))
+        try:
+            remove_tree_checked(source)
+        except PathChangedError as exc:
+            raise SafeToolError(
+                f"skill_delete blocked: a directory or link on {skill_dir} changed while it was"
+                " being deleted. Check the path, then retry."
+            ) from exc
+        finally:
+            _loader.invalidate_cache()
 
         logger.info("skill_delete.success", name=name)
         return f"Skill '{name}' deleted from workspace layer"
