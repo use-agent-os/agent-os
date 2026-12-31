@@ -438,7 +438,7 @@ export function Composer(props: ComposerProps) {
         if (!e.currentTarget.contains(e.relatedTarget as Node | null)) setDragging(false)
       }}
       onDrop={onDrop}
-      className="chat-column pb-[max(env(safe-area-inset-bottom),16px)]"
+      className="chat-column pb-[max(var(--safe-bottom,env(safe-area-inset-bottom)),16px)]"
     >
       {queue.length > 0 ? (
         <section aria-label={t('webChat.queued')} className="chat-queue anim-enter">

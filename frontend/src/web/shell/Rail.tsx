@@ -1,13 +1,14 @@
-import { House, LayoutGrid, MessagesSquare, Plus, Search } from 'lucide-react'
-import { lazy, Suspense, type CSSProperties, type ReactNode } from 'react'
-import { useLocation, useNavigate } from 'react-router'
+import { MessagesSquare, Plus, Search, Settings } from 'lucide-react'
+import { lazy, Suspense } from 'react'
+import { useLocation } from 'react-router'
 import { t } from '@/i18n'
 import '@/i18n/en/webShell'
 import { Button } from '@/web/components/ui/button'
-import { SimpleTooltip } from '@/web/components/ui/tooltip'
-import { InboxButton } from './InboxButton'
-import { RailLink } from './RailLink'
-import { useShell, type ListView } from './shell-store'
+import { InboxLink } from './InboxLink'
+import { atSessions, MENU_PAGES } from './pages'
+import { RailLink, RailTip } from './RailLink'
+import { useNewSession } from './phone-page'
+import { useShell } from './shell-store'
 
 // The two menus load just after first paint, keeping Radix's menu machinery
 // out of the entry chunk. Their placeholders have the same box and name.
@@ -23,114 +24,80 @@ function MenuPlaceholder({ label }: { label: string }) {
 }
 
 /**
- * Props for a rail group whose active item carries one pill and an edge bar
- * that glide between items (shell.css `.rail-track`): items sit on a fixed
- * step, so the position is just the active index.
+ * The menu at the left edge (shell spec "Navigation rail"): agent switcher and
+ * New session, the list of sessions and every page, and at the foot Search,
+ * Settings and status. One item is marked: where the user is. An open pane is
+ * not that, so it only shows in `aria-pressed`.
  */
-function track(active: number) {
-  return {
-    className: 'rail-track',
-    'data-active': active >= 0 || undefined,
-    style: { '--rail-i': Math.max(active, 0) } as CSSProperties,
-  }
-}
-
-function RailButton({
-  label,
-  pressed,
-  onClick,
-  children,
-}: {
-  label: string
-  pressed?: boolean
-  onClick: () => void
-  children: ReactNode
-}) {
-  return (
-    <SimpleTooltip label={label} side="right">
-      <Button
-        variant="ghost"
-        size="icon"
-        aria-label={label}
-        aria-pressed={pressed}
-        onClick={onClick}
-        className="rail-item"
-      >
-        {children}
-      </Button>
-    </SimpleTooltip>
-  )
-}
-
-/**
- * The navigation rail (shell spec "Navigation rail"): agent switcher, New
- * session, Sessions, Pages, Search; Home, Inbox and status at the bottom.
- */
-export function Rail({ onNavigate }: { onNavigate?: () => void }) {
-  const navigate = useNavigate()
-  const view = useShell((s) => s.view)
+export function Rail() {
+  const newSession = useNewSession()
   const paneOpen = useShell((s) => s.paneOpen)
-  const selectView = useShell((s) => s.selectView)
-  const activeAgent = useShell((s) => s.activeAgent)
+  const togglePane = useShell((s) => s.togglePane)
   const setPaletteOpen = useShell((s) => s.setPaletteOpen)
-  const selected = (v: ListView) => paneOpen && view === v
   const { pathname } = useLocation()
-  const viewIndex = selected('sessions') ? 0 : selected('pages') ? 1 : -1
-  const pageIndex = pathname.startsWith('/home') ? 0 : pathname.startsWith('/inbox') ? 1 : -1
-
-  const newSession = () => {
-    navigate(activeAgent ? `/new?agent=${encodeURIComponent(activeAgent)}` : '/new')
-    onNavigate?.()
-  }
+  const sessions = t('webShell.pageSessions')
 
   return (
     <nav aria-label={t('webShell.railLabel')} className="rail">
-      <span aria-hidden className="rail-brand">
-        <span className="shell-brand-mark" />
-      </span>
       <Suspense fallback={<MenuPlaceholder label={t('webShell.agentSwitcherLabel')} />}>
         <AgentSwitcher />
       </Suspense>
-      <SimpleTooltip label={t('webShell.railNewSession')} side="right">
+      <RailTip label={t('webShell.railNewSession')}>
         <Button
           variant="primary"
           size="icon"
           aria-label={t('webShell.railNewSession')}
           onClick={newSession}
-          className="rail-new mt-2"
+          className="rail-new"
         >
           <Plus />
         </Button>
-      </SimpleTooltip>
+      </RailTip>
       <span aria-hidden className="rail-sep" />
-      {/* Pane toggles, not destinations: a quieter pill, no accent edge bar. */}
-      <div {...track(viewIndex)} data-toggle>
-        <RailButton
-          label={t('webShell.railSessions')}
-          pressed={selected('sessions')}
-          onClick={() => selectView('sessions')}
-        >
-          <MessagesSquare />
-        </RailButton>
-        <RailButton
-          label={t('webShell.railPages')}
-          pressed={selected('pages')}
-          onClick={() => selectView('pages')}
-        >
-          <LayoutGrid />
-        </RailButton>
-        <RailButton label={t('webShell.railSearch')} onClick={() => setPaletteOpen(true)}>
-          <Search />
-        </RailButton>
+      {/* Scrolls when the window is too low for every item (shell.css). */}
+      <div className="rail-pages">
+        <RailTip label={sessions}>
+          <Button
+            variant="ghost"
+            size="icon"
+            aria-label={sessions}
+            aria-pressed={paneOpen}
+            aria-current={atSessions(pathname) ? 'true' : undefined}
+            onClick={togglePane}
+            className="rail-item"
+          >
+            <MessagesSquare />
+          </Button>
+        </RailTip>
+        {MENU_PAGES.map((page) =>
+          page.id === 'inbox' ? (
+            <InboxLink key={page.id} tip />
+          ) : (
+            <RailTip key={page.id} label={t(page.titleKey)}>
+              <RailLink to={page.path} aria-label={t(page.titleKey)}>
+                <page.icon aria-hidden />
+              </RailLink>
+            </RailTip>
+          ),
+        )}
       </div>
-
-      <div {...track(pageIndex)} data-bottom>
-        <SimpleTooltip label={t('webShell.railHome')} side="right">
-          <RailLink to="/home" onClick={onNavigate} aria-label={t('webShell.railHome')}>
-            <House aria-hidden />
+      <div className="rail-foot">
+        <RailTip label={t('webShell.railSearch')}>
+          <Button
+            variant="ghost"
+            size="icon"
+            aria-label={t('webShell.railSearch')}
+            onClick={() => setPaletteOpen(true)}
+            className="rail-item"
+          >
+            <Search />
+          </Button>
+        </RailTip>
+        <RailTip label={t('webShell.pageSettings')}>
+          <RailLink to="/settings" aria-label={t('webShell.pageSettings')}>
+            <Settings aria-hidden />
           </RailLink>
-        </SimpleTooltip>
-        <InboxButton onNavigate={onNavigate} />
+        </RailTip>
         <Suspense fallback={<MenuPlaceholder label={t('webShell.railStatus')} />}>
           <StatusMenu />
         </Suspense>

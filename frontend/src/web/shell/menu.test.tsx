@@ -1,0 +1,391 @@
+// The menu on both sizes: what it reaches, what it marks, and the phone's bar
+// with the pages that open above it.
+import '@/test/web'
+import { act, fireEvent, screen, waitFor, within } from '@testing-library/react'
+import userEvent from '@testing-library/user-event'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { t } from '@/i18n'
+import { stubMatchMedia } from '@/test/web'
+import { renderShell, resetShellState, sessionRow, shellRpc } from '@/test/web-shell'
+import { DESTINATION_ROUTES } from '@/web/app/routes'
+import { PAGES } from './pages'
+import { PHONE_QUERY } from './use-media-query'
+
+const originalMatchMedia = window.matchMedia
+
+beforeEach(resetShellState)
+afterEach(() => {
+  window.matchMedia = originalMatchMedia
+  vi.unstubAllGlobals()
+})
+
+const KEY = 'agent:main:webchat:a'
+const rows = () =>
+  shellRpc([sessionRow(KEY, { display_name: 'Phone chat', active_task: { status: 'running' } })])
+
+function phone() {
+  stubMatchMedia((q) => q === PHONE_QUERY || q.includes('prefers-reduced-motion'))
+}
+
+const menu = () => screen.getByRole('navigation', { name: 'Main navigation' })
+const barItem = (name: string | RegExp, role = 'button') => within(menu()).getByRole(role, { name })
+const main = () => document.getElementById('main-content')!
+// Home has a region called Sessions of its own.
+type Page = 'Sessions' | 'More'
+const region = (name: Page) => ({ name: name === 'Sessions' ? 'Session list' : name })
+const openPage = async (user: ReturnType<typeof userEvent.setup>, name: Page) => {
+  await user.click(barItem(name))
+  return screen.findByRole('region', region(name))
+}
+const closed = (name: Page) =>
+  waitFor(() => expect(screen.queryByRole('region', region(name))).not.toBeInTheDocument())
+
+/** One address per destination, as a user would have it open. */
+const ADDRESSES = DESTINATION_ROUTES.map((route) =>
+  `/${route.path}`.replace(':agent/*', 'main/webchat/a').replace(':section', 'channels'),
+).filter((path) => path !== '/chat')
+
+describe('where the user is', () => {
+  const marked = () =>
+    [...menu().querySelectorAll('[aria-current]')].map((el) => el.getAttribute('aria-label'))
+  const own: Record<string, string> = Object.fromEntries(
+    PAGES.map((page) => [page.path, t(page.titleKey)]),
+  )
+
+  it.each(ADDRESSES)('the rail marks one item on %s', async (path) => {
+    renderShell(path, rows())
+    await screen.findByRole('navigation', { name: 'Main navigation' })
+    const expected = path.startsWith('/settings') ? 'Settings' : (own[path] ?? 'Sessions')
+    expect(marked()).toEqual([expected])
+  })
+
+  it.each(ADDRESSES)('the bar marks one item on %s', async (path) => {
+    phone()
+    renderShell(path, rows())
+    const expected =
+      path === '/home' || path === '/inbox'
+        ? own[path]
+        : /^\/(chat|new|sessions)/.test(path)
+          ? 'Sessions'
+          : 'More'
+    expect(marked()).toEqual([expected])
+  })
+
+  it('an open pane is no second mark on another page', async () => {
+    renderShell('/usage')
+    expect(await screen.findByTestId('list-pane')).toBeInTheDocument()
+    const sessions = barItem('Sessions')
+    expect(sessions).toHaveAttribute('aria-pressed', 'true')
+    expect(sessions).not.toHaveAttribute('aria-current')
+  })
+
+  it('an unknown address marks nothing', async () => {
+    renderShell('/nowhere')
+    await screen.findByText('Page not found')
+    expect(marked()).toEqual([])
+  })
+})
+
+describe('every page is reachable', () => {
+  const links = (root: HTMLElement) =>
+    [...root.querySelectorAll('a')].map((a) => a.getAttribute('href'))
+
+  it('from the rail or the pane', async () => {
+    renderShell('/chat/main/webchat/a', rows())
+    const pane = await screen.findByTestId('list-pane')
+    const reached = [...links(menu()), ...links(pane)]
+    for (const page of PAGES) expect(reached, page.id).toContain(page.path)
+    expect(within(pane).getByRole('link', { name: /^View all/ })).toHaveAttribute(
+      'href',
+      '/sessions',
+    )
+    expect(reached).toContain('/settings')
+  })
+
+  it('from the bar or More on a phone, with the counts', async () => {
+    phone()
+    const user = userEvent.setup()
+    renderShell('/home', rows())
+    const more = await openPage(user, 'More')
+    const reached = [...links(menu()), ...links(more)]
+    for (const page of PAGES) expect(reached, page.id).toContain(page.path)
+    expect(reached).toContain('/settings')
+    // Nothing twice: what the bar holds is not in More.
+    expect(new Set(reached).size).toBe(reached.length)
+    expect(
+      await within(more).findByRole('link', { name: /^Sessions\s*1 running,\s*1$/ }),
+    ).toHaveAccessibleDescription('Search, filter and manage every session')
+  })
+
+  it('More moves between its rows with the arrow keys, Home and End', async () => {
+    phone()
+    const user = userEvent.setup()
+    renderShell('/home')
+    const more = await openPage(user, 'More')
+    act(() => within(more).getByRole('link', { name: 'Task Manager' }).focus())
+    await user.keyboard('{ArrowDown}')
+    expect(within(more).getByRole('link', { name: 'GitHub' })).toHaveFocus()
+    await user.keyboard('{End}')
+    expect(within(more).getByRole('button', { name: /^Status and account/ })).toHaveFocus()
+    await user.keyboard('{Home}')
+    expect(within(more).getByRole('button', { name: 'Agent: main' })).toHaveFocus()
+    await user.keyboard('{ArrowUp}')
+    expect(within(more).getByRole('button', { name: /^Status and account/ })).toHaveFocus()
+  })
+})
+
+describe('the agent switcher and the status menu', () => {
+  it.each(['wide', 'phone'])('open on a %s screen', async (size) => {
+    if (size === 'phone') phone()
+    const user = userEvent.setup()
+    const { router } = renderShell('/usage')
+    const root = size === 'phone' ? await openPage(user, 'More') : menu()
+    await user.click(await within(root).findByRole('button', { name: /^Status and account: / }))
+    const status = await screen.findByRole('menu')
+    expect(within(status).getByTestId('truth-summary')).toBeInTheDocument()
+    await user.keyboard('{Escape}')
+    await waitFor(() => expect(screen.queryByRole('menu')).not.toBeInTheDocument())
+    // That Escape was the menu's: More is still there.
+    if (size === 'phone') expect(screen.getByRole('region', { name: 'More' })).toBeInTheDocument()
+
+    await user.click(within(root).getByRole('button', { name: 'Agent: main' }))
+    await user.click(await screen.findByRole('menuitemradio', { name: 'research' }))
+    const agent = await within(root).findByRole('button', { name: 'Agent: research' })
+    await user.click(agent)
+    await user.click(await screen.findByRole('menuitem', { name: 'Manage agents' }))
+    await waitFor(() => expect(router.state.location.pathname).toBe('/settings/agents'))
+    if (size === 'phone') await closed('More')
+  })
+})
+
+describe('the phone’s pages', () => {
+  it('Sessions closes on choosing one, and the focus goes into the main area', async () => {
+    phone()
+    const user = userEvent.setup()
+    const { router } = renderShell('/home', rows())
+    const list = await openPage(user, 'Sessions')
+    expect(main()).toHaveAttribute('inert')
+    expect(list).toHaveFocus()
+    expect(barItem('Sessions')).toHaveAttribute('aria-expanded', 'true')
+    await user.click(await within(list).findByRole('link', { name: /Phone chat/ }))
+    await closed('Sessions')
+    expect(router.state.location.pathname).toBe('/chat/main/webchat/a')
+    expect(main()).not.toHaveAttribute('inert')
+    await waitFor(() => expect(main()).toHaveFocus())
+    // The list took no place of its own in the history.
+    await act(() => router.navigate(-1))
+    expect(router.state.location.pathname).toBe('/home')
+    expect(screen.queryByRole('region', region('Sessions'))).not.toBeInTheDocument()
+  })
+
+  it('choosing what is already open only closes the page', async () => {
+    phone()
+    const user = userEvent.setup()
+    const { router } = renderShell('/home', rows())
+    await act(() => router.navigate('/chat/main/webchat/a'))
+    const list = await openPage(user, 'Sessions')
+    await user.click(await within(list).findByRole('link', { name: /Phone chat/ }))
+    await closed('Sessions')
+    await waitFor(() => expect(main()).toHaveFocus())
+    await act(() => router.navigate(-1))
+    expect(router.state.location.pathname).toBe('/home')
+  })
+
+  it('More closes on choosing a page, and on New session from the bar', async () => {
+    phone()
+    const user = userEvent.setup()
+    const { router } = renderShell('/home')
+    await user.click(
+      within(await openPage(user, 'More')).getByRole('link', { name: 'Task Manager' }),
+    )
+    await closed('More')
+    expect(router.state.location.pathname).toBe('/tasks')
+    await waitFor(() => expect(main()).toHaveFocus())
+    await openPage(user, 'More')
+    await user.click(barItem('New session'))
+    await closed('More')
+    expect(router.state.location.pathname).toBe('/new')
+  })
+
+  it.each(['Sessions', 'More'] as const)(
+    '%s closes on Escape, on Back and on its own item, back to the bar',
+    async (name) => {
+      phone()
+      const user = userEvent.setup()
+      const { router } = renderShell('/home', rows())
+      for (const close of [
+        () => user.keyboard('{Escape}'),
+        () => act(() => router.navigate(-1)),
+        () => user.click(barItem(name)),
+      ]) {
+        await openPage(user, name)
+        await close()
+        await closed(name)
+        expect(router.state.location.pathname).toBe('/home')
+        await waitFor(() => expect(barItem(name)).toHaveFocus())
+      }
+    },
+  )
+
+  it('Escape closes the page before it stops a running turn', async () => {
+    phone()
+    const user = userEvent.setup()
+    renderShell('/chat/main/webchat/a', rows())
+    const stop = vi.fn()
+    const late = (e: KeyboardEvent) => (e.defaultPrevented ? undefined : stop())
+    document.addEventListener('keydown', late)
+    await openPage(user, 'Sessions')
+    await user.keyboard('{Escape}')
+    document.removeEventListener('keydown', late)
+    await closed('Sessions')
+    expect(stop).not.toHaveBeenCalled()
+  })
+
+  it('one takes the place of the other', async () => {
+    phone()
+    const user = userEvent.setup()
+    const { router } = renderShell('/home', rows())
+    await openPage(user, 'Sessions')
+    await openPage(user, 'More')
+    expect(screen.queryByRole('region', region('Sessions'))).not.toBeInTheDocument()
+    await act(() => router.navigate(-1))
+    await closed('More')
+    expect(screen.queryByRole('region', region('Sessions'))).not.toBeInTheDocument()
+  })
+
+  it('Search in More opens the palette and gives the focus back to the bar', async () => {
+    phone()
+    const user = userEvent.setup()
+    renderShell('/home')
+    await user.click(within(await openPage(user, 'More')).getByRole('button', { name: 'Search' }))
+    await screen.findByRole('dialog', { name: 'Command palette' })
+    expect(screen.queryByRole('region', { name: 'More' })).not.toBeInTheDocument()
+    await user.keyboard('{Escape}')
+    await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument())
+    expect(barItem('More')).toHaveFocus()
+  })
+
+  it('Ctrl+B opens and closes Sessions', async () => {
+    phone()
+    const user = userEvent.setup()
+    renderShell('/home')
+    await user.keyboard('{Control>}b{/Control}')
+    expect(await screen.findByRole('region', region('Sessions'))).toBeInTheDocument()
+    await user.keyboard('{Control>}b{/Control}')
+    await closed('Sessions')
+  })
+
+  it('Sessions opens on a rightward swipe from the left edge', async () => {
+    phone()
+    renderShell('/home')
+    fireEvent.touchStart(document, { touches: [{ clientX: 5, clientY: 300 }] })
+    fireEvent.touchMove(document, { touches: [{ clientX: 90, clientY: 305 }] })
+    expect(await screen.findByRole('region', region('Sessions'))).toBeInTheDocument()
+  })
+
+  it('stays closed while the user scrolls vertically', async () => {
+    phone()
+    const { router } = renderShell('/home')
+    fireEvent.touchStart(document, { touches: [{ clientX: 10, clientY: 300 }] })
+    fireEvent.touchMove(document, { touches: [{ clientX: 40, clientY: 420 }] })
+    fireEvent.touchMove(document, { touches: [{ clientX: 120, clientY: 430 }] })
+    await act(async () => {})
+    expect(router.state.location.state).toBeNull()
+    expect(screen.queryByRole('region', region('Sessions'))).not.toBeInTheDocument()
+  })
+})
+
+describe('the page’s name on a phone', () => {
+  it.each([
+    ['/home', 'Home'],
+    ['/new', 'New session'],
+    ['/settings', 'Settings'],
+  ])('%s, whose own heading says something else, gets it from the shell', async (path, name) => {
+    phone()
+    renderShell(path)
+    await waitFor(() => expect(main().firstElementChild).toHaveTextContent(name))
+    expect(main().firstElementChild).toHaveClass('phone-title')
+  })
+
+  it('a page that names itself is not named twice, nor any on a wide screen', async () => {
+    phone()
+    const { unmount } = renderShell('/usage')
+    expect(await screen.findByRole('heading', { level: 1, name: 'Usage' })).toBeInTheDocument()
+    expect(document.querySelector('.phone-title')).toBeNull()
+    unmount()
+    window.matchMedia = originalMatchMedia
+    renderShell('/home')
+    await screen.findByRole('navigation', { name: 'Main navigation' })
+    expect(document.querySelector('.phone-title')).toBeNull()
+  })
+})
+
+describe('the on-screen keyboard', () => {
+  /** A visual viewport the test sizes, as a keyboard over the page does. */
+  function viewport() {
+    const vv = Object.assign(new EventTarget(), {
+      height: window.innerHeight,
+      offsetTop: 0,
+      scale: 1,
+    })
+    vi.stubGlobal('visualViewport', vv)
+    return (height: number, extra: { scale?: number } = {}) =>
+      act(() => {
+        Object.assign(vv, { height, scale: 1, ...extra })
+        vv.dispatchEvent(new Event('resize'))
+      })
+  }
+  const bar = () => document.querySelector<HTMLElement>('.phone-bar')!
+  const shellHeight = () => document.documentElement.style.getPropertyValue('--shell-height')
+
+  it('takes the bar away, gives the page what is left, and brings the bar back', async () => {
+    phone()
+    const resize = viewport()
+    const full = window.innerHeight
+    const user = userEvent.setup()
+    renderShell('/home')
+    const list = await openPage(user, 'Sessions')
+    await user.click(within(list).getByRole('searchbox', { name: 'Filter sessions' }))
+    // The focus alone is not a keyboard: a hardware one has none on the screen.
+    expect(bar()).toBeVisible()
+    resize(full - 300)
+    expect(bar()).not.toBeVisible()
+    expect(shellHeight()).toBe(`${full - 300}px`)
+    resize(full)
+    expect(bar()).toBeVisible()
+    expect(shellHeight()).toBe('')
+  })
+
+  it('does not take a browser bar, a pinch or a smaller window for a keyboard', async () => {
+    phone()
+    const resize = viewport()
+    const full = window.innerHeight
+    const user = userEvent.setup()
+    renderShell('/home')
+    resize(full - 300)
+    expect(bar()).toBeVisible()
+    resize(full)
+    const list = await openPage(user, 'Sessions')
+    await user.click(within(list).getByRole('searchbox', { name: 'Filter sessions' }))
+    resize(full - 80)
+    expect(bar()).toBeVisible()
+    resize(full / 2, { scale: 2 })
+    expect(bar()).toBeVisible()
+  })
+
+  it('holds the layout still while a tap takes the focus out of the field', async () => {
+    phone()
+    const resize = viewport()
+    const full = window.innerHeight
+    const user = userEvent.setup()
+    renderShell('/home')
+    const list = await openPage(user, 'Sessions')
+    const field = within(list).getByRole('searchbox', { name: 'Filter sessions' })
+    await user.click(field)
+    resize(full - 300)
+    act(() => field.blur())
+    expect(bar()).not.toBeVisible()
+    // And does not wait for a viewport that never grows back.
+    await waitFor(() => expect(bar()).toBeVisible())
+  })
+})

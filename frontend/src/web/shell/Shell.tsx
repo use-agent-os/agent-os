@@ -1,16 +1,16 @@
-import { Menu, Plus } from 'lucide-react'
-import { lazy, Suspense, useCallback, useEffect, useLayoutEffect, useRef } from 'react'
+import { lazy, Suspense, useCallback, useEffect, useLayoutEffect } from 'react'
 import { Outlet, useLocation, useNavigate } from 'react-router'
 import { pendingGatewayUrlRequest } from '@/lib/credentials'
 import { useSignPrompt } from '@/lib/sign-prompt'
 import { t } from '@/i18n'
 import '@/i18n/en/webShell'
 import { listenForPushNavigation } from '@/services/web-push-navigation'
-import { Button } from '@/web/components/ui/button'
 import { PaletteHost } from '@/web/features/palette/PaletteHost'
 import '@/web/styles/shell.css'
 import { useConnectGate } from './use-connect-gate'
 import { useEdgeSwipe } from './edge-swipe'
+import { PhoneBar } from './PhoneBar'
+import { usePhonePage } from './phone-page'
 import { Rail } from './Rail'
 import { pathToSessionKey } from './session-url'
 import { ShellToaster } from './ShellToaster'
@@ -19,11 +19,12 @@ import { useDocumentTitle } from './use-document-title'
 import { useGatewayCacheSync } from './use-gateway-cache-sync'
 import { PHONE_QUERY, useMediaQuery } from './use-media-query'
 import { useRouteHandle } from './use-destination'
+import { useScreenKeyboard } from './use-screen-keyboard'
 
-// The list pane (sessions, filters, row menus) and the phone drawer load in
-// their own chunk so the rail and the route paint without waiting for them.
+// The list pane (sessions, filters, row menus) and the phone's pages load in
+// their own chunk so the menu and the route paint without waiting for them.
 const ListPane = lazy(async () => ({ default: (await import('./ListPane')).ListPane }))
-const MobileDrawer = lazy(async () => ({ default: (await import('./MobileDrawer')).MobileDrawer }))
+const PhonePages = lazy(async () => ({ default: (await import('./PhonePages')).PhonePages }))
 
 // Notices and the approval tray render nothing most of the time; they load
 // just after first paint.
@@ -65,18 +66,12 @@ function GatewayUrlConfirm() {
 
 function ListPaneFallback() {
   const width = useShell((s) => s.paneWidth)
-  return (
-    <div
-      aria-hidden
-      style={{ width }}
-      className="h-full shrink-0 border-r border-border bg-surface-1"
-    />
-  )
+  return <div aria-hidden style={{ width }} className="list-pane" />
 }
 
 /**
- * The application shell (D6): `rail | list pane | main` on desktop; a header
- * with a navigation drawer on phones (<= 768 px). Until the gateway accepts
+ * The application shell (D6): `rail | list pane | main` from 768 px; below that
+ * the page with a bar under it, whose pages open above the bar. Until the gateway accepts
  * this tab's credentials, the Connect screen stands in for all of it.
  */
 export function Shell() {
@@ -115,12 +110,12 @@ function SignRequestHost() {
 function Workspace() {
   const phone = useMediaQuery(PHONE_QUERY)
   const paneOpen = useShell((s) => s.paneOpen)
-  const setDrawerOpen = useShell((s) => s.setDrawerOpen)
-  const activeAgent = useShell((s) => s.activeAgent)
   const navigate = useNavigate()
   const location = useLocation()
   const handle = useRouteHandle()
-  const mainRef = useRef<HTMLElement>(null)
+  const { page, open } = usePhonePage()
+  const phonePage = phone ? page : null
+  const typing = useScreenKeyboard(phone)
   useDocumentTitle()
 
   // A clicked approval notification (public/sw.js) routes this console to it.
@@ -135,11 +130,6 @@ function Workspace() {
     })
   }, [location])
 
-  // Navigating closes the drawer.
-  useEffect(() => {
-    setDrawerOpen(false)
-  }, [location.pathname, setDrawerOpen])
-
   // Settings has its own section list: the list pane steps aside while it is
   // open (the rail still reopens it) and comes back on the way out.
   const inSettings = location.pathname.startsWith('/settings')
@@ -149,12 +139,16 @@ function Workspace() {
     return () => useShell.setState({ paneOpen: true })
   }, [inSettings])
 
-  const openDrawer = useCallback(() => setDrawerOpen(true), [setDrawerOpen])
-  useEdgeSwipe(phone, openDrawer)
+  const openSessions = useCallback(() => open('sessions'), [open])
+  useEdgeSwipe(phone, openSessions)
 
   return (
-    // `.app-shell` (shell.css): the viewport; only its panes scroll.
-    <div className="app-shell flex h-dvh min-h-0 bg-surface-0 text-text">
+    // `.app-shell` (shell.css): the part of the window that can be seen; only its panes scroll.
+    <div
+      className="app-shell"
+      data-foot={phone ? (typing ? 'keyboard' : 'bar') : undefined}
+      data-phone-page={phonePage ?? undefined}
+    >
       {phone ? null : (
         <>
           <Rail />
@@ -166,55 +160,30 @@ function Workspace() {
         </>
       )}
       <div className="flex min-w-0 flex-1 flex-col">
-        {phone ? (
-          <header className="phone-bar">
-            <Button
-              variant="ghost"
-              size="icon"
-              aria-label={t('webShell.drawerOpen')}
-              onClick={openDrawer}
-              className="text-text-muted hover:text-text"
-            >
-              <Menu />
-            </Button>
-            <span aria-hidden className="shell-brand-mark size-4 shrink-0" />
-            <span className="min-w-0 flex-1 truncate text-section">
-              {handle ? t(handle.titleKey) : t('webShell.appName')}
-            </span>
-            {/* Quiet on purpose: the page's own primary action leads. */}
-            <Button
-              variant="ghost"
-              size="icon"
-              aria-label={t('webShell.railNewSession')}
-              className="text-accent hover:bg-accent-tint"
-              onClick={() =>
-                navigate(activeAgent ? `/new?agent=${encodeURIComponent(activeAgent)}` : '/new')
-              }
-            >
-              <Plus />
-            </Button>
-          </header>
-        ) : null}
         <Suspense fallback={null}>
           <ConnectionNotices />
         </Suspense>
         <Suspense fallback={null}>
           <SetupPrompt />
         </Suspense>
-        <main
-          id="main-content"
-          ref={mainRef}
-          tabIndex={-1}
-          className="min-h-0 flex-1 overflow-auto outline-none"
-        >
-          <Outlet />
-        </main>
+        <div className="relative flex min-h-0 flex-1 flex-col">
+          <main
+            id="main-content"
+            tabIndex={-1}
+            inert={phonePage !== null}
+            className="min-h-0 flex-1 overflow-auto outline-none"
+          >
+            {phone && handle?.unnamed ? <p className="phone-title">{t(handle.titleKey)}</p> : null}
+            <Outlet />
+          </main>
+          {phone ? (
+            <Suspense fallback={null}>
+              <PhonePages />
+            </Suspense>
+          ) : null}
+        </div>
+        {phone ? <PhoneBar hidden={typing} /> : null}
       </div>
-      {phone ? (
-        <Suspense fallback={null}>
-          <MobileDrawer />
-        </Suspense>
-      ) : null}
       <Suspense fallback={null}>
         <ApprovalTray />
       </Suspense>

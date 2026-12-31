@@ -16,6 +16,7 @@ import { Kbd } from '@/web/components/ui/kbd'
 import { useGlide } from '@/web/components/ui/use-glide'
 import { ALL_SETTINGS_SECTIONS } from '@/web/features/settings/registry'
 import { PAGES } from '@/web/shell/pages'
+import { usePhonePage } from '@/web/shell/phone-page'
 import { exportSessionMarkdown } from '@/web/shell/session-actions'
 import { useSessionsList } from '@/web/shell/session-data'
 import { sessionIsRunning, sessionTitle } from '@/web/shell/session-list'
@@ -81,6 +82,7 @@ export function CommandPalette({
   const setPreference = useTheme((s) => s.setPreference)
   const overview = useShortcutOverlay()
   const phone = usePhone()
+  const phonePage = usePhonePage()
   const [query, setQuery] = useState('')
   const list = useRef<HTMLDivElement>(null)
 
@@ -122,9 +124,8 @@ export function CommandPalette({
     // After the palette has closed and handed focus back, so the switcher keeps it.
     switchAgent: () => requestAnimationFrame(() => useAgentSwitcherRequest.getState().request()),
     toggleSidebar: () => {
-      const shell = useShell.getState()
-      if (phone) shell.setDrawerOpen(!shell.drawerOpen)
-      else shell.togglePane()
+      if (phone) phonePage.toggle('sessions')
+      else useShell.getState().togglePane()
     },
     setTheme: setPreference,
     openShortcuts: overview.open,

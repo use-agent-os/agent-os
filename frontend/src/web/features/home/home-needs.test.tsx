@@ -318,7 +318,7 @@ describe('Home rows lead to the fix', () => {
     const real = window.matchMedia
     vi.spyOn(window, 'matchMedia').mockImplementation((query) => ({
       ...real(query),
-      matches: query === '(max-width: 768px)',
+      matches: query === '(max-width: 767.98px)',
     }))
     approvals(4)
     useActivityInbox.getState().set([child('a'), child('b')])

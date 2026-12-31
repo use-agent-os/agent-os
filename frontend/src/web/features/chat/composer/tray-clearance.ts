@@ -3,13 +3,13 @@ import { useLayoutEffect, type RefObject } from 'react'
 /** The shell's approval tray adds this to its bottom offset to clear the composer. */
 export const TRAY_CLEARANCE_VAR = '--tray-clearance'
 
-/** How far up from the viewport's bottom edge the composer block reaches, in px. */
-export function composerClearance(block: Element, viewportHeight: number): number {
-  return Math.max(0, Math.round(viewportHeight - block.getBoundingClientRect().top))
+/** How far up from the main area's bottom edge the composer block reaches, in px. */
+export function composerClearance(block: Element, floor: number): number {
+  return Math.max(0, Math.round(floor - block.getBoundingClientRect().top))
 }
 
 /**
- * Publishes the height the composer occupies at the bottom of the viewport as
+ * Publishes the height the composer occupies at the bottom of the main area as
  * `--tray-clearance` on `:root`, so the shell's fixed approval tray sits above
  * it instead of on Send. It follows the composer as it grows (text,
  * attachments, the queue) and the window as it resizes, and is removed when
@@ -25,9 +25,11 @@ export function useTrayClearance(ref: RefObject<HTMLElement | null>): void {
       // and does not move the tray.
       const block =
         wrapper.querySelector('.chat-queue') ?? wrapper.querySelector('.chat-composer') ?? wrapper
+      // On a phone the menu's bar is below the main area, and the shell adds it.
+      const floor = document.getElementById('main-content')?.getBoundingClientRect().bottom
       root.style.setProperty(
         TRAY_CLEARANCE_VAR,
-        `${composerClearance(block, window.innerHeight)}px`,
+        `${composerClearance(block, floor ?? window.innerHeight)}px`,
       )
     }
     update()

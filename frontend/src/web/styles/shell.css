@@ -1,4 +1,4 @@
-/* Shell-specific styling (rail, list pane, top bars, floating layers).
+/* Shell-specific styling (menu, list pane, notice bars, floating layers).
  * Imported by web/shell/Shell.tsx. Everything generic (surfaces, focus,
  * entrances, the gliding pill) lives in base.css; this file only adds what the
  * frame around every page needs. Durations and easings are tokens; the global
@@ -17,199 +17,233 @@
     center / contain no-repeat;
 }
 
-/* ---- Rail ------------------------------------------------------------- */
+/* ---- The menu ----------------------------------------------------------- */
 
+/* A rounded panel with the same gap on every side, dark in both themes: it is
+   drawn with the dark theme's tokens (tokens.css lists `.rail` beside it).
+   Unlayered, so these rules outrank the buttons' utilities. */
 .rail {
   display: flex;
   flex-direction: column;
   flex-shrink: 0;
   align-items: center;
+  gap: 2px;
   width: var(--rail-width);
-  height: 100%;
-  padding-block: 12px 8px;
-  border-right: 1px solid var(--border);
-  background: var(--surface-1);
+  margin: var(--panel-gap);
+  margin-left: max(var(--panel-gap), env(safe-area-inset-left));
+  padding-block: 12px;
+  border-radius: var(--panel-radius);
+  background: var(--rail-bg);
+  color: var(--rail-ink);
+  --rail-item: 44px;
 }
-
-/* Rail chrome lives here rather than in class strings: the rail is in the
-   entry chunk. Unlayered, so it outranks the ghost button's utilities. */
-.rail-brand {
-  display: grid;
+.rail-pages,
+.rail-foot {
+  display: flex;
+  flex-direction: column;
   flex-shrink: 0;
-  place-items: center;
-  width: 32px;
-  height: 28px;
-  margin-bottom: 8px;
+  align-items: center;
+  gap: inherit;
+  width: 100%;
 }
-/* In the rail the mark is ink, not lime: the New session button is the one
-   bright thing in the rail. */
-.rail-brand > .shell-brand-mark {
-  width: 20px;
-  height: 20px;
-  background: var(--text);
-  opacity: 0.92;
+.rail-foot {
+  margin-top: auto;
 }
 .rail-sep {
   flex-shrink: 0;
   width: 24px;
   height: 1px;
-  margin-block: 12px;
-  background: var(--border);
+  margin-block: 6px;
+  background: var(--border-strong);
 }
-/* The one bright control in the rail: a round lime button, like Send. */
-.rail-new {
-  width: 36px;
-  height: 36px;
-  border-radius: 9999px;
-  box-shadow:
-    var(--elevation-primary),
-    0 6px 18px -6px var(--accent-glow);
-}
-@media (pointer: coarse) {
-  .rail-new {
-    width: 44px;
-    height: 44px;
-  }
-}
-.rail-new svg {
-  width: 18px;
-  height: 18px;
-  transition: rotate var(--duration-base) var(--ease-out);
-}
-.rail-new:hover svg {
-  rotate: 90deg;
-}
-/* The agent switcher's avatar: a soft disc with a hairline that warms on
-   hover and takes a ring while its menu is open. */
-.rail-avatar {
-  background: linear-gradient(
-    160deg,
-    color-mix(in oklab, var(--surface-3), var(--text) 6%),
-    var(--surface-2)
-  );
-  box-shadow:
-    var(--highlight),
-    0 0 0 1px var(--border-strong);
-  transition: box-shadow var(--duration-fast) var(--ease-out);
-}
-.group\/avatar:hover .rail-avatar {
-  box-shadow:
-    var(--highlight),
-    0 0 0 1px color-mix(in oklab, var(--text) 30%, transparent);
-}
-.group\/avatar[data-state='open'] .rail-avatar {
-  box-shadow:
-    0 0 0 1px var(--border-strong),
-    0 0 0 3px var(--surface-1),
-    0 0 0 4px var(--ring);
-}
-/* Icon items: muted at rest, a quiet hover step, the accent when active. The
-   active background is the track's gliding pill, so an active item paints
-   none of its own, even on hover. */
+/* An item of the rail, and of the phone's bar. */
 .rail-item {
-  color: var(--text-muted);
-}
-.rail-item:hover {
-  color: var(--text);
-  background-color: transparent;
-}
-.rail-item:not([aria-pressed='true'], [aria-current='page']):hover {
-  background-color: var(--surface-2);
-}
-.rail-item:is([aria-pressed='true'], [aria-current='page']) {
-  color: var(--text);
-}
-/* Round outlined buttons, the family of the composer's options button: a
-   hairline ring at rest that firms on hover; the active item's ring is the
-   track's pill. */
-.rail-item {
-  border-radius: 9999px;
-  box-shadow: inset 0 0 0 1px var(--border);
-  transition:
-    color var(--duration-fast) var(--ease-out),
-    background-color var(--duration-fast) var(--ease-out),
-    box-shadow var(--duration-fast) var(--ease-out);
-}
-.rail-item:not([aria-pressed='true'], [aria-current='page']):hover {
-  box-shadow: inset 0 0 0 1px var(--border-strong);
-}
-.rail-item:is([aria-pressed='true'], [aria-current='page']) {
-  box-shadow: none;
+  flex-shrink: 0;
+  width: 44px;
+  height: var(--rail-item, 44px);
+  border-radius: var(--chat-radius-inner);
+  color: inherit;
 }
 .rail-item svg {
-  width: 18px;
-  height: 18px;
+  width: 21px;
+  height: 21px;
+  stroke-width: 1.9;
 }
-
-/* A rail group (Rail.tsx track()): one pill behind the active item and a
-   short accent bar on the rail's left edge, both gliding between items.
-   Items are a fixed size on a fixed step, so the position is the active
-   index (--rail-i) times the step; nothing is measured. */
-.rail-track {
-  display: flex;
-  flex-direction: column;
-  align-items: center;
-  gap: 4px;
-  width: 100%;
-  --rail-size: 36px;
-  --rail-step: calc(var(--rail-size) + 4px);
-  position: relative;
-  isolation: isolate;
+.rail-item:hover {
+  background-color: rgb(255 255 255 / 0.08);
+  color: #fff;
 }
-@media (pointer: coarse) {
-  .rail-track {
-    --rail-size: 44px;
+/* Where the user is, the one lime mark. */
+.rail-item[aria-current],
+.rail-item[aria-current]:hover {
+  background-color: rgb(204 255 0 / 0.14);
+  color: var(--accent);
+}
+.rail-new {
+  width: var(--rail-item);
+  height: var(--rail-item);
+  margin-top: 4px;
+  border-radius: 9999px;
+  background: var(--accent);
+  box-shadow: none;
+}
+.rail-new:hover {
+  background: var(--accent-hover);
+  box-shadow: none;
+}
+.rail-new svg {
+  width: 21px;
+  height: 21px;
+}
+.rail-avatar {
+  background: var(--avatar-bg);
+  box-shadow: 0 0 0 1px var(--border-strong);
+  color: var(--avatar-ink);
+}
+/* The item's name, beside it: over the pane, never under it. */
+.rail-tip {
+  border: 0;
+  border-radius: 9px;
+  padding: 5px 11px;
+  background: var(--rail-tip-bg);
+  color: var(--rail-tip-ink);
+  font-size: 0.78125rem;
+  font-weight: 600;
+}
+/* Too low for every item: first tighter (with a mouse, a finger needs its 44 px),
+   then the pages scroll between the head and the foot. */
+@media (max-height: 760px) and (not (pointer: coarse)) {
+  .rail {
+    gap: 0;
+    padding-block: 8px;
+    --rail-item: 38px;
   }
 }
-.rail-track[data-bottom] {
-  margin-top: auto;
+@media (max-height: 600px), (max-height: 720px) and (pointer: coarse) {
+  .rail-pages {
+    flex-shrink: 1;
+    min-height: 0;
+    padding-block: 6px;
+    overflow-y: auto;
+    overscroll-behavior: contain;
+    scrollbar-width: none;
+    mask-image: linear-gradient(transparent, #000 8px calc(100% - 8px), transparent);
+  }
 }
-.rail-track::before,
-.rail-track::after {
-  content: '';
+
+/* The phone's bar: flat, in the layout, so nothing of the page is under it. */
+.phone-bar {
+  display: flex;
+  flex-shrink: 0;
+  height: calc(var(--phone-bar) + env(safe-area-inset-bottom));
+  padding-bottom: env(safe-area-inset-bottom);
+  border-top: 1px solid var(--border);
+  background: var(--surface-0);
+  color: var(--text-muted);
+}
+.phone-bar .rail-item {
+  flex: 1;
+  width: auto;
+  height: 100%;
+}
+.phone-bar .rail-item:is(:hover, [aria-current], [data-new]) {
+  background: none;
+}
+.phone-bar .rail-item:hover {
+  color: var(--text);
+}
+.phone-bar .rail-item:is([aria-current], [data-new]) {
+  color: var(--accent);
+}
+.phone-bar .rail-item:focus-visible {
+  outline-offset: -4px;
+}
+
+/* What Sessions and More open above the bar. */
+.phone-page {
   position: absolute;
-  top: 0;
-  pointer-events: none;
-  opacity: 0;
-  transition:
-    transform var(--duration-spring) var(--ease-spring),
-    opacity var(--duration-fast) var(--ease-out);
+  inset: 0;
+  z-index: 20;
+  display: flex;
+  flex-direction: column;
+  background: var(--surface-0);
 }
-.rail-track::before {
-  left: calc(50% - var(--rail-size) / 2);
-  z-index: -1;
-  width: var(--rail-size);
-  height: var(--rail-size);
-  border-radius: 9999px;
-  background: var(--surface-3);
-  box-shadow:
-    var(--highlight),
-    inset 0 0 0 1px color-mix(in oklab, var(--accent) 42%, transparent);
-  transform: translateY(calc(var(--rail-i, 0) * var(--rail-step)));
+/* The approval tray floats over the page's foot: the last row scrolls clear of it. */
+.phone-page .scroll-contained {
+  padding-bottom: calc(12px + var(--tray-stack, 0px));
 }
-.rail-track::after {
-  left: 0;
-  width: 2px;
-  height: 14px;
-  border-radius: 0 2px 2px 0;
-  background: var(--accent);
-  transform: translateY(calc(var(--rail-i, 0) * var(--rail-step) + var(--rail-size) / 2 - 7px));
+/* The page's name, where its own heading says something else. */
+.phone-title {
+  padding: 12px 16px 0;
+  font-size: 0.9375rem;
+  font-weight: 600;
+  line-height: 1.4;
+  letter-spacing: -0.01em;
 }
-.rail-track[data-active]::before,
-.rail-track[data-active]::after {
-  opacity: 1;
+.phone-title:has(+ * > .set-aside) {
+  background: var(--surface-0);
 }
-/* The pane toggles (Sessions, Pages) are not destinations: the open pane
-   keeps the pill and a full-strength icon, but the accent (colour and edge
-   bar) stays with the one current destination. */
-.rail-track[data-toggle]::after {
-  display: none;
+
+.more-list {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  min-height: 0;
+  padding-inline: 8px;
 }
-.rail-track[data-toggle]::before {
-  background: color-mix(in oklab, var(--surface-3) 75%, transparent);
-  box-shadow:
-    var(--highlight),
-    inset 0 0 0 1px var(--border-strong);
+.more-list > hr {
+  margin: 6px 8px;
+  border: 0;
+  border-top: 1px solid var(--border);
+}
+.more-row {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  width: 100%;
+  min-height: 48px;
+  padding-inline: 12px;
+  border-radius: var(--chat-radius-inner);
+  color: var(--text);
+  text-align: start;
+}
+.more-row > svg {
+  flex-shrink: 0;
+  width: 20px;
+  height: 20px;
+  color: var(--text-muted);
+}
+.more-row > svg:last-child {
+  width: 16px;
+  height: 16px;
+}
+/* 28 px where the icons have 20: every name starts at the same place. */
+.more-row > .rail-avatar {
+  margin-inline: -4px;
+}
+.more-row:hover {
+  background: color-mix(in oklab, var(--surface-2), transparent 20%);
+}
+.more-row[aria-current] {
+  background: var(--row-current);
+  color: var(--accent);
+}
+.more-row[aria-current] > svg {
+  color: inherit;
+}
+.more-row:focus-visible {
+  outline-offset: -2px;
+}
+/* A live figure at the row's end. */
+.page-count {
+  display: inline-flex;
+  flex-shrink: 0;
+  align-items: center;
+  gap: 6px;
+  font-size: 0.75rem;
+  font-weight: 500;
+  font-variant-numeric: tabular-nums;
+  color: var(--text-muted);
 }
 
 /* ---- Route fallback ----------------------------------------------------- */
@@ -243,8 +277,38 @@
 
 /* ---- List pane ---------------------------------------------------------- */
 
-/* The resize handle: an invisible 8px grip whose hairline lights up on hover,
-   while dragging and on keyboard focus. */
+/* The rail's neighbour in the rail's shape; white in the light theme. */
+.list-pane {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  flex-shrink: 0;
+  min-height: 0;
+  margin-block: var(--panel-gap);
+  margin-right: 6px;
+  border-radius: var(--panel-radius);
+  background: var(--pane-bg);
+}
+.session-list {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  min-height: 0;
+  /* Rows scroll out of sight along the panel's round corners. */
+  border-radius: inherit;
+  overflow: clip;
+}
+/* The resize handle: an invisible grip in the gap whose hairline lights up on
+   hover, while dragging and on keyboard focus. */
+.pane-resizer {
+  position: absolute;
+  inset-block: var(--panel-radius);
+  right: -7px;
+  z-index: var(--z-sticky);
+  width: 8px;
+  cursor: col-resize;
+  touch-action: none;
+}
 .pane-resizer::after {
   content: '';
   position: absolute;
@@ -265,11 +329,10 @@
   opacity: 1;
 }
 
-/* A small group label inside the list pane (Pages groups, session dates). */
+/* A date over its sessions. */
 .pane-group-label {
   display: flex;
   align-items: center;
-  gap: 6px;
   height: 24px;
   padding-inline: 10px;
   margin-bottom: 2px;
@@ -278,142 +341,31 @@
   letter-spacing: 0.01em;
   color: var(--text-muted);
 }
-/* A hairline trails the label, so a group reads as a band, not a heading. */
-.pane-group-label::after {
-  content: '';
-  flex: 1;
-  min-width: 12px;
-  height: 1px;
-  margin-inline-start: 4px;
-  background: linear-gradient(to right, var(--border), transparent);
-}
-
-/* A Pages link: one compact line (icon, label, optional count). The current
-   page sits on the track's gliding pill with a short accent bar; nothing
-   else in the pane is lime. */
-.page-link {
-  position: relative;
-  display: flex;
-  align-items: center;
-  gap: 10px;
-  height: 34px;
-  padding-inline: 10px 8px;
-  border-radius: var(--chat-radius-inner);
-  color: var(--text-muted);
-  font-weight: 450;
-}
-@media (pointer: coarse) {
-  .page-link {
-    height: 44px;
-  }
-}
-.page-link:hover {
-  color: var(--text);
-}
-.page-link:not([aria-current='page']):hover {
-  background: color-mix(in oklab, var(--surface-3) 60%, transparent);
-}
-.page-link[aria-current='page'] {
-  color: var(--text);
-  font-weight: 500;
-}
-.page-link-icon {
-  display: grid;
-  flex-shrink: 0;
-  place-items: center;
-  color: inherit;
-  opacity: 0.85;
-}
-.page-link-icon svg {
-  width: 16px;
-  height: 16px;
-}
-.page-link[aria-current='page'] .page-link-icon {
-  opacity: 1;
-}
-.page-link::before {
-  content: '';
-  position: absolute;
-  top: 50%;
-  left: 0;
-  width: 2px;
-  height: 14px;
-  translate: 0 -50%;
-  border-radius: 2px;
-  background: var(--accent);
-  opacity: 0;
-  scale: 1 0.4;
-  transition:
-    opacity var(--duration-fast) var(--ease-out),
-    scale var(--duration-base) var(--ease-spring);
-}
-.page-link[aria-current='page']::before {
-  opacity: 1;
-  scale: 1 1;
-}
-/* A live figure at the row's end: quiet tabular text; attention (the
-   inbox) gets the danger tint the rail badge uses. */
-.page-count {
+/* The Sessions page, from the head of the list. */
+.sessions-all {
   display: inline-flex;
-  flex-shrink: 0;
   align-items: center;
-  gap: 6px;
-  min-width: 20px;
-  height: 20px;
-  justify-content: flex-end;
-  padding-inline: 2px;
+  margin-left: auto;
+  padding-inline: 8px;
+  border-radius: 9999px;
   font-size: 0.75rem;
-  font-weight: 500;
-  font-variant-numeric: tabular-nums;
   color: var(--text-muted);
 }
-.page-count[data-tone='attention'] {
-  justify-content: center;
-  padding-inline: 6px;
-  border-radius: 9999px;
-  background: color-mix(in oklab, var(--danger) 14%, transparent);
-  color: var(--danger);
+.sessions-all:is(:hover, [aria-current]) {
+  color: var(--text);
 }
 
-/* A session row. The selected row gets a quiet surface step and a short
-   accent bar on its leading edge. */
-.session-row::before {
-  content: '';
-  position: absolute;
-  top: 50%;
-  left: 0;
-  width: 2px;
-  height: 18px;
-  translate: 0 -50%;
-  border-radius: 2px;
-  background: var(--accent);
-  opacity: 0;
-  scale: 1 0.4;
-  transition:
-    opacity var(--duration-fast) var(--ease-out),
-    scale var(--duration-base) var(--ease-spring);
-}
-.session-row[data-current]::before {
-  opacity: 1;
-  scale: 1 1;
-}
-/* The channel tile: a soft well with the channel's icon; the current row's
-   tile takes the accent tint. */
+/* The channel's icon. */
 .session-tile {
   color: var(--text-muted);
-  background: color-mix(in oklab, var(--surface-3) 70%, transparent);
-  box-shadow: inset 0 0 0 1px var(--border);
-  transition:
-    color var(--duration-fast) var(--ease-out),
-    background-color var(--duration-fast) var(--ease-out);
+  transition: color var(--duration-fast) var(--ease-out);
 }
 .session-row:hover .session-tile {
   color: var(--text);
 }
-.session-tile-current {
+.session-row .session-tile-current,
+.session-row[data-current] .session-title {
   color: var(--accent);
-  background: var(--accent-tint);
-  box-shadow: inset 0 0 0 1px color-mix(in oklab, var(--accent) 28%, transparent);
 }
 .session-title {
   font-size: 0.84375rem;
@@ -423,20 +375,7 @@
 
 /* ---- Top bars ----------------------------------------------------------- */
 
-/* The phone header: menu, mark, the page's name, New session. */
-.phone-bar {
-  display: flex;
-  flex-shrink: 0;
-  align-items: center;
-  gap: 6px;
-  height: calc(48px + env(safe-area-inset-top));
-  padding: env(safe-area-inset-top) 6px 0;
-  border-bottom: 1px solid var(--border);
-  background: var(--surface-1);
-  box-shadow: var(--highlight);
-}
-
-/* A slim notice bar under the phone header / above the page. It opens by
+/* A slim notice bar above the page. It opens by
    growing its row (no measured heights) and fades its content in; dismissal
    is instant. Tone comes from --bar-tone. */
 .shell-bar {
@@ -489,7 +428,29 @@
    an element scrolls with the page it belongs to. */
 .app-shell {
   position: relative;
+  top: var(--shell-top, 0);
+  display: flex;
+  min-height: 0;
+  /* While the on-screen keyboard is open, what is left above it
+     (use-screen-keyboard.ts). */
+  height: var(--shell-height, 100dvh);
+  background: var(--surface-0);
+  color: var(--text);
   overflow: clip;
+}
+/* On a phone the bar, or the keyboard, takes the window's foot: what floats
+   stands on it, and the safe area below is not the page's to keep clear. */
+.app-shell[data-foot] {
+  padding-top: env(safe-area-inset-top);
+  --safe-bottom: 0px;
+  --float-bottom: calc(var(--shell-bottom, 0px) + var(--float-inset));
+}
+.app-shell[data-foot='bar'] {
+  --shell-bottom: calc(var(--phone-bar) + env(safe-area-inset-bottom));
+}
+/* The page under Sessions or More has no docked bar to keep clear. */
+.app-shell[data-phone-page] {
+  --tray-clearance: 0px;
 }
 #main-content {
   position: relative;
@@ -500,8 +461,10 @@
 /* Everything that floats over the bottom of the page stacks in one column
    instead of overlapping, at any width:
 
+     0. on a phone, the menu's bar or the keyboard (--shell-bottom, a part of
+        --float-bottom);
      1. the page's own docked bar (the chat composer, the settings save bar)
-        publishes the height it occupies above the viewport's bottom edge as
+        publishes the height it occupies above the main area's bottom edge as
         --tray-clearance on :root while it is shown (a sticky bar: its height
         plus its CSS `bottom`), and removes it when it goes;
      2. the approval tray sits above that (--float-bottom + clearance) and
@@ -511,10 +474,9 @@
    The tray never grows into the top --toast-slot of the viewport, and the
    toast offset is capped to that slot's bottom edge: when the docked bar
    and the tray leave no room above them, the toast sits in the slot (just
-   below the top bars), still clear of the tray and of the composer.
-   Nothing else floats at the top, so no toast covers a page title, a header
-   action or the phone menu button. Toasts stay below any open sheet (the
-   phone drawer) and its scrim. */
+   below the notice bars), still clear of the tray and of the composer.
+   Nothing else floats at the top, so no toast covers a page title or a header
+   action. Toasts stay below any open sheet and its scrim. */
 :root {
   --float-inset: 1rem;
   --float-gap: 0.5rem;
@@ -529,7 +491,7 @@
     --float-inset: 0.5rem;
   }
 }
-/* Narrower, the top bar, the wrapped setup banner and the chat header stack
+/* Narrower, the wrapped setup banner and the chat header stack
    taller. */
 @media (max-width: 1023.98px) {
   :root {
@@ -711,26 +673,18 @@
 
 @media (forced-colors: active) {
   .shell-brand-mark,
-  .rail-track::after,
-  .session-row::before,
-  .page-link::before,
   .palette-item::before {
     forced-color-adjust: none;
     background: CanvasText;
   }
-  .page-link[aria-current='page'] {
-    forced-color-adjust: none;
-    background: Highlight;
-    color: HighlightText;
-  }
-  .rail-track::before {
-    background: none;
+  :is(.rail, .list-pane) {
+    border: 1px solid CanvasText;
   }
   .palette-item[data-selected='true'] {
     outline: 2px solid Highlight;
     outline-offset: -2px;
   }
-  .rail-track > :is([aria-pressed='true'], [aria-current='page']) {
+  :is(.rail-item, .phone-bar .rail-item, .more-row)[aria-current] {
     forced-color-adjust: none;
     background: Highlight;
     color: HighlightText;
@@ -740,23 +694,26 @@
   }
 }
 
-/* The inbox count on the rail's Inbox link, in a reserved corner slot. */
+/* The inbox count on the Inbox item, in a reserved corner slot. */
 .inbox-badge {
-  top: 1px;
-  right: 1px;
-  min-width: 16px;
-  height: 16px;
+  top: 4px;
+  right: 3px;
+  min-width: 17px;
+  height: 17px;
   padding-inline: 4px;
   border-radius: 9999px;
-  background: var(--danger);
-  color: var(--danger-fg);
-  box-shadow: 0 0 0 2px var(--surface-1);
+  background: var(--badge-bg);
+  color: var(--badge-ink);
   font-size: 0.75rem;
-  font-weight: 600;
-  line-height: 1rem;
+  font-weight: 700;
+  line-height: 17px;
   text-align: center;
   font-variant-numeric: tabular-nums;
   pointer-events: none;
+}
+.phone-bar .inbox-badge {
+  top: 8px;
+  right: calc(50% - 23px);
 }
 /* The inbox badge pops in when the first item arrives. */
 .inbox-badge.visible {
@@ -767,8 +724,8 @@
 /* ---- The chat's shape language in the frame ------------------------------ */
 
 /* The chat (composer card, thread, menus) speaks in two radii, round tiles and
-   pill controls; the frame around it (list pane, rail, session dialogs, the
-   phone drawer) follows, so the sidebar never reads squarer than the page. */
+   pill controls; the frame around it (rail, list pane, session dialogs)
+   follows, so it never reads squarer than the page. */
 :root {
   --chat-radius-card: 20px;
   --chat-radius-inner: 14px;
@@ -787,13 +744,16 @@
   border-radius: 12px;
 }
 
-/* The session filter: a pill field like the composer's chips. */
+/* The session filter: a filled pill, with a border only while it has the focus. */
 .session-filter {
   height: 36px;
   padding-inline: 34px 14px;
   border-radius: 9999px;
-  border-color: color-mix(in oklab, var(--border-control), transparent 30%);
-  background: color-mix(in oklab, var(--surface-2), transparent 40%);
+  background: color-mix(in oklab, var(--text) 6%, transparent);
+  box-shadow: none;
+}
+.session-filter:not(:focus) {
+  border-color: transparent;
 }
 span:has(+ .session-filter) {
   left: 13px;
@@ -808,34 +768,29 @@ span:has(+ .session-filter) {
   box-shadow: inset 0 0 0 1px var(--border);
 }
 
-/* Session rows: the thread's inner radius, a round channel tile; the current
-   row is a lit card (ring, highlight) with the accent tile. */
+/* Session rows: the thread's inner radius; the current one is tinted, and its
+   title is in the accent. */
 .session-row,
 .session-row > a {
   border-radius: var(--chat-radius-inner);
 }
+.session-row:hover {
+  background: color-mix(in oklab, var(--text) 5%, transparent);
+}
 .session-row[data-current] {
-  background: color-mix(in oklab, var(--surface-3), transparent 15%);
-  box-shadow:
-    var(--highlight),
-    inset 0 0 0 1px var(--border-strong);
+  background: var(--row-current);
 }
-.session-row:not([data-current]):hover {
-  background: color-mix(in oklab, var(--surface-2), transparent 20%);
-}
-.session-row[data-current]::before {
-  left: 1px;
-}
-.session-tile {
-  border-radius: 9999px;
+/* The row's menu button takes the end of the first line while it shows; the
+   time, on the second, is never covered. A touch screen has it beside both. */
+@media not (pointer: coarse) {
+  .session-row:is(:hover, :focus-within, :has(> button[data-state='open']))
+    > a:has(+ button)
+    .session-line {
+    padding-right: 28px;
+  }
 }
 .session-row > button[aria-haspopup] {
   border-radius: 9999px;
-}
-/* With its menu open, focus and hover have left the row, but the open
-   trigger stays shown: keep the time it covers hidden too. */
-.session-row:has(> button[aria-haspopup][data-state='open']) > a .text-small.tabular-nums {
-  visibility: hidden;
 }
 .session-rename {
   height: 32px;
@@ -846,16 +801,16 @@ span:has(+ .session-filter) {
   border-radius: 9999px;
 }
 /* Empty and failed lists sit in a soft dashed card, as the thread's notes. */
-.list-pane .empty-state {
+.session-list .empty-state {
   margin: 8px 2px;
   border: 1px dashed var(--border-strong);
   border-radius: var(--chat-radius-card);
   background: color-mix(in oklab, var(--surface-2), transparent 55%);
 }
-.list-pane :is(.empty-state, .error-strip) button {
+.session-list :is(.empty-state, .error-strip) button {
   border-radius: 9999px;
 }
-.list-pane .error-strip {
+.session-list .error-strip {
   border-radius: var(--chat-radius-inner);
 }
 
@@ -884,18 +839,6 @@ span:has(+ .session-filter) {
 .session-dialog-tile > svg {
   width: 18px;
   height: 18px;
-}
-
-/* The phone drawer: a card with the composer's large radius on its open
-   edge. */
-.shell-drawer {
-  border-radius: 0 28px 28px 0;
-}
-.shell-drawer > .rail {
-  background: transparent;
-}
-.phone-bar > button {
-  border-radius: 9999px;
 }
 
 @media (forced-colors: active) {

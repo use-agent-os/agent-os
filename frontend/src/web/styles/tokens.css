@@ -16,12 +16,14 @@
  * the default so an unset attribute still renders a complete theme.
  */
 
+/* `.rail`: the menu is dark in both themes, so it takes this block in each. */
+.rail,
 :root,
 :root[data-theme='dark'] {
   color-scheme: dark;
 
   --surface-0: #0b0c0e; /* canvas */
-  --surface-1: #111316; /* rail, list pane, cards */
+  --surface-1: #111316; /* cards */
   --surface-2: #171a1e; /* raised cards, wells */
   --surface-3: #1f2328; /* hover, pressed, selected rows */
   --surface-inset: #0e1013; /* input and well fill, sunk below its card */
@@ -80,6 +82,10 @@
   --elevation-primary-hover:
     inset 0 1px 0 0 rgb(255 255 255 / 0.5), 0 1px 2px rgb(0 0 0 / 0.4),
     0 4px 18px -2px rgb(204 255 0 / 0.3);
+
+  /* The list pane beside the menu, and the tint of its current row. */
+  --pane-bg: linear-gradient(180deg, #1b1d10 0%, #101210 45%, #181e1c 100%);
+  --row-current: rgb(204 255 0 / 0.08);
 
   /* The page atmosphere under a page header (base.css): dot grid, lime wash
      and a cooler second wash. Decorative only. */
@@ -153,6 +159,9 @@
     inset 0 1px 0 0 rgb(255 255 255 / 0.2), 0 1px 2px rgb(23 25 20 / 0.18),
     0 4px 16px -2px rgb(77 102 0 / 0.3);
 
+  --pane-bg: #ffffff;
+  --row-current: rgb(77 102 0 / 0.13);
+
   --page-dot: rgb(23 26 30 / 0.12);
   --page-wash: rgb(150 200 0 / 0.14);
   --page-wash-2: rgb(60 150 140 / 0.06);
@@ -208,7 +217,26 @@
   --radius-card: 12px;
   --radius-overlay: 16px;
 
-  --rail-width: 56px;
+  /* The menu, the same in both themes. */
+  --rail-bg: linear-gradient(180deg, #23260c 0%, #0b0c06 45%, #232c29 100%);
+  --rail-ink: #a3ad74;
+  --rail-tip-bg: #ccff00;
+  --rail-tip-ink: #0f1400;
+  --badge-bg: #ccff00;
+  --badge-ink: #0f1400;
+  /* The agent's disc keeps the page's theme on the dark menu: read here, not there. */
+  --avatar-bg: linear-gradient(
+    160deg,
+    color-mix(in oklab, var(--surface-3), var(--text) 6%),
+    var(--surface-2)
+  );
+  --avatar-ink: var(--text);
+
+  /* The rounded panels at the left edge and the gap around them. */
+  --rail-width: 60px;
+  --panel-gap: 10px;
+  --panel-radius: 24px;
+  --phone-bar: 57px;
   --list-pane-min: 240px;
   --list-pane-max: 420px;
   --list-pane-default: 288px;

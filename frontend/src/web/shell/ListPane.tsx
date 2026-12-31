@@ -1,19 +1,11 @@
 import { useRef, type KeyboardEvent, type PointerEvent } from 'react'
 import { t } from '@/i18n'
 import '@/i18n/en/webShell'
-import { PagesList } from './PagesList'
 import { SessionList } from './SessionList'
 import { LIST_PANE_MAX, LIST_PANE_MIN, useShell } from './shell-store'
 
-/** The list pane beside the rail: Sessions or Pages, resizable. */
-export function ListPane({
-  onNavigate,
-  resizable = true,
-}: {
-  onNavigate?: () => void
-  resizable?: boolean
-}) {
-  const view = useShell((s) => s.view)
+/** The pane beside the rail: the list of sessions, resizable. */
+export function ListPane() {
   const width = useShell((s) => s.paneWidth)
   const setWidth = useShell((s) => s.setPaneWidth)
   const drag = useRef<{ startX: number; startWidth: number } | null>(null)
@@ -46,30 +38,24 @@ export function ListPane({
       data-testid="list-pane"
       aria-label={t('webShell.listPaneLabel')}
       role="region"
-      style={resizable ? { width } : undefined}
-      className="list-pane relative flex h-full min-h-0 shrink-0 flex-col border-r border-border bg-surface-1 max-md:w-full"
+      style={{ width }}
+      className="list-pane"
     >
-      {view === 'sessions' ? (
-        <SessionList onNavigate={onNavigate} />
-      ) : (
-        <PagesList onNavigate={onNavigate} />
-      )}
-      {resizable ? (
-        <div
-          role="separator"
-          aria-orientation="vertical"
-          aria-label={t('webShell.listPaneResize')}
-          aria-valuemin={LIST_PANE_MIN}
-          aria-valuemax={LIST_PANE_MAX}
-          aria-valuenow={width}
-          tabIndex={0}
-          onPointerDown={onPointerDown}
-          onPointerMove={onPointerMove}
-          onPointerUp={onPointerUp}
-          onKeyDown={onKeyDown}
-          className="pane-resizer absolute inset-y-0 -right-1 z-10 w-2 cursor-col-resize touch-none"
-        />
-      ) : null}
+      <SessionList />
+      <div
+        role="separator"
+        aria-orientation="vertical"
+        aria-label={t('webShell.listPaneResize')}
+        aria-valuemin={LIST_PANE_MIN}
+        aria-valuemax={LIST_PANE_MAX}
+        aria-valuenow={width}
+        tabIndex={0}
+        onPointerDown={onPointerDown}
+        onPointerMove={onPointerMove}
+        onPointerUp={onPointerUp}
+        onKeyDown={onKeyDown}
+        className="pane-resizer"
+      />
     </div>
   )
 }

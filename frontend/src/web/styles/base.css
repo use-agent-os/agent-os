@@ -797,7 +797,7 @@ input[type='search']::-webkit-search-decoration {
 
 /* Page transitions (View Transitions API, opted into per link with
    react-router's `viewTransition`). Only the main content area moves: the
-   rail, list pane and everything else are captured in the root snapshot,
+   menu, list pane and everything else are captured in the root snapshot,
    which swaps without animation. */
 #main-content {
   view-transition-name: agentos-main;
@@ -807,6 +807,23 @@ input[type='search']::-webkit-search-decoration {
    the approval tray through its `[view-transition-name:agentos-tray]` class. */
 [data-sonner-toaster] {
   view-transition-name: agentos-toasts;
+}
+/* On a phone the page that Sessions or More opened covers the main area, and the
+   bar is below it: without a name of their own the main area would flash over them. */
+.phone-page {
+  view-transition-name: agentos-phone-page;
+}
+.phone-bar {
+  view-transition-name: agentos-phone-bar;
+}
+::view-transition-group(agentos-phone-page),
+::view-transition-group(agentos-phone-bar),
+::view-transition-old(agentos-phone-bar),
+::view-transition-new(agentos-phone-bar) {
+  animation: none;
+}
+::view-transition-old(agentos-phone-page) {
+  animation: agentos-vt-out var(--duration-exit) var(--ease-in) both;
 }
 ::view-transition-old(root),
 ::view-transition-new(root) {

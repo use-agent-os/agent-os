@@ -4,7 +4,7 @@ const EDGE_PX = 24
 const OPEN_DISTANCE_PX = 56
 
 /**
- * Open the drawer on a deliberate rightward swipe that starts at the left
+ * Open the list of sessions on a deliberate rightward swipe that starts at the left
  * edge. A gesture that is more vertical than horizontal (scrolling the
  * transcript) never opens it.
  */
@@ -46,14 +46,4 @@ export function useEdgeSwipe(enabled: boolean, onOpen: () => void): void {
       document.removeEventListener('touchcancel', onEnd)
     }
   }, [enabled, onOpen])
-}
-
-/** Focus the chat composer if the new route has one, else the main area. */
-export function focusMainTarget(): void {
-  window.setTimeout(() => {
-    const target =
-      document.querySelector<HTMLElement>('[data-composer-input]') ??
-      document.getElementById('main-content')
-    target?.focus({ preventScroll: true })
-  }, 0)
 }
