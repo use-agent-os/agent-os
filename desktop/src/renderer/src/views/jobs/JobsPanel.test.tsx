@@ -1,5 +1,5 @@
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
-import { render, screen, waitFor, within } from '@testing-library/react'
+import { fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { MemoryRouter } from 'react-router'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { STOPPED_GATEWAY } from '@shared/gateway'
@@ -94,5 +94,62 @@ describe('JobsPanel', () => {
     expect(card.getByText('96% used')).toBeInTheDocument()
     expect(card.getByText('resets in 3d 0h')).toBeInTheDocument()
     expect(card.getByText('Scheduled runs wait for the reset at 90% used.')).toBeInTheDocument()
+  })
+
+  it('duplicates the interval, date and delivery of a job, not the defaults', async () => {
+    const HOURLY = {
+      id: 'j1',
+      name: 'Feed check',
+      enabled: true,
+      payloadKind: 'reminder',
+      message: 'look',
+      scheduleKind: 'every',
+      scheduleRaw: '7200',
+      delivery: { mode: 'channel', channelName: 'telegram', channelId: '42' },
+    }
+    const ONCE = {
+      ...HOURLY,
+      id: 'j2',
+      name: 'Launch',
+      scheduleKind: 'at',
+      scheduleRaw: '2099-05-18T09:00:00+00:00',
+      delivery: { mode: 'none' },
+    }
+    const saved: Record<string, unknown>[] = []
+    rpc.call.mockImplementation((async (method: string, params: Record<string, unknown>) => {
+      if (method === 'cron.create') saved.push(params)
+      return method === 'cron.list' ? [HOURLY, ONCE] : method === 'usage.quota' ? QUOTA : {}
+    }) as never)
+    render(
+      <QueryClientProvider
+        client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}
+      >
+        <MemoryRouter>
+          <JobsPanel />
+        </MemoryRouter>
+      </QueryClientProvider>,
+    )
+    const duplicate = async (name: string) => {
+      fireEvent.click(await screen.findByRole('option', { name: new RegExp(name) }))
+      fireEvent.click(await screen.findByRole('button', { name: 'Duplicate' }))
+      const sheet = within(await screen.findByRole('dialog', { name: 'New job' }))
+      fireEvent.click(sheet.getByRole('button', { name: 'Create' }))
+    }
+
+    await duplicate('Feed check')
+    await waitFor(() => expect(saved).toHaveLength(1))
+    expect(saved[0]).toMatchObject({
+      name: 'Feed check copy',
+      schedule: { kind: 'every', every_seconds: 7200 },
+      delivery: { mode: 'announce', channelName: 'telegram', to: '42' },
+    })
+    await waitFor(() => expect(screen.queryByRole('dialog', { name: 'New job' })).toBeNull())
+
+    await duplicate('Launch')
+    await waitFor(() => expect(saved).toHaveLength(2))
+    expect(saved[1]).toMatchObject({
+      name: 'Launch copy',
+      schedule: { kind: 'at', at: '2099-05-18T09:00:00+00:00' },
+    })
   })
 })
