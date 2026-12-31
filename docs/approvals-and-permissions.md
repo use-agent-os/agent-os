@@ -448,7 +448,8 @@ Details worth knowing:
   the workspace and the images attached to a
   coding harness are read from the path that was checked: when a directory on it
   is replaced by a link after the check, the read is refused. The same holds for
-  what `write_file`, `edit_file` and `apply_patch` read, write and delete.
+  what `write_file`, `edit_file` and `apply_patch` read, write and delete, and
+  for the files `http_request`, `image_generate` and the audio tools save.
   A link that is there before the
   check works as always, and what is checked is where it leads. On Windows the
   file is compared after it is opened, so a directory swapped more than once in
