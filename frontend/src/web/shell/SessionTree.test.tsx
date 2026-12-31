@@ -55,6 +55,12 @@ const item = (key: string) => document.querySelector<HTMLElement>(`li[data-sessi
 const rowLink = (key: string) => item(key)!.querySelector<HTMLAnchorElement>(':scope > div a')!
 const avatarOf = (key: string) => rowLink(key).querySelector('[data-slot="subagent-avatar"]')
 
+/** Each row shows its avatar on its own once the chunk is there: wait for every one read. */
+const avatarsShown = (...keys: string[]) =>
+  waitFor(() => {
+    for (const key of keys) expect(avatarOf(key)).not.toBeNull()
+  })
+
 async function openParent(user: ReturnType<typeof userEvent.setup>) {
   await screen.findByRole('link', { name: /Launch plan review/ })
   await user.click(within(item(P)!).getAllByRole('button', { name: 'Show child sessions' })[0]!)
@@ -70,24 +76,26 @@ describe('a nested row', () => {
     expect(row).not.toHaveTextContent('subagent · 7f3a91c2')
     expect(row).toHaveAttribute('title', 'Compare pricing tiers')
     expect(row).toHaveAttribute('href', sessionKeyToPath(C_DONE))
-    await waitFor(() => expect(row.querySelector('[data-child-status]')).toHaveTextContent('Done'))
     const words = (key: string) => rowLink(key).querySelector('[data-child-status]')?.textContent
-    expect([C_RUN, C_WAIT, C_FAIL, C_STOP].map(words)).toEqual([
-      'Running · ',
-      'Queued · ',
-      'Failed (timed out) · ',
-      'Cancelled · ',
-    ])
+    // Each row shows its words on its own: wait for all of them, not for one.
+    await waitFor(() =>
+      expect([C_RUN, C_WAIT, C_FAIL, C_STOP, C_DONE].map(words)).toEqual([
+        'Running · ',
+        'Queued · ',
+        'Failed (timed out) · ',
+        'Cancelled · ',
+        'Done · ',
+      ]),
+    )
   })
 
   it('shows the avatar the Session tab draws for the same subagent, with its badge', async () => {
     const user = userEvent.setup()
     renderShell('/home', shellRpc(family()))
     await openParent(user)
-    await waitFor(() => expect(avatarOf(C_DONE)).not.toBeNull())
     await user.click(within(item(C_RUN)!).getByRole('button', { name: 'Show child sessions' }))
-    await waitFor(() => expect(avatarOf(G)).not.toBeNull())
     const rows = family().filter((r) => r.parent_session_key)
+    await avatarsShown(...rows.map((r) => r.key))
     const inList = rows.map((r) => [
       avatarOf(r.key)!.getAttribute('data-avatar'),
       rowLink(r.key).querySelector('.session-title')!.textContent,
@@ -116,7 +124,7 @@ describe('a nested row', () => {
     const user = userEvent.setup()
     renderShell('/home', shellRpc(family()))
     await openParent(user)
-    await waitFor(() => expect(avatarOf(C_DONE)).not.toBeNull())
+    await avatarsShown(C_RUN, C_WAIT, C_FAIL, C_STOP, C_DONE)
     expect(avatarOf(C_DONE)).toHaveAttribute('width', '24')
     expect(avatarOf(C_DONE)!.closest('[aria-hidden]')).not.toBeNull()
     // The icon's class names it; which alias comes first is lucide's business.
@@ -238,7 +246,7 @@ describe('a subagent at the top level', () => {
     await waitFor(() => expect(avatarOf(C_DONE)).not.toBeNull())
     expect(avatarOf(C_DONE)).toHaveAttribute('data-avatar', avatarId(avatarFor(C_DONE)))
     expect(row.querySelector('.session-tile')).toBeNull()
-    expect(row.querySelector('[data-child-status]')).toHaveTextContent('Done')
+    await waitFor(() => expect(row.querySelector('[data-child-status]')).toHaveTextContent('Done'))
     expect(row.querySelector('.ws-subagent-badge')).toHaveAttribute('data-status', 'done')
   })
 
