@@ -2947,6 +2947,10 @@ names are reserved. Plugin channels cannot mount webhooks. A plugin may
 register up to 64 channels. Declare a `policy` of type `ChannelAccessPolicy`
 or a synchronous `evaluate_access` function on each adapter. Restrict direct
 messages to the intended senders. A default policy allows direct messages.
+An adapter with an `on_connection_change` attribute (initially `None`) gets a
+function there before `start()`. Call it on the gateway's event loop, without
+arguments, when the connection drops or returns by itself, so that
+`channel.status` is sent at once.
 
 **Failures never stop the gateway.** A plugin that is not installed, has an
 `invalid` or `duplicate` manifest, raises while it is imported or while it

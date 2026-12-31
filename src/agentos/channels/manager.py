@@ -76,6 +76,11 @@ RESTART_OUTCOMES = ("restarted", "failed", "busy", "terminal", "stopped", "unkno
 #: before it is given up, so a hung probe cannot hold the others back forever.
 _ANNOUNCE_TIMEOUT_S = 10.0
 
+#: After an adapter reported a connection change, its next ones are held this
+#: long and announced as one: a connection that keeps dropping right after it
+#: opened must not send two events per attempt.
+_ADAPTER_REPORT_HOLD_S = 5.0
+
 
 def _announced_state(row: dict[str, Any]) -> str:
     """The state a ``runtime_status`` row is announced as.
@@ -173,6 +178,10 @@ class ChannelManager:
     _state_dirty: dict[str, None] = field(default_factory=dict)
     _announce_task: asyncio.Task[None] | None = field(default=None, repr=False)
     _stopping_all: bool = False
+    # Channels whose adapter reported a change less than the hold ago, and
+    # those of them that reported another one since.
+    _report_holds: dict[str, asyncio.TimerHandle] = field(default_factory=dict, repr=False)
+    _report_again: set[str] = field(default_factory=set)
 
     # ── Factory ──────────────────────────────────────────────
 
@@ -346,6 +355,35 @@ class ChannelManager:
                 self._announce_states(), name="channels:announce-states"
             )
 
+    def _listen_to_adapter(self, name: str, adapter: ManagedChannel) -> None:
+        """Have ``adapter`` tell when its connection drops or returns by itself."""
+        if self._on_state_change is None or not hasattr(adapter, "on_connection_change"):
+            return
+        with contextlib.suppress(Exception):
+            setattr(adapter, "on_connection_change", lambda: self._adapter_reported(name))
+
+    def _adapter_reported(self, name: str) -> None:
+        """The connection of ``name`` changed without the manager doing it.
+
+        The first report is announced at once. Without a task the channel is
+        stopped or on its way through a restart, which announces its outcome.
+        """
+        if self._stopping_all or name not in self._tasks:
+            return
+        if name in self._report_holds:
+            self._report_again.add(name)
+            return
+        self._report_holds[name] = asyncio.get_running_loop().call_later(
+            _ADAPTER_REPORT_HOLD_S, self._end_report_hold, name
+        )
+        self._note_state(name)
+
+    def _end_report_hold(self, name: str) -> None:
+        self._report_holds.pop(name, None)
+        if name in self._report_again:
+            self._report_again.discard(name)
+            self._adapter_reported(name)
+
     async def _announce_states(self) -> None:
         while self._state_dirty:
             name = next(iter(self._state_dirty))
@@ -451,6 +489,7 @@ class ChannelManager:
 
         adapter = self._channels[name]
         startup_timeout = float(getattr(adapter, "startup_timeout_s", 30.0))
+        self._listen_to_adapter(name, adapter)
         try:
             self._unregister_tool_channel(name, adapter)
             await asyncio.wait_for(adapter.start(), timeout=startup_timeout)
@@ -610,6 +649,10 @@ class ChannelManager:
         """
         self._stopping_all = True
         self._state_dirty.clear()
+        self._report_again.clear()
+        for hold in self._report_holds.values():
+            hold.cancel()
+        self._report_holds.clear()
         announcing, self._announce_task = self._announce_task, None
         if announcing is not None:
             announcing.cancel()
@@ -791,8 +834,9 @@ class ChannelManager:
         for name, adapter in self._channels.items():
             row = await self._runtime_row(name, adapter)
             out[name] = row
-            # An adapter that lost or regained its connection on its own does
-            # not tell the manager; it is noticed here, on the next read.
+            # An adapter without ``on_connection_change`` (a plugin's, for
+            # example) does not tell when its connection drops or returns; it
+            # is noticed here, on the next read.
             if _announced_state(row) != self._announced.get(name, "stopped"):
                 self._note_state(name)
         return out
