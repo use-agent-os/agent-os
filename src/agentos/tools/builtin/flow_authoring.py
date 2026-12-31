@@ -22,6 +22,7 @@ card into the session.
 from __future__ import annotations
 
 import json
+import os
 import re
 from dataclasses import dataclass
 from pathlib import Path
@@ -39,6 +40,7 @@ from agentos.tools.builtin.flows import (
 )
 from agentos.tools.registry import tool
 from agentos.tools.types import ToolContext, ToolError, current_tool_context
+from agentos.util.checked_open import PathChangedError, open_checked
 
 log = structlog.get_logger(__name__)
 
@@ -364,7 +366,11 @@ def _workspace_file(ctx: ToolContext | None, raw: str) -> tuple[bytes, str]:
         raise ToolError(f"No file {raw!r} in your workspace")
     if target.stat().st_size > MAX_IMAGE_BYTES:
         raise ToolError(f"{raw!r} is larger than {MAX_IMAGE_BYTES >> 20} MB")
-    data = target.read_bytes()
+    try:
+        with os.fdopen(open_checked(target), "rb") as handle:
+            data = handle.read()
+    except PathChangedError as exc:
+        raise ToolError(f"{raw!r} changed while it was being read; try again") from exc
     mime = _sniff_image(data[:16])
     if mime is None:
         raise ToolError(f"{raw!r} is not a PNG, JPEG, GIF or WebP image")
