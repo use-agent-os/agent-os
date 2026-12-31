@@ -105,6 +105,11 @@ describe('looksSecret', () => {
     '@body.json',
   ])('%s is in clear', (value) => expect(looksSecret(value)).toBe(false))
 
+  it('leaves a value longer than any secret in clear', () => {
+    expect(looksSecret('ab'.repeat(4000))).toBe(true)
+    expect(looksSecret('ab'.repeat(4001))).toBe(false)
+  })
+
   it('has the gateway\u2019s own patterns for where a secret is', () => {
     // Python's verbose patterns, without their blanks and comments.
     const theirs = (name: string) =>

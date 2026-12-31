@@ -16,7 +16,14 @@ import { BLUEPRINTS, type Blueprint } from './blueprints'
 import { JobDetail } from './JobDetail'
 import { JobList } from './JobList'
 import { JobSheet, type SheetState } from './JobSheet'
-import { filterCounts, JOB_FILTERS, matchesFilter, orderJobs, type JobFilter } from './logic'
+import {
+  duplicateTemplate,
+  filterCounts,
+  JOB_FILTERS,
+  matchesFilter,
+  orderJobs,
+  type JobFilter,
+} from './logic'
 
 interface CronListResult {
   jobs?: RawJob[]
@@ -369,7 +376,7 @@ function ConnectedJobs({ titleId, onClose }: { titleId: string; onClose: () => v
               onDuplicate={() =>
                 setSheet({
                   kind: 'create',
-                  template: { ...selected, id: undefined, name: `${selected.name || ''} copy` },
+                  template: duplicateTemplate(selected),
                 })
               }
               onDelete={() => setPendingDelete(selected)}

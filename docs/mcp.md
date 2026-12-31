@@ -296,8 +296,10 @@ While a retry is pending, `mcp.status` reports it on the server's row:
 `reason` is `boot` or `exited`; `nextRetryAt` is a Unix timestamp. `lastError`
 is one line of at most 300 characters, partly in the server's own words. URLs
 in it are cut to their host, and configured header and environment values are
-masked. The error of `mcp.connect` or of a sign-in, and the gateway's log line
-for a failed connection, are shortened the same way. **Settings › MCP** in the Web UI and the desktop app shows such a server
+masked. The error of `mcp.connect` or of a sign-in, the gateway's log lines for
+a failed connection or a failed refresh of the tool list, and what the agent is
+told when a resource or prompt request fails on the connection, are shortened
+the same way. **Settings › MCP** in the Web UI and the desktop app shows such a server
 as **Reconnecting**, with the last error and the time of the next attempt.
 
 ## Troubleshooting

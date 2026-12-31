@@ -129,7 +129,7 @@ const whole = (value: unknown): string =>
 /** One line below a command: its folder, or a variable. */
 export interface ContextLine {
   text: string
-  /** Shown in its place until it is asked for, and the variable's name. */
+  /** Shown in its place until it is asked for, and the variable's name for the button. */
   masked?: { text: string; name: string }
 }
 
@@ -146,7 +146,8 @@ export function commandContext(item: Approval): ContextLine[] {
     const line = { text: `${name}=${drawLine(value)}` }
     if (!namesSecret(key) || !looksSecret(value)) return line
     const count = Array.from(value).length
-    return { ...line, masked: { text: tPlural('webShell.askedMasked', count, { name }), name } }
+    const hidden = tPlural('webShell.askedMasked', count, { name })
+    return { ...line, masked: { text: hidden, name: clip(name, TOOL_MAX) } }
   })
   if (text(args.workdir)) {
     lines.unshift({ text: t('webShell.askedIn', { path: drawLine(text(args.workdir)) }) })

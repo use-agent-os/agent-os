@@ -164,6 +164,9 @@ section + section .req:first-child::before,
   font-size: 0.9375rem;
   line-height: 1.5rem;
   white-space: pre-wrap;
+  /* Each character as it is; and a run that may join, such as thousands of colons,
+     takes the browser many seconds to break into lines. */
+  font-variant-ligatures: none;
 }
 /* Where a command runs, and with what: a part of what is approved. */
 .req-context {

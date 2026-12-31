@@ -422,11 +422,74 @@ describe('the command', () => {
 
   it('counts what wraps, however many pieces stand in a line', async () => {
     vi.spyOn(HTMLElement.prototype, 'scrollHeight', 'get').mockReturnValue(24 * 7)
-    const rects = [0, 0, 18, 18, 36].map((top) => ({ top }) as DOMRect)
+    const rects = [0, 0.4, 24, 24.6, 48].map((top) => ({ top }) as DOMRect)
     vi.spyOn(Element.prototype, 'getClientRects').mockReturnValue(rects as never)
     context({ A: '1' })
     expect(screen.getByRole('button', { name: /^Show all 6 lines of/ })).toBeInTheDocument()
     vi.restoreAllMocks()
+  })
+
+  it('counts again when a value is shown', async () => {
+    const user = userEvent.setup()
+    const heights = vi.spyOn(HTMLElement.prototype, 'scrollHeight', 'get').mockReturnValue(24 * 6)
+    const rects = vi.spyOn(Element.prototype, 'getClientRects')
+    const tops = (...all: number[]) => all.map((top) => ({ top }) as DOMRect) as never
+    // The pieces of a line do not all begin at the same height.
+    rects.mockReturnValue(tops(0, 0.4, 24, 24.6, 48))
+    context({ API_TOKEN: 'made-up-value' })
+    const all = () => screen.getByRole('button', { name: /^Show all .* of the folder/ })
+    expect(all()).toHaveTextContent('Show all 6 lines')
+    heights.mockReturnValue(24 * 9)
+    rects.mockReturnValue(tops(0, 24, 48, 72))
+    await user.click(screen.getByRole('button', { name: 'Show the value of API_TOKEN' }))
+    await vi.waitFor(() => expect(all()).toHaveTextContent('Show all 8 lines'))
+    vi.restoreAllMocks()
+  })
+
+  it('draws the first part of a very long one until it is opened, and copies all of it', async () => {
+    const user = userEvent.setup()
+    const command = `${'\u0628'.repeat(100_000)}END`
+    const copy = vi.spyOn(clipboard, 'copyWithFallback').mockResolvedValue(undefined)
+    const env = Object.fromEntries(
+      Array.from({ length: 200 }, (_, i) => [`V${i}`, 'x'.repeat(999)]),
+    )
+    renderWeb(<ApprovalCard item={ask({ command, args: { env: { ...env, LAST: 'y' } } })} />)
+    const drawn = () =>
+      [...document.querySelectorAll('.req-cmd > pre')].map((e) => e.textContent!.length)
+    expect(drawn()[0]).toBeLessThan(10_010)
+    expect(drawn()[1]).toBeLessThan(10_010)
+    const [first, second] = screen.getAllByRole('button', { name: /^Show all/ })
+    expect(first).toHaveTextContent('Show all 100,003 characters')
+    expect(second).toHaveAccessibleName(
+      /^Show all 20\d,\d{3} characters of the folder and the variables$/,
+    )
+    await user.click(screen.getByRole('button', { name: 'Copy command' }))
+    expect(copy).toHaveBeenCalledWith(command)
+    await user.click(first!)
+    expect(document.querySelector('.req-cmd > pre')).toHaveTextContent(/END$/)
+    await user.click(second!)
+    expect(shownLines()).toHaveLength(201)
+    expect(shownLines().at(-1)).toBe('LAST=y')
+    vi.restoreAllMocks()
+  })
+
+  it('works a request through once, not at each letter of the reason', async () => {
+    const user = userEvent.setup()
+    let read = 0
+    const args = {
+      get env() {
+        read += 1
+        return { API_TOKEN: 'made-up-value' }
+      },
+    }
+    renderWeb(<ApprovalCard item={ask({ args })} />)
+    const once = read
+    expect(once).toBeGreaterThan(0)
+    await answersFree()
+    await user.click(screen.getByRole('button', { name: 'Add a reason' }))
+    await user.keyboard('no thanks')
+    expect(screen.getByRole('textbox')).toHaveValue('no thanks')
+    expect(read).toBe(once)
   })
 
   it('takes no answer right after a value was shown', async () => {
@@ -669,6 +732,7 @@ describe('answers that just moved, or a hand that was just elsewhere', () => {
   const ANSWERS = ['Deny', 'Allow once', 'Always allow', 'Allow and switch to Auto']
   /** With Tab, as the hand brings the focus there. */
   const goTo = async (user: ReturnType<typeof setup>, el: HTMLElement) => {
+    await user.tab()
     for (let i = 0; i < 40 && document.activeElement !== el; i += 1) await user.tab()
     expect(el).toHaveFocus()
   }
@@ -846,6 +910,7 @@ describe('answers that just moved, or a hand that was just elsewhere', () => {
     await user.pointer({ keys: '[/MouseLeft]', target: button('Allow once') })
     expect(resolve).not.toHaveBeenCalled()
     // Nor a key that is kept down until it is over: a browser clicks at each repeat.
+    later()
     await goTo(user, button('Allow once'))
     later()
     fireEvent.keyDown(button('Allow once'), { key: 'Enter', repeat: true })
@@ -958,7 +1023,7 @@ describe('answers that just moved, or a hand that was just elsewhere', () => {
       later()
       const target = button(name)
       if (!pointer) {
-        if (document.activeElement !== target) await goTo(user, target)
+        await goTo(user, target)
         later()
       }
       await press(user, target)
@@ -998,6 +1063,21 @@ describe('answers that just moved, or a hand that was just elsewhere', () => {
     later()
     await user.click(button('Deny'))
     expect(resolve).toHaveBeenCalledTimes(2)
+  })
+
+  // A busy page may hand the focus back after a Tab that was meant for what closed.
+  it('take no key where a Tab right after another press brought the focus, but the next', async () => {
+    const user = setup()
+    renderWeb(<ApprovalCard item={five} />)
+    later()
+    await user.keyboard('{Escape}')
+    await goTo(user, button('Allow once'))
+    later()
+    await user.keyboard('{Enter}')
+    expect(resolve).not.toHaveBeenCalled()
+    later()
+    await user.keyboard('{Enter}')
+    expect(resolve).toHaveBeenCalledTimes(1)
   })
 
   it.each(['let go elsewhere', 'made with the other button', 'under which the answer moved'])(

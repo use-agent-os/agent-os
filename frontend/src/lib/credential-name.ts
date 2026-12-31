@@ -82,15 +82,29 @@ export const REFERENCE =
 /** A path or a URL (`_LOCATION_VALUE_RE` there). */
 export const LOCATION = /^(?:[~.]{0,2}\/|[A-Za-z]:[\\/]|\\\\|[a-z][a-z0-9+.-]*:\/\/)/i
 
-/** A URL that carries a password. */
-const URL_WITH_PASSWORD = /^[a-z][a-z0-9+.-]*:\/\/[^/?#@\s]*:[^/?#@\s]+@/i
+/** A URL that carries a password. The user ends at the first colon: one way to read it. */
+const URL_WITH_PASSWORD = /^[a-z][a-z0-9+.-]*:\/\/[^/?#@\s:]*:[^/?#@\s]+@/i
 /** The name of a file, alone or in a folder; an option of a command. */
 const FILE_OR_OPTION = /^-|^(?:.*[\\/][\w.-]*|[\w-]+)\.[a-z]{1,8}$/i
 /** More than one word, or something for a shell to run or to fill in. */
 const NOT_ONE_RUN = /[\s$`;|&<>()]/
 
+/** What is longer is no secret that a variable holds. */
+const SECRET_MAX = 8000
+
+/** Without the quotes round it. By index: a pattern would try each quote in the middle. */
+function unquoted(value: string): string {
+  const quote = (i: number) => value[i] === '"' || value[i] === "'"
+  let from = 0
+  let to = value.length
+  while (from < to && quote(from)) from += 1
+  while (to > from && quote(to - 1)) to -= 1
+  return value.slice(from, to)
+}
+
 export function looksSecret(value: string): boolean {
-  const bare = value.trim().replace(/^["']+|["']+$/g, '')
+  if (value.length > SECRET_MAX) return false
+  const bare = unquoted(value.trim())
   if (!bare || NOT_ONE_RUN.test(bare) || REFERENCE.test(bare)) return false
   if (LOCATION.test(bare)) return URL_WITH_PASSWORD.test(bare)
   return !FILE_OR_OPTION.test(bare)

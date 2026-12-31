@@ -86,7 +86,7 @@ from agentos.scheduler.handlers import make_agent_run_handler
 from agentos.scheduler.payloads import make_agent_turn_payload
 from agentos.scheduler.types import CronJob, DeliveryConfig, DeliveryMode, SessionTarget
 from agentos.session.manager import SessionManager
-from agentos.session.models import AgentTaskRecord
+from agentos.session.models import AgentTaskRecord, AgentTaskStatus
 from agentos.session.storage import CHILD_REPORT_KEY, SessionStorage, StaleEpochError
 from agentos.tools.authority import AUTHORITY_METADATA_KEY
 from agentos.tools.builtin import agents as agents_tool
@@ -2682,8 +2682,61 @@ async def test_the_route_of_a_notice_is_followed_through_every_wake(
     await storage.create_agent_task(_turn("wake-1", "last-chat", _wake_of("asked")))
     await storage.create_agent_task(_turn("wake-2", "last-chat", _wake_of("wake-1")))
 
-    route = await subagent_announce._notice_route(parent, "wake-2", session_manager=manager)
-    assert route == ("tg", expected, None)
+    # A restart cut the second wake turn short; this one resumed it.
+    resumed = {"kind": "internal_system", "source_tool": "restart_recovery"}
+    resumed["origin_task_id"] = "wake-2"
+    await storage.create_agent_task(_turn("resume", "last-chat", resumed))
+
+    for task_id in ("wake-2", "resume"):
+        route = await subagent_announce._notice_route(parent, task_id, session_manager=manager)
+        assert route == ("tg", expected, None), task_id
+
+
+async def test_a_resumed_wake_turn_that_yields_again_answers_the_chat_that_started_it_all(
+    rigs: Callable[[Any, _Chat], _Rig], storage: SessionStorage
+) -> None:
+    """A restart cut a wake turn short; resumed, it hands out more work and waits for it."""
+    team = _SlowParent(SessionManager(storage, inject_time_prefix=False), yields=True)
+    team.go_on.set()
+    chat = _Chat()
+    rig = rigs(team, chat)
+    await rig.manager.get_or_create(MAIN, last_channel="tg", last_to="another-chat")
+    asked = {"route": {"reply_target": {"kind": "channel", "channel_name": "tg", "to": CHAT}}}
+    wake = {
+        "kind": "internal_system",
+        "source_tool": "subagent_completion",
+        "parent_task_id": "asked",
+    }
+    done = {"session_key": MAIN, "status": AgentTaskStatus.SUCCEEDED}
+    for task_id, run_kind, details in (
+        ("asked", run_kinds.CHANNEL_TURN, asked),
+        ("wake", run_kinds.DEFAULT, {"input_provenance": wake}),
+    ):
+        await storage.create_agent_task(
+            AgentTaskRecord(**done, task_id=task_id, run_kind=run_kind, details=details)
+        )
+    await rig.runtime.enqueue(
+        RouteEnvelope(
+            source_kind=SourceKind.CHANNEL,
+            source_name="test",
+            agent_id="main",
+            session_key=MAIN,
+            reply_target=ReplyTarget(kind="channel", channel_name="tg", to="another-chat"),
+            input_provenance={
+                "kind": "internal_system",
+                "source_tool": "restart_recovery",
+                "origin_task_id": "wake",
+            },
+        ),
+        "continue",
+        update_envelope_cache=False,
+    )
+    await _until(lambda: bool(chat.sent), "a chat")
+    await _settled(rig)
+
+    assert [(message.reply_to, message.content) for message in chat.sent] == [
+        (CHAT, "MAIN-ANSWER: the helper says 42")
+    ]
 
 
 async def test_a_notice_of_a_console_turn_goes_to_the_chat_the_session_knows(

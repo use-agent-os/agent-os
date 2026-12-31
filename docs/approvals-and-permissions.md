@@ -451,9 +451,9 @@ Details worth knowing:
   what `write_file`, `edit_file` and `apply_patch` read, write and delete, and
   for the files `http_request`, `image_generate` and the audio tools save, the
   notes of `memory_save`, the skills of `skill_create` and `skill_edit`, and the
-  screenshots of `browser`. `memory_delete`, `skill_delete` and the removal of
-  expired notes delete what was checked in the same way; a link is deleted
-  itself, never what it leads to.
+  screenshots of `browser`. `memory_delete`, `skill_delete`, the removal of
+  expired notes and a forget that leaves nothing of a note delete what was
+  checked in the same way; a link is deleted itself, never what it leads to.
   A link that is there before the
   check works as always, and what is checked is where it leads. On Windows the
   file is compared after it is opened, so a directory swapped more than once in

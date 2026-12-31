@@ -1,10 +1,13 @@
 import { ArrowUpRight, ShieldAlert } from 'lucide-react'
 import {
   Children,
+  Fragment,
   isValidElement,
+  memo,
   useCallback,
   useId,
   useLayoutEffect,
+  useMemo,
   useRef,
   useState,
   type ComponentProps,
@@ -66,11 +69,26 @@ export function RequestTitle({ who, text }: RequestSentence) {
 }
 
 /**
+ * A long text in pieces: a browser shapes letters that join, as Arabic does, from the
+ * start of their piece again for each line, and one of 100,000 took it 24 seconds.
+ */
+export function inPieces(text: string): ReactNode {
+  if (text.length <= 1000) return text
+  return text.match(/[^]{1,1000}/gu)!.map((piece, i) => (
+    <Fragment key={i}>
+      {piece}
+      <wbr />
+    </Fragment>
+  ))
+}
+
+/**
  * A command that wraps at its spaces: a browser also breaks after a hyphen, which
  * would tear `-w` in two. One too short to wrap, or a whole script, stays plain text.
  */
-export function CommandText({ text }: { text: string }) {
-  if (text.length < 24 || text.length > 4000 || !text.includes('-')) return text
+export const CommandText = memo(function CommandText({ text }: { text: string }) {
+  if (text.length > 4000) return inPieces(text)
+  if (text.length < 24 || !text.includes('-')) return text
   return text.split(/(\s+)/).map((word, i) =>
     word.length <= 32 && word.includes('-') ? (
       <span key={i} className="whitespace-nowrap">
@@ -80,7 +98,7 @@ export function CommandText({ text }: { text: string }) {
       word
     ),
   )
-}
+})
 
 /** To the chat that asks, from anywhere else. */
 export function RequestSession({ sessionKey, label }: { sessionKey: string; label: string }) {
@@ -94,23 +112,29 @@ export function RequestSession({ sessionKey, label }: { sessionKey: string; labe
 
 /** The lines that show before it is opened (request.css cuts the sixth in half). */
 const LINES = 5
+/** The characters that are in the page before it is opened: more take long to lay out. */
+const DRAWN = 10_000
 
 /**
  * What the request is about. A long one is cut and says so in words, as a fade alone
  * does not show over empty lines; it opens in place.
  */
 function Cut({
+  length,
   action,
   context = false,
   children,
 }: {
+  /** How many characters there are. */
+  length: number
   action?: ReactNode
   /** Its folder and its variables, below it and smaller. */
   context?: boolean
-  children: ReactNode
+  /** What is drawn of it, all or the first part. */
+  children: (all: boolean) => ReactNode
 }) {
   const id = useId()
-  const [{ cut, lines }, setSize] = useState({ cut: false, lines: 0 })
+  const [{ high, lines }, setSize] = useState({ high: 0, lines: 0 })
   const [open, setOpen] = useState(false)
   const measure = useCallback((el: HTMLPreElement | null) => {
     if (!el) return
@@ -119,12 +143,13 @@ function Cut({
       const line = parseFloat(getComputedStyle(el).lineHeight) || 24
       const high = Math.round(el.scrollHeight / line)
       // A line with a button in it is higher than the others, so these are counted.
-      const tops = (e: Element) => new Set([...e.getClientRects()].map((r) => Math.round(r.top)))
+      const rows = (e: Element) => {
+        const tops = [...e.getClientRects()].map((r) => r.top).sort((a, b) => a - b)
+        return tops.filter((top, i) => i === 0 || top - tops[i - 1]! > line / 2).length || 1
+      }
       const texts = [...el.querySelectorAll('.req-line > span')]
-      const lines = texts.reduce((sum, e) => sum + (tops(e).size || 1), 0) || high
-      setSize((was) =>
-        was.cut === high > LINES && was.lines === lines ? was : { cut: high > LINES, lines },
-      )
+      const lines = texts.reduce((sum, e) => sum + rows(e), 0) || high
+      setSize((was) => (was.high === high && was.lines === lines ? was : { high, lines }))
     }
     count()
     const observer = typeof ResizeObserver === 'undefined' ? null : new ResizeObserver(count)
@@ -138,6 +163,12 @@ function Cut({
       mutations.disconnect()
     }
   }, [])
+  const partly = length > DRAWN
+  const cut = partly || high > LINES
+  // The lines of what is not drawn are not known, its characters are.
+  const all = partly
+    ? t('webShell.trayShowAllLong', { count: length.toLocaleString('en-US') })
+    : t('webShell.trayShowAll', { count: lines })
   return (
     <div className={cn('req-cmd', context && 'req-context')}>
       <pre
@@ -149,7 +180,7 @@ function Cut({
         data-copy={action ? '' : undefined}
         data-open={open || undefined}
       >
-        {children}
+        {children(open || !partly)}
       </pre>
       {action}
       {cut ? (
@@ -157,24 +188,26 @@ function Cut({
           type="button"
           aria-expanded={open}
           aria-controls={id}
-          aria-label={
-            context && !open ? t('webShell.trayShowAllContext', { count: lines }) : undefined
-          }
+          aria-label={context && !open ? t('webShell.trayShowAllContext', { all }) : undefined}
           onClick={() => setOpen(!open)}
           className="req-all target"
         >
-          {open ? t('webShell.trayShowLess') : t('webShell.trayShowAll', { count: lines })}
+          {open ? t('webShell.trayShowLess') : all}
         </button>
       ) : null}
     </div>
   )
 }
 
+const firstPart = (text: string, max: number): string =>
+  text.length > max ? `${text.slice(0, max)}…` : text
+
 /** The command itself. Copy, its `action`, gives it as it is. */
 export function RequestCommand({ text, action }: { text: string; action?: ReactNode }) {
+  const drawn = useMemo(() => drawCommand(text), [text])
   return (
-    <Cut action={action}>
-      <CommandText text={drawCommand(text)} />
+    <Cut length={drawn.length} action={action}>
+      {(all) => <CommandText text={all ? drawn : firstPart(drawn, DRAWN)} />}
     </Cut>
   )
 }
@@ -183,17 +216,25 @@ export function RequestCommand({ text, action }: { text: string; action?: ReactN
  * The folder and the variables. Each is an element of its own whose wrapped lines are
  * indented, so none of them starts where a name starts.
  */
-export function RequestContext({ lines }: { lines: ContextLine[] }) {
+export const RequestContext = memo(function RequestContext({ lines }: { lines: ContextLine[] }) {
+  const { length, first } = useMemo(() => {
+    let length = 0
+    const first: ContextLine[] = []
+    for (const line of lines) {
+      const room = DRAWN - length
+      if (room > 0) first.push(line.masked ? line : { text: firstPart(line.text, room) })
+      length += (line.masked ?? line).text.length
+    }
+    return { length, first }
+  }, [lines])
   return (
-    <Cut context>
-      {lines.map((line, i) => (
-        <OneLine key={`${i} ${line.text}`} {...line} />
-      ))}
+    <Cut length={length} context>
+      {(all) => (all ? lines : first).map((line, i) => <OneLine key={i} {...line} />)}
     </Cut>
   )
-}
+})
 
-function OneLine({ text, masked }: ContextLine) {
+const OneLine = memo(function OneLine({ text, masked }: ContextLine) {
   const [shown, setShown] = useState(false)
   return (
     <span className="req-line">
@@ -217,7 +258,7 @@ function OneLine({ text, masked }: ContextLine) {
       ) : null}
     </span>
   )
-}
+})
 
 /** From left to right, and from one row to the next: the order one sees. */
 const IN_ROW = ['once', 'unlock', 'always', 'bypass', 'reason', 'deny']

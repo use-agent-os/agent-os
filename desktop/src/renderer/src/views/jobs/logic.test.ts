@@ -203,6 +203,15 @@ describe('natural schedule builder', () => {
     expect(cronToNatural('garbage').cadence).toBe('custom')
   })
 
+  it('keeps Sunday written as 7, so changing the time does not make the job daily', () => {
+    const sunday = cronToNatural('0 9 * * 7')
+    expect(sunday).toMatchObject({ cadence: 'weekly', days: [0] })
+    expect(naturalToCron({ ...sunday, time: '10:30' })).toBe('30 10 * * 0')
+    expect(cronToNatural('0 9 * * 5-7')).toMatchObject({ cadence: 'weekly', days: [0, 5, 6] })
+    // Two runs an hour, not one: nothing the builder can show.
+    expect(cronToNatural('5/30 * * * *').cadence).toBe('custom')
+  })
+
   it('round-trips every non-custom cadence', () => {
     for (const natural of [
       { ...DEFAULT_NATURAL, cadence: 'daily' as const, time: '23:45' },

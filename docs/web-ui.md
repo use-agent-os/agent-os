@@ -1973,27 +1973,30 @@ than three spaces in a row, with their count (`␣×300`). In the command its ow
 breaks and the indentation of its lines stay as they are; **Copy command** always
 gives the command unchanged. A value shows only its length when the variable's name
 says that it is a secret, such as `API_TOKEN` or `DB_PASSWORD`, and it looks like
-one; **Show** beside it shows it. A path, a URL without a password, a reference such
-as `$HOME` and anything with a space in it are always there to read, and so is every
+one; **Show** beside it shows it. A path that begins with `/`, `~` or `.`, a URL
+without a password, a reference such as `$HOME`, anything with a space in it and
+anything longer than 8,000 characters are always there to read, and so is every
 other value. The full arguments in Settings › Approvals mask nothing. A command or a
 list of variables that needs more room than five lines says how long it is: **Show
-all 24 lines** opens it in place. **Allow once** and the other ways to allow are at
-the start of the row, **Add a reason** and **Deny** at its end. Where the card is
-narrow, on a phone and in the tray, they stand in columns with **Deny** first; Tab
-follows what one sees in both. **Add a reason** opens a field and closes it again; a
-reason goes out only with **Deny**, and only while its field is open. An answer
-takes a press only when it has stood in its place for half a second, and when no
-other press was made in that time: no click or tap, and no **Enter**, **Space** or
-**Escape**. A press that is not taken starts that half second anew and leaves the
-focus where it was. So the second click of a double click, on an attachment that
-goes away for example, cannot answer what slid under it, nor can the next **Enter**.
-When the focus came to an answer without **Tab** and without a click on it, as it
-does when a dialog closes, the first key press there after a pause is not taken
-either; the next is. The buttons on the Trading page work the same way. **Allow and
-switch to Auto** is offered only for a request raised under Ask: under Auto or
-Bypass permissions it would change nothing, since Auto still asks before what cannot
-be undone and before secret files. Neither it nor **Always allow** is offered where
-the gateway marks the request as one it would take and then ignore: **Always allow**
+all 24 lines** opens it in place. Of one with more than 10,000 characters only these
+are drawn before that, and the button gives the characters. **Allow once** and the
+other ways to allow are at the start of the row, **Add a reason** and **Deny** at
+its end. Where the card is narrow, on a phone and in the tray, they stand in columns
+with **Deny** first; Tab follows what one sees in both. **Add a reason** opens a
+field and closes it again; a reason goes out only with **Deny**, and only while its
+field is open. An answer takes a press only when it has stood in its place for half
+a second, and when no other press was made in that time: no click or tap, and no
+**Enter**, **Space** or **Escape**. A press that is not taken starts that half
+second anew and leaves the focus where it was. So the second click of a double
+click, on an attachment that goes away for example, cannot answer what slid under
+it, nor can the next **Enter**. When the focus came to an answer without **Tab** and
+without a click on it, as it does when a dialog closes, or with a **Tab** in that
+same half second, the first key press there after a pause is not taken either; the
+next is. The buttons on the Trading page work the same way. **Allow and switch to
+Auto** is offered only for a request raised under Ask: under Auto or Bypass
+permissions it would change nothing, since Auto still asks before what cannot be
+undone and before secret files. Neither it nor **Always allow** is offered where the
+gateway marks the request as one it would take and then ignore: **Always allow**
 where nothing reads the answer back (Ask with the sandbox off, a patch), and the
 switch where the turn is capped below Auto (a paired browser's locked chat, whose
 cap only its passkey unlock lifts: use **Allow and unlock this chat** there). On a
