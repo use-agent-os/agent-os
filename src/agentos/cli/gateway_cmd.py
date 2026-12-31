@@ -6,6 +6,7 @@ import asyncio
 import json
 import os
 import sys
+import threading
 import time
 from pathlib import Path
 from typing import Any
@@ -289,6 +290,7 @@ def run_gateway(
             except asyncio.CancelledError:
                 pass
 
+    threads_before = set(threading.enumerate())
     try:
         asyncio.run(_run())
         _exec_pending_restart()
@@ -301,6 +303,7 @@ def run_gateway(
         console.print(f"[red]Gateway could not start:[/red] {escape(str(exc))}")
         console.print("Inspect: agentos doctor")
         _service_config_backoff()
+        _bound_failed_exit(EX_CONFIG, threads_before)
         raise typer.Exit(code=EX_CONFIG) from exc
     except GatewayListenError as exc:
         console.print(f"[red]Gateway could not start:[/red] {escape(str(exc))}", soft_wrap=True)
@@ -308,6 +311,7 @@ def run_gateway(
             "If another program uses the port, stop it or choose another one with --port.",
             soft_wrap=True,
         )
+        _bound_failed_exit(1, threads_before)
         raise typer.Exit(code=1) from exc
     except ValueError as exc:
         from agentos.onboarding.next_steps import env_recovery_commands
@@ -347,9 +351,48 @@ def run_gateway(
             console.print(
                 f"Inspect onboarding: agentos onboard status{config_cli_arg(config.config_path)}"
             )
+        _bound_failed_exit(1, threads_before)
         raise typer.Exit(code=1) from exc
     except KeyboardInterrupt:
         console.print("\n[yellow]Gateway stopped.[/yellow]")
+    except Exception:
+        _bound_failed_exit(1, threads_before)
+        raise
+
+
+#: How long a failed gateway waits at exit for a thread that is still running.
+FAILED_EXIT_GRACE_S = 5.0
+
+
+def _bound_failed_exit(code: int, threads_before: set[threading.Thread]) -> None:
+    """Make sure the process ends with ``code`` though a worker thread survives.
+
+    The interpreter waits at exit for every non-daemon thread, without a limit,
+    and a supervisor would wait with it. Only when the failed run left such a
+    thread: a daemon thread waits until the main thread is done (the error is
+    reported by then), gives the others a moment, and ends the process.
+    """
+
+    def _survivors() -> list[threading.Thread]:
+        return [t for t in threading.enumerate() if not t.daemon and t not in threads_before]
+
+    def _end() -> None:
+        threading.main_thread().join()
+        deadline = time.monotonic() + FAILED_EXIT_GRACE_S
+        for thread in _survivors():
+            thread.join(max(0.0, deadline - time.monotonic()))
+        names = ", ".join(thread.name for thread in _survivors())
+        if not names:
+            return
+        try:
+            print(f"Gateway ended although a thread did not stop: {names}", file=sys.stderr)
+            sys.stdout.flush()
+            sys.stderr.flush()
+        finally:
+            os._exit(code)
+
+    if _survivors():
+        threading.Thread(target=_end, name="gateway-failed-exit", daemon=True).start()
 
 
 def _service_config_failures_path() -> Path:
