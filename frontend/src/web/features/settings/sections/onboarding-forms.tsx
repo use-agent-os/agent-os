@@ -1020,21 +1020,19 @@ export function RouterForm({ snapshot }: { snapshot: SettingsSnapshot }) {
                       ))}
                     </Select>
                   </div>
-                  <label
-                    role="cell"
-                    data-col="image"
-                    className="flex items-center gap-2 text-small"
-                  >
-                    <span aria-hidden className="set-tiers-image-label text-text-muted">
-                      {t('webSetConfig.tierImageShort')}
-                    </span>
-                    <Switch
-                      aria-label={t('webSetConfig.tierImage', { tier })}
-                      checked={image || row.supportsImage}
-                      disabled={image}
-                      onCheckedChange={(v) => setRow(tier, { supportsImage: v })}
-                    />
-                  </label>
+                  <div role="cell" data-col="image">
+                    <label className="flex items-center gap-2 text-small">
+                      <span aria-hidden className="set-tiers-image-label text-text-muted">
+                        {t('webSetConfig.tierImageShort')}
+                      </span>
+                      <Switch
+                        aria-label={t('webSetConfig.tierImage', { tier })}
+                        checked={image || row.supportsImage}
+                        disabled={image}
+                        onCheckedChange={(v) => setRow(tier, { supportsImage: v })}
+                      />
+                    </label>
+                  </div>
                 </div>
               )
             })}

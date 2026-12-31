@@ -38,6 +38,7 @@ export function UnlockForm({ onDone }: { onDone?: () => void }) {
   const [value, setValue] = useState('')
   const id = useId()
   const hint = `${id}-hint`
+  const title = `${id}-title`
   const held = readOperatorSecret() !== null || readOperatorProof() !== null
 
   const submit = (e: React.FormEvent) => {
@@ -70,8 +71,8 @@ export function UnlockForm({ onDone }: { onDone?: () => void }) {
   if (state === 'proved') {
     const remembered = readOperatorProof() !== null
     return (
-      <div id="sp-unlock-bar" className="sp-unlock" data-state="proved">
-        <p className="sp-unlock-line">
+      <section id="sp-unlock-bar" aria-labelledby={title} className="sp-unlock" data-state="proved">
+        <p id={title} className="sp-unlock-line">
           <LockOpen aria-hidden className="size-4" />
           {remembered ? t('webSetup.rememberedTitle') : t('webSetup.unlockedTitle')}
         </p>
@@ -83,13 +84,19 @@ export function UnlockForm({ onDone }: { onDone?: () => void }) {
             {remembered ? t('webSetup.forget') : t('webSetup.lock')}
           </Button>
         ) : null}
-      </div>
+      </section>
     )
   }
 
   return (
-    <form id="sp-unlock-bar" className="sp-unlock" data-state={state} onSubmit={submit}>
-      <p className="sp-unlock-line">
+    <form
+      id="sp-unlock-bar"
+      aria-labelledby={title}
+      className="sp-unlock"
+      data-state={state}
+      onSubmit={submit}
+    >
+      <p id={title} className="sp-unlock-line">
         <Lock aria-hidden className="size-4" />
         {t('webSetup.unlockTitle')}
       </p>
