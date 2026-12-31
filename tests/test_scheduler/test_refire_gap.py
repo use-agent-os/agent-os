@@ -12,14 +12,18 @@ every ordinary tick, not just a nudge race (#3345).
 from __future__ import annotations
 
 import asyncio
-import time
 from datetime import UTC, datetime, timedelta
 
 import pytest
 
 from agentos.scheduler.ops import SchedulerOps
 from agentos.scheduler.persistence import JobStore
-from agentos.scheduler.timer import MIN_REFIRE_GAP_SECONDS, SchedulerTimer, _refire_gap_seconds
+from agentos.scheduler.timer import (
+    MIN_REFIRE_GAP_SECONDS,
+    SchedulerClock,
+    SchedulerTimer,
+    _refire_gap_seconds,
+)
 from agentos.scheduler.types import CronJob, ScheduleKind, SessionTarget
 
 
@@ -60,15 +64,27 @@ def test_every_with_a_non_numeric_expression_keeps_the_flat_floor() -> None:
 # --- live tick loop -------------------------------------------------------
 
 
+class _Clock(SchedulerClock):
+    """The timer's wall clock, moved by the test."""
+
+    now: datetime
+
+    def wall(self) -> datetime:
+        return self.now
+
+
 @pytest.mark.asyncio
 async def test_every_one_second_job_fires_at_roughly_its_own_interval() -> None:
-    """Regression for #3345: under the old flat floor this fired at ~2.0s
-    gaps. Asserting the second gap is well under the old floor distinguishes
-    a real fix from noise -- the buggy behavior could not produce this."""
-    fire_times: list[float] = []
+    """Regression for #3345: under the old flat floor this fired at ~2.0s gaps.
+
+    Four seconds of the timer's own clock, a tick every tenth of one: how long a
+    busy machine takes over them does not matter.
+    """
+    clock = _Clock()
+    fire_times: list[datetime] = []
 
     async def handler(job: CronJob) -> str:
-        fire_times.append(time.monotonic())
+        fire_times.append(clock.now)
         return "ok"
 
     async with JobStore(":memory:") as store:
@@ -82,16 +98,17 @@ async def test_every_one_second_job_fires_at_roughly_its_own_interval() -> None:
             session_target=SessionTarget.ISOLATED,
             timeout_seconds=5,
         )
-        timer = SchedulerTimer(store=store, handlers={"agent_run": handler}, max_concurrent=3)
-
-        start = time.monotonic()
-        while time.monotonic() - start < 4.0 and len(fire_times) < 3:
+        clock.now = datetime.now(UTC)
+        timer = SchedulerTimer(
+            store=store, handlers={"agent_run": handler}, max_concurrent=3, clock=clock
+        )
+        for _ in range(40):
             await timer._tick()
-            await asyncio.sleep(0.05)
-        await asyncio.gather(*list(timer._running.values()), return_exceptions=True)
+            await asyncio.gather(*list(timer._running.values()))
+            clock.now += timedelta(seconds=0.1)
 
     assert len(fire_times) >= 3, f"expected >=3 fires in 4s, got {len(fire_times)}"
-    gaps = [b - a for a, b in zip(fire_times, fire_times[1:])]
+    gaps = [(b - a).total_seconds() for a, b in zip(fire_times, fire_times[1:])]
     assert all(gap < MIN_REFIRE_GAP_SECONDS - 0.5 for gap in gaps), gaps
 
 

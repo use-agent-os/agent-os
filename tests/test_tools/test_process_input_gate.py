@@ -74,8 +74,21 @@ async def _feed(sid: str, data: str) -> str:
     return await shell.process("write", session_id=sid, data=data)
 
 
-async def _session(ws: Path, start: str, writes: list[str]) -> list[str]:
-    """Each write's result, up to the first one that asks."""
+async def _written(path: Path, body: str) -> None:
+    """Until *path* holds *body*. A busy machine can take a second to start a shell."""
+    for _ in range(300):
+        if path.exists() and path.read_text().strip() == body:
+            return
+        await asyncio.sleep(0.05)
+
+
+async def _session(
+    ws: Path, start: str, writes: list[str], *, body: str | None = None
+) -> list[str]:
+    """Each write's result, up to the first one that asks.
+
+    The shell is ended once ``done.txt`` holds *body*, or after a short while without one.
+    """
     sid = await _start(start, ws)
     results: list[str] = []
     try:
@@ -83,6 +96,10 @@ async def _session(ws: Path, start: str, writes: list[str]) -> list[str]:
             results.append(await _feed(sid, data))
             if _asked(results[-1]):
                 break
+        else:
+            if body is not None:
+                await _written(ws / "done.txt", body)
+                return results
         await asyncio.sleep(0.4)
     finally:
         await shell.process("kill", session_id=sid)
@@ -234,7 +251,7 @@ async def test_ordinary_input_to_a_shell_does_not_ask(
 ) -> None:
     ws = layout["workspace"]
     with _as(AUTO, ws):
-        results = await _session(ws, start, writes)
+        results = await _session(ws, start, writes, body=body)
 
     assert len(results) == len(writes) and not any(_asked(out) for out in results), results
     assert (ws / "done.txt").read_text().strip() == body
@@ -273,7 +290,7 @@ async def test_a_whole_line_the_reader_cannot_class_asks_once(
             for data in ("ls\n", "pwd\n", "echo ok > done.txt\n"):
                 out = await _feed(sid, data)
                 assert not _asked(out), (data, out)
-            await asyncio.sleep(0.4)
+            await _written(ws / "done.txt", "ok")
         finally:
             await shell.process("kill", session_id=sid)
 
@@ -635,7 +652,7 @@ async def test_ordinary_input_to_zsh_does_not_ask(
 ) -> None:
     ws = layout["workspace"]
     with _as(AUTO, ws):
-        results = await _session(ws, start, writes)
+        results = await _session(ws, start, writes, body=body)
 
     assert len(results) == len(writes) and not any(_asked(out) for out in results), results
     assert (ws / "done.txt").read_text().strip() == body

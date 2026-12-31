@@ -41,7 +41,12 @@ from agentos.gateway.subagent_wakes import (
 )
 from agentos.gateway.turn_recovery import RECOVERY_KEY, TurnRecovery
 from agentos.session.models import AgentTaskRecord, AgentTaskStatus
-from tests.test_gateway.test_turn_recovery import KEY, _Env, _interrupted_session
+from tests.test_gateway.test_turn_recovery import (
+    KEY,
+    RECOVERY_IDLE_TIMEOUT_S,
+    _Env,
+    _interrupted_session,
+)
 from tests.test_gateway.wake_rows import wake_row
 
 CHILD = "agent:main:subagent:abandoned-child"
@@ -82,9 +87,15 @@ async def _abandoned_child(env: _Env, parent_task_id: str) -> None:
 
 
 async def _parent_turns(env: _Env) -> list[dict[str, Any]]:
+    """The parent's turns: the one that is due, and any that comes soon after it."""
     assert env.runner is not None
-    for _ in range(100):
+    # A busy Windows runner takes seconds to start the first.
+    for _ in range(int(RECOVERY_IDLE_TIMEOUT_S / 0.02)):
+        turns = [turn for turn in env.runner.turns if turn["session_key"] == KEY]
+        if turns:
+            break
         await asyncio.sleep(0.02)
+    await asyncio.sleep(2.0)
     return [turn for turn in env.runner.turns if turn["session_key"] == KEY]
 
 
