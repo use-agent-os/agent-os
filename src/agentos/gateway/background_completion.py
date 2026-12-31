@@ -612,6 +612,7 @@ class BackgroundCompletionManager:
                 parent_session_key=parent_session_key,
                 content=WAKE_FAILED_NOTICE,
                 delivery_target=self._delivery_targets.get(group_id)
+                or await _delivery_target_behind_wakes(self._session_manager, parent_task_id)
                 or _delivery_target_from_fields(
                     channel_name=getattr(parent, "last_channel", None),
                     channel_id=getattr(parent, "last_to", None),
@@ -1078,13 +1079,39 @@ async def _capture_delivery_target(
     parent_session_key: str,
     parent_task_id: str,
 ) -> _DeliveryTarget | None:
+    """The chat a turn of *parent_task_id*'s group answers; ``None`` at the console.
+
+    A wake turn runs on the session's last route, which another chat may have
+    left: it answers the chat that began the work. So does a turn that is over,
+    whose own route only its task record still has.
+    """
     envelope = _parent_envelope(task_runtime, parent_task_id)
+    from agentos.gateway.subagent_announce import is_wake_provenance
+
+    if envelope is None or is_wake_provenance(getattr(envelope, "input_provenance", None)):
+        began = await _delivery_target_behind_wakes(session_manager, parent_task_id)
+        if began is not None:
+            return began
     if _answers_at_the_console(envelope):
         # The console shows the wake's answer itself: there is no channel to
         # send it to, and none to report a failed delivery for.
         return None
     return _delivery_target_from_envelope(envelope) or await _delivery_target_from_session(
         session_manager, parent_session_key
+    )
+
+
+async def _delivery_target_behind_wakes(
+    session_manager: Any, parent_task_id: str
+) -> _DeliveryTarget | None:
+    from agentos.gateway.subagent_announce import chat_behind_wakes
+
+    chat = await chat_behind_wakes(parent_task_id, session_manager=session_manager)
+    if chat is None:
+        return None
+    channel_name, channel_id, thread_id = chat
+    return _delivery_target_from_fields(
+        channel_name=channel_name, channel_id=channel_id, thread_id=thread_id
     )
 
 

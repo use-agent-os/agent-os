@@ -2967,6 +2967,114 @@ async def test_a_wake_turn_that_delegates_again_sends_only_the_later_answer(
     assert rig.announce_errors == []
 
 
+async def _another_chat_speaks(rig: _Rig, where: str) -> None:
+    """Someone else used main's session last: its route is that chat's, or the console's."""
+    await rig.manager.update(MAIN, last_channel="tg", last_to="another-chat")
+    if where == "session":
+        return
+    kind = SourceKind.WEB if where == "console" else SourceKind.CHANNEL
+    target = ReplyTarget(kind="channel", channel_name="tg", to="another-chat")
+    rig.runtime._last_envelope_by_session[MAIN] = RouteEnvelope(
+        source_kind=kind,
+        source_name="test",
+        agent_id="main",
+        session_key=MAIN,
+        reply_target=None if where == "console" else target,
+    )
+
+
+@pytest.mark.parametrize("where", ["session", "chat", "console"])
+@pytest.mark.parametrize("answers", [True, False], ids=["answers", "says nothing"])
+async def test_the_answer_of_a_second_round_goes_to_the_chat_that_started_it_all(
+    rigs: Callable[[Any, _Chat], _Rig],
+    storage: SessionStorage,
+    monkeypatch: pytest.MonkeyPatch,
+    where: str,
+    answers: bool,
+) -> None:
+    """Main's wake turn hands out more work and yields, after another chat spoke."""
+    team = _SlowParent(
+        SessionManager(storage, inject_time_prefix=False),
+        yields=True,
+        wake_does="delegates",
+        wake_answer="MAIN-ANSWER: round two" if answers else "",
+    )
+    chat = _Chat()
+    rig = rigs(team, chat)
+    send = rig.runtime.send
+
+    async def _after_another_chat(*args: Any, **kwargs: Any) -> Any:
+        await _another_chat_speaks(rig, where)
+        return await send(*args, **kwargs)
+
+    monkeypatch.setattr(rig.runtime, "send", _after_another_chat)
+    team.go_on.set()
+    await rig.ask("look into the numbers")
+    await _until(lambda: team.turns.count(MAIN) == 3, "the second wake turn")
+    await _until(lambda: bool(chat.sent), "a chat")
+    await _settled(rig)
+
+    text = "MAIN-ANSWER: round two" if answers else WAKE_FAILED_NOTICE
+    assert [(message.reply_to, message.content) for message in chat.sent] == [(CHAT, text)]
+    assert rig.announce_errors == []
+
+
+@pytest.mark.parametrize("ends", ["wake", "given up"])
+async def test_a_second_round_cut_off_by_a_restart_still_answers_the_first_chat(
+    rigs: Callable[[Any, _Chat], _Rig],
+    storage: SessionStorage,
+    monkeypatch: pytest.MonkeyPatch,
+    ends: str,
+) -> None:
+    """The process that knew the chat is gone; another chat spoke before the next boot."""
+    team = _SlowParent(
+        SessionManager(storage, inject_time_prefix=False),
+        yields=True,
+        wake_does="delegates",
+        wake_answer="MAIN-ANSWER: round two",
+    )
+    team.go_on.set()
+    chat = _Chat()
+    rig = rigs(team, chat)
+    prepare = subagent_announce._prepare_parent_wake
+    died: list[str] = []
+
+    async def _dies_in_round_two(*args: Any, **kwargs: Any) -> Any:
+        if team.turns.count(MAIN) == 2:
+            died.append(MAIN)
+            raise RuntimeError("process killed")
+        return await prepare(*args, **kwargs)
+
+    monkeypatch.setattr(subagent_announce, "_prepare_parent_wake", _dies_in_round_two)
+    await rig.ask("look into the numbers")
+    await _until(lambda: bool(died), "the second round's report")
+    await _settled(rig)
+    await rig.close()
+    monkeypatch.setattr(subagent_announce, "_prepare_parent_wake", prepare)
+    assert chat.sent == []
+
+    _forget_spawn_groups()
+    team.manager = SessionManager(storage, inject_time_prefix=False)
+    rebooted = rigs(team, chat)
+    await _another_chat_speaks(rebooted, "session")
+    if ends == "wake":
+        await reconcile_awaiting_wakes(
+            session_manager=rebooted.manager, task_runtime=rebooted.runtime
+        )
+    else:
+        (second,) = [
+            task.task_id
+            for task in await rebooted.runtime.list(session_key=MAIN)
+            if task.run_kind != run_kinds.CHANNEL_TURN
+        ]
+        await rebooted.completion.emit_wake_dropped(MAIN, second, "delivery_timeout")
+    await _until(lambda: bool(chat.sent), "a chat")
+    await _settled(rebooted)
+
+    text = "MAIN-ANSWER: round two" if ends == "wake" else WAKE_FAILED_NOTICE
+    assert [(message.reply_to, message.content) for message in chat.sent] == [(CHAT, text)]
+
+
 @pytest.mark.parametrize("wake_does", ["messages", "messages_alias", "silent"])
 async def test_a_wake_turn_that_answered_another_way_gets_no_notice(
     rigs: Callable[[Any, _Chat], _Rig], storage: SessionStorage, wake_does: str
