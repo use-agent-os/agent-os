@@ -23,7 +23,9 @@ vi.mock('~/lib/desktop-api', () => ({
 }))
 
 const bootstrap = vi.fn()
-vi.mock('@/lib/bootstrap', () => ({ fetchBootstrap: () => bootstrap() }))
+vi.mock('@/lib/bootstrap', () => ({
+  fetchBootstrap: (...at: unknown[]) => bootstrap(...at),
+}))
 
 const FILES = {
   name: 'files',
@@ -65,6 +67,7 @@ let gateway: {
   /** Sign-ins the gateway waits for: state -> server. */
   pending: Map<string, string>
   retry: Record<string, object>
+  controlUi: { base_path?: unknown } | undefined
   flags: Record<string, unknown>
 }
 let started = 0
@@ -79,7 +82,10 @@ async function fake(method: string, params?: Record<string, unknown>): Promise<u
     case 'config.snapshot':
       return {
         revision: gateway.revision,
-        config: { mcp: { enabled: gateway.enabled, servers: gateway.servers } },
+        config: {
+          mcp: { enabled: gateway.enabled, servers: gateway.servers },
+          control_ui: gateway.controlUi,
+        },
         ...gateway.flags,
       }
     case 'config.patch': {
@@ -174,6 +180,7 @@ beforeEach(() => {
     signedIn: new Set(),
     pending: new Map(),
     retry: {},
+    controlUi: undefined,
     flags: {},
   }
   failing = {}
@@ -916,6 +923,32 @@ describe('signing in', () => {
     ).toBeEnabled()
     expect(calls('mcp.oauth.complete')).toEqual([])
   })
+
+  it('finds the console where the gateway’s configuration puts it', async () => {
+    gateway.controlUi = { base_path: '/ops/console' }
+    bootstrap.mockImplementation(async (at?: string) => {
+      if (at !== '/ops/console') throw new Error('bootstrap failed: 404')
+      return { base_path: '/ops/console', auth_mode: 'none' }
+    })
+    renderPane()
+    await start()
+    expect(calls('mcp.oauth.start')).toEqual([
+      { name: 'docs', redirectUri: 'http://127.0.0.1:18791/ops/console/mcp/oauth/callback' },
+    ])
+  })
+
+  it.each([undefined, 7, 'https://elsewhere.example.com'])(
+    'looks for the console on the gateway only (%s)',
+    async (path) => {
+      gateway.controlUi = { base_path: path }
+      bootstrap.mockRejectedValue(new Error('bootstrap failed: 404'))
+      renderPane()
+      const docs = await row('docs')
+      click(await docs.findByRole('button', { name: 'Sign in to docs in your browser' }))
+      expect(await docs.findByRole('alert')).toHaveTextContent(/did not find it/)
+      expect(bootstrap.mock.calls).toEqual([[]])
+    },
+  )
 
   it('points to the web console where the sign-in could not come back', async () => {
     bootstrap.mockRejectedValue(new Error('bootstrap failed: 404'))

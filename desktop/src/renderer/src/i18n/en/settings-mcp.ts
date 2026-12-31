@@ -51,7 +51,7 @@ export const mcp = {
   'settings.mcp.signIn.cancel': 'Cancel sign-in',
   'settings.mcp.signIn.cancel.label': 'Cancel the sign-in to {name}',
   'settings.mcp.signIn.noConsole':
-    'A sign-in comes back through the gateway’s web console, and the app did not find it at its usual address. Use Open web console above and sign in there.',
+    'A sign-in comes back through the gateway’s web console, and the app did not find it. Use Open web console above and sign in there.',
   'settings.mcp.signIn.noPage':
     'The gateway gave no sign-in page for this server. Try again, or sign in from the web console.',
   'settings.mcp.signIn.notOpened':

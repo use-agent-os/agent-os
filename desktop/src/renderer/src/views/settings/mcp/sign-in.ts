@@ -1,5 +1,5 @@
 import { create } from 'zustand'
-import { fetchBootstrap } from '@/lib/bootstrap'
+import { fetchBootstrap, type Bootstrap } from '@/lib/bootstrap'
 import { t } from '~/i18n'
 import { desktopApi } from '~/lib/desktop-api'
 import { useGateway } from '~/stores/gateway'
@@ -57,7 +57,20 @@ function isWebUrl(url: string | undefined): url is string {
 }
 
 /**
- * Start a sign-in and open the provider's page. `connected`: the saved one
+ * What the gateway's web console says of itself: at its usual address, else at
+ * the one in the gateway's configuration. Asked without a token.
+ */
+function findConsole(basePath: unknown): Promise<Bootstrap | null> {
+  return fetchBootstrap()
+    .catch(() =>
+      typeof basePath === 'string' && basePath.startsWith('/') ? fetchBootstrap(basePath) : null,
+    )
+    .catch(() => null)
+}
+
+/**
+ * Start a sign-in and open the provider's page. *basePath*: `control_ui.base_path`
+ * in the gateway's configuration. `connected`: the saved one
  * still worked. `moved`: the app went to another gateway meanwhile, so nothing
  * was opened. Throws what the row should say.
  */
@@ -65,8 +78,9 @@ export async function startSignIn(
   rpc: Rpc,
   gateway: string,
   name: string,
+  basePath?: unknown,
 ): Promise<'connected' | 'waiting' | 'moved'> {
-  const console = await fetchBootstrap().catch(() => null)
+  const console = await findConsole(basePath)
   if (!isGateway(gateway)) return 'moved'
   if (!console?.base_path?.startsWith('/')) throw new Error(t('settings.mcp.signIn.noConsole'))
   const result = await rpc.call<{

@@ -102,6 +102,12 @@ function errorText(error: unknown): string {
 /** The gateway the app talks to: a reply that comes after a switch is another one's. */
 const gatewayNow = () => useGateway.getState().status.url
 
+/** Where the gateway's configuration mounts its web console. */
+function consolePath(snapshot: SettingsSnapshot): unknown {
+  const config = snapshot.config as { control_ui?: { base_path?: unknown } } | undefined
+  return config?.control_ui?.base_path
+}
+
 function openConsole() {
   const url = gatewayNow()
   if (url) void desktopApi().app.openExternal(url)
@@ -284,7 +290,7 @@ function McpBody({
         // Without a sign-in it does not connect; the row says so once read again.
         if (asked && res?.connected) toast.success(fill('settings.mcp.toast.connected', { name }))
       } else if (action === 'signIn') {
-        const result = await startSignIn(rpc, url, name)
+        const result = await startSignIn(rpc, url, name, consolePath(snapshot))
         if (result === 'connected') toast.success(fill('settings.mcp.toast.connected', { name }))
       } else if (action === 'signOut') {
         await rpc.call('mcp.oauth.clear', { name })
