@@ -3110,7 +3110,9 @@ class GatewayApiKeyConfig(BaseModel):
 
     ``agentos gateway api-key <name>`` makes a key and prints the entry.
     ``agents`` limits the key to those agent ids; unset allows every agent. An
-    id no enabled agent has opens nothing.
+    id no enabled agent has opens nothing. ``rate_limit_per_minute`` caps the
+    completion requests made with the key; unset, only the limits every client
+    has apply. ``own_sessions`` keeps the key to the sessions it created itself.
     """
 
     model_config = ConfigDict(extra="forbid")
@@ -3118,6 +3120,10 @@ class GatewayApiKeyConfig(BaseModel):
     name: str = Field(pattern=r"^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$")
     key_hash: str
     agents: list[str] | None = None
+    rate_limit_per_minute: int | None = Field(default=None, ge=1)
+    # ``None``, not ``False``: an unset field is left out of a written config, so
+    # the release before it still loads the file.
+    own_sessions: bool | None = None
 
     @field_validator("agents")
     @classmethod
