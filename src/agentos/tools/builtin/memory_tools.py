@@ -886,7 +886,12 @@ def create_memory_tools(
             seen.add(plan.path)
             abs_path = _resolve_memory_path(workspace_dir, plan.path)
             existed = abs_path.exists()
-            content = _read_content(abs_path, plan.path) if existed else None
+            try:
+                content = _read_content(abs_path, plan.path) if existed else None
+            except UnicodeDecodeError as exc:
+                raise SafeToolError(
+                    f"Cannot save to {plan.path}: it is not valid UTF-8 text. Nothing was written."
+                ) from exc
             snapshots.append(
                 FileSnapshot(path=plan.path, abs_path=abs_path, existed=existed, content=content)
             )
