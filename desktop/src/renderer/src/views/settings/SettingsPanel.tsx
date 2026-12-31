@@ -13,6 +13,7 @@ import {
   ListChecks,
   MessagesSquare,
   Palette,
+  Plug,
   Puzzle,
   Route,
   Search,
@@ -39,6 +40,7 @@ import { CapabilitiesPane } from './panes/CapabilitiesPane'
 import { ChannelsPane } from './panes/ChannelsPane'
 import { EnvironmentPane } from './panes/EnvironmentPane'
 import { GatewayPane } from './panes/GatewayPane'
+import { McpPane } from './panes/McpPane'
 import { MemoryPane } from './panes/MemoryPane'
 import { NotificationsPane } from './panes/NotificationsPane'
 import { OverviewPane } from './panes/OverviewPane'
@@ -57,6 +59,7 @@ const PANE: Record<SettingsSection, () => React.JSX.Element> = {
   memory: MemoryPane,
   capabilities: CapabilitiesPane,
   skills: SkillsPane,
+  mcp: McpPane,
   agents: AgentsPane,
   channels: ChannelsPane,
   environment: EnvironmentPane,
@@ -81,6 +84,7 @@ const ICON: Record<SettingsSection, LucideIcon> = {
   memory: Brain,
   capabilities: Blocks,
   skills: Puzzle,
+  mcp: Plug,
   agents: Bot,
   channels: MessagesSquare,
   environment: KeyRound,
