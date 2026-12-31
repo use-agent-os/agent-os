@@ -17,6 +17,7 @@ import {
   type McpServer,
   type McpSettings,
 } from './logic'
+import { checkMore, moreOf } from './more'
 
 const FILES = {
   name: 'files',
@@ -120,6 +121,47 @@ describe('a server from the form', () => {
 
   it('changes nothing when it is applied as it was opened', () => {
     for (const server of [FILES, DOCS, extra]) expect(editFromForm(form(server))).toEqual({})
+  })
+
+  it('leaves the fields it has on its own alone too, however they were written', () => {
+    const odd = {
+      ...FILES,
+      cwd: ' ~/work ',
+      connect_timeout_seconds: 0.5,
+      tool_filter: { include: [' a ', ''], exclude: ['b'] },
+    } as McpServer
+    expect(editFromForm(form(odd), moreOf(odd))).toEqual({})
+    expect(checkMore(moreOf({ ...odd, connect_timeout_seconds: 900 }), form(odd))).toMatchObject({
+      connectTimeout: expect.any(String),
+    })
+    const long = { ...odd, connect_timeout_seconds: 900 }
+    expect(checkMore(moreOf(long), form(long))).toEqual({})
+    expect(editFromForm(form(FILES), { ...moreOf(FILES), env: '{ }' })).toEqual({ env: {} })
+  })
+
+  it('changes one list of a filter without undoing a change to the other', () => {
+    const before = { ...FILES, tool_filter: { include: [], exclude: ['write'] } }
+    const more = { ...moreOf(before), include: 'read' }
+    const edits = { files: editFromForm(form(before), more) }
+    expect(edits.files).toEqual({ tool_filter: { include: ['read'] } })
+    const newer = { ...before, tool_filter: { include: [], exclude: ['write', 'delete'] } }
+    const draft = { ...EMPTY_DRAFT, edits }
+    expect(applyDraft({ enabled: true, servers: [newer] }, draft).servers[0]!.tool_filter).toEqual({
+      include: ['read'],
+      exclude: ['write', 'delete'],
+    })
+    // Dropped once the saved entry has that list, whatever its other one is.
+    const done = { ...newer, tool_filter: { ...newer.tool_filter, include: ['read'] } }
+    expect(pruneDraft({ enabled: true, servers: [done] }, draft)).toBe(EMPTY_DRAFT)
+  })
+
+  it('refuses an environment that is not names with text', () => {
+    const problem = (env: string) => checkMore({ ...moreOf(FILES), env }, form(FILES)).env
+    for (const bad of ['[]', '{', 'null', '{"A": 1}', '{"A=B": "x"}', '{"": "x"}']) {
+      expect(problem(bad)).toEqual(expect.any(String))
+    }
+    expect(problem('{"A": "1"}')).toBeUndefined()
+    expect(problem('')).toBeUndefined()
   })
 
   it('writes the changed field and every other one as it was read', () => {

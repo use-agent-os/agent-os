@@ -10,6 +10,7 @@ import {
   type McpServerStatus,
 } from '@/views/mcp/logic'
 import type { SettingsSnapshot } from '@/views/settings/snapshot'
+import { moreEdit, moreOf, type McpMore } from './more'
 
 export type { McpRetry }
 
@@ -86,7 +87,10 @@ export function pruneDraft(saved: McpSettings, draft: McpDraft): McpDraft {
   for (const [name, edit] of Object.entries(draft.edits)) {
     const server = byName.get(name)
     if (!server || removed.includes(name)) continue
-    const left = Object.entries(edit).filter(([key, value]) => !same(server[key as never], value))
+    const next = withEdit(server, edit)
+    const left = Object.entries(edit).filter(
+      ([key]) => !same(server[key as never], next[key as never]),
+    )
     if (left.length > 0) edits[name] = Object.fromEntries(left)
   }
   const enabled = draft.enabled === saved.enabled ? null : draft.enabled
@@ -107,12 +111,22 @@ function changesServers(draft: McpDraft): boolean {
   )
 }
 
+/**
+ * *server* with the keys of *edit*. The two lists of a tool filter are edited
+ * apart, so a change to one does not undo what someone else did to the other.
+ */
+export function withEdit<T extends Partial<McpServer>>(server: T, edit: Partial<McpServer>): T {
+  const next = { ...server, ...edit }
+  if (edit.tool_filter) next.tool_filter = { ...server.tool_filter, ...edit.tool_filter }
+  return next
+}
+
 /** A saved server with what is staged for it. */
 export function stagedServer(server: McpServer, draft: McpDraft): McpServer {
   const edit = draft.edits[server.name]
   const on = draft.switches[server.name]
   if (!edit && on === undefined) return server
-  return { ...server, ...edit, ...(on === undefined ? {} : { enabled: on }) }
+  return { ...withEdit(server, edit ?? {}), ...(on === undefined ? {} : { enabled: on }) }
 }
 
 export function applyDraft(saved: McpSettings, draft: McpDraft): McpSettings {
@@ -131,13 +145,22 @@ export function applyDraft(saved: McpSettings, draft: McpDraft): McpSettings {
  * What a form changed: compared with the entry it was opened on, so it can be
  * put on top of a newer one. Opened and applied as it was, nothing.
  */
-export function editFromForm(form: McpServerDraft): Partial<McpServer> {
+export function editFromForm(
+  form: McpServerDraft,
+  more: McpMore = moreOf(form.source),
+): Partial<McpServer> {
   const before = serverFromDraft(createServerDraft(form.source))
-  return Object.fromEntries(
+  const edit = Object.fromEntries(
     Object.entries(serverFromDraft(form)).filter(
       ([key, value]) => !same(before[key as keyof McpServerConfig], value),
     ),
   )
+  return { ...edit, ...moreEdit(more, form) }
+}
+
+/** The whole entry a form holds, for a server that is not saved yet. */
+export function serverFromForm(form: McpServerDraft, more: McpMore): McpServer {
+  return withEdit<McpServer>(serverFromDraft(form), moreEdit(more, form))
 }
 
 /** The saved servers whose name the draft changes. */

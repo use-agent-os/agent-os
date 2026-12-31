@@ -1,4 +1,4 @@
-import { ExternalLink, Eye, EyeOff, Plug, Server, Terminal } from 'lucide-react'
+import { ChevronRight, ExternalLink, Eye, EyeOff, Plug, Server, Terminal } from 'lucide-react'
 import { useId, useRef, useState } from 'react'
 import { t as shared } from '@/i18n'
 import { ModalShell } from '@/components/ModalShell'
@@ -19,14 +19,18 @@ import { DiscardDialog } from '../panes/AgentSheet'
 import { keepFocus } from '../panes/focus'
 import { Choices, Notice } from '../parts'
 import { applyDraft, stagedServer, type McpDraft, type McpSettings } from './logic'
+import { checkMore, moreOf, type McpMore, type McpMoreErrors } from './more'
 
 export interface McpForm {
   draft: McpServerDraft
+  more: McpMore
   /** What applying it changes: a saved server, one that waits for Save, or (null) a new one. */
   target: { kind: 'saved'; name: string } | { kind: 'added'; index: number } | null
   /** The configuration the form was opened on. */
   revision: string | null
 }
+
+type FormErrors = McpDraftErrors & McpMoreErrors
 
 const CUSTOM = 'custom'
 const TRANSPORTS: readonly McpTransport[] = ['streamable_http', 'sse', 'stdio']
@@ -38,15 +42,18 @@ const fillName = (key: MessageKey, name: string) => t(key).replace('{name}', () 
  * list. A name is free once no saved server has it, and a server is not
  * renamed in the save that removes another (`draftProblem`).
  */
-function check(form: McpForm, saved: McpSettings, staged: McpDraft): McpDraftErrors {
-  const { draft, target } = form
+function check(form: McpForm, saved: McpSettings, staged: McpDraft): FormErrors {
+  const { draft, more, target } = form
   const others = [
     ...saved.servers
       .filter((s) => !(target?.kind === 'saved' && target.name === s.name))
       .map((s) => stagedServer(s, staged)),
     ...staged.added.filter((_, i) => !(target?.kind === 'added' && target.index === i)),
   ]
-  const errors = validateServerDraft({ ...draft, originalName: null }, others)
+  const errors: FormErrors = {
+    ...validateServerDraft({ ...draft, originalName: null }, others),
+    ...checkMore(more, draft),
+  }
   // A local program has no headers, and the field is not on screen then.
   if (draft.transport === 'stdio') delete errors.headers
   if (errors.name) return errors
@@ -70,12 +77,15 @@ export function McpSheet({
   form: opened,
   saved,
   staged,
+  toolNames,
   onClose,
   onApply,
 }: {
   form: McpForm
   saved: McpSettings
   staged: McpDraft
+  /** The tools a saved server has registered, by the server's own names. */
+  toolNames: (server: string) => string[]
   onClose: () => void
   onApply: (form: McpForm) => void
 }) {
@@ -84,15 +94,16 @@ export function McpSheet({
   const beforeDiscard = useRef<HTMLElement | null>(null)
   const adding = opened.target === null
   const [form, setForm] = useState(opened)
-  const [errors, setErrors] = useState<McpDraftErrors>({})
-  const [headersShown, setHeadersShown] = useState(false)
+  const [errors, setErrors] = useState<FormErrors>({})
+  const [shown, setShown] = useState({ headers: false, env: false })
   const [discarding, setDiscarding] = useState(false)
   const [choice, setChoice] = useState(CUSTOM)
   // What was typed under each choice, so looking at another one loses nothing.
   const [forms, setForms] = useState<Record<string, { filled: McpForm; blank: McpForm }>>({})
   const [blank, setBlank] = useState(opened)
 
-  const { draft, target } = form
+  const { draft, more, target } = form
+  const tools = target?.kind === 'saved' ? toolNames(target.name) : []
   const http = draft.transport !== 'stdio'
   const preset = presetFor(draft) ?? MCP_PRESETS.find((p) => p.id === choice)
   const existing = adding && target !== null ? draft.originalName : null
@@ -103,6 +114,11 @@ export function McpSheet({
 
   function update<K extends keyof McpServerDraft>(key: K, value: McpServerDraft[K]) {
     setForm((f) => ({ ...f, draft: { ...f.draft, [key]: value } }))
+    setErrors((all) => ({ ...all, [key]: undefined }))
+  }
+
+  function updateMore<K extends keyof McpMore>(key: K, value: McpMore[K]) {
+    setForm((f) => ({ ...f, more: { ...f.more, [key]: value } }))
     setErrors((all) => ({ ...all, [key]: undefined }))
   }
 
@@ -120,7 +136,12 @@ export function McpSheet({
     const start = MCP_PRESETS.find((p) => p.id === next)
     const effective = applyDraft(saved, staged).servers
     const filled = start ? presetDraft(start, effective) : createServerDraft()
-    const fresh: McpForm = { draft: filled, target: null, revision: opened.revision }
+    const fresh: McpForm = {
+      draft: filled,
+      more: moreOf(filled.source),
+      target: null,
+      revision: opened.revision,
+    }
     if (filled.originalName !== null) {
       const name = filled.originalName
       const index = staged.added.findIndex((s) => s.name === name)
@@ -154,7 +175,7 @@ export function McpSheet({
     setDiscarding(true)
   }
 
-  const field = (key: keyof McpDraftErrors, help?: MessageKey) => ({
+  const field = (key: keyof FormErrors, help?: MessageKey) => ({
     id: `${id}-${key}`,
     'data-invalid': errors[key] ? 'true' : undefined,
     'aria-invalid': errors[key] ? true : undefined,
@@ -163,7 +184,7 @@ export function McpSheet({
     spellCheck: false,
   })
   const wrap = (
-    key: keyof McpDraftErrors,
+    key: keyof FormErrors,
     label: MessageKey,
     control: React.ReactNode,
     { help, wide }: { help?: MessageKey; wide?: boolean } = {},
@@ -184,6 +205,57 @@ export function McpSheet({
       ) : null}
     </div>
   )
+  // Headers and variables often carry a key, so they are dots until asked for.
+  const secret = (
+    key: 'headers' | 'env',
+    label: MessageKey,
+    help: MessageKey,
+    value: string,
+    onChange: (value: string) => void,
+  ) =>
+    wrap(
+      key,
+      label,
+      <div className="mcp-secret">
+        <textarea
+          {...field(key, help)}
+          className="mac-textarea"
+          data-mono="true"
+          data-hidden={shown[key] ? undefined : 'true'}
+          rows={4}
+          value={value}
+          onChange={(e) => onChange(e.target.value)}
+        />
+        <Button
+          variant="ghost"
+          size="icon"
+          aria-pressed={shown[key]}
+          aria-label={t(`settings.mcp.field.${key}.${shown[key] ? 'hide' : 'show'}`)}
+          onClick={() => setShown((all) => ({ ...all, [key]: !all[key] }))}
+        >
+          {shown[key] ? (
+            <EyeOff className="size-3.5" strokeWidth={2} aria-hidden />
+          ) : (
+            <Eye className="size-3.5" strokeWidth={2} aria-hidden />
+          )}
+        </Button>
+      </div>,
+      { help, wide: true },
+    )
+  const patterns = (key: 'include' | 'exclude') =>
+    wrap(
+      key,
+      `settings.mcp.field.${key}`,
+      <textarea
+        {...field(key, `settings.mcp.field.${key}.help`)}
+        className="mac-textarea"
+        data-mono="true"
+        rows={3}
+        value={more[key]}
+        onChange={(e) => updateMore(key, e.target.value)}
+      />,
+      { help: `settings.mcp.field.${key}.help` },
+    )
   const Icon = http ? Server : Terminal
 
   return (
@@ -335,39 +407,12 @@ export function McpSheet({
                     </div>
                   </div>
                 ) : null}
-                {wrap(
+                {secret(
                   'headers',
                   'settings.mcp.field.headers',
-                  <div className="mcp-secret">
-                    <textarea
-                      {...field('headers', 'settings.mcp.field.headers.help')}
-                      className="mac-textarea"
-                      data-mono="true"
-                      // Headers often carry a key, so they are dots until asked for.
-                      data-hidden={headersShown ? undefined : 'true'}
-                      rows={4}
-                      value={draft.headers}
-                      onChange={(e) => update('headers', e.target.value)}
-                    />
-                    <Button
-                      variant="ghost"
-                      size="icon"
-                      aria-pressed={headersShown}
-                      aria-label={t(
-                        headersShown
-                          ? 'settings.mcp.field.headers.hide'
-                          : 'settings.mcp.field.headers.show',
-                      )}
-                      onClick={() => setHeadersShown((on) => !on)}
-                    >
-                      {headersShown ? (
-                        <EyeOff className="size-3.5" strokeWidth={2} aria-hidden />
-                      ) : (
-                        <Eye className="size-3.5" strokeWidth={2} aria-hidden />
-                      )}
-                    </Button>
-                  </div>,
-                  { help: 'settings.mcp.field.headers.help', wide: true },
+                  'settings.mcp.field.headers.help',
+                  draft.headers,
+                  (value) => update('headers', value),
                 )}
               </>
             ) : (
@@ -399,6 +444,25 @@ export function McpSheet({
                   />,
                   { help: 'settings.mcp.field.args.help', wide: true },
                 )}
+                {wrap(
+                  'cwd',
+                  'settings.mcp.field.cwd',
+                  <input
+                    {...field('cwd', 'settings.mcp.field.cwd.help')}
+                    className="mac-input"
+                    data-mono="true"
+                    value={more.cwd}
+                    onChange={(e) => updateMore('cwd', e.target.value)}
+                  />,
+                  { help: 'settings.mcp.field.cwd.help', wide: true },
+                )}
+                {secret(
+                  'env',
+                  'settings.mcp.field.env',
+                  'settings.mcp.field.env.help',
+                  more.env,
+                  (value) => updateMore('env', value),
+                )}
               </>
             )}
             {wrap(
@@ -414,7 +478,58 @@ export function McpSheet({
                 onChange={(e) => update('timeout', e.target.value)}
               />,
             )}
+            {wrap(
+              'connectTimeout',
+              'settings.mcp.field.connectTimeout',
+              <input
+                {...field('connectTimeout', 'settings.mcp.field.connectTimeout.help')}
+                type="number"
+                min={1}
+                max={600}
+                className="mac-input"
+                value={more.connectTimeout}
+                onChange={(e) => updateMore('connectTimeout', e.target.value)}
+              />,
+              { help: 'settings.mcp.field.connectTimeout.help' },
+            )}
+            {wrap(
+              'deferLoading',
+              'settings.mcp.field.deferLoading',
+              <select
+                {...field('deferLoading', 'settings.mcp.field.deferLoading.help')}
+                className="mac-select"
+                value={more.deferLoading}
+                onChange={(e) =>
+                  updateMore('deferLoading', e.target.value as McpMore['deferLoading'])
+                }
+              >
+                {(['auto', 'true', 'false'] as const).map((value) => (
+                  <option key={value} value={value}>
+                    {t(`settings.mcp.field.deferLoading.${value}`)}
+                  </option>
+                ))}
+              </select>,
+              { help: 'settings.mcp.field.deferLoading.help', wide: true },
+            )}
+            {patterns('include')}
+            {patterns('exclude')}
           </div>
+          <p className="mac-help">{t('settings.mcp.filter.names')}</p>
+          {tools.length > 0 ? (
+            <details className="stg-details">
+              <summary className="stg-details__summary">
+                <ChevronRight className="size-3.5" strokeWidth={2} aria-hidden />
+                <span>{t('settings.mcp.filter.tools')}</span>
+              </summary>
+              <ul className="mcp-tools" aria-label={t('settings.mcp.filter.tools')}>
+                {tools.map((name) => (
+                  <li key={name}>
+                    <code>{name}</code>
+                  </li>
+                ))}
+              </ul>
+            </details>
+          ) : null}
           {http ? null : <Notice>{t('settings.mcp.sheet.stdio')}</Notice>}
           {target === null ? null : <p className="mac-help">{t('settings.mcp.sheet.kept')}</p>}
         </div>

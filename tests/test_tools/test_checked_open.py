@@ -16,12 +16,14 @@ import pytest
 from PIL import Image
 from reportlab.pdfgen import canvas
 
+from agentos.engine.artifact_delivery import auto_publish_omitted_workspace_artifacts
 from agentos.tools.builtin import artifacts, flow_authoring, media, memory_tools
 from agentos.tools.builtin import filesystem as fs
 from agentos.tools.builtin import patch as patch_tool
 from agentos.tools.read_tracking import record_file_seen
 from agentos.tools.registry import ToolRegistry
 from agentos.tools.types import CallerKind, ToolContext, ToolError, current_tool_context
+from agentos.tools.write_tracking import record_workspace_file_write
 from agentos.util import checked_open
 from agentos.util.checked_open import PathChangedError, open_checked
 
@@ -489,3 +491,66 @@ async def test_publish_artifact_follows_links_that_were_there_before(
     answer = json.loads(await artifacts.publish_artifact("dir-link/deep/a.txt"))
     assert answer["status"] == "published"
     assert len(published()) == 1
+
+
+def _written_report(workspace: Path) -> ToolContext:
+    """The turn wrote ``docs/deep/report.html``; ``outside`` has one too."""
+    ctx = current_tool_context.get()
+    assert ctx is not None
+    for root, text in ((workspace / "docs", "inside"), (workspace.parent / "outside", "outside")):
+        (root / "deep" / "report.html").write_text(text, encoding="utf-8")
+    record_workspace_file_write(workspace / "docs" / "deep" / "report.html")
+    return ctx
+
+
+@pytest.mark.parametrize("swapped", ["directory", "file"])
+def test_a_reply_that_names_a_file_does_not_attach_what_is_swapped_in(
+    workspace: Path,
+    published: Callable[[], list[bytes]],
+    monkeypatch: pytest.MonkeyPatch,
+    swapped: str,
+    way: str,
+) -> None:
+    ctx = _written_report(workspace)
+    if way == "compare":  # Windows has no flag for it either
+        flags = checked_open._FILE_FLAGS & ~getattr(os, "O_NOFOLLOW", 0)
+        monkeypatch.setattr(checked_open, "_FILE_FLAGS", flags)
+    is_file = Path.is_file
+
+    def check_then_swap(path: Path) -> bool:
+        found = is_file(path)
+        monkeypatch.setattr(Path, "is_file", is_file)
+        if swapped == "directory":
+            _swap_parent(workspace)
+        else:
+            path.unlink()
+            path.symlink_to(workspace.parent / "outside" / "deep" / "report.html")
+        return found
+
+    monkeypatch.setattr(Path, "is_file", check_then_swap)
+    result = auto_publish_omitted_workspace_artifacts(ctx, final_text="See report.html.")
+    assert result.artifacts == []
+    assert len(result.failure_summaries) == 1
+    assert "the path changed after it was checked" in result.failure_summaries[0]
+    assert published() == []
+
+
+def test_a_reply_that_names_a_file_attaches_the_bytes_that_were_hashed(
+    workspace: Path,
+    published: Callable[[], list[bytes]],
+    monkeypatch: pytest.MonkeyPatch,
+    way: str,
+) -> None:
+    """The file is replaced between the look for an earlier copy and the store."""
+    ctx = _written_report(workspace)
+    find = artifacts.ArtifactStore.find_existing_ref
+
+    def find_then_replace(*args: Any, **kwargs: Any) -> Any:
+        found = find(*args, **kwargs)
+        (workspace / "docs" / "deep" / "report.html").write_bytes(b"replaced")
+        return found
+
+    monkeypatch.setattr(artifacts.ArtifactStore, "find_existing_ref", find_then_replace)
+    result = auto_publish_omitted_workspace_artifacts(ctx, final_text="See report.html.")
+    assert result.failure_summaries == []
+    assert published() == [b"inside"]

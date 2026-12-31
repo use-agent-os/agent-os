@@ -519,6 +519,80 @@ describe('McpPane', () => {
     })
   })
 
+  it('edits the environment, folder, timeouts and tool filter, and writes only those', async () => {
+    gateway.servers = [{ ...FILES, cwd: '/srv', connect_timeout_seconds: null }, DOCS]
+    renderPane()
+    const files = await row('files')
+    await files.findByText('Connected')
+    const open = () => {
+      click(files.getByRole('button', { name: 'Edit files' }))
+      return within(screen.getByRole('dialog', { name: 'Edit files' }))
+    }
+    let sheet = open()
+    const env = sheet.getByLabelText('Environment (JSON)')
+    expect(env).toHaveAttribute('data-hidden', 'true')
+    click(sheet.getByRole('button', { name: 'Show environment' }))
+    expect(env).not.toHaveAttribute('data-hidden')
+    // The names a filter works on are the server's, not the registered ones.
+    const names = sheet.getByRole('list', { name: /by the server’s names/, hidden: true })
+    expect(within(names).getAllByRole('listitem', { hidden: true })).toHaveLength(2)
+    expect(names).toHaveTextContent('listread')
+    expect(sheet.getByText(/Empty allows every tool/)).toBeInTheDocument()
+    expect(sheet.getByText(/blocked even if it is allowed too/)).toBeInTheDocument()
+
+    type(env, '{"API_TOKEN": "[redacted]", "OTHER_TOKEN": "[redacted]"}')
+    type(sheet.getByLabelText('Connect timeout (seconds)'), '601')
+    click(sheet.getByRole('button', { name: 'Apply' }))
+    expect(sheet.getByText(/Enter the value of OTHER_TOKEN/)).toBeInTheDocument()
+    expect(sheet.getByText(/Enter up to 600 seconds/)).toBeInTheDocument()
+
+    type(env, '{"API_TOKEN": "[redacted]", "MODE": "ro"}')
+    type(sheet.getByLabelText('Connect timeout (seconds)'), '20')
+    type(sheet.getByLabelText('Working directory'), '')
+    type(sheet.getByLabelText('Deferred loading'), 'false')
+    type(sheet.getByLabelText('Allowed tools'), 'read_*\n\n list ')
+    click(sheet.getByRole('button', { name: 'Apply' }))
+    // A second edit of the other list adds to the first.
+    sheet = open()
+    expect(sheet.getByLabelText('Allowed tools')).toHaveValue('read_*\nlist')
+    type(sheet.getByLabelText('Blocked tools'), '')
+    click(sheet.getByRole('button', { name: 'Apply' }))
+    expect(writes()).toEqual([])
+
+    save()
+    await waitFor(() => expect(calls('mcp.connect')).toEqual([{ name: 'files' }]))
+    expect(calls('config.patch')).toEqual([
+      {
+        patches: {
+          'mcp.servers': [
+            {
+              ...FILES,
+              cwd: null,
+              env: { API_TOKEN: '[redacted]', MODE: 'ro' },
+              connect_timeout_seconds: 20,
+              defer_loading: false,
+              tool_filter: { include: ['read_*', 'list'], exclude: [] },
+            },
+            DOCS,
+          ],
+        },
+        expectedRevision: 'r1',
+      },
+    ])
+  })
+
+  it('shows the folder and environment for a local program only', async () => {
+    renderPane()
+    click((await row('docs')).getByRole('button', { name: 'Edit docs' }))
+    const sheet = within(screen.getByRole('dialog', { name: 'Edit docs' }))
+    expect(sheet.queryByLabelText('Environment (JSON)')).toBeNull()
+    expect(sheet.queryByLabelText('Working directory')).toBeNull()
+    expect(sheet.getByLabelText('Allowed tools')).toHaveValue('read_*')
+    // What a remote entry carries there is not shown as the new program's.
+    type(sheet.getByLabelText('Transport'), 'stdio')
+    expect(sheet.getByLabelText('Environment (JSON)')).toHaveValue('{}')
+  })
+
   it('does not rename one server and remove another in one save', async () => {
     renderPane()
     const files = await row('files')

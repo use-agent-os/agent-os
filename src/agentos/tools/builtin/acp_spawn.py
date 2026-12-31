@@ -40,7 +40,7 @@ from agentos.acp.types import AcpAgentNotAllowedError, AcpError
 from agentos.gateway.acp_wiring import acp_config_of, acp_state_dir
 from agentos.gateway.approval_custody import note_child_requester
 from agentos.gateway.routing import PARENT_COLLECTS_METADATA_KEY
-from agentos.paths import media_root_from_config
+from agentos.paths import gateway_state_dir, media_root_from_config
 from agentos.permission_modes import Verdict, public_mode_name
 from agentos.session.attempts import ATTEMPT_ORIGIN_KEY
 from agentos.session.keys import build_acp_session_key, is_acp_key, parse_agent_id
@@ -861,7 +861,7 @@ def spawn_attachments(
 
 
 def stage_spawn_attachments(
-    items: list[dict[str, Any]], media_root: Path, session_id: str | None
+    items: list[dict[str, Any]], media_root: Path, session_id: str | None, state_dir: Path
 ) -> list[dict[str, Any]]:
     """*items* with every byte payload moved to a snapshot file.
 
@@ -874,8 +874,14 @@ def stage_spawn_attachments(
     import base64
     import binascii
 
-    from agentos.acp.attachments import SNAPSHOT_KEY, SnapshotsFullError, write_snapshot
+    from agentos.acp.attachments import (
+        SNAPSHOT_KEY,
+        SnapshotsFullError,
+        snapshot_owner,
+        write_snapshot,
+    )
 
+    owner = snapshot_owner(state_dir)
     out: list[dict[str, Any]] = []
     try:
         for att in items:
@@ -890,7 +896,7 @@ def stage_spawn_attachments(
                     if isinstance(data, (bytes, bytearray))
                     else base64.b64decode(data, validate=True)
                 )
-                snapshot = write_snapshot(media_root, session_id, payload)
+                snapshot = write_snapshot(media_root, session_id, payload, owner=owner)
             except SnapshotsFullError:
                 log.warning("acp.spawn.attachment_snapshots_full", name=name)
                 out.append({"type": "text", "text": f"[attachment not sent: {name}]"})
@@ -910,7 +916,7 @@ def stage_spawn_attachments(
 
 
 async def _stage_off_loop(
-    items: list[dict[str, Any]], media_root: Path, session_id: str | None
+    items: list[dict[str, Any]], media_root: Path, session_id: str | None, state_dir: Path
 ) -> list[dict[str, Any]]:
     """:func:`stage_spawn_attachments` in a worker thread, cancel-safe.
 
@@ -919,7 +925,7 @@ async def _stage_off_loop(
     finishes, since no queued turn will ever read them.
     """
     staging = asyncio.ensure_future(
-        asyncio.to_thread(stage_spawn_attachments, items, media_root, session_id)
+        asyncio.to_thread(stage_spawn_attachments, items, media_root, session_id, state_dir)
     )
     try:
         return await asyncio.shield(staging)
@@ -1313,7 +1319,10 @@ async def spawn_acp_session(
             child_row = await mgr.get_session(session_key)
             child_session_id = getattr(child_row, "session_id", None)
         task_attachments = await _stage_off_loop(
-            task_attachments, media_root_from_config(gateway_config), child_session_id
+            task_attachments,
+            media_root_from_config(gateway_config),
+            child_session_id,
+            gateway_state_dir(gateway_config),
         )
     message_id = getattr(entry, "message_id", None)
     # Never the session's cached route: a later turn must not inherit this sender.

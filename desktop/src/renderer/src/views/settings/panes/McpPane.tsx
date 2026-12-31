@@ -19,7 +19,7 @@ import { useRpc } from '@/app/providers'
 import { ModalShell } from '@/components/ModalShell'
 import { useConnection } from '@/stores/connection'
 import { t as shared } from '@/i18n'
-import { createServerDraft, serverFromDraft, transportLabel } from '@/views/mcp/logic'
+import { createServerDraft, transportLabel } from '@/views/mcp/logic'
 import { presetFor } from '@/views/mcp/presets'
 import { isMethodNotFoundRpcError, type SettingsSnapshot } from '@/views/settings/snapshot'
 import { Button } from '~/components/ui/button'
@@ -40,10 +40,12 @@ import {
   pruneDraft,
   renamed,
   savedSettings,
+  serverFromForm,
   serverState,
   serverTarget,
   stagedServer,
   toolRows,
+  withEdit,
   type McpDraft,
   type McpRetry,
   type McpServer,
@@ -51,6 +53,7 @@ import {
   type McpStatus,
 } from '../mcp/logic'
 import { McpSheet, type McpForm } from '../mcp/McpSheet'
+import { moreOf } from '../mcp/more'
 import { useDraft } from '../memory/drafts'
 import { cancelSignIn, settleSignIns, startSignIn, useSignIns, type SignIn } from '../mcp/sign-in'
 import { Card, Empty, Head, Notice, Pill, Row, type Tone } from '../parts'
@@ -241,15 +244,15 @@ function McpBody({
   }
 
   /** Stage what the form holds; its revision is the one it was opened on. */
-  function applyForm({ draft: filled, target, revision }: McpForm) {
+  function applyForm({ draft: filled, more, target, revision }: McpForm) {
     setForm(null)
     if (target?.kind === 'saved') {
       const { name } = target
-      const edits = { ...draft.edits, [name]: { ...draft.edits[name], ...editFromForm(filled) } }
-      edit({ edits }, revision)
+      const change = withEdit(draft.edits[name] ?? {}, editFromForm(filled, more))
+      edit({ edits: { ...draft.edits, [name]: change } }, revision)
       return
     }
-    const server = serverFromDraft(filled)
+    const server = serverFromForm(filled, more)
     const added = target
       ? draft.added.map((s, i) => (i === target.index ? server : s))
       : [...draft.added, server]
@@ -358,6 +361,7 @@ function McpBody({
   function openForm(server?: McpServer, name?: string) {
     setForm({
       draft: createServerDraft(server && { ...server, originalName: server.name }),
+      more: moreOf(server ?? {}),
       target: name === undefined ? null : { kind: 'saved', name },
       revision: snapshot.revision ?? null,
     })
@@ -545,6 +549,7 @@ function McpBody({
                   onEdit={() =>
                     setForm({
                       draft: createServerDraft({ ...server, originalName: server.name }),
+                      more: moreOf(server),
                       target: { kind: 'added', index },
                       revision: snapshot.revision ?? null,
                     })
@@ -566,6 +571,7 @@ function McpBody({
           form={form}
           saved={saved}
           staged={draft}
+          toolNames={(name) => toolRows(statusOf(name)).map((tool) => tool.original || tool.name)}
           onClose={() => setForm(null)}
           onApply={applyForm}
         />
