@@ -144,7 +144,7 @@ class GatewayLifecycleManager:
         self.bind_mode = bind_mode if bind_mode and bind_mode != "custom" else None
         self.probe_host = _health_probe_host(host)
         self.port = port
-        self.config_path = str(config_path) if config_path else None
+        self._set_config(config_path)
         self.health_timeout = health_timeout
         self.shutdown_timeout = shutdown_timeout
         self.poll_interval = poll_interval
@@ -171,6 +171,22 @@ class GatewayLifecycleManager:
         self.host = host
         self.probe_host = _health_probe_host(host)
         self.bind_mode = mode if mode != "custom" else None
+
+    def _set_config(self, config_path: str | None) -> None:
+        # Absolute, so the record means the same file from every folder.
+        self.config_path = os.path.abspath(config_path) if config_path else None
+        self._typed_config_path = str(config_path) if config_path else None
+
+    def _uses_config(self, recorded: Any) -> bool:
+        """Whether a record's ``configPath`` is this target's config; also if either has none."""
+        if self.config_path is None or not recorded:
+            return True
+        recorded_path = str(recorded)
+        if not os.path.isabs(recorded_path):
+            # Written by an earlier release as it was typed. Which folder that
+            # was in is not known, so only the same text counts as the same file.
+            return recorded_path == self._typed_config_path
+        return _real_path(recorded_path) == _real_path(self.config_path)
 
     @property
     def ws_url(self) -> str:
@@ -207,8 +223,7 @@ class GatewayLifecycleManager:
         port = _valid_port(record.get("port"))
         if pid is None or port is None or not self._pid_running(pid):
             return False
-        config_path = record.get("configPath")
-        if self.config_path is not None and config_path and config_path != self.config_path:
+        if not self._uses_config(record.get("configPath")):
             return False
         if live is not None and live.get("pid") == pid:
             return True
@@ -436,20 +451,26 @@ class GatewayLifecycleManager:
             message="Gateway stopped.",
         )
 
+    def recorded_config_path(self) -> str | None:
+        """The ``--config`` of the recorded gateway, as recorded."""
+        record, _error = self._read_pidfile()
+        recorded = (record or {}).get("configPath")
+        return str(recorded) if recorded else None
+
     def adopt_recorded_config(self) -> str | None:
         """Take over the config the managed gateway runs with, unless one was named.
 
         For a caller that stops the gateway and starts it again. Returns the
         recorded path when it is not found from here, and adopts nothing then:
-        it is recorded as it was typed, so it may be relative to another folder.
+        an earlier release recorded it as it was typed, so it may be relative
+        to another folder.
         """
-        record, _error = self._read_pidfile()
-        recorded = (record or {}).get("configPath")
-        if self.config_path is not None or not recorded:
+        recorded = self.recorded_config_path()
+        if self.config_path is not None or recorded is None:
             return None
-        if not Path(str(recorded)).is_file():
-            return str(recorded)
-        self.config_path = str(recorded)
+        if not Path(recorded).is_file():
+            return recorded
+        self._set_config(recorded)
         return None
 
     def restart(self) -> GatewayLifecycleResult:
@@ -615,10 +636,7 @@ class GatewayLifecycleManager:
             return False
         if record.get("host") != self.host or record_port != self.port:
             return False
-        record_config_path = record.get("configPath")
-        if self.config_path is not None and record_config_path:
-            return bool(record_config_path == self.config_path)
-        return True
+        return self._uses_config(record.get("configPath"))
 
     def _record_pid(self, record: dict[str, Any]) -> int | None:
         value = record.get("pid")
@@ -819,6 +837,10 @@ def _health_probe_host(host: str) -> str:
     if host == "::":
         return "::1"
     return host
+
+
+def _real_path(path: str) -> str:
+    return os.path.normcase(os.path.realpath(path))
 
 
 def _valid_port(value: Any) -> int | None:
