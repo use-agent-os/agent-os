@@ -889,6 +889,13 @@ For security, interactive approvals are:
   sender, or a child spawned before a gateway restart) only
   `setup_approvers` may decide; with none configured the prompt carries no buttons and says to
   approve in the console.
+- **What it shows (exec approvals)**: the tool's name and the command, both as code that they cannot
+  close, so nothing an agent writes there reads as AgentOS's own words, a link or a mention. Hidden
+  characters (control characters, direction marks, zero-width characters) are written out as codes
+  such as `\u202e`. On Telegram, and in email, backticks are shown as they are; on Slack, Discord and
+  Teams three or more in a row are written as `\x60` each, because they would end the code block.
+  The prompt says so when a code stands in the command. A command too long for one message comes in
+  numbered parts, and the buttons stand under the last one.
 - **Setup proposals are DM-only**: the card for an agent's setup proposal goes only to the direct
   message of each `setup_approvers` entry, and a press from anywhere else is refused. See
   [`channels.md`](channels.md#approve-setup-proposals-from-chat).

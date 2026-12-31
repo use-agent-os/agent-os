@@ -63,6 +63,7 @@ from agentos.engine.types import (
     ToolUseStartEvent,
 )
 from agentos.execution_status import normalize_execution_status
+from agentos.gateway.approval_chat_text import approval_prompt_messages
 from agentos.gateway.approval_custody import ALLOW_SESSION_ACTION
 from agentos.gateway.attachment_ingest import AttachmentIngestResult, ingest_attachments
 from agentos.gateway.audio_transcription import MAX_TRANSCRIPTION_BYTES
@@ -2476,13 +2477,6 @@ def _turn_requester(
     )
 
 
-def _channel_approval_prompt_text(pending: dict[str, Any], note: str = "") -> str:
-    command = pending.get("command") or ""
-    tool_name = pending.get("tool_name") or "tool"
-    text = f"⚠️ Tool '{tool_name}' requires human approval:\n\n`{command}`"
-    return f"{text}\n\n{note}" if note else text
-
-
 async def _deliver_channel_approval_prompt(
     channel: Any,
     inbound: IncomingMessage,
@@ -2534,15 +2528,16 @@ async def _deliver_channel_approval_prompt(
             error=str(exc),
         )
     try:
-        await channel.send(
-            OutgoingMessage(
-                content=_channel_approval_prompt_text(pending, audience.note),
-                reply_to=inbound.channel_id,
-                metadata=_approval_prompt_route(
-                    _channel_kind(channel), inbound, {"channel": inbound.channel_id}
-                ),
+        kind = _channel_kind(channel)
+        *parts, last = approval_prompt_messages(pending, kind)
+        for text in [*parts, f"{last}\n\n{audience.note}" if audience.note else last]:
+            await channel.send(
+                OutgoingMessage(
+                    content=text,
+                    reply_to=inbound.channel_id,
+                    metadata=_approval_prompt_route(kind, inbound, {"channel": inbound.channel_id}),
+                )
             )
-        )
     except Exception as exc:  # noqa: BLE001 - nothing left to fall back to
         log.warning(
             "channel_dispatch.approval_prompt_fallback_failed",
@@ -2565,10 +2560,9 @@ async def _send_channel_approval_prompt(
 ) -> None:
     audience = audience or _ApprovalAudience()
     approval_id = pending.get("approval_id")
-    command = pending.get("command") or ""
-    tool_name = pending.get("tool_name") or "tool"
-
-    text = _channel_approval_prompt_text(pending, audience.note)
+    kind = _channel_kind(channel)
+    *parts, body = approval_prompt_messages(pending, kind)
+    text = f"{body}\n\n{audience.note}" if audience.note else body
 
     metadata: dict[str, Any] = {"channel": inbound.channel_id}
     if hasattr(channel, "_reply_thread_ts"):
@@ -2576,7 +2570,15 @@ async def _send_channel_approval_prompt(
         if thread_ts:
             metadata["thread_ts"] = thread_ts
 
-    kind = _channel_kind(channel)
+    # A long command goes out whole before the message with the buttons.
+    for part in parts:
+        await channel.send(
+            OutgoingMessage(
+                content=part,
+                reply_to=inbound.channel_id,
+                metadata=_approval_prompt_route(kind, inbound, dict(metadata)),
+            )
+        )
 
     if not audience.buttons:
         pass
@@ -2605,10 +2607,8 @@ async def _send_channel_approval_prompt(
         metadata["blocks"] = [
             {
                 "type": "section",
-                "text": {
-                    "type": "mrkdwn",
-                    "text": f"⚠️ Tool *{tool_name}* requires human approval:\n```{command}```",
-                },
+                # ``verbatim``: Slack does not look for links and names of its own.
+                "text": {"type": "mrkdwn", "text": body, "verbatim": True},
             },
             *(
                 [{"type": "context", "elements": [{"type": "plain_text", "text": audience.note}]}]

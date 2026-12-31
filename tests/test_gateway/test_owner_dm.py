@@ -26,6 +26,7 @@ from agentos.gateway import channel_dispatch
 from agentos.gateway.access import ConnectionSurface
 from agentos.gateway.agent_surface import AgentBinding, get_agent_surface
 from agentos.gateway.approval_channel_relay import relay_target
+from agentos.gateway.approval_chat_text import approval_prompt_messages
 from agentos.gateway.approval_queue import get_approval_queue, reset_approval_queue
 from agentos.gateway.auth import AccessContext
 from agentos.gateway.config import AcpConfig, ChannelsConfig, GatewayConfig
@@ -826,7 +827,8 @@ def test_the_prompt_names_the_tool_that_asked() -> None:
     pending = channel_dispatch._pending_approval_payload(result, "exec_command")
 
     assert pending is not None
-    assert "Tool 'exec_command' requires" in channel_dispatch._channel_approval_prompt_text(pending)
+    (text,) = approval_prompt_messages(pending, "telegram")
+    assert text == "⚠️ Tool `exec_command` requires human approval:\n```\nrm x\n```"
 
 
 # ── ACP harnesses ────────────────────────────────────────────────────────────
