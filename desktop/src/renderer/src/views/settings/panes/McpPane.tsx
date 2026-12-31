@@ -236,7 +236,11 @@ function McpBody({
   }
 
   /** Connect or disconnect now. *asked*: by a button, so it says how it went. */
-  async function act(name: string, action: Action, { asked }: { asked: boolean }) {
+  async function act(
+    name: string,
+    action: Action,
+    { asked, forgetUrl }: { asked: boolean; forgetUrl?: string },
+  ) {
     const gateway = gatewayNow()
     setBusy((b) => ({ ...b, [name]: action }))
     setErrors((all) => without(all, name))
@@ -247,7 +251,13 @@ function McpBody({
         // Without a sign-in it does not connect; the row says so once read again.
         if (asked && res?.connected) toast.success(fill('settings.mcp.toast.connected', { name }))
       } else {
-        await rpc.call('mcp.disconnect', { name })
+        const disconnect = () => rpc.call('mcp.disconnect', { name })
+        // Removed, renamed or at another URL: its saved sign-in goes too, which
+        // disconnects as well. The gateway no longer has the entry to look the URL
+        // up in; an older one refuses it.
+        await (forgetUrl
+          ? rpc.call('mcp.oauth.clear', { name, url: forgetUrl }).catch(disconnect)
+          : disconnect())
         if (asked) toast.success(fill('settings.mcp.toast.disconnected', { name }))
       }
     } catch (error) {
@@ -277,7 +287,9 @@ function McpBody({
       // Saved is saved: a server that then fails to connect says so in its row.
       // An edited one lets go of its old connection before it opens the new one.
       void Promise.all(
-        plan.disconnect.map((name) => act(name, 'disconnect', { asked: false })),
+        plan.disconnect.map((name) =>
+          act(name, 'disconnect', { asked: false, forgetUrl: plan.forget[name] }),
+        ),
       ).then(() => {
         if (gatewayNow() !== gateway) return
         for (const name of plan.connect) void act(name, 'connect', { asked: false })

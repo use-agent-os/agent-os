@@ -89,8 +89,7 @@ export const mcp = {
   'settings.mcp.confirm.title': 'Remove {name}?',
   'settings.mcp.confirm.body':
     'Its settings are deleted and its tools leave the agents when you save. To keep the settings, disable it instead.',
-  'settings.mcp.confirm.signedIn':
-    'Its saved sign-in stays on the gateway. To delete that too, sign out in the web console first.',
+  'settings.mcp.confirm.signedIn': 'Its saved sign-in is deleted from the gateway too.',
   'settings.mcp.confirm.cancel': 'Cancel',
   'settings.mcp.confirm.remove': 'Remove',
 

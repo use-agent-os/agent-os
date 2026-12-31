@@ -99,6 +99,11 @@ async function fake(method: string, params?: Record<string, unknown>): Promise<u
     case 'mcp.connect':
       gateway.up.add(name)
       return { connected: true }
+    case 'mcp.oauth.clear':
+      if (!params?.url) throw new Error(`MCP server not found: ${name}`)
+      gateway.signedIn.delete(name)
+      gateway.up.delete(name)
+      return { cleared: true }
     case 'mcp.disconnect':
       return { disconnected: gateway.up.delete(name) }
     default:
@@ -300,7 +305,7 @@ describe('McpPane', () => {
     const remove = () => click(docs.getByRole('button', { name: 'Remove docs' }))
     remove()
     let ask = within(screen.getByRole('alertdialog', { name: 'Remove docs?' }))
-    expect(ask.getByText(/saved sign-in stays on the gateway/)).toBeInTheDocument()
+    expect(ask.getByText(/saved sign-in is deleted from the gateway too/)).toBeInTheDocument()
     click(ask.getByRole('button', { name: 'Cancel' }))
     expect(screen.queryByRole('button', { name: 'Save' })).toBeNull()
 
@@ -323,6 +328,17 @@ describe('McpPane', () => {
     expect(calls('config.patch')).toEqual([
       { patches: { 'mcp.servers': [FILES, FEED] }, expectedRevision: 'r1' },
     ])
+    await waitFor(() => expect(calls('mcp.oauth.clear')).toEqual([{ name: 'docs', url: DOCS.url }]))
+    expect(gateway.signedIn.size).toBe(0)
+    expect(calls('mcp.disconnect')).toEqual([])
+  })
+
+  it('still disconnects a removed server on a gateway that cannot delete its sign-in', async () => {
+    failing['mcp.oauth.clear'] = new Error('MCP server not found: docs')
+    renderPane()
+    click((await row('docs')).getByRole('button', { name: 'Remove docs' }))
+    click(within(screen.getByRole('alertdialog')).getByRole('button', { name: 'Remove' }))
+    save()
     await waitFor(() => expect(calls('mcp.disconnect')).toEqual([{ name: 'docs' }]))
   })
 

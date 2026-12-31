@@ -190,17 +190,26 @@ export function draftPatches(saved: McpSettings, draft: McpDraft): Record<string
 export function followUps(
   saved: McpSettings,
   draft: McpDraft,
-): { disconnect: string[]; connect: string[] } {
+): { disconnect: string[]; connect: string[]; forget: Record<string, string> } {
   const next = applyDraft(saved, draft)
   const before = saved.servers.filter((s) => saved.enabled && isEnabled(s)).map((s) => s.name)
   const after = next.servers.filter((s) => next.enabled && isEnabled(s)).map((s) => s.name)
   // Under its new name where it has one: that is what the gateway knows it by then.
   const edited = Object.entries(draft.edits).map(([name, edit]) => edit.name ?? name)
   const stale = before.filter((name) => draft.edits[name] || !after.includes(name))
+  // The old URLs of servers that are removed, renamed or given another URL: a
+  // sign-in is stored by name and URL, so what was saved for them is of no use.
+  const forget: Record<string, string> = {}
+  for (const { name, url } of saved.servers) {
+    const edit = draft.edits[name]
+    const moved = edit?.name !== undefined || (edit !== undefined && 'url' in edit)
+    if (url && (moved || draft.removed.includes(name))) forget[name] = url
+  }
   return {
     // A removed server is let go of even where it should have been off already.
-    disconnect: [...new Set([...stale, ...draft.removed])],
+    disconnect: [...new Set([...stale, ...draft.removed, ...Object.keys(forget)])],
     connect: after.filter((name) => !before.includes(name) || edited.includes(name)),
+    forget,
   }
 }
 
