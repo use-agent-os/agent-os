@@ -715,6 +715,13 @@ class _FakeLifecycleManager:
         self._managed = managed
         self.stop_exit_code = 0
         self.start_exit_code = 0
+        self.port = 18791
+        self.bind_mode: str | None = None
+        self.config_path: str | None = None
+        self.ws_url = "ws://127.0.0.1:18791/ws"
+
+    def adopt_recorded_config(self) -> str | None:
+        return None
 
     def status(self) -> Any:
         self._calls.append("status")
@@ -906,7 +913,7 @@ def test_looks_like_file_lock_ignores_ordinary_failures() -> None:
 def test_start_only_starts_instead_of_restarting(monkeypatch: pytest.MonkeyPatch) -> None:
     calls: list[str] = []
     _install_fake_lifecycle(monkeypatch, _FakeLifecycleManager(calls))
-    monkeypatch.setattr(upgrade_cmd, "_query_gateway_version", lambda _: "99999.2.0")
+    monkeypatch.setattr(upgrade_cmd, "_query_gateway_version", lambda *_: "99999.2.0")
 
     verified = upgrade_cmd._restart_and_verify(
         config_path=None,
@@ -936,7 +943,7 @@ def test_unmanaged_gateway_is_restarted_in_place(monkeypatch: pytest.MonkeyPatch
         return types.SimpleNamespace(exit_code=0, message="", code="", state="running")
 
     monkeypatch.setattr(gateway_cmd, "restart_gateway_in_place", fake_in_place)
-    monkeypatch.setattr(upgrade_cmd, "_query_gateway_version", lambda _: "99999.2.0")
+    monkeypatch.setattr(upgrade_cmd, "_query_gateway_version", lambda *_: "99999.2.0")
 
     verified = upgrade_cmd._restart_and_verify(
         config_path=None, expected_version="99999.2.0", json_output=False
@@ -964,7 +971,7 @@ def test_unmanaged_in_place_restart_failure_is_reported(monkeypatch: pytest.Monk
             state="unmanaged",
         ),
     )
-    monkeypatch.setattr(upgrade_cmd, "_query_gateway_version", lambda _: "99999.2.0")
+    monkeypatch.setattr(upgrade_cmd, "_query_gateway_version", lambda *_: "99999.2.0")
 
     verified = upgrade_cmd._restart_and_verify(
         config_path=None, expected_version="99999.2.0", json_output=False
@@ -1093,7 +1100,9 @@ def test_fresh_process_parent_imports_nothing_after_the_install(
 
 def test_fresh_process_windows_start_only_rides_a_flag(monkeypatch: pytest.MonkeyPatch) -> None:
     calls: list[str] = []
-    _install_fake_lifecycle(monkeypatch, _FakeLifecycleManager(calls))
+    manager = _FakeLifecycleManager(calls)
+    manager.port, manager.bind_mode, manager.config_path = 19876, "lan", "/own.toml"
+    _install_fake_lifecycle(monkeypatch, manager)
     monkeypatch.setattr(upgrade_cmd, "_ON_WINDOWS", True)
     children = _use_real_handoff(monkeypatch, outcome={"verified": True})
     monkeypatch.setattr(upgrade_cmd, "_run_upgrade_subprocess", _ok_run)
@@ -1101,7 +1110,12 @@ def test_fresh_process_windows_start_only_rides_a_flag(monkeypatch: pytest.Monke
     result = runner.invoke(_app(), ["upgrade", "--no-snapshot"])
 
     assert result.exit_code == 0, result.output
-    assert "--start-only" in children[0].argv
+    argv = children[0].argv
+    assert "--start-only" in argv
+    # The record is gone after the stop: the child is told where it ran.
+    assert argv[argv.index("--gateway-port") + 1] == "19876"
+    assert argv[argv.index("--gateway-bind-mode") + 1] == "lan"
+    assert argv[argv.index("--config") + 1] == "/own.toml"
     assert "--snapshot-dir" not in children[0].argv
 
 
@@ -1252,7 +1266,13 @@ def test_finish_entry_writes_the_result_file(
 def test_finish_entry_is_hidden_from_help() -> None:
     result = runner.invoke(_app(), ["upgrade", "--help"])
     assert result.exit_code == 0
-    for flag in ("--finish-upgrade", "--result-file", "--expected-version", "--start-only"):
+    for flag in (
+        "--finish-upgrade",
+        "--result-file",
+        "--expected-version",
+        "--start-only",
+        "--gateway-port",
+    ):
         assert flag not in result.output
 
 

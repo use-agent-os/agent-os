@@ -169,6 +169,11 @@ class GatewayLifecycleManager:
         self.probe_host = _health_probe_host(host)
         self.bind_mode = mode if mode != "custom" else None
 
+    @property
+    def ws_url(self) -> str:
+        """The WebSocket endpoint of the gateway this manager targets."""
+        return f"ws://{_format_url_host(self.probe_host)}:{self.port}/ws"
+
     def follow_running_port(self, live: dict[str, Any] | None) -> None:
         """Target the port the running gateway uses; keep ``self.port`` if none runs.
 
@@ -421,17 +426,28 @@ class GatewayLifecycleManager:
             message="Gateway stopped.",
         )
 
-    def restart(self) -> GatewayLifecycleResult:
+    def adopt_recorded_config(self) -> str | None:
+        """Take over the config the managed gateway runs with, unless one was named.
+
+        For a caller that stops the gateway and starts it again. Returns the
+        recorded path when it is not found from here, and adopts nothing then:
+        it is recorded as it was typed, so it may be relative to another folder.
+        """
         record, _error = self._read_pidfile()
-        recorded_config = (record or {}).get("configPath")
+        recorded = (record or {}).get("configPath")
+        if self.config_path is not None or not recorded:
+            return None
+        if not Path(str(recorded)).is_file():
+            return str(recorded)
+        self.config_path = str(recorded)
+        return None
+
+    def restart(self) -> GatewayLifecycleResult:
         current = self.status()
-        adopt_config = (
-            self.config_path is None
-            and bool(recorded_config)
-            and current.state in ("running", "unhealthy")
+        missing_config = (
+            self.adopt_recorded_config() if current.state in ("running", "unhealthy") else None
         )
-        if adopt_config and not Path(str(recorded_config)).is_file():
-            # Recorded as it was typed, so it may be relative to another folder.
+        if missing_config is not None:
             return self._result(
                 "restart",
                 current.state,
@@ -440,7 +456,7 @@ class GatewayLifecycleManager:
                 managed=True,
                 code=RECORDED_CONFIG_MISSING,
                 message=(
-                    f"The running gateway was started with --config {recorded_config}, which is "
+                    f"The running gateway was started with --config {missing_config}, which is "
                     "not found from here. Run the restart again with --config."
                 ),
                 exit_code_value=1,
@@ -459,9 +475,6 @@ class GatewayLifecycleManager:
                 exit_code_value=stopped.exit_code,
             )
 
-        if adopt_config:
-            # The new process runs with the config the old one had.
-            self.config_path = str(recorded_config)
         started = self.start()
         started.action = "restart"
         started.details = {**started.details, "stop": stopped.to_payload()}

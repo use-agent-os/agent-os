@@ -24,6 +24,7 @@ import tempfile
 import time
 from dataclasses import dataclass
 from pathlib import Path
+from typing import TYPE_CHECKING
 
 import typer
 
@@ -41,6 +42,9 @@ from agentos.compat.install_method import (
 # parent needs after the install has to be loaded already (see
 # ``_finish_in_fresh_process``).
 from agentos.safe_python import launch_env, python_argv
+
+if TYPE_CHECKING:
+    from agentos.cli.gateway_lifecycle import GatewayLifecycleManager
 
 # Default upgrade-subprocess timeout (seconds). Overridable via --timeout.
 _DEFAULT_TIMEOUT_S = 600.0
@@ -243,15 +247,15 @@ def _kill_process_group(proc: subprocess.Popen[str]) -> None:
             return
 
 
-def _query_gateway_version(config_path: str | None) -> str | None:
-    """Return the gateway's handshake-reported version (or ``None``)."""
+def _query_gateway_version(config_path: str | None, gateway_url: str) -> str | None:
+    """Return the version the gateway at ``gateway_url`` reports (or ``None``)."""
 
     from agentos.cli.gateway_cmd import gateway_handshake_version
 
-    return gateway_handshake_version(config_path=config_path)
+    return gateway_handshake_version(gateway_url=gateway_url, config_path=config_path)
 
 
-def _stop_gateway_before_upgrade(config_path: str | None) -> bool:
+def _stop_gateway_before_upgrade(config_path: str | None) -> GatewayLifecycleManager | None:
     """Stop the managed gateway so Windows can replace the files it holds open.
 
     The managed gateway runs the *tool venv's own* interpreter, and Windows
@@ -261,15 +265,26 @@ def _stop_gateway_before_upgrade(config_path: str | None) -> bool:
     PATH. POSIX replaces files under a running process happily, so it keeps the
     lower-downtime restart-afterwards path.
 
-    Returns True when a managed gateway was stopped and has to be started again.
+    Returns the manager of a gateway that was stopped and has to be started
+    again. Its record is gone by then, so the manager is what still knows the
+    port, bind mode and config the gateway ran with.
     """
 
     from agentos.cli.gateway_cmd import _lifecycle_manager
 
-    manager = _lifecycle_manager(port=None, bind=None, listen="", config_path=config_path)
+    manager = _lifecycle_manager(
+        port=None, bind=None, listen="", config_path=config_path, follow_port=True
+    )
     status = manager.status()
     if not (status.state == "running" and status.managed):
-        return False
+        return None
+    missing_config = manager.adopt_recorded_config()
+    if missing_config is not None:
+        console.print(
+            "[yellow]Not stopping the gateway:[/yellow] it was started with --config "
+            f"{markup_escape(missing_config)}, which is not found from here."
+        )
+        return None
 
     console.print("Stopping managed gateway so the installed files can be replaced…")
     result = manager.stop()
@@ -280,16 +295,13 @@ def _stop_gateway_before_upgrade(config_path: str | None) -> bool:
         console.print(
             f"[yellow]Gateway stop failed:[/yellow] {result.message or result.code or result.state}"
         )
-        return False
-    return True
+        return None
+    return manager
 
 
-def _start_gateway_after_failed_upgrade(config_path: str | None) -> None:
+def _start_gateway_after_failed_upgrade(manager: GatewayLifecycleManager) -> None:
     """Bring back the gateway we stopped when the upgrade did not go through."""
 
-    from agentos.cli.gateway_cmd import _lifecycle_manager
-
-    manager = _lifecycle_manager(port=None, bind=None, listen="", config_path=config_path)
     result = manager.start()
     if result.exit_code != 0:
         console.print(
@@ -333,19 +345,29 @@ def _restart_and_verify(
     expected_version: str,
     json_output: bool,
     start_only: bool = False,
+    gateway_port: int | None = None,
+    gateway_bind_mode: str | None = None,
 ) -> bool:
     """Restart the managed gateway (if running) and verify the new version.
 
     ``start_only`` is the Windows path: the gateway was already stopped before
     the upgrade so its files could be replaced, so there is nothing to restart —
-    it has to be started.
+    it has to be started, where ``gateway_port`` and ``gateway_bind_mode`` say it
+    ran. Otherwise the running gateway's own port is used.
 
     Returns True on verified restart (or nothing-to-restart), False on failure.
     """
 
-    from agentos.cli.gateway_cmd import _lifecycle_manager
+    from agentos.cli.gateway_cmd import _lifecycle_manager, _running_elsewhere
 
-    manager = _lifecycle_manager(port=None, bind=None, listen="", config_path=config_path)
+    manager = _lifecycle_manager(
+        port=gateway_port,
+        bind=None,
+        listen="",
+        config_path=config_path,
+        bind_mode=gateway_bind_mode,
+        follow_port=not start_only,
+    )
     if start_only:
         console.print("Starting managed gateway…")
         result = manager.start()
@@ -361,6 +383,10 @@ def _restart_and_verify(
 
             console.print("Restarting the gateway in place (it was not started by this CLI)…")
             result = restart_gateway_in_place(manager, config_path=config_path)
+            action = "restart"
+        elif elsewhere := _running_elsewhere(manager, status, config_path=config_path):
+            # Not found, but alive: it still runs the old code.
+            result = elsewhere
             action = "restart"
         elif not (status.state == "running" and status.managed):
             console.print(
@@ -382,7 +408,7 @@ def _restart_and_verify(
     deadline = time.monotonic() + _VERIFY_TIMEOUT_S
     observed: str | None = None
     while time.monotonic() <= deadline:
-        observed = _query_gateway_version(config_path)
+        observed = _query_gateway_version(manager.config_path, manager.ws_url)
         if observed == expected_version:
             console.print(f"Gateway: {action}ed and verified ({expected_version}).")
             return True
@@ -398,11 +424,13 @@ def _restart_and_verify(
 
 
 def _gateway_answering(config_path: str | None) -> bool:
-    """True when a gateway answers on the configured endpoint (managed or not)."""
+    """True when a gateway (managed or not) answers on the port it runs on."""
 
     from agentos.cli.gateway_cmd import _lifecycle_manager
 
-    manager = _lifecycle_manager(port=None, bind=None, listen="", config_path=config_path)
+    manager = _lifecycle_manager(
+        port=None, bind=None, listen="", config_path=config_path, follow_port=True
+    )
     status = manager.status()
     return status.state in ("running", "unmanaged", "unhealthy")
 
@@ -458,9 +486,11 @@ def _verify_data_after_restart(
         console.print("No pre-upgrade snapshot to restore from (see --no-snapshot).")
         return payload
 
-    manager = _lifecycle_manager(port=None, bind=None, listen="", config_path=config_path)
+    manager = _lifecycle_manager(
+        port=None, bind=None, listen="", config_path=config_path, follow_port=True
+    )
     status = manager.status()
-    if not (status.state == "running" and status.managed):
+    if not (status.state == "running" and status.managed) or manager.adopt_recorded_config():
         console.print(
             "Stop the gateway, then restore the snapshot with:\n    "
             f"agentos upgrade --restore-snapshot {markup_escape(str(snapshot.path))}"
@@ -533,6 +563,8 @@ def _finish_upgrade(
     json_output: bool,
     start_only: bool,
     snapshot: upgrade_snapshot.SnapshotResult | None,
+    gateway_port: int | None = None,
+    gateway_bind_mode: str | None = None,
 ) -> dict[str, object]:
     """Restart, verify, then check the data: the work after a successful install.
 
@@ -545,6 +577,8 @@ def _finish_upgrade(
         expected_version=expected_version,
         json_output=json_output,
         start_only=start_only,
+        gateway_port=gateway_port,
+        gateway_bind_mode=gateway_bind_mode,
     )
     outcome: dict[str, object] = {"verified": verified}
     # Only a gateway that verifiably runs the new code has migrated the data;
@@ -564,6 +598,8 @@ def _finish_command(
     start_only: bool,
     snapshot_dir: str | None,
     result_file: str,
+    gateway_port: int | None = None,
+    gateway_bind_mode: str | None = None,
 ) -> None:
     """Hidden ``--finish-upgrade`` entry: the child side of the handoff."""
 
@@ -572,6 +608,8 @@ def _finish_command(
         expected_version=expected_version,
         json_output=json_output,
         start_only=start_only,
+        gateway_port=gateway_port,
+        gateway_bind_mode=gateway_bind_mode,
         snapshot=_snapshot_from_path(snapshot_dir),
     )
     target = Path(result_file)
@@ -591,6 +629,8 @@ def _finish_argv(
     start_only: bool,
     snapshot_dir: str | None,
     result_file: str,
+    gateway_port: int | None = None,
+    gateway_bind_mode: str | None = None,
 ) -> list[str]:
     argv = [
         *python_argv("-m", "agentos.cli.main"),
@@ -607,6 +647,10 @@ def _finish_argv(
         argv += ["--snapshot-dir", snapshot_dir]
     if start_only:
         argv.append("--start-only")
+    if gateway_port is not None:
+        argv += ["--gateway-port", str(gateway_port)]
+    if gateway_bind_mode:
+        argv += ["--gateway-bind-mode", gateway_bind_mode]
     if json_output:
         argv.append("--json")
     return argv
@@ -636,6 +680,8 @@ def _finish_in_fresh_process(
     start_only: bool,
     snapshot_path: str | None,
     env: dict[str, str],
+    gateway_port: int | None = None,
+    gateway_bind_mode: str | None = None,
 ) -> dict[str, object]:
     """Run ``_finish_upgrade`` in a new interpreter on the newly installed code.
 
@@ -654,6 +700,8 @@ def _finish_in_fresh_process(
             expected_version=expected_version,
             json_output=json_output,
             start_only=start_only,
+            gateway_port=gateway_port,
+            gateway_bind_mode=gateway_bind_mode,
             snapshot_dir=snapshot_path,
             result_file=result_file,
         )
@@ -698,6 +746,8 @@ def _finish_in_fresh_process(
             expected_version=expected_version,
             json_output=json_output,
             start_only=start_only,
+            gateway_port=gateway_port,
+            gateway_bind_mode=gateway_bind_mode,
             snapshot_path=snapshot_path,
         )
     if returncode == 0:
@@ -715,6 +765,8 @@ def _finish_in_process_fallback(
     json_output: bool,
     start_only: bool,
     snapshot_path: str | None,
+    gateway_port: int | None = None,
+    gateway_bind_mode: str | None = None,
 ) -> dict[str, object]:
     """The pre-handoff behaviour, for a target release without ``--finish-upgrade``.
 
@@ -728,6 +780,8 @@ def _finish_in_process_fallback(
             expected_version=expected_version,
             json_output=json_output,
             start_only=start_only,
+            gateway_port=gateway_port,
+            gateway_bind_mode=gateway_bind_mode,
             snapshot=_snapshot_from_path(snapshot_path),
         )
     except Exception as exc:  # mixed old/new modules can fail in any way
@@ -881,6 +935,8 @@ def upgrade_command(
     result_file: str = typer.Option("", "--result-file", hidden=True),
     snapshot_dir: str | None = typer.Option(None, "--snapshot-dir", hidden=True),
     start_only: bool = typer.Option(False, "--start-only", hidden=True),
+    gateway_port: int | None = typer.Option(None, "--gateway-port", hidden=True),
+    gateway_bind_mode: str | None = typer.Option(None, "--gateway-bind-mode", hidden=True),
 ) -> None:
     """Upgrade AgentOS to the published release and restart the gateway to match.
 
@@ -909,6 +965,8 @@ def upgrade_command(
             expected_version=expected_version,
             json_output=json_output,
             start_only=start_only,
+            gateway_port=gateway_port,
+            gateway_bind_mode=gateway_bind_mode,
             snapshot_dir=snapshot_dir,
             result_file=result_file,
         )
@@ -1024,7 +1082,7 @@ def upgrade_command(
     # stopped first and started again below. --no-restart means "do not touch my
     # gateway", which this has to honour even though the upgrade may then fail.
     stopped_for_upgrade = (
-        _stop_gateway_before_upgrade(config_path) if _ON_WINDOWS and not no_restart else False
+        _stop_gateway_before_upgrade(config_path) if _ON_WINDOWS and not no_restart else None
     )
     console.print(f"Upgrading use-agent-os via {plan.method.value} from {choice.source}…")
     result = _run_upgrade_subprocess(plan.command, env=env, timeout=timeout)
@@ -1032,8 +1090,8 @@ def upgrade_command(
         console.print(markup_escape(result.stdout.strip()))
 
     if result.timed_out:
-        if stopped_for_upgrade:
-            _start_gateway_after_failed_upgrade(config_path)
+        if stopped_for_upgrade is not None:
+            _start_gateway_after_failed_upgrade(stopped_for_upgrade)
         console.print(
             f"[red]Upgrade timed out after {timeout:.0f}s and was terminated.[/red]\n"
             "The upgrade tool was killed (process group), so no half-finished child "
@@ -1049,8 +1107,8 @@ def upgrade_command(
         )
         if _looks_like_file_lock(result):
             _emit_file_lock_recovery(plan.manual_hint)
-        if stopped_for_upgrade:
-            _start_gateway_after_failed_upgrade(config_path)
+        if stopped_for_upgrade is not None:
+            _start_gateway_after_failed_upgrade(stopped_for_upgrade)
         raise typer.Exit(1)
 
     # Report old → new by reading the version from a fresh subprocess of the
@@ -1082,12 +1140,14 @@ def upgrade_command(
     # From here on this process runs the OLD code against NEW files on disk:
     # import nothing more, hand the rest to a fresh interpreter.
     outcome = _finish_in_fresh_process(
-        config_path=config_path,
+        config_path=stopped_for_upgrade.config_path if stopped_for_upgrade else config_path,
         expected_version=new_version,
         json_output=json_output,
-        start_only=stopped_for_upgrade,
+        start_only=stopped_for_upgrade is not None,
         snapshot_path=str(snap.path) if snap is not None else None,
         env=env,
+        gateway_port=stopped_for_upgrade.port if stopped_for_upgrade else None,
+        gateway_bind_mode=stopped_for_upgrade.bind_mode if stopped_for_upgrade else None,
     )
     verified = outcome.get("verified") is True
     data_payload = {key: value for key, value in outcome.items() if key != "verified"}
