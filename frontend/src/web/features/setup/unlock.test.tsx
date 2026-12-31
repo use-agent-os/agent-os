@@ -363,6 +363,17 @@ describe('a link that was refused', () => {
     expect(screen.queryByRole('dialog')).toBeNull()
   })
 
+  it('is not told any more once a secret was tried', async () => {
+    renderShell('/usage', rpc())
+    await screen.findByRole('main')
+    act(() => useOperatorStanding.setState({ linkInvalid: true }))
+    await dialog()
+    await userEvent.type(screen.getByLabelText('Owner secret'), 'wrong{Enter}')
+    say(REFUSED)
+    await waitFor(() => expect(screen.getByRole('alert')).toHaveTextContent('was not accepted'))
+    expect(screen.getAllByRole('alert')).toHaveLength(1)
+  })
+
   it('opens nothing in a browser that is unlocked, nor when it is locked later', async () => {
     noteOperatorHello(hello(PROVED))
     renderShell('/usage', rpc())

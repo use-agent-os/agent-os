@@ -12,6 +12,7 @@ import {
   storeOperatorProof,
   storeOperatorSecret,
 } from '@/lib/operator-proof'
+import { useOperatorStanding } from '@/lib/operator-standing'
 import { rememberOnceAccepted } from '@/lib/operator-remember'
 import { Button } from '@/web/components/ui/button'
 import {
@@ -124,6 +125,8 @@ export function UnlockDialog() {
     // The gateway just refused what this browser had remembered: it makes room for the new one.
     if (state === 'rejected' && standing.via === 'unbound') storeOperatorProof(null)
     storeOperatorSecret(secret)
+    // What became of a link is over with this.
+    useOperatorStanding.setState({ linkInvalid: false, linkUnusable: false })
     rememberOnceAccepted(rpc)
     setValue('')
     // Its button is off now: the next try starts in the field.
@@ -178,7 +181,7 @@ export function UnlockDialog() {
               aria-describedby={where}
               value={value}
               onChange={(e) => setValue(e.target.value)}
-              className="min-w-0 flex-1 font-mono"
+              className="min-w-0 flex-[1_1_10rem] font-mono"
             />
             <Button type="submit" variant="primary" disabled={!value.trim()}>
               {t('webSetup.unlockSubmit')}

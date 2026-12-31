@@ -1188,6 +1188,8 @@ describe('a browser that has not proved it is the owner’s', () => {
         proves ? screen.getByRole('heading', { name: 'Your decision' }) : button(APPROVE),
       ).toHaveFocus(),
     )
+    // Neither dialog left its lock on the page.
+    expect(document.body.style.pointerEvents).not.toBe('none')
   })
 
   it('waits while an agent command runs', async () => {

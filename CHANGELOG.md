@@ -35,6 +35,15 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
   [`docs/web-ui.md`](docs/web-ui.md#approvals).
 
 ### Fixed
+- **Web console: "Unlock approvals" no longer lies across the page.** The form was a bar
+  above every page, over the Settings menu too, whenever a page or a setup request
+  needed it. It is now one dialog that opens from where you need it: **Unlock** in
+  Settings › Agents, on a setup request and beside **Undo**, **Unlock this browser** in
+  GitHub. It closes by itself once the browser is unlocked. An unlock link that was used
+  or has expired says so on any page. See [`docs/web-ui.md`](docs/web-ui.md#setup-requests).
+- **Web console: pasting the owner secret unlocks a browser once, as documented.** The
+  console kept the secret for the tab and never traded it, so the next tab was locked
+  again. It now trades it for the remembered proof that an unlock link gives, and drops it.
 - **Trading: bridges through Across work again.** Across replaced the contract that
   takes its deposits, and the AgentOS DEX now names it by a new id. The engine still
   expected the old one, so a bridge that Across served was refused before anything was
