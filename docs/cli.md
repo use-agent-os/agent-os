@@ -2595,10 +2595,12 @@ Usage page shows. They differ from the other views:
   and the total is complete. They take no agent, channel, tool or skill filter
   and no `--limit`; combining them is an error, as is using more than one of
   `--by-model`, `--daily` and `--by-agent`.
-- A day before the first recorded call is shown as "not recorded", not as $0.
+- A day before the first recorded call, or on which calls were made but none
+  could be recorded, is shown as "not recorded", not as $0.
   In `--json` that day has `recorded: false` and `null` figures (empty cells in
   CSV), and `totals` is `null` when nothing in the range was recorded. A day
-  after the first record on which nothing was written shows $0.
+  after the first record without calls shows $0. `missedCalls: true` on a
+  recorded day says that some of its calls are not in its figures.
 - Usage with no agent id is listed as "Unattributed" (`agentId: ""`).
 - Usage across all agents is yours: from an agent's shell they are refused
   (`usage.operator_required`), even with the agent's token.

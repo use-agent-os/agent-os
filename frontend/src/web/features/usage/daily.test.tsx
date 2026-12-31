@@ -95,9 +95,17 @@ describe('usage.daily helpers', () => {
   it('marks only the days before the first record as not recorded', () => {
     const since = new Date(2026, 11, 2, 15, 0).getTime()
     const coverage = { kind: 'partial', since } as const
-    expect(dayUnrecorded('2026-12-01', coverage)).toBe(true)
-    expect(dayUnrecorded('2026-12-02', coverage)).toBe(false)
-    expect(dayUnrecorded('2026-12-01', { kind: 'full' })).toBe(false)
+    const quiet = (date: string) => ({ date, modelCalls: 0 })
+    expect(dayUnrecorded(quiet('2026-12-01'), coverage)).toBe(true)
+    expect(dayUnrecorded(quiet('2026-12-02'), coverage)).toBe(false)
+    expect(dayUnrecorded(quiet('2026-12-01'), { kind: 'full' })).toBe(false)
+  })
+
+  it('marks a day whose calls were all missed, not one with some recorded or none made', () => {
+    const day = { date: '2026-12-01', modelCalls: 0, missedCalls: true }
+    expect(dayUnrecorded(day, { kind: 'full' })).toBe(true)
+    expect(dayUnrecorded({ ...day, modelCalls: 2 }, { kind: 'full' })).toBe(false)
+    expect(dayUnrecorded({ ...day, missedCalls: false }, { kind: 'full' })).toBe(false)
   })
 
   it('builds the by-model grid from the per-model sums', () => {
@@ -208,6 +216,30 @@ describe('Usage dated ranges', () => {
     expect(bars.slice(0, 5).every((b) => b.hasAttribute('data-unrecorded'))).toBe(true)
     expect(bars[0]).toHaveAccessibleName(/: not recorded$/)
     expect(bars[5]).not.toHaveAttribute('data-unrecorded')
+    expect(chart.getByText('Not recorded')).toBeInTheDocument()
+  })
+
+  it('shows a later day whose calls could not be recorded as not recorded, not as $0', async () => {
+    const answer = daily(7, [1, 0, 0, 2, 0, 0, 1])
+    answer.days[2]!.missedCalls = true
+    const rpc = shellRpc()
+      .handle('usage.status', { sessions })
+      .handle('usage.daily', () => answer)
+    renderShell('/usage', rpc)
+
+    const chart = within(await screen.findByRole('region', { name: 'Spend by day' }))
+    const bars = chart.getAllByRole('listitem')
+    expect(bars.map((b) => b.hasAttribute('data-unrecorded'))).toEqual([
+      false,
+      false,
+      true,
+      false,
+      false,
+      false,
+      false,
+    ])
+    expect(bars[2]).toHaveAccessibleName(/: not recorded$/)
+    expect(bars[1]).toHaveAccessibleName(/\$0\.00/)
     expect(chart.getByText('Not recorded')).toBeInTheDocument()
   })
 
