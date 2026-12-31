@@ -113,6 +113,14 @@ def _unsigned_url_verification_challenge(body: bytes, headers: Mapping[str, str]
 _SLACK_CLIP_SUBTYPES = frozenset({"slack_audio", "slack_video"})
 
 
+def _typed_text(text: str) -> str:
+    """Message *text* as its sender typed it: Slack sends ``&``, ``<`` and ``>`` escaped.
+
+    Only these three are escaped. ``&`` comes last, so a typed ``&lt;`` stays one.
+    """
+    return text.replace("&lt;", "<").replace("&gt;", ">").replace("&amp;", "&")
+
+
 def _slack_event_not_typed(event: Mapping[str, Any]) -> bool:
     """Whether a Slack message carries words its sender did not type.
 
@@ -464,7 +472,7 @@ class SlackChannel(ConnectionReporter):
         return IncomingMessage(
             sender_id=event.get("user", self.sender_id),
             channel_id=event.get("channel", self.slack_channel_id),
-            content=event.get("text", ""),
+            content=_typed_text(event.get("text") or ""),
             metadata=metadata,
         )
 
