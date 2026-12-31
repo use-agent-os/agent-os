@@ -183,9 +183,9 @@ def test_react_chat_public_controls_work_without_sending_to_provider(
               const path = new URL(page.url()).pathname;
               const title = await page.title();
 
-              // Phone layout: header navigation, composer in view, no page scroll.
+              // Phone layout: the menu is a bar below the composer, no page scroll.
               await page.setViewportSize({ width: 390, height: 780 });
-              await page.getByRole("button", { name: "Open navigation" }).first().waitFor();
+              await rail.getByRole("button", { name: "More" }).waitFor();
               const phone = await page.evaluate(() => ({
                 horizontalScroll: document.documentElement.scrollWidth > window.innerWidth,
                 composerBottom:
@@ -193,6 +193,8 @@ def test_react_chat_public_controls_work_without_sending_to_provider(
                     .querySelector("[data-composer-input]")
                     ?.getBoundingClientRect().bottom ?? 0,
                 viewport: window.innerHeight,
+                barTop: document.querySelector(".phone-bar").getBoundingClientRect().top,
+                barBottom: document.querySelector(".phone-bar").getBoundingClientRect().bottom,
                 inputFont: parseFloat(
                   getComputedStyle(document.querySelector("[data-composer-input]")).fontSize
                 ),
@@ -274,7 +276,8 @@ def test_react_chat_public_controls_work_without_sending_to_provider(
     assert payload["draft"] == "Browser smoke draft — intentionally not sent"
     assert payload["legacy"] == {"app": "undefined", "router": "undefined", "dataNode": False}
     assert payload["phone"]["horizontalScroll"] is False
-    assert payload["phone"]["composerBottom"] <= payload["phone"]["viewport"]
+    assert payload["phone"]["composerBottom"] <= payload["phone"]["barTop"]
+    assert payload["phone"]["barBottom"] == payload["phone"]["viewport"]
     assert payload["phone"]["inputFont"] >= 16
     assert payload["diagnostics"]["pageErrors"] == []
     assert payload["diagnostics"]["consoleErrors"] == []

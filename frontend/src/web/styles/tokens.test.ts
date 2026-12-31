@@ -111,6 +111,32 @@ describe('design tokens', () => {
     )
   })
 
+  // The menu and the list pane are gradients: their ink holds on every stop.
+  it('keeps the ink of the menu and of the list pane readable on all of their ground', () => {
+    const value = (name: string, theme: Theme) =>
+      parseTheme(tokensCss, theme)[name] ??
+      new RegExp(`${name}:\\s*([^;]+);`).exec(tokensCss)?.[1] ??
+      ''
+    const pairs: [Theme, string, string, number][] = [
+      ['dark', '--rail-ink', '--rail-bg', 4.5],
+      ['dark', '--accent', '--rail-bg', 4.5],
+      ['dark', '--badge-ink', '--badge-bg', 4.5],
+      ['dark', '--rail-tip-ink', '--rail-tip-bg', 4.5],
+      ...(['dark', 'light'] as const).flatMap((theme): [Theme, string, string, number][] => [
+        [theme, '--text', '--pane-bg', 4.5],
+        [theme, '--text-muted', '--pane-bg', 4.5],
+        [theme, '--accent', '--pane-bg', 4.5],
+      ]),
+    ]
+    for (const [theme, ink, ground, min] of pairs) {
+      const stops = value(ground, theme).match(/#[0-9a-f]{6}/gi)!
+      expect(stops.length, ground).toBeGreaterThan(0)
+      for (const stop of stops) {
+        expect(contrast(value(ink, theme), stop), `${theme} ${ink} on ${stop}`).toBeGreaterThan(min)
+      }
+    }
+  })
+
   it('uses lime on dark and olive on light as the accent', () => {
     expect(parseTheme(tokensCss, 'dark')['--accent']).toBe('#ccff00')
     expect(parseTheme(tokensCss, 'light')['--accent']).toBe('#4d6600')

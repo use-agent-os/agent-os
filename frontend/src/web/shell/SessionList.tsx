@@ -379,6 +379,7 @@ export function SessionList({ phone = false }: { phone?: boolean }) {
                     setPins={setPins}
                     pinnedIndex={section.id === 'pinned' ? index : -1}
                     phone={phone}
+                    onChoose={onChoose}
                   />
                 ))}
               </ul>
@@ -460,6 +461,7 @@ interface ItemProps {
   pinnedIndex: number
   /** On the phone's page: opening a session closes it. */
   phone: boolean
+  onChoose: ReturnType<typeof usePhonePage>['onChoose']
 }
 
 type ActionId = 'rename' | 'pin' | 'move-up' | 'move-down' | 'reset' | 'export' | 'copy' | 'delete'
@@ -477,7 +479,6 @@ export function openInNewTab(url: string): void {
 
 function SessionItem(props: ItemProps) {
   const { node, depth, currentKey, openTo, reveal, pins, setPins, pinnedIndex } = props
-  const { onChoose } = usePhonePage()
   const row = node.row
   const rpc = useRpc()
   const queryClient = useQueryClient()
@@ -833,7 +834,7 @@ function SessionItem(props: ItemProps) {
                   // Protect this row while React loads the destination. An
                   // outstanding history check can finish before it renders.
                   useShell.setState({ openSession: row.key })
-                  onChoose(e, href)
+                  props.onChoose(e, href)
                 }}
                 aria-current={current ? 'page' : undefined}
                 title={label ?? undefined}

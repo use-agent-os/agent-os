@@ -227,6 +227,19 @@ describe('the phone’s pages', () => {
     },
   )
 
+  it('a held Escape or a double tap goes back once, not past the route', async () => {
+    phone()
+    const user = userEvent.setup()
+    const { router } = renderShell('/usage', rows())
+    await act(() => router.navigate('/home'))
+    await openPage(user, 'Sessions')
+    act(() => {
+      for (let i = 0; i < 3; i += 1) fireEvent.keyDown(document.body, { key: 'Escape' })
+    })
+    await closed('Sessions')
+    expect(router.state.location.pathname).toBe('/home')
+  })
+
   it('Escape closes the page before it stops a running turn', async () => {
     phone()
     const user = userEvent.setup()

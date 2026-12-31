@@ -1043,7 +1043,7 @@ async function auditKeyboard(browser) {
           () => document.activeElement && document.activeElement.blur(),
         );
 
-        // Walk the shell: rail, session list, composer.
+        // Walk the shell: menu, session list, composer.
         const stops = await tabWalk(page, 70);
         const invisible = stops.filter((s) => s.tag !== "body" && !s.visible);
         const seen = (re) =>
@@ -1060,11 +1060,9 @@ async function auditKeyboard(browser) {
           ),
         };
         if (vp.name === "1280") {
-          sc.checks.reachesRail = { pass: seen(/Main navigation/) };
-          sc.checks.reachesSessionList = { pass: seen(/Sessions and pages/) };
-        } else {
-          sc.checks.reachesOpenNavigation = { pass: seen(/Open navigation/) };
+          sc.checks.reachesSessionList = { pass: seen(/Session list/) };
         }
+        sc.checks.reachesMenu = { pass: seen(/Main navigation/) };
         // No trap outside a modal: the walk must cycle back to its first stop.
         const firstKey = stops[0]?.key;
         const revisits = stops
@@ -1203,27 +1201,36 @@ async function auditKeyboard(browser) {
           itemIndicators: [menuFocus.indicator, menuNext.indicator],
         };
 
-        // A modal dialog opened from a button.
+        // The phone's More, a page above the bar; elsewhere a modal dialog
+        // opened from a button.
         if (vp.name === "360") {
-          const trigger = page
-            .getByRole("button", { name: "Open navigation" })
-            .first();
+          const menu = page.getByRole("navigation", {
+            name: "Main navigation",
+          });
+          const trigger = menu.getByRole("button", { name: "More" });
           await trigger.focus();
           await page.keyboard.press("Enter");
-          await page.getByRole("dialog").waitFor({ timeout: 4000 });
+          const more = page.getByRole("region", { name: "More" });
+          await more.waitFor({ timeout: 4000 });
           const inside = await tabWalk(page, 25);
-          const esc = await escapeOut(page);
+          const covered = await page.locator("#main-content").evaluate(
+            (main) => main.inert && !main.contains(document.activeElement),
+          );
+          await page.keyboard.press("Escape");
+          await more.waitFor({ state: "detached", timeout: 4000 });
+          await page.waitForTimeout(150);
           const back = await probe(page);
-          sc.checks.drawerDialog = {
+          sc.checks.morePage = {
             pass:
-              inside.every((s) => s.inDialog) &&
-              (await page.getByRole("dialog").count()) === 0 &&
-              /Open navigation/.test(back.name) &&
-              inside.every((s) => s.visible),
-            focusStaysInside: inside.every((s) => s.inDialog),
-            invisible: dedupe(inside.filter((s) => !s.visible)),
+              covered &&
+              inside.some((s) => /Task Manager/.test(s.name)) &&
+              inside.every((s) => s.tag === "body" || s.visible) &&
+              /More/.test(back.name),
+            coversThePage: covered,
+            invisible: dedupe(
+              inside.filter((s) => s.tag !== "body" && !s.visible),
+            ),
             returnedTo: back.name,
-            escape: esc,
           };
         } else {
           await page.goto(`${BASE}/sessions`);
@@ -1394,7 +1401,7 @@ async function auditReducedMotion(browser) {
         await page.goto(BASE + p);
         await settle(page);
         entry.idle = await page.evaluate(LONG_MOTION);
-        // Overlays animate in: open the palette (and the drawer on phones).
+        // Overlays animate in: open the palette (and More on phones).
         await page.keyboard.press("Control+k");
         await page.getByRole("dialog").waitFor({ timeout: 4000 });
         entry.palette = await page.evaluate(LONG_MOTION);
@@ -1402,18 +1409,20 @@ async function auditReducedMotion(browser) {
         await page.waitForTimeout(150);
         if (vp.name === "360") {
           await page
-            .getByRole("button", { name: "Open navigation" })
-            .first()
+            .getByRole("navigation", { name: "Main navigation" })
+            .getByRole("button", { name: "More" })
             .click();
-          await page.getByRole("dialog").waitFor({ timeout: 4000 });
-          entry.drawer = await page.evaluate(LONG_MOTION);
+          await page
+            .getByRole("region", { name: "More" })
+            .waitFor({ timeout: 4000 });
+          entry.more = await page.evaluate(LONG_MOTION);
           await page.keyboard.press("Escape");
           await page.waitForTimeout(150);
         }
       } catch (error) {
         entry.error = String(error.message || error);
       }
-      const phases = ["idle", "palette", "drawer"].filter((k) => entry[k]);
+      const phases = ["idle", "palette", "more"].filter((k) => entry[k]);
       const offenders = phases.flatMap((k) =>
         entry[k].long.map((l) => ({ phase: k, ...l })),
       );

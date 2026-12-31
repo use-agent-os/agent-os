@@ -18,6 +18,12 @@ export function focusMain(): void {
   document.getElementById('main-content')?.focus({ preventScroll: true })
 }
 
+/**
+ * The entry a page was last closed from. A double tap or a held Escape arrives
+ * before the first step back has been drawn, and would go past the route itself.
+ */
+let left = { key: '', at: 0 }
+
 /** What to do once the page has closed and the bar has the focus again. */
 let afterClose: (() => void) | null = null
 
@@ -44,10 +50,13 @@ export function usePhonePage() {
 
   const close = useCallback(
     (then: (() => void) | null = null) => {
+      const at = performance.now()
+      if (left.key === location.key && at - left.at < 500) return
+      left = { key: location.key, at }
       afterClose = then
       navigate(-1)
     },
-    [navigate],
+    [location.key, navigate],
   )
 
   const toggle = useCallback(

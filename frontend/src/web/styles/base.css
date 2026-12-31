@@ -526,12 +526,6 @@ input[type='search']::-webkit-search-decoration {
   .anim-dialog-in[data-state='closed'] {
     animation: agentos-dialog-out var(--duration-exit) var(--ease-in) both;
   }
-  .anim-drawer-in[data-state='open'] {
-    animation: agentos-slide-in var(--duration-slow) var(--ease-enter);
-  }
-  .anim-drawer-in[data-state='closed'] {
-    animation: agentos-slide-out var(--duration-base) var(--ease-in) both;
-  }
   .anim-sheet-right[data-state='open'] {
     animation: agentos-slide-in-right var(--duration-slow) var(--ease-enter);
   }
@@ -719,16 +713,6 @@ input[type='search']::-webkit-search-decoration {
     transform: scale(0.97);
   }
 }
-@keyframes agentos-slide-in {
-  from {
-    transform: translateX(-100%);
-  }
-}
-@keyframes agentos-slide-out {
-  to {
-    transform: translateX(-100%);
-  }
-}
 @keyframes agentos-slide-in-right {
   from {
     transform: translateX(100%);
@@ -836,7 +820,7 @@ input[type='search']::-webkit-search-decoration {
   animation: agentos-vt-in var(--duration-enter) var(--ease-enter) both;
 }
 
-/* Reduced motion: dialogs, the drawer, panels, entrances, page transitions,
+/* Reduced motion: dialogs, sheets, panels, entrances, page transitions,
    smooth scrolling and message entry become instant, and nothing waits on a
    delay. A running indicator is status, not decoration, so it keeps a (slow,
    opacity-only) pulse via .motion-status. */
