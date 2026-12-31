@@ -215,7 +215,10 @@ function Editor({
   const [addMenu, setAddMenu] = useState<AddMenuState | null>(null)
   const [picker, setPicker] = useState<{ nodeId: string; anchor: Box } | null>(null)
   const [viewer, setViewer] = useState<ViewerSource | null>(null)
-  const [restore, setRestore] = useState<RestoreState | null>(null)
+  /** Dropped images that carry a flow, asked about one after the other. */
+  const [restores, setRestores] = useState<RestoreState[]>([])
+  const restore = restores[0]
+  const nextRestore = () => setRestores((all) => all.slice(1))
   const [dragType, setDragType] = useState<string | null>(null)
   const [dropping, setDropping] = useState(false)
   const canvasRef = useRef<HTMLDivElement>(null)
@@ -715,7 +718,8 @@ function Editor({
           if (mime === 'image/png') {
             const res = await api.importPng(data)
             if (res.flow && Array.isArray(res.flow.nodes) && res.flow.nodes.length) {
-              setRestore({ image: res.image, flow: res.flow, at })
+              const { image, flow } = res
+              setRestores((all) => [...all, { image, flow, at }])
               continue
             }
             addLoadImage(res.image, at)
@@ -927,15 +931,16 @@ function Editor({
       ) : null}
       {restore ? (
         <RestorePrompt
-          onCancel={() => setRestore(null)}
+          key={restore.image.sha256}
+          onCancel={nextRestore}
           onRestore={() => {
             store.getState().replaceGraph(restore.flow)
-            setRestore(null)
+            nextRestore()
             requestAnimationFrame(() => fitAll())
           }}
           onJustAdd={() => {
             addLoadImage(restore.image, restore.at)
-            setRestore(null)
+            nextRestore()
           }}
         />
       ) : null}
