@@ -2,10 +2,13 @@ import {
   normalizeWorkspace,
   serverPresentation,
   type McpConfigResponse,
+  type McpRetry,
   type McpServerConfig,
   type McpServerStatus,
 } from '@/views/mcp/logic'
 import type { SettingsSnapshot } from '@/views/settings/snapshot'
+
+export type { McpRetry }
 
 /**
  * Settings › MCP: what is staged, what a save writes and what the running
@@ -18,18 +21,9 @@ export interface McpServer extends McpServerConfig {
   enabled?: boolean
 }
 
-export interface McpRetry {
-  reason?: string
-  attempts?: number
-  lastError?: string | null
-  /** Unix seconds. */
-  nextRetryAt?: number | null
-}
-
 export interface McpStatus extends McpServerStatus {
   /** Registered name -> the server's own name for the tool. */
   toolMap?: Record<string, string>
-  retry?: McpRetry | null
 }
 
 export interface McpSettings {
