@@ -813,6 +813,45 @@ describe('buildSavePayload', () => {
     )
     expect(nh.ok && nh.payload.wakeMode).toBe('next-heartbeat')
   })
+  it('edit: going back to wake "now" is sent, since an omission keeps the old mode', () => {
+    const job = { id: 'job-9', wakeMode: 'next-heartbeat', expression: '* * * * *', name: 'X' }
+    const res = buildSavePayload({ ...seedForm(job, null, ''), wakeMode: 'now' }, job, '')
+    expect(res.ok && res.payload.wakeMode).toBe('now')
+  })
+  it('edit: a reminder stays with the chat it was made in', () => {
+    const save = (job: RawJob) =>
+      buildSavePayload(
+        { ...seedForm(job, null, 'agent:main:webchat:open'), payloadKind: 'reminder' },
+        job,
+        'agent:main:webchat:open',
+      )
+    const base = { id: 'job-9', name: 'X', expression: '* * * * *' }
+    const kept = save({
+      ...base,
+      payloadKind: 'reminder',
+      originSessionKey: 'agent:main:webchat:a',
+    })
+    expect(kept.ok && kept.payload).not.toHaveProperty('originSessionKey')
+    // One made without a chat (from the CLI) does not get one by being renamed.
+    const none = save({ ...base, payloadKind: 'reminder', originSessionKey: '' })
+    expect(none.ok && none.payload).not.toHaveProperty('originSessionKey')
+    // A system event has no chat of its own: turned into a reminder it takes this one.
+    const turned = save({ ...base, payloadKind: 'system_event', sessionTarget: 'main' })
+    expect(turned.ok && turned.payload.originSessionKey).toBe('agent:main:webchat:open')
+  })
+  it('edit: a job in a named session stays there, not in the chat that made it', () => {
+    const job: RawJob = {
+      id: 'job-9',
+      name: 'X',
+      expression: '* * * * *',
+      payloadKind: 'agent_turn',
+      sessionTarget: 'session',
+      targetSessionKey: 'agent:main:webchat:reports',
+      originSessionKey: 'agent:main:webchat:a',
+    }
+    const res = buildSavePayload(seedForm(job, null, ''), job, '')
+    expect(res.ok && res.payload.targetSessionKey).toBe('agent:main:webchat:reports')
+  })
   it('agent_turn current: binds the session key three ways; errors without one', () => {
     const missing = buildSavePayload(
       form({ name: 'X', cron: '* * * * *', payloadKind: 'agent_turn', sessionTarget: 'current' }),
@@ -957,6 +996,13 @@ describe('script jobs', () => {
     expect(joinScriptArgs(['--name', 'my feed', '--limit', '5'])).toBe('--name "my feed" --limit 5')
     expect(joinScriptArgs(undefined)).toBe('')
     expect(joinScriptArgs('--already text')).toBe('--already text')
+  })
+
+  it('quotes backslashes, quotes and empty args, which the split would eat', () => {
+    expect(joinScriptArgs(['--match', String.raw`^\d+$`])).toBe(String.raw`--match "^\\d+$"`)
+    expect(joinScriptArgs([String.raw`C:\feeds\a b`])).toBe(String.raw`"C:\\feeds\\a b"`)
+    expect(joinScriptArgs(['say "hi"', "it's"])).toBe(String.raw`"say \"hi\"" "it's"`)
+    expect(joinScriptArgs(['--prefix', ''])).toBe('--prefix ""')
   })
 
   it('sends script args as the typed line', () => {
