@@ -985,8 +985,11 @@ export function seedForm(
     scriptArgs: joinScriptArgs(job ? job.scriptArgs : tpl.scriptArgs),
     workdir: job ? str(job.workdir) : str(tpl.workdir),
     sessionTarget,
+    // A job in a named session may have been made from another chat (its
+    // origin): the field is the session it runs in, not the one it came from.
     targetSessionKey: job
-      ? jobSessionKey(job)
+      ? (sessionTarget === 'session' && str(job.targetSessionKey || job.target_session_key)) ||
+        jobSessionKey(job)
       : str(tpl.targetSessionKey) || activeSessionKey || '',
     scheduleKind,
     cron: job ? str(job.expression) : str(tpl.expression),
@@ -1078,8 +1081,8 @@ export function deliveryFormFromJob(
  */
 /**
  * Render a job's stored argv back into the single line the form edits. Args
- * containing whitespace are quoted so the round trip through the backend's
- * shell-style split is lossless.
+ * that are empty or hold whitespace, quotes or backslashes are quoted so the
+ * round trip through the backend's shell-style split is lossless.
  */
 export function joinScriptArgs(value: unknown): string {
   if (typeof value === 'string') return value
@@ -1087,7 +1090,7 @@ export function joinScriptArgs(value: unknown): string {
   return value
     .map((arg) => {
       const text = String(arg)
-      return /[\s"']/.test(text) ? JSON.stringify(text) : text
+      return !text || /[\s"'\\]/.test(text) ? `"${text.replace(/["\\]/g, '\\$&')}"` : text
     })
     .join(' ')
 }
@@ -1321,8 +1324,9 @@ export function buildSavePayload(
     if (sched && sched.kind === 'cron') (sched as Record<string, unknown>).tz = tz
   }
 
+  // An omitted wake mode is kept on edit too, so going back to "now" is sent.
   const wakeMode = form.wakeMode
-  if (wakeMode && wakeMode !== 'now') payload.wakeMode = wakeMode
+  if (wakeMode && (wakeMode !== 'now' || editingJob)) payload.wakeMode = wakeMode
 
   const permissionMode = normalizePermissionMode(form.permissionMode) || 'default'
   if (permissionMode !== 'default' && payloadKind !== 'agent_turn') {
@@ -1348,7 +1352,13 @@ export function buildSavePayload(
     payload.targetSessionKey = boundSessionKey
     payload.originSessionKey = boundSessionKey
   }
-  if (payloadKind === 'reminder' && activeSessionKey) {
+  // A reminder goes to the chat it was made in. Editing one from another chat
+  // must not move it; only a job without a chat that becomes one takes this one.
+  const keepsChat =
+    !!editingJob &&
+    ((editingJob.payloadKind || editingJob.payload_kind) === 'reminder' ||
+      !!(editingJob.originSessionKey || editingJob.origin_session_key))
+  if (payloadKind === 'reminder' && activeSessionKey && !keepsChat) {
     payload.originSessionKey = activeSessionKey
   }
   if (sessionTarget === 'session') {
