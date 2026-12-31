@@ -62,6 +62,8 @@ let gateway: {
   servers: Entry[]
   up: Set<string>
   signedIn: Set<string>
+  /** What `mcp.status` says of a server's last sign-in; an older gateway says nothing. */
+  signInError: Record<string, string>
   /** Sign-ins the gateway waits for: state -> server. */
   pending: Map<string, string>
   retry: Record<string, object>
@@ -102,6 +104,7 @@ async function fake(method: string, params?: Record<string, unknown>): Promise<u
             ? { mcp_read: 'read', [`mcp_${s.name}_list`]: 'list' }
             : {},
           retry: gateway.retry[s.name] ?? null,
+          signInError: gateway.signInError[s.name],
         })),
       }
     case 'mcp.connect':
@@ -109,6 +112,7 @@ async function fake(method: string, params?: Record<string, unknown>): Promise<u
       return { connected: true }
     case 'mcp.oauth.start': {
       const state = `secret-state-${++started}`
+      delete gateway.signInError[name]
       gateway.pending.set(state, name)
       return {
         connected: false,
@@ -172,6 +176,7 @@ beforeEach(() => {
     servers: [FILES, DOCS, FEED],
     up: new Set(['files']),
     signedIn: new Set(),
+    signInError: {},
     pending: new Map(),
     retry: {},
     flags: {},
@@ -867,6 +872,50 @@ describe('signing in', () => {
     docs = await start()
     expect(() => browserFinishes('secret-state-1')).toThrow()
     expect([...gateway.pending]).toEqual([['secret-state-2', 'docs']])
+  })
+
+  it.each([
+    ['refused', /was refused in the browser/],
+    ['expired', /not finished in time/],
+    ['failed', /could not finish the sign-in/],
+    ['a newer reason', /could not finish the sign-in/],
+  ])('ends the wait at once when the gateway says %s', async (reason, message) => {
+    gateway.servers = [DOCS, { ...DOCS, name: 'wiki', url: 'https://wiki.example.com/mcp' }]
+    renderPane()
+    const docs = await start('docs')
+    const wiki = await start('wiki')
+    gateway.pending.delete('secret-state-1')
+    gateway.signInError.docs = reason
+    focusWindow()
+    expect(await docs.findByRole('alert')).toHaveTextContent(message)
+    expect(docs.getByRole('button', { name: 'Edit docs' })).toBeEnabled()
+    // The other one still waits, and there is nothing left to call off.
+    expect(wiki.getByRole('button', { name: 'Cancel the sign-in to wiki' })).toBeInTheDocument()
+    expect(calls('mcp.oauth.complete')).toEqual([])
+
+    await start('docs')
+    expect(docs.queryByRole('alert')).toBeNull()
+  })
+
+  it('does not end a new sign-in on an answer that was asked for before it', async () => {
+    gateway.signInError.docs = 'refused'
+    renderPane()
+    const docs = await row('docs')
+    const held: (() => void)[] = []
+    rpcCall.mockImplementation(async (method: string, params?: Record<string, unknown>) => {
+      const res = await fake(method, params)
+      if (method === 'mcp.status') await new Promise<void>((done) => held.push(done))
+      return res
+    })
+    const button = await docs.findByRole('button', { name: 'Sign in to docs in your browser' })
+    focusWindow()
+    await waitFor(() => expect(held).toHaveLength(1))
+    click(button)
+    await waitFor(() => expect(openExternal).toHaveBeenCalled())
+    await act(async () => held[0]?.())
+    expect(Object.keys(useSignIns.getState().waits['http://127.0.0.1:18791'] ?? {})).toEqual([
+      'docs',
+    ])
   })
 
   it('keeps two servers apart, and a sign-in while the page is closed', async () => {

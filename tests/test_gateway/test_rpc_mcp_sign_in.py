@@ -11,6 +11,13 @@ from agentos.gateway.rpc import RpcContext, get_dispatcher
 from agentos.tools.registry import ToolRegistry
 
 
+@pytest.fixture(autouse=True)
+def _no_earlier_sign_in(monkeypatch: pytest.MonkeyPatch) -> None:
+    from agentos.gateway import rpc_mcp
+
+    monkeypatch.setattr(rpc_mcp, "_sign_in_errors", {})
+
+
 def _ctx(tmp_path) -> RpcContext:
     servers = [
         {
@@ -121,3 +128,116 @@ async def test_oauth_complete_with_an_error_ends_only_the_flow_of_that_state(
     assert late.error is not None
     waiting.task.cancel()
     await asyncio.wait({waiting.task})
+
+
+async def _call(ctx: RpcContext, method: str, **params: str):
+    return await get_dispatcher().dispatch("r", method, params, ctx)
+
+
+async def _sign_in_errors(ctx: RpcContext) -> dict[str, str | None]:
+    status = await _call(ctx, "mcp.status")
+    assert status.error is None
+    return {row["name"]: row["signInError"] for row in status.payload["servers"]}
+
+
+@pytest.mark.asyncio
+async def test_status_says_a_refused_sign_in_until_the_next_one_starts(
+    tmp_path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    ctx = _ctx(tmp_path)
+    await _start_waiting_flow(ctx, monkeypatch, "docs")
+    other = await _start_waiting_flow(ctx, monkeypatch, "other")
+    assert await _sign_in_errors(ctx) == {"docs": None, "other": None}
+
+    # A made-up state marks nothing.
+    made_up = await _call(ctx, "mcp.oauth.complete", state="state-x", error="access_denied")
+    assert made_up.error is not None
+    assert await _sign_in_errors(ctx) == {"docs": None, "other": None}
+
+    await _call(ctx, "mcp.oauth.complete", state="state-docs", error="private provider text")
+    assert await _sign_in_errors(ctx) == {"docs": "refused", "other": None}
+    status = await _call(ctx, "mcp.status")
+    assert "private provider text" not in str(status.payload)
+    assert "state-docs" not in str(status.payload)
+
+    again = await _start_waiting_flow(ctx, monkeypatch, "docs")
+    assert await _sign_in_errors(ctx) == {"docs": None, "other": None}
+    await _call(ctx, "mcp.oauth.complete", state="state-docs", error="access_denied")
+    assert again.task.done()
+
+    # At another address it is another server, and a sign-out clears it.
+    entry = ctx.config.mcp.servers[0]
+    url, entry.url = entry.url, "https://moved.example.com/mcp"
+    assert (await _sign_in_errors(ctx))["docs"] is None
+    entry.url = url
+    assert (await _sign_in_errors(ctx))["docs"] == "refused"
+    assert (await _call(ctx, "mcp.oauth.clear", name="docs")).error is None
+    assert (await _sign_in_errors(ctx))["docs"] is None
+    other.task.cancel()
+    await asyncio.wait({other.task})
+
+
+@pytest.mark.asyncio
+async def test_a_sign_in_the_user_cancelled_is_not_a_failed_one(
+    tmp_path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    class _WrapsItsCancellation(_WaitingOAuthClient):
+        async def connect(self) -> None:
+            try:
+                await super().connect()
+            except asyncio.CancelledError as exc:
+                raise RuntimeError("connection closed") from exc
+
+    from agentos.gateway import rpc_mcp
+
+    ctx = _ctx(tmp_path)
+    await _start_waiting_flow(ctx, monkeypatch, "docs")
+    await _call(ctx, "mcp.oauth.complete", state="state-docs", error="cancelled")
+    assert (await _sign_in_errors(ctx))["docs"] is None
+
+    monkeypatch.setattr(rpc_mcp, "MCPStreamableHTTPClient", _WrapsItsCancellation)
+    params = {"name": "docs", "redirectUri": "http://127.0.0.1/control/mcp/oauth/callback"}
+    await _call(ctx, "mcp.oauth.start", **params)
+    # Let it reach its wait for the browser, where the cancellation lands.
+    await asyncio.sleep(0)
+    await _call(ctx, "mcp.oauth.complete", state="state-docs", error="cancelled")
+    assert (await _sign_in_errors(ctx))["docs"] is None
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("reason", ["expired", "failed"])
+async def test_status_says_why_the_gateway_ended_a_sign_in(
+    tmp_path, monkeypatch: pytest.MonkeyPatch, reason: str
+) -> None:
+    from agentos.gateway import rpc_mcp
+
+    held = asyncio.Event()
+    monkeypatch.setattr(_WaitingOAuthClient, "before_wait", held)
+    if reason == "expired":
+        monkeypatch.setattr(rpc_mcp, "OAUTH_CALLBACK_TIMEOUT_SECONDS", 0.0)
+    ctx = _ctx(tmp_path)
+    flow = await _start_waiting_flow(ctx, monkeypatch, "docs")
+    if reason == "failed":
+        flow.callback.set_exception(RuntimeError("token endpoint said secret-detail"))
+    held.set()
+    await asyncio.wait({flow.task}, timeout=30)
+
+    assert await _sign_in_errors(ctx) == {"docs": reason, "other": None}
+
+
+@pytest.mark.asyncio
+async def test_a_saved_sign_in_whose_connection_failed_is_not_a_failed_sign_in(
+    tmp_path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from mcp.shared.auth import OAuthToken
+
+    from agentos.mcp.streamable_http import FileOAuthStorage
+
+    ctx = _ctx(tmp_path)
+    flow = await _start_waiting_flow(ctx, monkeypatch, "docs")
+    storage = FileOAuthStorage("docs", "https://docs.example.com/mcp", str(tmp_path))
+    await storage.set_tokens(OAuthToken(access_token="saved"))
+    flow.callback.set_exception(RuntimeError("initialize failed"))
+    await asyncio.wait({flow.task}, timeout=30)
+
+    assert (await _sign_in_errors(ctx))["docs"] is None

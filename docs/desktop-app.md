@@ -776,7 +776,7 @@ when Settings closes.
   only: the server stays enabled, and the gateway connects it again when it
   next starts. **Sign in** opens the provider's page in your browser, which
   returns to the gateway's web console; that page finishes the sign-in and the
-  app shows the new state. If the console asks for the gateway's token on the
+  app shows the new state, or why it failed. If the console asks for the gateway's token on the
   way back, enter it there. **Cancel sign-in** ends one you do not want to
   finish, and one that is not finished ends after 10 minutes. Where the app
   does not find the console at `/control`, it says so: sign in from the web

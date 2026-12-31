@@ -31,6 +31,10 @@ _d = get_dispatcher()
 # never does, and the flow holds a task, a client and its state until then.
 OAUTH_CALLBACK_TIMEOUT_SECONDS = 600.0
 
+# ``params.error`` of ``mcp.oauth.complete`` when the user called the sign-in off
+# in a client. Any other value came from the provider's redirect.
+OAUTH_CANCELLED = "cancelled"
+
 
 @dataclass
 class _PendingOAuth:
@@ -40,10 +44,14 @@ class _PendingOAuth:
     callback: asyncio.Future[tuple[str, str | None]]
     task: asyncio.Task[list[str]] | None = None
     state: str | None = None
+    expired: bool = False
 
 
 _pending_by_state: dict[str, _PendingOAuth] = {}
 _pending_by_server: dict[str, _PendingOAuth] = {}
+# Server name -> the URL and why its last sign-in did not succeed: "refused",
+# "expired" or "failed", never what the provider said. The next start drops it.
+_sign_in_errors: dict[str, tuple[str | None, str]] = {}
 
 
 def _require_operator(ctx: RpcContext, action: str) -> None:
@@ -134,7 +142,11 @@ async def _authenticate_and_activate(ctx: RpcContext, flow: _PendingOAuth) -> li
             flow.auth_url.set_result(url)
 
     async def callback_handler() -> tuple[str, str | None]:
-        return await asyncio.wait_for(flow.callback, OAUTH_CALLBACK_TIMEOUT_SECONDS)
+        try:
+            return await asyncio.wait_for(flow.callback, OAUTH_CALLBACK_TIMEOUT_SECONDS)
+        except TimeoutError:
+            flow.expired = True
+            raise
 
     try:
         client = MCPStreamableHTTPClient(
@@ -144,6 +156,11 @@ async def _authenticate_and_activate(ctx: RpcContext, flow: _PendingOAuth) -> li
         )
         try:
             await client.connect()
+        except Exception:
+            # With its tokens saved the sign-in worked, and only the connection failed.
+            if flow.expired or not await _authenticated(flow.config):
+                _note_sign_in_error(flow, "expired" if flow.expired else "failed")
+            raise
         finally:
             await client.close()
         return await _activate(ctx, flow.config)
@@ -152,6 +169,12 @@ async def _authenticate_and_activate(ctx: RpcContext, flow: _PendingOAuth) -> li
             _pending_by_state.pop(flow.state, None)
         if _pending_by_server.get(flow.server_name) is flow:
             _pending_by_server.pop(flow.server_name, None)
+
+
+def _note_sign_in_error(flow: _PendingOAuth, reason: str) -> None:
+    """Let ``mcp.status`` say it, unless a newer sign-in took this one's place."""
+    if _pending_by_server.get(flow.server_name) is flow:
+        _sign_in_errors[flow.server_name] = (flow.config.url, reason)
 
 
 def _flow_ended(task: asyncio.Task[list[str]]) -> None:
@@ -182,6 +205,7 @@ async def _handle_mcp_status(params: dict | None, ctx: RpcContext) -> dict[str, 
         # its entry (the next call reconnects it), so ask the client itself.
         connected = entry.name in active and getattr(active[entry.name].client, "is_alive", True)
         retry = supervisor.retry_state(entry.name) if supervisor is not None else None
+        failed_url, sign_in_error = _sign_in_errors.get(entry.name, (None, None))
         servers.append(
             {
                 "name": entry.name,
@@ -190,6 +214,8 @@ async def _handle_mcp_status(params: dict | None, ctx: RpcContext) -> dict[str, 
                 "url": entry.url,
                 "oauth": entry.oauth,
                 "authenticated": await _authenticated(runtime),
+                # Why the last sign-in did not succeed: "refused", "expired" or "failed".
+                "signInError": sign_in_error if failed_url == entry.url else None,
                 "connected": connected,
                 "tools": list(active[entry.name].registered_tools) if connected else [],
                 # Registered AgentOS name -> the server's own tool name. They
@@ -264,6 +290,7 @@ async def _handle_mcp_oauth_start(params: dict | None, ctx: RpcContext) -> dict[
     if config.transport != "streamable_http" or not config.oauth:
         raise ValueError("OAuth is only available for OAuth-enabled Streamable HTTP servers")
 
+    _sign_in_errors.pop(name, None)
     previous = _pending_by_server.pop(name, None)
     if previous and previous.task and not previous.task.done():
         previous.task.cancel()
@@ -308,13 +335,19 @@ async def _handle_mcp_oauth_complete(params: dict | None, ctx: RpcContext) -> di
     code = str(values.get("code") or "").strip()
     state = str(values.get("state") or "").strip()
     # The provider sent the browser back without a code, e.g. access_denied.
-    refused = not code and bool(str(values.get("error") or "").strip())
+    error = str(values.get("error") or "").strip()
+    refused = not code and bool(error)
     if not state or not (code or refused):
         raise ValueError("params.state and params.code (or params.error) are required")
     flow = _pending_by_state.get(state)
     if flow is None or flow.task is None or (refused and flow.callback.done()):
         raise ValueError("OAuth authorization is no longer pending")
     if refused:
+        if error != OAUTH_CANCELLED:
+            _note_sign_in_error(flow, "refused")
+        # No longer the server's sign-in: how it unwinds is not another failure.
+        if _pending_by_server.get(flow.server_name) is flow:
+            _pending_by_server.pop(flow.server_name)
         flow.task.cancel()
         # Wait for its cleanup; how the flow ended is what the caller just said.
         await asyncio.wait({flow.task}, timeout=60.0)
@@ -340,6 +373,7 @@ async def _handle_mcp_oauth_clear(params: dict | None, ctx: RpcContext) -> dict[
         raise ValueError("No config available")
     if url:
         FileOAuthStorage(name, url, ctx.config.state_dir).clear()
+    _sign_in_errors.pop(name, None)
     _forget_supervision(name)
     if ctx.tool_registry is not None:
         await mcp_discovery.disconnect_and_unregister(name, ctx.tool_registry)
