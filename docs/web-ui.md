@@ -1235,6 +1235,10 @@ connects nothing by itself: **Apply** stages the server, **Save** writes it, and
 endpoint, whatever its name, the dialog edits that one. If another server has
 the preset's name, the new one gets a number.
 
+A server that failed to connect, or stopped, shows **Reconnecting** while the
+gateway tries it again by itself, with its last error and the time of the next
+attempt. **Connect** tries at once.
+
 The Robinhood agentic trading preset adds `robinhood-trading`:
 
 ```text

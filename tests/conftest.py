@@ -171,11 +171,12 @@ def _restore_process_globals(monkeypatch: pytest.MonkeyPatch):
     """Undo process-wide state that production entry points set and never reset.
 
     Gateway boot calls ``structlog.configure`` (DEBUG filtering, spliced
-    processors) and registers the channel manager for the ``cron`` tool; the
-    ACP command configures structlog at WARNING. A test that runs one of those
-    leaks it into every later test in the same process, so ``capture_logs``
-    sees no INFO lines and cron validation sees a stranger's channels. Which
-    tests come later depends on how pytest-xdist schedules them.
+    processors), registers the channel manager for the ``cron`` tool and
+    installs the outbox of subagent wakes; the ACP command configures structlog
+    at WARNING. A test that runs one of those leaks it into every later test in
+    the same process, so ``capture_logs`` sees no INFO lines, cron validation
+    sees a stranger's channels and a subagent completion is written to a closed
+    database. Which tests come later depends on how pytest-xdist schedules them.
     """
     import structlog
 
@@ -189,6 +190,9 @@ def _restore_process_globals(monkeypatch: pytest.MonkeyPatch):
     yield
 
     structlog.configure(**config)
+    wakes = sys.modules.get("agentos.gateway.subagent_wakes")
+    if wakes is not None:
+        wakes.set_wake_outbox(None)
 
 
 @pytest.fixture(autouse=True)

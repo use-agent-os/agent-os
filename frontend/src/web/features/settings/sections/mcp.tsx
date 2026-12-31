@@ -52,6 +52,7 @@ import {
   type McpStatusResponse,
   type McpTransport,
 } from '@/views/mcp/logic'
+import { MCP_PRESETS, presetDraft, presetFor, type McpPreset } from '@/views/mcp/presets'
 import {
   AlertDialog,
   AlertDialogAction,
@@ -79,7 +80,6 @@ import { Switch } from '@/web/components/ui/switch'
 import { useDisplayedConnection } from '@/web/shell/use-displayed-connection'
 import { useConfigEditor, useConfigSnapshot, type ConfigEditor } from '../config-editor'
 import { ConfigField, useRegisterFields, useReveal } from '../fields'
-import { MCP_PRESETS, presetDraft, presetFor, type McpPreset } from '../mcp-presets'
 import { SaveBar } from '../SaveBar'
 import type { McpOAuthOutcome } from '../McpOAuthCallback'
 import { Notice } from '../ui'
@@ -141,8 +141,9 @@ function useMcpStatus() {
 
 /**
  * The section's editor, with the follow-up a saved server list needs: forget
- * the OAuth tokens of removed or renamed servers, disconnect everything when
- * the runtime is paused, and connect the servers that were added or changed.
+ * the OAuth tokens of servers that were removed, renamed or given another URL,
+ * disconnect everything when the runtime is paused, and connect the servers
+ * that were added or changed.
  */
 function useMcpEditor(): ConfigEditor {
   const editor = useConfigEditor()
@@ -154,16 +155,17 @@ function useMcpEditor(): ConfigEditor {
     const after = asServers(editor.value('mcp.servers'))
     const enabled = Boolean(editor.value('mcp.enabled'))
     if (!(await saved())) return false
-    const kept = new Set(after.map((s) => s.name))
     const settle = (calls: Promise<unknown>[]) => Promise.allSettled(calls)
     await settle(
       before
-        .filter((s) => !kept.has(s.name))
-        .map((s) =>
-          rpc
-            .call('mcp.oauth.clear', { name: s.name })
-            .catch(() => rpc.call('mcp.disconnect', { name: s.name })),
-        ),
+        .filter((s) => !after.some((a) => a.name === s.name && (a.url ?? '') === (s.url ?? '')))
+        .map((s) => {
+          const disconnect = () => rpc.call('mcp.disconnect', { name: s.name })
+          // Tokens are kept by name and URL, and the gateway no longer has this entry.
+          return s.url
+            ? rpc.call('mcp.oauth.clear', { name: s.name, url: s.url }).catch(disconnect)
+            : disconnect()
+        }),
     )
     if (!enabled) {
       await settle(after.map((s) => rpc.call('mcp.disconnect', { name: s.name })))
@@ -666,6 +668,9 @@ function ServerRow({
           </Button>
         </div>
       </div>
+      {state.tone === 'offline' && status?.retry ? (
+        <p className="pl-12 text-small break-words text-text-muted">{state.detail}</p>
+      ) : null}
       {riskKey ? (
         <p id={riskId} className="flex items-start gap-1.5 pl-12 text-small text-text-muted">
           <TriangleAlert className="mt-0.5 size-3.5 shrink-0 text-warn" aria-hidden />

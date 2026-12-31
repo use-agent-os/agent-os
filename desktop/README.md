@@ -60,7 +60,9 @@ desktop/
 ├── tsconfig.node.json        # main + preload + shared
 ├── tsconfig.web.json         # renderer + shared + the console's sources
 ├── resources/                # icons, entitlements, built-in pets (see resources/README.md)
-├── scripts/                  # icon renderers, dev/ad-hoc signing hooks, release-version.mjs
+├── scripts/                  # icon renderers, dev/ad-hoc signing hooks, release-version.mjs,
+│                             #   license-bundle.mjs + pack-licenses.mjs (license texts)
+├── vendor-licenses/          # texts a package's npm tarball lacks
 └── src/
     ├── shared/               # contracts used by all three processes
     │   ├── ipc.ts            #   channel names + DesktopApi shape
@@ -755,6 +757,23 @@ that loads them) grow past that page's budget in `RENDERER_BUDGETS` in
 in a subfolder too, needs its own entry there. The release workflow runs the
 same check before packaging, with `--budget=warn`: there a page over its
 budget prints a warning instead of stopping the release.
+
+The app carries its license texts as plain files in
+`Contents/Resources/licenses/`:
+
+- `LICENSES.txt`: AgentOS's `LICENSE` and `NOTICE`, and the license files of
+  every npm package, font and logo in the build. `scripts/license-bundle.mjs`
+  runs inside `electron-vite build`, reads the list from what Rollup bundled
+  plus the `dependencies` tree, and writes `out/LICENSES.txt`. A package or an
+  asset folder without a license file fails the build: put the upstream text
+  in `vendor-licenses/<package>-LICENSE.txt` (`@scope/name` is `scope-name`).
+- `THIRD_PARTY_NOTICES.md`: the repository's file, which `NOTICE` refers to.
+- `electron/`: Electron's `LICENSE` and `LICENSES.chromium.html`.
+  electron-builder deletes them on macOS, so `scripts/pack-licenses.mjs`
+  copies them first. It also fails the packaging when a file is missing.
+
+`npm run check:bundle` fails when `out/LICENSES.txt` is missing or incomplete.
+
 `electron-vite build` minifies main, preload and the renderer (JS and CSS)
 without source maps; read a stack trace under `npm run dev`.
 

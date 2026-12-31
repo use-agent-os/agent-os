@@ -2570,7 +2570,10 @@ totals"; `--json` carries the same as `source` (`records` or
 breakdown rows come back, most recent first; `--limit <n>` (1–5000) changes
 the cap. When more rows match, `--json` carries `truncated: true`, the table
 says so underneath, and CSV/export warn on stderr; the total still covers
-every matching row. If `usage.db`
+every matching row. When a call in the date range could not be recorded, the
+total reads "at least $…", a line under the table (on stderr for CSV) says that
+the figures may be too low, and `--json` carries `missedCalls: true`, whichever
+other filter is set. If `usage.db`
 cannot be read the command fails (`usage.history_unavailable`) rather than
 show lifetime totals; a corrupt `usage.db` is instead renamed to
 `usage.db.corrupt-<UTC time>` and a new one started (see
@@ -2798,7 +2801,8 @@ agentos mcp remove fs
 |---|---|
 | `list` / `status` | Config-only view; `status` adds counts. `--json` rows carry `envKeys`/`headerKeys` (names only, never values). |
 | `add <name>` | Exactly one of `--command` (stdio; with `--arg` repeatable, `--cwd`, `--env K=V` repeatable) or `--url` (`--transport sse\|streamable_http`, default `streamable_http`; `--header K=V`, `--oauth`). `--include`/`--exclude` take globs, repeatable or comma-separated. Also `--tool-timeout`, `--connect-timeout`, `--disabled`, `--replace` (overwrite in place). The first server added switches `mcp.enabled` on; an explicit `mcp.enabled = false` next to existing servers is kept. |
-| `remove` / `enable` / `disable <name>` | Edit one entry; a disabled server is kept but never connected. |
+| `remove <name>` | Delete the entry and its saved OAuth sign-in. |
+| `enable` / `disable <name>` | Edit one entry; a disabled server is kept but never connected. |
 | `probe <name>` | Connect, list tools, mark which the tool filter registers, close. Exit 1 when unreachable. |
 | `doctor <name> [--probe]` | Validate the definition (command on PATH, `cwd` exists, URL shape, misplaced fields), then optionally probe and flag filter patterns that match no tool. Exit 1 on any error. |
 

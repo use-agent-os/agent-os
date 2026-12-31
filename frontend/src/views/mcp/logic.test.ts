@@ -202,6 +202,26 @@ describe('MCP view logic', () => {
     ).toMatchObject({ tone: 'connected', toolCount: 2 })
   })
 
+  it('says why a server is down only while the gateway tries it again', () => {
+    const present = (status: object) =>
+      serverPresentation(
+        { ...HTTP_SERVER, oauth: false },
+        { name: 'docs', connected: false, ...status },
+        true,
+      )
+    expect(present({ retry: { reason: 'boot', attempts: 1, lastError: 'timed out' } })).toEqual({
+      tone: 'offline',
+      label: 'Reconnecting',
+      detail: 'The server did not connect. 1 failed attempt. Last error: timed out',
+      toolCount: 0,
+    })
+    expect(present({ retry: { reason: 'boot', attempts: 0, lastError: null } }).detail).toBe(
+      'The server did not connect.',
+    )
+    expect(present({ retry: null }).label).toBe('Disconnected')
+    expect(present({ connected: true, retry: { reason: 'boot' } }).label).toBe('Connected')
+  })
+
   it('does not claim a connection state when live MCP status is unavailable', () => {
     expect(serverPresentation(HTTP_SERVER, undefined, true, false)).toMatchObject({
       tone: 'unavailable',

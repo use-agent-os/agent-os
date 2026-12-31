@@ -99,6 +99,11 @@ async function fake(method: string, params?: Record<string, unknown>): Promise<u
     case 'mcp.connect':
       gateway.up.add(name)
       return { connected: true }
+    case 'mcp.oauth.clear':
+      if (!params?.url) throw new Error(`MCP server not found: ${name}`)
+      gateway.signedIn.delete(name)
+      gateway.up.delete(name)
+      return { cleared: true }
     case 'mcp.disconnect':
       return { disconnected: gateway.up.delete(name) }
     default:
@@ -131,6 +136,7 @@ async function row(name: string) {
   return within(found)
 }
 const click = (el: HTMLElement) => fireEvent.click(el)
+const type = (el: HTMLElement, value: string) => fireEvent.change(el, { target: { value } })
 const save = () => click(screen.getByRole('button', { name: 'Save' }))
 function connectTo(url: string) {
   useGateway.setState({ status: { ...STOPPED_GATEWAY, state: 'running', url } })
@@ -163,10 +169,11 @@ describe('McpPane', () => {
     expect(rpcCall).not.toHaveBeenCalled()
   })
 
-  it('says where to add a server when there is none', async () => {
+  it('offers to add a server when there is none', async () => {
     gateway.servers = []
     renderPane()
     expect(await screen.findByText('No MCP servers yet')).toBeInTheDocument()
+    expect(screen.getAllByRole('button', { name: 'Add server' })).toHaveLength(2)
     click(screen.getByRole('button', { name: 'Open web console' }))
     expect(openExternal).toHaveBeenCalledWith('http://127.0.0.1:18791')
   })
@@ -298,7 +305,7 @@ describe('McpPane', () => {
     const remove = () => click(docs.getByRole('button', { name: 'Remove docs' }))
     remove()
     let ask = within(screen.getByRole('alertdialog', { name: 'Remove docs?' }))
-    expect(ask.getByText(/saved sign-in stays on the gateway/)).toBeInTheDocument()
+    expect(ask.getByText(/saved sign-in is deleted from the gateway too/)).toBeInTheDocument()
     click(ask.getByRole('button', { name: 'Cancel' }))
     expect(screen.queryByRole('button', { name: 'Save' })).toBeNull()
 
@@ -321,7 +328,257 @@ describe('McpPane', () => {
     expect(calls('config.patch')).toEqual([
       { patches: { 'mcp.servers': [FILES, FEED] }, expectedRevision: 'r1' },
     ])
+    await waitFor(() => expect(calls('mcp.oauth.clear')).toEqual([{ name: 'docs', url: DOCS.url }]))
+    expect(gateway.signedIn.size).toBe(0)
+    expect(calls('mcp.disconnect')).toEqual([])
+  })
+
+  it('still disconnects a removed server on a gateway that cannot delete its sign-in', async () => {
+    failing['mcp.oauth.clear'] = new Error('MCP server not found: docs')
+    renderPane()
+    click((await row('docs')).getByRole('button', { name: 'Remove docs' }))
+    click(within(screen.getByRole('alertdialog')).getByRole('button', { name: 'Remove' }))
+    save()
     await waitFor(() => expect(calls('mcp.disconnect')).toEqual([{ name: 'docs' }]))
+  })
+
+  it('adds a local program, and says first that it runs on the gateway', async () => {
+    renderPane()
+    await row('files')
+    click(screen.getByRole('button', { name: 'Add server' }))
+    const sheet = within(screen.getByRole('dialog', { name: 'Add MCP server' }))
+    expect(sheet.queryByText(/runs this command as a program/)).toBeNull()
+    // Headers typed before the switch to a local program do not stand in the way.
+    type(sheet.getByLabelText('Headers (JSON)'), '{')
+    type(sheet.getByLabelText('Transport'), 'stdio')
+    expect(
+      sheet.getByText(/runs this command as a program on its own computer/),
+    ).toBeInTheDocument()
+
+    click(sheet.getByRole('button', { name: 'Apply' }))
+    expect(sheet.getByText('Enter a server name.')).toBeInTheDocument()
+    expect(sheet.getByText('Enter a command.')).toBeInTheDocument()
+    await waitFor(() => expect(sheet.getByLabelText('Name')).toHaveFocus())
+    type(sheet.getByLabelText('Name'), 'notes')
+    type(sheet.getByLabelText('Command'), 'npx')
+    type(sheet.getByLabelText('Arguments'), '-y "/my notes"')
+    click(sheet.getByRole('button', { name: 'Apply' }))
+    expect(
+      screen.getByText(
+        'Will be added when you save. That runs its command on the gateway’s computer.',
+      ),
+    ).toBeInTheDocument()
+    expect(writes()).toEqual([])
+
+    save()
+    await waitFor(() => expect(calls('mcp.connect')).toEqual([{ name: 'notes' }]))
+    expect(await (await row('notes')).findByText('Connected')).toBeInTheDocument()
+    expect(calls('config.patch')).toEqual([
+      {
+        patches: {
+          'mcp.servers': [
+            FILES,
+            DOCS,
+            FEED,
+            {
+              name: 'notes',
+              transport: 'stdio',
+              command: 'npx',
+              args: ['-y', '/my notes'],
+              url: null,
+              env: {},
+              headers: {},
+              oauth: false,
+              tool_timeout_seconds: 30,
+            },
+          ],
+        },
+        expectedRevision: 'r1',
+      },
+    ])
+  })
+
+  it('adds a remote server of either kind, and can change or drop it before the save', async () => {
+    renderPane()
+    await row('files')
+    for (const [name, transport] of [
+      ['live', 'sse'],
+      ['web', 'streamable_http'],
+    ] as const) {
+      click(screen.getByRole('button', { name: 'Add server' }))
+      const sheet = within(screen.getByRole('dialog', { name: 'Add MCP server' }))
+      type(sheet.getByLabelText('Transport'), transport)
+      type(sheet.getByLabelText('Name'), name)
+      type(sheet.getByLabelText('Server URL'), `https://${name}.example.com`)
+      expect(sheet.queryByRole('switch', { name: 'Use OAuth' }) !== null).toBe(name === 'web')
+      click(sheet.getByRole('button', { name: 'Apply' }))
+    }
+    click(screen.getByRole('button', { name: 'Edit web' }))
+    const sheet = within(screen.getByRole('dialog', { name: 'Edit web' }))
+    click(sheet.getByRole('switch', { name: 'Use OAuth' }))
+    click(sheet.getByRole('button', { name: 'Apply' }))
+    click(screen.getByRole('button', { name: 'Remove live' }))
+    expect(screen.queryByText('live')).toBeNull()
+    save()
+    await waitFor(() => expect(calls('config.patch')).toHaveLength(1))
+    const [{ patches }] = calls('config.patch') as [{ patches: Record<string, Entry[]> }]
+    expect(patches['mcp.servers']!.slice(3)).toEqual([
+      expect.objectContaining({
+        name: 'web',
+        transport: 'streamable_http',
+        url: 'https://web.example.com',
+        oauth: true,
+      }),
+    ])
+  })
+
+  it('edits a server, keeps what the form does not show, and opens its connection again', async () => {
+    gateway.servers = [{ ...FILES, cwd: '/srv', from_later: 1 }, DOCS, FEED]
+    renderPane()
+    const files = await row('files')
+    await files.findByText('Connected')
+    const open = () => {
+      click(files.getByRole('button', { name: 'Edit files' }))
+      return within(screen.getByRole('dialog', { name: 'Edit files' }))
+    }
+    let sheet = open()
+    expect(sheet.getByLabelText('Arguments')).toHaveValue('-y server "/a folder"')
+    click(sheet.getByRole('button', { name: 'Apply' }))
+    expect(screen.queryByRole('button', { name: 'Save' })).toBeNull()
+
+    sheet = open()
+    type(sheet.getByLabelText('Tool timeout (seconds)'), '60')
+    click(sheet.getByRole('button', { name: 'Apply' }))
+    expect(files.getByText(/Its new settings apply when you save/)).toBeInTheDocument()
+    expect(files.getByRole('button', { name: 'Disconnect files' })).toBeDisabled()
+    expect(writes()).toEqual([])
+    save()
+    await waitFor(() => expect(calls('mcp.connect')).toEqual([{ name: 'files' }]))
+    expect(calls('config.patch')).toEqual([
+      {
+        patches: {
+          'mcp.servers': [
+            { ...FILES, cwd: '/srv', from_later: 1, tool_timeout_seconds: 60 },
+            DOCS,
+            FEED,
+          ],
+        },
+        expectedRevision: 'r1',
+      },
+    ])
+    const order = rpcCall.mock.calls.map(([m]) => m as string)
+    expect(order.indexOf('mcp.disconnect')).toBeLessThan(order.indexOf('mcp.connect'))
+  })
+
+  it('keeps headers as dots until asked, and a masked one as it is', async () => {
+    gateway.servers = [{ ...DOCS, headers: { Authorization: '[redacted]' } }]
+    renderPane()
+    click((await row('docs')).getByRole('button', { name: 'Edit docs' }))
+    const sheet = within(screen.getByRole('dialog', { name: 'Edit docs' }))
+    const headers = sheet.getByLabelText('Headers (JSON)')
+    expect(headers).toHaveAttribute('data-hidden', 'true')
+    click(sheet.getByRole('button', { name: 'Show headers' }))
+    expect(headers).not.toHaveAttribute('data-hidden')
+    type(sheet.getByLabelText('Server URL'), 'https://docs.example.com/v2')
+    click(sheet.getByRole('button', { name: 'Apply' }))
+    save()
+    await waitFor(() => expect(calls('config.patch')).toHaveLength(1))
+    expect(calls('config.patch')[0]).toMatchObject({
+      patches: {
+        'mcp.servers': [
+          { url: 'https://docs.example.com/v2', headers: { Authorization: '[redacted]' } },
+        ],
+      },
+    })
+  })
+
+  it('does not rename one server and remove another in one save', async () => {
+    renderPane()
+    const files = await row('files')
+    const rename = (name: string) => {
+      click(files.getByRole('button', { name: /^Edit / }))
+      const sheet = within(screen.getByRole('dialog', { name: /^Edit / }))
+      type(sheet.getByLabelText('Name'), name)
+      click(sheet.getByRole('button', { name: 'Apply' }))
+      return sheet
+    }
+    // A name a saved server has is not free, not even one that is given up.
+    expect(rename('docs').getByText('This server name already exists.')).toBeInTheDocument()
+    const sheet = within(screen.getByRole('dialog', { name: 'Edit files' }))
+    type(sheet.getByLabelText('Name'), 'disk')
+    click(sheet.getByRole('button', { name: 'Apply' }))
+    expect(files.getByText('disk')).toBeInTheDocument()
+    expect((await row('docs')).getByRole('button', { name: 'Remove docs' })).toBeDisabled()
+    expect(screen.getByText(/Save the new name before you remove another server/)).toBeVisible()
+
+    click(screen.getByRole('button', { name: 'Revert' }))
+    click((await row('docs')).getByRole('button', { name: 'Remove docs' }))
+    click(
+      within(screen.getByRole('alertdialog', { name: 'Remove docs?' })).getByRole('button', {
+        name: 'Remove',
+      }),
+    )
+    expect(rename('disk').getByText(/Save the removal first/)).toBeInTheDocument()
+    expect(writes()).toEqual([])
+  })
+
+  it('starts from a preset, and edits the server that already has its address', async () => {
+    renderPane()
+    await row('files')
+    const start = () => {
+      click(screen.getByRole('button', { name: 'Add server' }))
+      const sheet = within(screen.getByRole('dialog', { name: 'Add MCP server' }))
+      click(sheet.getByRole('radio', { name: /Robinhood agentic trading/ }))
+      return sheet
+    }
+    let sheet = start()
+    expect(sheet.getByText(/act on a real brokerage account/)).toBeInTheDocument()
+    click(sheet.getByRole('button', { name: 'Setup guide' }))
+    expect(openExternal).toHaveBeenCalledWith(expect.stringContaining('robinhood.com'))
+    click(sheet.getByRole('button', { name: 'Apply' }))
+    expect(screen.getByText('robinhood-trading')).toBeInTheDocument()
+
+    sheet = start()
+    expect(sheet.getByText(/Already set up as robinhood-trading/)).toBeInTheDocument()
+    type(sheet.getByLabelText('Name'), 'broker')
+    click(sheet.getByRole('button', { name: 'Apply' }))
+    expect(screen.queryByText('robinhood-trading')).toBeNull()
+    expect(screen.getByText('broker')).toBeInTheDocument()
+    expect(writes()).toEqual([])
+  })
+
+  it('asks before it drops what was typed in the form', async () => {
+    renderPane()
+    await row('files')
+    const sheet = () => screen.queryByRole('dialog', { name: 'Add MCP server' })
+    const cancel = () => click(within(sheet()!).getByRole('button', { name: 'Cancel' }))
+    click(screen.getByRole('button', { name: 'Add server' }))
+    cancel()
+    expect(sheet()).toBeNull()
+    click(screen.getByRole('button', { name: 'Add server' }))
+    type(within(sheet()!).getByLabelText('Name'), 'x')
+    cancel()
+    click(screen.getByRole('button', { name: 'Keep editing' }))
+    expect(within(sheet()!).getByLabelText('Name')).toHaveValue('x')
+    cancel()
+    click(screen.getByRole('button', { name: 'Discard' }))
+    expect(sheet()).toBeNull()
+    expect(writes()).toEqual([])
+  })
+
+  it('takes the revision the form was opened on', async () => {
+    renderPane()
+    const files = await row('files')
+    click(files.getByRole('button', { name: 'Edit files' }))
+    const sheet = within(screen.getByRole('dialog', { name: 'Edit files' }))
+    type(sheet.getByLabelText('Command'), 'bunx')
+    gateway.revision = 'r2'
+    act(() => void window.dispatchEvent(new Event('focus')))
+    await waitFor(() => expect(calls('config.snapshot').length).toBeGreaterThan(1))
+    await act(async () => {})
+    click(sheet.getByRole('button', { name: 'Apply' }))
+    expect(await screen.findByText(/changed after you started editing/)).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'Save' })).toBeDisabled()
   })
 
   it('does not write over a newer configuration, and can put the change on top of it', async () => {

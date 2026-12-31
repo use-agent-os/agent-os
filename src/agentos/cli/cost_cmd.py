@@ -117,6 +117,9 @@ def cost(
 
     rows = payload.get("breakdown", [])
     truncated = bool(payload.get("truncated"))
+    # An older gateway does not send ``missedCalls``.
+    missed = bool(payload.get("missedCalls"))
+    missed_note = _MISSED_COST_LINE if missed else None
 
     if export_path:
         path = Path(export_path)
@@ -165,6 +168,8 @@ def cost(
         console.print(f"Exported usage data to {export_path}")
         if truncated:
             typer.echo(_truncated_line(len(rows)), err=True)
+        if is_csv and missed_note:
+            typer.echo(missed_note, err=True)
         return
 
     if csv_output:
@@ -204,6 +209,8 @@ def cost(
         print_text(f.getvalue().strip())
         if truncated:
             typer.echo(_truncated_line(len(rows)), err=True)
+        if missed_note:
+            typer.echo(missed_note, err=True)
         return
 
     if by_model:
@@ -230,6 +237,7 @@ def cost(
                         for model, data in sorted(grouped.items())
                     ],
                     "totalCostUsd": payload.get("totalCostUsd"),
+                    "missedCalls": missed,
                     "truncated": truncated,
                     "limit": payload.get("limit"),
                 }
@@ -248,6 +256,8 @@ def cost(
                 f"${data['cost']:.6f}",
             )
         console.print(table)
+        if missed_note:
+            console.print(f"[dim]{missed_note}[/dim]")
         if truncated:
             console.print(f"[dim]{_truncated_line(len(rows), grouped=True)}[/dim]")
         return
@@ -279,7 +289,10 @@ def cost(
             f"${float(row.get('cost_usd') or row.get('costUsd') or 0.0):.6f}",
         )
     console.print(table)
-    console.print(f"[dim]total: ${float(payload.get('totalCostUsd') or 0.0):.6f}[/dim]")
+    total = _cost_text({"costUsd": payload.get("totalCostUsd"), "missedCalls": missed})
+    console.print(f"[dim]total: {total}[/dim]")
+    if missed_note:
+        console.print(f"[dim]{missed_note}[/dim]")
     basis = _basis_line(payload)
     if basis:
         console.print(f"[dim]{basis}[/dim]")
@@ -497,6 +510,13 @@ def _missed_line(report: dict[str, Any]) -> str | None:
         "Incomplete: some calls in this range could not be recorded, "
         "so tokens, calls and cost are too low."
     )
+
+
+# "May be": which session, agent or model made the lost calls is not known, and
+# the report can be filtered, or be an agent's own.
+_MISSED_COST_LINE = (
+    "Incomplete: some calls in this range could not be recorded, so tokens and cost may be too low."
+)
 
 
 def _truncated_line(shown: int, *, grouped: bool = False) -> str:

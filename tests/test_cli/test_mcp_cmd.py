@@ -176,6 +176,39 @@ def test_enable_disable_remove_round_trip(config_file: Path) -> None:
     assert _servers(config_file) == []
 
 
+def test_remove_and_a_new_url_delete_the_saved_sign_in(config_file: Path, tmp_path: Path) -> None:
+    from agentos.mcp.streamable_http import FileOAuthStorage
+
+    state = tmp_path / "gateway-state"
+    config_file.write_text(f"state_dir = {json.dumps(str(state))}\n", encoding="utf-8")
+
+    def sign_in(name: str, url: str) -> Path:
+        path = FileOAuthStorage(name, url, str(state)).path
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text("{}", encoding="utf-8")
+        return path
+
+    def add(name: str, url: str, *extra: str) -> None:
+        result = _run("add", name, "--url", url, "--oauth", "--config", str(config_file), *extra)
+        assert result.exit_code == 0, result.output
+
+    old, new = "https://old.example.com/mcp", "https://new.example.com/mcp"
+    add("docs", old)
+    add("other", old)
+    docs_old, docs_new, other = sign_in("docs", old), sign_in("docs", new), sign_in("other", old)
+
+    add("docs", old, "--replace", "--disabled")
+    assert docs_old.exists()
+    add("docs", new, "--replace")
+    assert not docs_old.exists()
+    assert docs_new.exists()
+
+    result = _run("remove", "docs", "--config", str(config_file))
+    assert result.exit_code == 0, result.output
+    assert not docs_new.exists()
+    assert other.exists()
+
+
 @pytest.mark.parametrize("command", ["remove", "enable", "disable", "probe", "doctor"])
 def test_unknown_server_is_not_found(config_file: Path, command: str) -> None:
     result = _run(command, "ghost", "--config", str(config_file), "--json")

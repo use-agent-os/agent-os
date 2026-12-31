@@ -48,8 +48,9 @@ const page = (src: string, extra = '') =>
 
 /** A desktop/ root with package.json and the out/ tree a build writes. */
 function fixture({ dependencies, main, preload, entryBytes = 1000, files = {} }: Fixture): string {
-  const root = mkdtempSync(path.join(os.tmpdir(), 'check-bundle-'))
-  roots.push(root)
+  const repo = mkdtempSync(path.join(os.tmpdir(), 'check-bundle-'))
+  roots.push(repo)
+  const root = path.join(repo, 'desktop')
   const write = (file: string, content: string | Buffer) => {
     mkdirSync(path.dirname(path.join(root, file)), { recursive: true })
     writeFileSync(path.join(root, file), content)
@@ -60,6 +61,10 @@ function fixture({ dependencies, main, preload, entryBytes = 1000, files = {} }:
   write('out/renderer/index.html', page('./assets/index-abc.js'))
   write('out/renderer/assets/index-abc.js', Buffer.alloc(entryBytes, 0x20))
   write('out/renderer/assets/PdfView-def.js', 'import "pdfjs-dist";')
+  write('../LICENSE', 'AgentOS license.\n')
+  write('../NOTICE', 'AgentOS notice.\n')
+  const packages = Object.keys(dependencies).map((name) => `Package: ${name}@1.0.0\n`)
+  write('out/LICENSES.txt', ['AgentOS license.\nAgentOS notice.\n', ...packages].join('\n'))
   for (const [file, content] of Object.entries(files)) write(`out/${file}`, content)
   return root
 }
