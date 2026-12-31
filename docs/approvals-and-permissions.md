@@ -75,7 +75,11 @@ program: `VAR=x`, `env` (its `-S` text split by GNU `env`'s own rules),
 `stdbuf`, `chrt`, `taskset`, `flock` (its `-c` text too), `strace`, `watch`
 (whose words are text for `sh -c`, unless `-x`), `setarch`, `prlimit`,
 `unshare`, `systemd-run`, `xargs`, `busybox`, `sudo` and `doas` (the last
-two still count as running as root), `function NAME` and `coproc`. It reads
+two still count as running as root), `function NAME` and `coproc`. It also
+looks past `caffeinate`, macOS's `arch -arm64` and `toybox`, unless a variable or
+a shell stands after them (`caffeinate -i $PY x.py` runs unasked). GNU tools under
+their `g` names (`grm`, `gfind`, `gxargs`, `gtimeout`, `gdd`, …) are read as the
+tool they are. It reads
 the commands inside `$(…)`, backticks and `<(…)`, after a `case` pattern's
 `)` (the patterns themselves are matched, never run, so
 `case "$r" in ""|*queued*) sleep 15;; *) break;; esac` is not taken for a
@@ -129,9 +133,11 @@ the command line:
   (`shutil.rmtree`, `os.remove`, `Path.unlink`, `fs.rmSync`, `fs.rm`,
   `FileUtils.rm_rf`, `File.delete`, `unlink`, `rmdir`, or `"rm"` handed to a
   subprocess). `python -c 'print(1)'` runs unasked.
-- **Throwing away work in git:** `git reset --hard`, `git clean -f`,
-  `git checkout -- …` / `git restore`, `git stash drop|clear`, `git branch -D`,
-  `git push --force`, deleting a remote branch. The flag must be in that
+- **Throwing away work in git:** `git reset --hard`, `git clean -f` or
+  `--force`, `git checkout -- …` / `git restore`, `git stash drop|clear`,
+  `git branch -D` (also `-d -f`, `--delete --force`), `git update-ref -d`,
+  `git worktree remove --force`, `git reflog expire --expire=now`,
+  `git push --force` or `--mirror`, deleting a remote branch. The flag must be in that
   `git` command itself: in `git push origin main && git branch -d x` the
   `-d` is `git branch`'s, and the line runs unasked.
 - **Running as root, or running a download:** `sudo`, `curl … | sh`,
@@ -370,6 +376,7 @@ no pattern for or does not read into:
   run the command if `V` holds `a[$(…)]`;
 - deletions with no pattern: `rmdir`, `truncate`, `tar --remove-files`,
   `sed -i`, `mv` or `cp` over an existing file, `git checkout -f`,
+  `git switch -f` or `--discard-changes`,
   abbreviated long options (`git reset --ha`), and a redirect that
   overwrites a file (`> file`). A plain `git push` is not on it either.
 
