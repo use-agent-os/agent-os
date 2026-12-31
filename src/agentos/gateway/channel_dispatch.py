@@ -2556,7 +2556,7 @@ async def _deliver_channel_approval_prompt(
 #: The lock of each chat a prompt is being sent to; gone once nobody holds or awaits it.
 _prompt_locks: WeakValueDictionary[tuple[str, str, str], asyncio.Lock] = WeakValueDictionary()
 #: The longest one prompt, its fallback included, may keep the next one waiting. A send
-#: that hangs is given up then; a prompt cut off so has no button that allows.
+#: that hangs is given up then; cut off before its last message, a prompt has no buttons.
 _PROMPT_SECONDS = 60.0
 #: The longest wait a rate limit may ask for between two parts, granted once a prompt.
 _FLOOD_WAIT_SECONDS = 20.0
