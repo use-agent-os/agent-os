@@ -29,6 +29,8 @@ class _WaitingOAuthClient:
     """Sends the browser away, then waits for it, as the real client does."""
 
     closed: list[str] = []
+    #: Set to hold the client between sending the browser away and waiting for it.
+    before_wait: asyncio.Event | None = None
 
     def __init__(self, config, *, redirect_handler, callback_handler) -> None:
         self.name = config.name
@@ -37,6 +39,8 @@ class _WaitingOAuthClient:
 
     async def connect(self) -> None:
         await self.redirect_handler(f"https://example.test/authorize?state=state-{self.name}")
+        if self.before_wait is not None:
+            await self.before_wait.wait()
         await self.callback_handler()
 
     async def close(self) -> None:
@@ -67,8 +71,11 @@ async def test_oauth_flow_ends_when_the_browser_never_comes_back(
 
     assert rpc_mcp.OAUTH_CALLBACK_TIMEOUT_SECONDS == 600
     monkeypatch.setattr(rpc_mcp, "OAUTH_CALLBACK_TIMEOUT_SECONDS", 0.01)
+    started = asyncio.Event()
+    monkeypatch.setattr(_WaitingOAuthClient, "before_wait", started)
 
     flow = await _start_waiting_flow(_ctx(tmp_path), monkeypatch, "docs")
+    started.set()
     await asyncio.wait({flow.task}, timeout=5)
 
     assert flow.task.done()
