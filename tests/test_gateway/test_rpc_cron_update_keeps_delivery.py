@@ -350,3 +350,85 @@ async def test_a_token_the_caller_does_send_wins(
     )
 
     assert (await _stored(ctx, job_id)).delivery.webhook_token == expected
+
+
+# ---------------------------------------------------------------------------
+# Delivery "none" still has a failure destination
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("session_target", ["isolated", "main"])
+async def test_saving_a_job_without_a_route_keeps_its_failure_destination(
+    ctx: RpcContext, session_target: str
+) -> None:
+    """Add and update read the same block alike, and the job is served with it."""
+    main = session_target == "main"
+    failure = {"mode": "webhook", "webhookUrl": ALERTS}
+    job_id = await _add(
+        ctx,
+        payloadKind="system_event" if main else "agent_turn",
+        text="run",
+        sessionTarget=session_target,
+        **({"sessionKey": "agent:main:main"} if main else {}),
+        delivery={"mode": "none", "failureDestination": {**failure, "webhookToken": "alert-tok"}},
+    )
+    added = (await _stored(ctx, job_id)).delivery
+    wire = (await _wire(ctx, job_id))["delivery"]
+    assert wire["mode"] == "none"
+    assert wire["failureDestination"]["webhookUrl"] == ALERTS
+
+    # What the WebUI edit form sends for a rename: the block without the token.
+    await _handle_cron_update(
+        {
+            "id": job_id,
+            "name": "renamed",
+            "delivery": {"mode": "none", "failureDestination": failure},
+        },
+        ctx,
+    )
+
+    stored = await _stored(ctx, job_id)
+    assert stored.name == "renamed"
+    assert stored.delivery == added
+    assert stored.delivery.failure_destination is not None
+    assert stored.delivery.failure_destination.webhook_token == "alert-tok"
+
+
+async def test_none_without_a_failure_destination_clears_it(ctx: RpcContext) -> None:
+    job_id = await _add(
+        ctx,
+        payloadKind="agent_turn",
+        text="run",
+        sessionTarget="isolated",
+        delivery={
+            "mode": "none",
+            "failureDestination": {"mode": "webhook", "webhookUrl": ALERTS},
+        },
+    )
+
+    await _handle_cron_update({"id": job_id, "delivery": {"mode": "none"}}, ctx)
+
+    assert (await _stored(ctx, job_id)).delivery.failure_destination is None
+
+
+async def test_a_null_failure_destination_switches_it_off_and_keeps_the_route(
+    ctx: RpcContext,
+) -> None:
+    job_id = await _add(
+        ctx,
+        payloadKind="agent_turn",
+        text="run",
+        sessionTarget="isolated",
+        delivery={
+            "mode": "channel",
+            "channelName": "telegram",
+            "channelId": "123",
+            "failureDestination": {"mode": "webhook", "webhookUrl": ALERTS},
+        },
+    )
+
+    await _handle_cron_update({"id": job_id, "delivery": {"failureDestination": None}}, ctx)
+
+    delivery = (await _stored(ctx, job_id)).delivery
+    assert delivery.failure_destination is None
+    assert (delivery.channel_name, delivery.channel_id) == ("telegram", "123")

@@ -946,6 +946,9 @@ class _FakeIMAP:
             return self.store(*args)
         raise ValueError(f"unsupported UID command: {command}")
 
+    def response(self, code: str) -> tuple[str, list[bytes | None]]:
+        return code, [None]
+
     def close(self) -> None:
         self.closed = True
 
@@ -1247,6 +1250,135 @@ def test_mark_seen_disabled_leaves_the_flag_alone(monkeypatch: pytest.MonkeyPatc
     channel._fetch_unseen()
 
     assert fake.stored == []
+
+
+class _UnreadFolder(_FakeIMAP):
+    """A folder of unread mails by UID, whose SEARCH never forgets one."""
+
+    def __init__(self, uids: Any = (), *, message_ids: bool = True) -> None:
+        super().__init__(b"")
+        self.mails = {uid: f"mail {uid}" for uid in uids}
+        self.validity = b"1"
+        self.message_ids = message_ids
+        self.broken: set[int] = set()
+
+    def search(self, charset: Any, criteria: str) -> tuple[str, list[bytes]]:
+        return "OK", [" ".join(str(uid) for uid in self.mails).encode()]
+
+    def fetch(self, uid: str, spec: str) -> tuple[str, list[Any]]:
+        if int(uid) in self.broken:
+            return "NO", []
+        body = self.mails[int(uid)]
+        mail = _raw(message_id=f"{body.replace(' ', '-')}@example.com", body=body)
+        if not self.message_ids:
+            del mail["Message-ID"]
+            mail["In-Reply-To"] = "<thread@example.com>"
+        self._raw = mail.as_bytes()
+        self._size = len(self._raw)
+        return super().fetch(uid, spec)
+
+    def response(self, code: str) -> tuple[str, list[bytes | None]]:
+        assert code == "UIDVALIDITY"
+        return code, [self.validity]
+
+
+def _unread_channel(
+    monkeypatch: pytest.MonkeyPatch, folder: _UnreadFolder, **overrides: Any
+) -> EmailChannel:
+    channel = EmailChannel(config=_config(**{"mark_seen": False, **overrides}))
+    monkeypatch.setattr(channel, "_imap_connect", lambda: folder)
+    return channel
+
+
+def _poll(channel: EmailChannel) -> list[str]:
+    return [message.content.strip() for message in channel._fetch_unseen()]
+
+
+def _mails(*uids: int) -> list[str]:
+    return [f"mail {uid}" for uid in uids]
+
+
+def test_unmarked_mailbox_takes_the_newest_unread_then_only_new_mail(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    folder = _UnreadFolder(range(1, 13))
+    channel = _unread_channel(monkeypatch, folder)
+
+    assert _poll(channel) == _mails(*range(3, 13))
+    assert _poll(channel) == []
+    folder.mails[13] = "mail 13"
+    assert _poll(channel) == ["mail 13"]
+    assert _poll(channel) == []
+    assert folder.stored == []
+
+
+def test_unmarked_mailbox_brings_a_burst_over_several_polls(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    folder = _UnreadFolder()
+    channel = _unread_channel(monkeypatch, folder, max_messages_per_poll=2)
+
+    assert _poll(channel) == []
+    folder.mails = {uid: f"mail {uid}" for uid in range(8, 13)}
+    assert [_poll(channel) for _ in range(4)] == [_mails(8, 9), _mails(10, 11), _mails(12), []]
+
+
+def test_unmarked_mail_marked_unread_again_is_not_taken_twice(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    folder = _UnreadFolder([1, 2], message_ids=False)
+    channel = _unread_channel(monkeypatch, folder, max_messages_per_poll=1)
+
+    assert _poll(channel) == ["mail 2"]
+    mails, folder.mails = folder.mails, {}
+    assert _poll(channel) == []
+    folder.mails = mails
+    assert _poll(channel) == []
+
+
+def test_unmarked_mailbox_survives_a_failed_poll(monkeypatch: pytest.MonkeyPatch) -> None:
+    folder = _UnreadFolder([1, 2, 3])
+    channel = _unread_channel(monkeypatch, folder, max_messages_per_poll=2)
+    assert _poll(channel) == _mails(2, 3)
+
+    def _down() -> Any:
+        raise OSError("imap down")
+
+    monkeypatch.setattr(channel, "_imap_connect", _down)
+    with pytest.raises(OSError):
+        _poll(channel)
+    monkeypatch.setattr(channel, "_imap_connect", lambda: folder)
+    folder.mails[4] = "mail 4"
+
+    assert _poll(channel) == ["mail 4"]
+
+
+def test_renumbered_folder_is_not_replayed(monkeypatch: pytest.MonkeyPatch) -> None:
+    folder = _UnreadFolder([11, 12, 13], message_ids=False)
+    channel = _unread_channel(monkeypatch, folder, max_messages_per_poll=2)
+    assert _poll(channel) == _mails(12, 13)
+
+    folder.validity = b"2"
+    folder.mails = {1: "mail 11", 2: "mail 12", 3: "mail 13"}
+    assert _poll(channel) == []
+    # A number that was handled under the old numbering is a new mail now.
+    folder.mails[11] = "mail 14"
+    assert _poll(channel) == ["mail 14"]
+
+
+def test_unmarked_mail_that_failed_is_retried_and_then_left(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    folder = _UnreadFolder([1, 2])
+    folder.broken = {1, 2}
+    channel = _unread_channel(monkeypatch, folder)
+
+    assert _poll(channel) == []
+    folder.broken = {1}
+    assert _poll(channel) == ["mail 2"]
+    assert _poll(channel) == []
+    folder.broken = set()
+    assert _poll(channel) == []
 
 
 async def test_poll_loop_survives_a_failing_poll(monkeypatch: pytest.MonkeyPatch) -> None:

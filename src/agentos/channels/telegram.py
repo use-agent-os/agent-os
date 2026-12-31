@@ -280,6 +280,18 @@ def _measure_telegram_text(text: str) -> int:
     return _utf16_length(render_telegram_html(text))
 
 
+def _forum_topic_id(msg: dict[str, Any]) -> str | None:
+    """The forum topic *msg* was sent in, or ``None``.
+
+    In a group without topics a chain of replies carries a ``message_thread_id``
+    too, but Telegram refuses that id when a message is sent.
+    """
+    if msg.get("is_topic_message") is not True:
+        return None
+    thread_id = msg.get("message_thread_id")
+    return str(thread_id) if thread_id is not None else None
+
+
 def _slice_utf16(text: str, offset: int, length: int) -> str:
     """Slice ``text`` by a Telegram message-entity offset/length.
 
@@ -1333,6 +1345,8 @@ class TelegramChannel(ConnectionReporter):
             "chat_id": chat_id,
             "message_id": str(msg.get("message_id", "")),
         }
+        if (thread_id := _forum_topic_id(msg)) is not None:
+            metadata["thread_id"] = thread_id
         if _is_private_chat_with(chat, sender):
             metadata[DIRECT_1TO1_METADATA_KEY] = True
         username = sender.get("username")
@@ -1387,8 +1401,8 @@ class TelegramChannel(ConnectionReporter):
             metadata["sender_display_name"] = display_name
         if (update_id := update.get("update_id")) is not None:
             metadata["update_id"] = update_id
-        if (thread_id := msg.get("message_thread_id")) is not None:
-            metadata["thread_id"] = str(thread_id)
+        if (thread_id := _forum_topic_id(msg)) is not None:
+            metadata["thread_id"] = thread_id
         for key in ("entities", "caption_entities"):
             if key in msg:
                 metadata[key] = msg[key]
@@ -1501,6 +1515,11 @@ class TelegramChannel(ConnectionReporter):
         if (thread_id := inbound.metadata.get("thread_id")) is not None:
             kwargs["thread_id"] = thread_id
         return kwargs
+
+    def file_reply_kwargs(self, inbound: IncomingMessage) -> dict[str, Any]:
+        """Send files into the forum topic that triggered them."""
+        thread_id = inbound.metadata.get("thread_id")
+        return {"thread_id": thread_id} if thread_id is not None else {}
 
     async def probe_target(self, target: str) -> tuple[bool, str]:
         """Whether ``getChat`` can see *target*, and why not when it cannot.
@@ -1837,12 +1856,16 @@ class TelegramChannel(ConnectionReporter):
         chat_id: str,
         file_path: str,
         content: str = "",
+        *,
+        thread_id: str | None = None,
     ) -> ChannelSendResult:
         if not self.config.token:
             raise ValueError("telegram.send_file requires token")
         path = Path(file_path)
         check_channel_file_size(path, self.MAX_FILE_BYTES, "Telegram")
         payload = {"chat_id": str(chat_id)}
+        if thread_id:
+            payload["message_thread_id"] = str(thread_id)
         head = ""
         tail = ""
         if content:
@@ -1869,7 +1892,7 @@ class TelegramChannel(ConnectionReporter):
                 OutgoingMessage(
                     content=tail,
                     reply_to=str(chat_id),
-                    metadata={"chat_id": str(chat_id)},
+                    metadata={"chat_id": str(chat_id), "thread_id": thread_id},
                 )
             )
         return ChannelSendResult.sent(
