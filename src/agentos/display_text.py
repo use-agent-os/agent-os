@@ -54,17 +54,10 @@ def terminal_text(value: Any, *, keep_newlines: bool = False) -> str:
 #: format characters, separators, private use, surrogates and unassigned.
 HIDDEN_CATEGORIES = frozenset({"Cc", "Cf", "Zl", "Zp", "Co", "Cs", "Cn"})
 #: Letters, marks and symbols that are drawn as nothing: joiners, fillers, the blank
-#: Braille cell and the variation selectors.
+#: Braille cell, notehead and hieroglyphs, and the variation selectors.
 _BLANK = re.compile(
     "[\u034f\u115f\u1160\u17b4\u17b5\u180b-\u180f\u2800\u3164\uffa0\ufe00-\ufe0f"
-    "\U000e0100-\U000e01ef]"
-)
-_EMOJI_SELECTOR, _JOINER = "\ufe0f", "\u200d"
-_EMOJI = "[\u2300-\u23ff\u2600-\u27bf\u2b00-\u2bff\U0001f000-\U0001faff]"
-_EMOJI_PART = f"{_EMOJI}[{_EMOJI_SELECTOR}\U0001f3fb-\U0001f3ff]?"
-#: An emoji of several characters, or a keycap: a selector or joiner in it is drawn.
-_EMOJI_SEQUENCE = re.compile(
-    f"{_EMOJI_PART}(?:{_JOINER}{_EMOJI_PART})*|[0-9#*]{_EMOJI_SELECTOR}\u20e3"
+    "\U00013441\U00013442\U0001d159\U000e0100-\U000e01ef]"
 )
 
 
@@ -82,20 +75,14 @@ def shown_units(text: str) -> list[str]:
     """Each character of *text* as an approval prompt shows it.
 
     A character that is drawn as nothing, or as a space it is not, becomes a code
-    such as ``\\u202e``. Line breaks and tabs stay, and so do the selectors and
-    joiners inside an emoji.
+    such as ``\\u202e``, inside an emoji too. Line breaks and tabs stay.
     """
-    units = [
+    return [
         char.encode("unicode_escape").decode("ascii")
         if char not in "\n\t" and _hidden(char)
         else char
         for char in text
     ]
-    for match in _EMOJI_SEQUENCE.finditer(text):
-        for at in range(match.start() + 1, match.end()):
-            if text[at] in (_EMOJI_SELECTOR, _JOINER):
-                units[at] = text[at]
-    return units
 
 
 def shown(text: str) -> str:

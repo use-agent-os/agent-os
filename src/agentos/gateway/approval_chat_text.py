@@ -83,8 +83,12 @@ def _pieces(units: list[str], room: int) -> list[tuple[int, int]]:
     At most one part more than :data:`MAX_PARTS`, which says that they are too many.
     """
     pieces: list[tuple[int, int]] = []
+    last = next((at for at in range(len(units) - 1, -1, -1) if units[at] != "\n"), 0)
     start = 0
     while (end := _fits(units, start, room)) < len(units) and len(pieces) < MAX_PARTS:
+        # Line breaks that end the command are shown with its last character, not alone.
+        if last > start:
+            end = min(end, last)
         half = start + (end - start) // 2
         # The line break itself is not shown, so it may be the one that no longer fits.
         cut = next((at for at in range(end + 1, half, -1) if units[at - 1] == "\n"), end)
@@ -107,8 +111,9 @@ def approval_prompt(pending: dict[str, Any], kind: str) -> ApprovalPrompt:
 
     limit = _MESSAGE_UNITS.get(kind)
     room = limit - _KEPT_UNITS - _width(name) if limit else len(command) * 10
-    # No character takes less than one unit, so what is behind this cannot be shown.
-    visible = command[: room * MAX_PARTS + 1]
+    # Only a bound on the work: a part holds at most *room* characters and the line break
+    # at its end, so a command that fits is never cut here.
+    visible = command[: (room + 1) * MAX_PARTS]
     units = shown_units(visible)
     fence = "```"
     if kind in _LONG_FENCE_KINDS:
@@ -118,7 +123,7 @@ def approval_prompt(pending: dict[str, Any], kind: str) -> ApprovalPrompt:
             units[run.start() : run.end()] = [_BACKTICK] * len(run[0])
 
     pieces = _pieces(units, room)
-    whole = len(pieces) <= MAX_PARTS
+    whole = len(pieces) <= MAX_PARTS and pieces[-1][1] == len(command)
     # The chat tells the parts of two approvals apart by this.
     request = re.sub(r"[^0-9A-Za-z_-]", "", str(pending.get("approval_id") or ""))[:8]
     messages: list[str] = []

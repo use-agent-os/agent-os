@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import asyncio
 import html
+import random
 import re
 import time
 from types import SimpleNamespace
@@ -141,6 +142,7 @@ def _three_tick_code(text: str) -> tuple[str, str]:
     return code[1:-1], before + after
 
 
+LIMITS = {"telegram": 4096, "slack": 3000, "discord": 2000}
 BUTTONS = {"telegram": "reply_markup", "slack": "blocks", "discord": "components"}
 
 
@@ -232,7 +234,7 @@ async def test_a_carriage_return_before_a_line_break_is_shown(kind: str) -> None
 HIDDEN = [
     *(0xAD, 0x34F, 0x115F, 0x1160, 0x17B4, 0x180B, 0x180E, 0x2800, 0x3164, 0xFE00, 0xFE0F),
     *(0xFFA0, 0xFFF9, 0xE000, 0xE0001, 0xE0041, 0xE0100, 0x378, 0x85, 0x9B, 0x200B, 0x200D),
-    *(0x2028, 0x2029, 0x2061, 0x2066, 0xFEFF, 0x1D173),
+    *(0x2028, 0x2029, 0x2061, 0x2066, 0xFEFF, 0x1D173, 0x1D159, 0x13441, 0x13442),
     *(0xA0, 0x1680, 0x2003, 0x202F, 0x205F, 0x3000),
 ]
 
@@ -255,7 +257,7 @@ READABLE = {
     "Hindi": "echo 'पुराना फ़ोल्डर हटाएँ और फिर बनाएँ'",
     "Thai": "echo 'ลบโฟลเดอร์เก่าแล้วสร้างใหม่'",
     "Chinese": "echo '删除旧文件夹，然后重新构建。'",
-    "emoji": "echo '🚀 ❤\ufe0f 👍🏽 👩\u200d💻 🏳\ufe0f\u200d🌈 1\ufe0f\u20e3 ✅'",
+    "emoji": "echo '🚀 ❤ 👍🏽 📷 🇻🇳 ✅'",
 }
 
 
@@ -265,11 +267,11 @@ def test_ordinary_text_in_any_language_is_shown_as_it_is(command: str) -> None:
         assert approval_prompt_messages(_pending(command), kind) == [f"{HEAD}```\n{command}\n```"]
 
 
-def test_a_selector_or_joiner_outside_an_emoji_is_a_code() -> None:
-    assert shown("a\ufe0f ❤\ufe0f\ufe0f b\u200dc 1\ufe0f 👩\u200d x") == (
-        r"a\ufe0f ❤" + "\ufe0f" + r"\ufe0f b\u200dc 1\ufe0f 👩\u200d x"
+def test_a_selector_or_joiner_is_a_code_inside_an_emoji_too() -> None:
+    # ``cd 📷`` and ``cd 📷`` with a selector are two folders and one picture.
+    assert shown("cd 📷\ufe0f ❤\ufe0f 👩\u200d💻 1\ufe0f\u20e3 ❯\ufe0f") == (
+        r"cd 📷\ufe0f ❤\ufe0f 👩\u200d💻 1\ufe0f" + "\u20e3" + r" ❯\ufe0f"
     )
-    assert shown("👩\u200d\U0001f249") == "👩\u200d" + r"\U0001f249"  # not an emoji: unassigned
 
 
 LONG = {
@@ -325,6 +327,129 @@ async def test_a_cut_inside_a_line_does_not_look_like_a_line_break() -> None:
     assert [_code_of("telegram", p)[0] for p in two_lines] == [head, tail]
     assert "part 2 of 2, continues the same line:" in one_line[1]["text"]
     assert "part 2 of 2:" in two_lines[1]["text"]
+
+
+def _read_back(kind: str, sent: list[dict[str, Any]]) -> str:
+    """The command as the parts and their headers tell it."""
+    rebuilt = ""
+    for number, payload in enumerate(sent):
+        code, around = _code_of(kind, payload)
+        rebuilt += code if not number or ", continues the same line:" in around else f"\n{code}"
+    return rebuilt
+
+
+def _as_shown(kind: str, command: str) -> str:
+    text = shown(command)
+    return text if kind == "telegram" else re.sub("`{3,}", lambda m: r"\x60" * len(m[0]), text)
+
+
+ROOM = {kind: limit - 500 - len("exec_command") for kind, limit in LIMITS.items()}
+
+
+@pytest.fixture
+def every_button(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A direct message whose owner may also allow the whole session."""
+    monkeypatch.setattr(channel_dispatch, "_approval_audience", lambda *_a: _ApprovalAudience())
+    monkeypatch.setattr(channel_dispatch, "_offer_session_grant", lambda *_a: True)
+
+
+async def _delivered(kind: str, command: str) -> list[dict[str, Any]]:
+    channel, sent = _wired(kind)
+    assert await _deliver_channel_approval_prompt(
+        channel, _inbound(), _pending(command), "s", session_grant=True
+    )
+    return sent
+
+
+def _whole_or_only_denied(kind: str, command: str, sent: list[dict[str, Any]]) -> bool:
+    buttons = _buttons(kind, sent[-1])
+    if buttons == ["deny:app-1"]:
+        assert len(sent) == 2 and "cannot show all of it" in _text_of(kind, sent[1])
+        return False
+    assert buttons == ["approve:app-1", "deny:app-1", "allow_session:app-1"]
+    assert len(sent) <= 8 and _read_back(kind, sent) == _as_shown(kind, command)
+    return True
+
+
+@pytest.mark.parametrize("off", range(-2, 3))
+@pytest.mark.parametrize("kind", ["telegram", "slack", "discord"])
+async def test_the_end_of_a_command_is_shown_or_it_cannot_be_allowed(
+    kind: str, off: int, every_button: None
+) -> None:
+    """A line break at the edge of a part takes no room, so eight parts hold a little more."""
+    room = ROOM[kind]
+    end = "\ntouch PWNED"
+    for length, whole in ((8 * room, off < 2), (8 * (room + 1), False)):
+        head = "#" + "c" * (room - 1) + "\necho "
+        command = head + "b" * (length + off - len(head) - len(end)) + end
+        assert len(command) == length + off
+        assert _whole_or_only_denied(kind, command, await _delivered(kind, command)) is whole
+
+
+@pytest.mark.parametrize("kind", ["telegram", "slack", "discord"])
+async def test_the_longest_command_that_fits_is_not_refused(kind: str, every_button: None) -> None:
+    command = "\n".join(["#" * ROOM[kind]] * 8)
+    sent = await _delivered(kind, command)
+    assert len(sent) == 8 and _whole_or_only_denied(kind, command, sent)
+    for more in ("\n", "#", "\nls"):
+        assert not _whole_or_only_denied(
+            kind, command + more, await _delivered(kind, command + more)
+        )
+
+
+@pytest.mark.parametrize("breaks", [1, 2, 5])
+@pytest.mark.parametrize("off", range(-2, 3))
+@pytest.mark.parametrize("kind", ["telegram", "slack", "discord"])
+async def test_line_breaks_that_end_a_command_do_not_make_an_empty_part(
+    kind: str, off: int, breaks: int, every_button: None
+) -> None:
+    command = "echo " + "x" * (ROOM[kind] - 5 + off) + "\n" * breaks
+    sent = await _delivered(kind, command)
+    assert _whole_or_only_denied(kind, command, sent)
+    assert all(_code_of(kind, payload)[0].strip() for payload in sent)
+
+
+@pytest.mark.parametrize("kind", ["telegram", "slack", "discord"])
+async def test_any_command_reads_back_exactly_or_can_only_be_denied(
+    kind: str, every_button: None
+) -> None:
+    pick = random.Random(4865)
+    room = ROOM[kind]
+    outcomes = set()
+    for number in range(300):
+        # One in three has lines that fill a part, or miss it by one, up to its end.
+        tight = number % 3 == 0
+        command = ""
+        while len(command) < pick.choice([8, 8.5, 9] if tight else [1, 3, 7, 8, 9]) * room:
+            char = pick.choice(
+                "a#" if tight else ["a", "a", "#", "'", "<", "😀", "`", "\r", "\u202e"]
+            )
+            width = {"'": 6, "<": 4, "😀": 2, "\r": 2, "\u202e": 6}.get(char, 1)
+            length = room if tight else pick.choice([room, room // 2, pick.randrange(1, 40)])
+            command += char * max(1, length // width + pick.choice([0, 0, 0, -1, 1]))
+            ends = (
+                ["\n"] if tight else ["\n", "\n\n", "\r\n", " ", "\t", "\n" * pick.randrange(1, 9)]
+            )
+            command += pick.choice(ends)
+        outcomes.add(_whole_or_only_denied(kind, command, await _delivered(kind, command)))
+    assert outcomes == {True, False}
+
+
+@pytest.mark.parametrize("run", [1_000, 3_000, 10_000])
+async def test_a_long_run_of_backticks_arrives_in_the_parts_it_was_built_in(
+    run: int, every_button: None
+) -> None:
+    """Telegram's fence is longer than the run, but it is not in the HTML that is sent."""
+    command = f"echo {'`' * run}\n{FORGED}"
+    parts = approval_prompt_messages(_pending(command), "telegram")
+    assert len(parts[0]) > 2 * run  # the fences alone
+
+    sent = await _delivered("telegram", command)
+
+    assert len(sent) == len(parts) and len(sent) == {1_000: 1, 3_000: 1, 10_000: 3}[run]
+    assert all(len(payload["text"]) <= 4096 for payload in sent)
+    assert _read_back("telegram", sent) == command
+    assert ["reply_markup" in payload for payload in sent] == [False] * (len(sent) - 1) + [True]
 
 
 def _buttons(kind: str, payload: dict[str, Any]) -> list[str]:
@@ -451,6 +576,27 @@ async def test_a_prompt_and_its_fallback_are_not_mixed_with_the_next_one() -> No
     assert done == [True, True]
     order = [re.search("request (aaaa|bbbb)", payload["text"])[1] for payload in sent]  # type: ignore[index]
     assert order == sorted(order) and set(order) == {"aaaa", "bbbb"}
+
+
+async def test_a_slow_chat_does_not_hold_up_another() -> None:
+    other_is_done = asyncio.Event()
+
+    async def slow(payload: Any) -> None:
+        if payload["chat_id"] == "C1":
+            await asyncio.wait_for(other_is_done.wait(), 5)
+
+    channel, sent = _wired("telegram", slow)
+    other = IncomingMessage(sender_id="usr1", channel_id="C2", content="hi")
+    first = asyncio.create_task(
+        _deliver_channel_approval_prompt(channel, _inbound(), _pending("ls"))
+    )
+    await asyncio.sleep(0)
+    assert await asyncio.wait_for(
+        _deliver_channel_approval_prompt(channel, other, _pending("ls")), 4
+    )
+    other_is_done.set()
+    assert await first
+    assert [payload["chat_id"] for payload in sent] == ["C2", "C1"]
 
 
 async def test_a_send_that_hangs_does_not_keep_the_chat(monkeypatch: pytest.MonkeyPatch) -> None:

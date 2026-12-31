@@ -893,9 +893,10 @@ For security, interactive approvals are:
   close, so nothing an agent writes there reads as AgentOS's own words, a link or a mention. A
   character that would be drawn as nothing, or as a space it is not, is written as a code: `\r` for a
   carriage return, `\u202e` for a direction mark, `\xa0` for a no-break space. That includes the
-  joiners that Persian and Hindi use between letters; those inside an emoji stay. On Telegram, and in
-  email, backticks are shown as they are; on Slack, Discord and Teams three or more in a row are
-  written as `\x60` each, because they would end the code block. A message with such a code says so.
+  joiners that Persian and Hindi use between letters, and those inside an emoji: `❤️` is shown as
+  `❤\ufe0f`. On Telegram, and in email, backticks are shown as they are; on Slack, Discord and
+  Teams three or more in a row are written as `\x60` each, because they would end the code block. A
+  message with such a code says so.
 - **Long commands (exec approvals)**: a command that does not fit in one message comes in up to eight
   parts, with the buttons under the last. Each part names the approval by a short id and its number,
   and says so when it continues the same line. Two prompts in one chat never mix their parts. A
