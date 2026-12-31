@@ -137,7 +137,7 @@ export function UnlockDialog() {
   const retry = () => reauthenticate(rpc, held ? operatorAuthFor(rpc.currentUrl) : null)
 
   return (
-    <Dialog open={open && !proved} onOpenChange={(next) => (next ? undefined : close())}>
+    <Dialog open={open} onOpenChange={(next) => (next ? undefined : close())}>
       <DialogContent
         className="max-w-md"
         // The second click of a double click on what opened it lands beside it.

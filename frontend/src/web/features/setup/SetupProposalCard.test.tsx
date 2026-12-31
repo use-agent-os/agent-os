@@ -155,6 +155,18 @@ describe('a pending card', () => {
     expect(rpc.callsTo('setup.proposals.deny')).toEqual([{ id: 'sp_demo0001', reason: 'not now' }])
   })
 
+  it('asks for a reason once for a double click on Deny, and denies nothing yet', async () => {
+    standing(true)
+    const user = userEvent.setup({ advanceTimers: vi.advanceTimersByTime })
+    const rpc = new FakeRpc()
+    mount(makeProposal(), rpc)
+    await answersFree()
+    await user.click(screen.getByRole('button', { name: 'Deny' }))
+    // The question took the place of the buttons, under the same hand.
+    await user.click(screen.getByRole('button', { name: 'Deny request' }))
+    expect(rpc.callsTo('setup.proposals.deny')).toEqual([])
+  })
+
   it('says what a refusal means in words', async () => {
     standing(true)
     const user = userEvent.setup({ advanceTimers: vi.advanceTimersByTime })

@@ -63,19 +63,17 @@ export function leaveUnlock({ from, around, place, back, onProved }: Asked, prov
   if (unfocused() && from !== document.body) from?.focus({ preventScroll: true })
   if (unfocused()) back?.()
   if (!unfocused()) return
-  const again = () =>
-    place && document.querySelector<HTMLElement>(`[data-unlock-place="${CSS.escape(place)}"]`)
   const rest = around.find((el) => el.isConnected) ?? document.getElementById('main-content')
-  const target = again() || rest
-  target?.focus({ preventScroll: true })
-  if (!place || target !== rest) return
+  rest?.focus({ preventScroll: true })
+  if (!place || rest?.dataset.unlockPlace === place) return
+  // Its card went too: until it is drawn anew.
   const until = performance.now() + COMES_BACK_MS
   const timer = setInterval(() => {
-    const there = again()
+    const card = document.querySelector<HTMLElement>(`[data-unlock-place="${CSS.escape(place)}"]`)
     // Whoever moved on meanwhile is left alone.
     const waits = document.activeElement === rest || unfocused()
-    if (there && waits) there.focus({ preventScroll: true })
-    if (there || !waits || performance.now() > until) clearInterval(timer)
+    if (card && waits) card.focus({ preventScroll: true })
+    if (card || !waits || performance.now() > until) clearInterval(timer)
   }, 50)
 }
 

@@ -18,6 +18,7 @@ import { makeProposal } from '@/test/setup-proposals'
 import { renderShell, resetShellState, shellRpc } from '@/test/web-shell'
 import { AppliedSetupCard } from './AppliedSetupCard'
 import { SetupToolCard } from './SetupToolCard'
+import { openUnlock } from './unlock'
 import { UnlockDialogHost } from './UnlockDialogHost'
 
 // Unlocking this browser, through the console's shell: what asks for it, the one dialog,
@@ -188,6 +189,13 @@ describe('the dialog', () => {
     expect(document.body.textContent).not.toContain('wrong')
   })
 
+  it('has the keyboard in the field after a press on its button', async () => {
+    await open()
+    await userEvent.type(screen.getByLabelText('Owner secret'), 'wrong')
+    await userEvent.click(screen.getByRole('button', { name: 'Unlock' }))
+    expect(screen.getByLabelText('Owner secret')).toHaveFocus()
+  })
+
   it('says that an agent command is running, and tries again on demand', async () => {
     const at = rpc()
     const box = await open(at)
@@ -213,13 +221,30 @@ describe('the dialog', () => {
     noteOperatorHello(hello(PROVED))
     renderShell('/settings/agents', rpc())
     await screen.findByRole('button', { name: 'New agent' })
-    const { openUnlock } = await import('./unlock')
     const onProved = vi.fn()
     act(() => openUnlock({ onProved }))
     await dialog()
     say(PROVED)
     await closed()
     await waitFor(() => expect(onProved).toHaveBeenCalledTimes(1))
+  })
+
+  it('gives the focus to the card at once when only its button is gone', async () => {
+    hold(waiting())
+    renderShell('/inbox', rpc())
+    await openCard()
+    const button = await unlock()
+    act(() => openUnlock({ from: button }))
+    await dialog()
+    const seen: unknown[] = []
+    const note = (e: FocusEvent) => seen.push(e.target)
+    document.addEventListener('focusin', note)
+    say(PROVED)
+    await closed()
+    const card = screen.getByRole('button', { name: 'Approve' }).closest('.sp-card')
+    await waitFor(() => expect(card).toHaveFocus())
+    document.removeEventListener('focusin', note)
+    expect(seen).toEqual([card])
   })
 
   it('gives the focus to the same card when the list is read anew', async () => {
@@ -453,5 +478,22 @@ describe('a hand that was on Unlock when the proof came', () => {
     await answersFree()
     await user.click(approve)
     await waitFor(() => expect(at.callsTo('setup.proposals.approve')).toHaveLength(1))
+  })
+
+  it('undoes nothing either', async () => {
+    const applied = waiting({
+      status: 'applied',
+      decidedBy: { kind: 'operator', surface: 'auto', origin: 'console' },
+    })
+    const at = rpc().handle('setup.proposals.revert', { proposal: applied })
+    const user = userEvent.setup()
+    renderWeb(<AppliedSetupCard proposal={applied} />, { rpc: at })
+    say(PROVED)
+    const undo = screen.getByRole('button', { name: 'Undo' })
+    await user.click(undo)
+    expect(at.callsTo('setup.proposals.revert')).toEqual([])
+    await answersFree()
+    await user.click(undo)
+    await waitFor(() => expect(at.callsTo('setup.proposals.revert')).toHaveLength(1))
   })
 })
