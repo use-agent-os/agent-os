@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from pathlib import Path
+from typing import Any
 from unittest.mock import AsyncMock, MagicMock
 
 import pytest
@@ -320,3 +321,83 @@ async def test_mcp_config_patch_preserves_redacted_headers_after_removal(tmp_pat
     persisted = (tmp_path / "agentos.toml").read_text(encoding="utf-8")
     assert "Bearer secret-token" in persisted
     assert "[redacted]" not in persisted
+
+
+def _server(name: str, host: str, secret: str = "[redacted]", **extra: Any) -> dict[str, Any]:
+    return {
+        "name": name,
+        "transport": "streamable_http",
+        "url": f"https://{host}.example.test/mcp",
+        "headers": {"Authorization": secret, "X-Team": "ops"},
+        **extra,
+    }
+
+
+_SAVED = [_server("a", "a", "secret-a"), _server("b", "b", "secret-b")]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("method", ["config.patch", "config.set", "config.apply"])
+@pytest.mark.parametrize(
+    ("servers", "secrets"),
+    [
+        ([_server("a", "a"), _server("b", "b")], ["secret-a", "secret-b"]),
+        ([_server("b", "b"), _server("a", "a")], ["secret-b", "secret-a"]),
+        ([_server("b", "b")], ["secret-b"]),
+        ([_server("a", "a"), _server("c", "b")], ["secret-a", "secret-b"]),
+        ([_server("c", "b")], ["secret-b"]),
+        ([_server("c", "b"), _server("d", "a")], ["secret-b", "secret-a"]),
+        ([_server("a", "b")], ["secret-b"]),
+        ([_server("b", "a"), _server("a", "b")], ["secret-a", "secret-b"]),
+        ([_server("c", "b", enabled=False, tool_timeout_seconds=5)], ["secret-b"]),
+        ([_server("a", "new"), _server("b", "b")], ["secret-a", "secret-b"]),
+        ([_server("new", "new", "typed"), _server("b", "b")], ["typed", "secret-b"]),
+    ],
+    ids=[
+        "unchanged",
+        "reordered",
+        "removed",
+        "renamed",
+        "removed-and-renamed",
+        "both-renamed-and-reordered",
+        "removed-and-name-reused",
+        "names-swapped",
+        "renamed-with-switch-and-number",
+        "address-edited",
+        "added-with-its-own",
+    ],
+)
+async def test_a_masked_header_stays_with_its_server(
+    tmp_path, method: str, servers: list[dict[str, Any]], secrets: list[str]
+) -> None:
+    result, ctx = await _write_servers(tmp_path, method, servers)
+    assert result.error is None
+    assert [s.headers["Authorization"] for s in ctx.config.mcp.servers] == secrets
+    assert [s.name for s in ctx.config.mcp.servers] == [s["name"] for s in servers]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("method", ["config.patch", "config.set", "config.apply"])
+@pytest.mark.parametrize("servers", [[_server("c", "c")], [_server("c", "c"), _server("b", "b")]])
+async def test_a_masked_header_of_no_known_server_is_refused(
+    tmp_path, method: str, servers: list[dict[str, Any]]
+) -> None:
+    result, ctx = await _write_servers(tmp_path, method, servers)
+    assert result.error is not None
+    assert "enter it again" in result.error.message
+    assert "secret-" not in result.error.message
+    assert [s.name for s in ctx.config.mcp.servers] == ["a", "b"]
+
+
+async def _write_servers(tmp_path, method: str, servers: list[dict[str, Any]]):
+    ctx = _ctx(tmp_path)
+    ctx.config.mcp.servers = [MCPServerEntry(**entry) for entry in _SAVED]
+    if method == "config.patch":
+        params: dict[str, Any] = {"patches": {"mcp.servers": servers}}
+    elif method == "config.set":
+        params = {"path": "mcp.servers", "value": servers}
+    else:
+        payload = ctx.config.model_dump(mode="json")
+        payload["mcp"]["servers"] = servers
+        params = {"config": payload}
+    return await get_dispatcher().dispatch("w", method, params, ctx), ctx
