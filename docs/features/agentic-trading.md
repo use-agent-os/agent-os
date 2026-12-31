@@ -7,7 +7,7 @@ an unofficial API or paste credentials into a chat window.
 
 Three mechanisms provide it:
 
-- **MCP connections** — a featured Robinhood Trading preset in the Web UI, and
+- **MCP connections** — a Robinhood Trading preset in the Web UI, and
   any other MCP server you choose to add.
 - **Bundled skills** — trading, research, and liquidity skills installed with
   AgentOS and loaded only when a task needs them.
@@ -23,7 +23,7 @@ All three run behind the same approval and sandbox layers as every other tool.
 
 ## Robinhood Trading MCP
 
-The Web UI ships a featured preset for Robinhood Agentic Trading.
+The Web UI ships a preset for Robinhood Agentic Trading.
 
 | Setting | Value |
 | --- | --- |
@@ -31,9 +31,9 @@ The Web UI ships a featured preset for Robinhood Agentic Trading.
 | Transport | Streamable HTTP |
 | Authorization | Provider-hosted OAuth flow |
 
-Open **Settings › MCP**, select the Robinhood Trading preset, and save
-it. Saving opens the provider authorization flow and loads the server's tools
-without a gateway restart.
+Open **Settings › MCP**, choose **Add server**, pick **Robinhood agentic
+trading**, apply it and save. Then choose **Authorize** on its row: the provider
+authorization flow opens, and the server's tools load without a gateway restart.
 
 For scripted deployments, declare the same server in TOML:
 

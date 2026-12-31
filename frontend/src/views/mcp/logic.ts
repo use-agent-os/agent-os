@@ -1,10 +1,6 @@
 import { t, tPlural } from '@/i18n'
 import '@/i18n/en/mcp'
 
-export const ROBINHOOD_MCP_URL = 'https://agent.robinhood.com/mcp/trading'
-export const ROBINHOOD_HELP_URL =
-  'https://robinhood.com/us/en/support/articles/agentic-trading-overview/#ConnectyourAIagent'
-
 export type McpTransport = 'streamable_http' | 'sse' | 'stdio'
 
 export interface McpServerConfig {
@@ -75,14 +71,6 @@ export interface McpServerPresentation {
   label: string
   detail: string
   toolCount: number
-}
-
-export interface RobinhoodPresentation {
-  tone: 'connected' | 'authorization' | 'paused' | 'ready' | 'unavailable'
-  label: string
-  detail: string
-  tools: string
-  action: string
 }
 
 export function normalizeWorkspace(
@@ -230,68 +218,5 @@ export function serverPresentation(
     label: t('mcp.stateOffline'),
     detail: t('mcp.stateOfflineDetail'),
     toolCount,
-  }
-}
-
-export function robinhoodPresentation(
-  servers: McpServerConfig[],
-  statusByName: Record<string, McpServerStatus>,
-  enabled: boolean,
-  statusAvailable = true,
-): RobinhoodPresentation {
-  const server = servers.find((entry) => entry.url === ROBINHOOD_MCP_URL)
-  if (!server) {
-    return {
-      tone: 'ready',
-      label: t('mcp.rhReady'),
-      detail: t('mcp.rhReadyDetail'),
-      tools: t('mcp.rhReadyTools'),
-      action: t('mcp.rhReadyAction'),
-    }
-  }
-  const status = statusByName[server.name]
-  const toolCount = status?.tools?.length ?? 0
-  if (!enabled) {
-    return {
-      tone: 'paused',
-      label: t('mcp.rhPaused'),
-      detail: t('mcp.rhPausedDetail'),
-      tools: t('mcp.rhPausedTools'),
-      action: t('mcp.rhReviewAction'),
-    }
-  }
-  if (!statusAvailable) {
-    return {
-      tone: 'unavailable',
-      label: t('mcp.rhUnavailable'),
-      detail: t('mcp.rhUnavailableDetail'),
-      tools: t('mcp.rhUnavailableTools'),
-      action: t('mcp.rhReviewAction'),
-    }
-  }
-  if (status?.connected) {
-    return {
-      tone: 'connected',
-      label: t('mcp.rhConnected'),
-      detail: tPlural('mcp.rhConnectedDetail', toolCount),
-      tools: t('mcp.rhConnectedTools', { count: toolCount }),
-      action: t('mcp.rhManageAction'),
-    }
-  }
-  if (server.oauth && !status?.authenticated) {
-    return {
-      tone: 'authorization',
-      label: t('mcp.rhOauthRequired'),
-      detail: t('mcp.rhOauthDetail'),
-      tools: t('mcp.rhOauthTools'),
-      action: t('mcp.rhAuthorizeAction'),
-    }
-  }
-  return {
-    tone: 'ready',
-    label: t('mcp.rhReady'),
-    detail: t('mcp.rhSavedDetail'),
-    tools: t('mcp.rhReadyTools'),
-    action: t('mcp.rhReviewAction'),
   }
 }
