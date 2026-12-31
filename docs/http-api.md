@@ -420,11 +420,28 @@ counts too; `GET /v1/models` does not. Each key has its own count, kept in
 memory. Unset, a key has only the limits every client has: `[rate_limit]` and
 `max_concurrent_completions`.
 
+By default a key can continue any session these endpoints created, whichever
+client created it. `own_sessions = true` in an entry (`--own-sessions`) keeps
+the key to the sessions it created itself:
+
+- a session key of another client in `X-AgentOS-Session-Key` answers `400`
+  (`code: "invalid_session_key"`), also when the gateway token or a key without
+  the setting created it, or this key did before the setting was on;
+- the same `user` value from another client is another session.
+
+A key is known by its `name` here: a new key under the same name goes on with
+the sessions of the old one. The setting limits this key, not the others: the
+gateway token and keys without it can still continue its sessions, so set it on
+every key you want apart. It does not separate what the agent itself keeps
+between its sessions, such as its long-term memory and its workspace files;
+give each client an agent of its own (`agents`) for that.
+
+As with `agents`, a gateway older than `rate_limit_per_minute` or
+`own_sessions` refuses to load a config that uses it.
+
 A turn started with a key has the same limits as one started with the token,
 so a key runs agents' turns with their tools and your provider credentials:
-keep it as private as a password. Keys that reach the same
-agent reach the same sessions of it; a key does not separate one client's conversations from
-another's. Wrong keys count against the same lockout as wrong tokens
+keep it as private as a password. Wrong keys count against the same lockout as wrong tokens
 (`[auth.rate_limit]`), and a correct key does not clear that count. Keys work
 with `auth.mode = "token"` only; the other modes ignore them.
 
@@ -540,7 +557,8 @@ requests without the header and the agent's normal routing unchanged.
    `AGENTOS_SENSITIVE_PATHS_DISABLED` turns it off. A warning is logged when
    the file is read with a mode that lets anyone else read it. A file that is cut
    short is never silently replaced: requests with `user` get `503` until you
-   fix or delete it. Every client sending the same `user` shares that session;
+   fix or delete it. Every client sending the same `user` shares that session
+   (a key with `own_sessions` has its own);
    deleting the file starts every `user` afresh. Echoed in
    `X-AgentOS-Session-Key`.
 3. Neither — a throwaway session, deleted (with its task records) once the

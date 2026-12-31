@@ -6,6 +6,7 @@ there than the gateway token does, and is refused like a wrong token elsewhere.
 
 from __future__ import annotations
 
+import asyncio
 import json
 import tomllib
 from collections.abc import AsyncIterator
@@ -31,6 +32,7 @@ from agentos.gateway.auth_rate_limit import TOKEN_SCOPE
 from agentos.gateway.config import GatewayConfig, GatewayHttpConfig
 from agentos.gateway.config_commit import pending_restart_metadata, reload_config_from_disk
 from agentos.gateway.inbound_hooks import HookGuards
+from agentos.gateway.openai_compat import may_continue_session
 from agentos.gateway.rpc_config import _restore_redacted_values
 from agentos.redact import redact_terminal_output
 from agentos.session.storage import SessionStorage
@@ -212,7 +214,7 @@ def test_keys_do_not_make_an_open_gateway_acceptable() -> None:
 
 # ── The agents a key is for ──────────────────────────────────────────────────
 
-LIMITED = {**ENTRY, "agents": ["helper"], "rate_limit_per_minute": 5}
+LIMITED = {**ENTRY, "agents": ["helper"], "rate_limit_per_minute": 5, "own_sessions": True}
 
 
 def _limit(gw: SimpleNamespace, *agents: str) -> None:
@@ -396,6 +398,105 @@ def test_a_bad_rate_is_a_config_error(limit: Any) -> None:
         )
 
 
+# ── The sessions of a key ────────────────────────────────────────────────────
+
+
+def _own(gw: SimpleNamespace, laptop: bool | None, other: bool | None = None) -> None:
+    entries = [
+        {**ENTRY, "own_sessions": laptop},
+        {"name": "other", "key_hash": OTHER_HASH, "own_sessions": other},
+    ]
+    gw.config.gateway.http = GatewayHttpConfig(chat_completions=True, api_keys=entries)
+
+
+async def _in_session(gw: SimpleNamespace, credential: str, name: str) -> httpx.Response:
+    headers = {**_bearer(credential), "x-agentos-session-key": f"agent:main:openai-{name}"}
+    return await gw.client.post("/v1/chat/completions", json=_body(), headers=headers)
+
+
+@pytest.mark.parametrize("off", [None, False])
+async def test_keys_share_their_sessions_by_default(gw: SimpleNamespace, off: bool | None) -> None:
+    _own(gw, off, off)
+    for credential in (KEY, OTHER_KEY, TOKEN):
+        assert (await _in_session(gw, credential, "notes")).status_code == 200
+        assert (await _ask(gw, credential, user="alice")).status_code == 200
+    assert len({call["session_key"] for call in gw.model.calls}) == 2
+    node = await gw.storage.get_session("agent:main:openai-notes")
+    assert node is not None and node.origin == {"kind": "openai"}
+
+
+async def test_a_key_kept_to_its_own_sessions_continues_only_those(gw: SimpleNamespace) -> None:
+    # One made with this very key before the setting was on does not say so.
+    for credential, name in ((TOKEN, "token"), (OTHER_KEY, "other"), (KEY, "before")):
+        assert (await _in_session(gw, credential, name)).status_code == 200
+    _own(gw, True)
+    calls = len(gw.model.calls)
+    for name in ("token", "other", "before"):
+        refused = await _in_session(gw, KEY, name)
+        assert refused.status_code == 400
+        assert refused.json()["error"]["code"] == "invalid_session_key"
+    assert len(gw.model.calls) == calls
+
+    for _ in range(2):
+        assert (await _in_session(gw, KEY, "mine")).status_code == 200
+    # The setting is this key's: callers without it reach what they did before.
+    for credential in (TOKEN, OTHER_KEY):
+        assert (await _in_session(gw, credential, "mine")).status_code == 200
+    _own(gw, True, True)
+    assert (await _in_session(gw, OTHER_KEY, "mine")).status_code == 400
+
+
+async def test_the_same_user_from_another_client_is_another_session(gw: SimpleNamespace) -> None:
+    _own(gw, True, True)
+    keys = {}
+    for credential in (KEY, OTHER_KEY, TOKEN):
+        answers = [await _ask(gw, credential, user="alice") for _ in range(2)]
+        assert [answer.status_code for answer in answers] == [200, 200]
+        [keys[credential]] = {answer.headers["x-agentos-session-key"] for answer in answers}
+    assert len(set(keys.values())) == 3
+    # The echoed key goes back in the header, for the client it was given to.
+    for credential, status in ((KEY, 200), (OTHER_KEY, 400)):
+        name = keys[KEY].removeprefix("agent:main:openai-")
+        assert (await _in_session(gw, credential, name)).status_code == status
+
+
+async def test_two_clients_naming_a_new_session_at_once_do_not_share_it(
+    gw: SimpleNamespace,
+) -> None:
+    _own(gw, True, True)
+    answers = await asyncio.gather(
+        *(_in_session(gw, credential, "new") for credential in (KEY, OTHER_KEY))
+    )
+    assert sorted(answer.status_code for answer in answers) == [200, 400]
+    assert len(gw.model.calls) == 1
+
+
+async def test_a_throwaway_session_of_such_a_key_is_deleted_and_swept(
+    gw: SimpleNamespace,
+) -> None:
+    _own(gw, True)
+    origins = []
+    create = gw.manager.get_or_create
+
+    async def created(**kwargs: Any) -> Any:
+        origins.append(kwargs["origin"])
+        return await create(**kwargs)
+
+    gw.manager.get_or_create = created
+    assert (await _ask(gw, KEY)).status_code == 200
+    # The mark the startup sweep looks for.
+    assert origins[0] == {"kind": "openai"}
+    assert await gw.storage.list_sessions() == []
+
+
+@pytest.mark.parametrize(
+    "origin", [None, {}, {"kind": "acp"}, {"kind": "openai", "x": 1}, {"api_key": "laptop"}]
+)
+def test_a_session_made_elsewhere_is_nobodys_to_continue(origin: Any) -> None:
+    assert not may_continue_session(origin, None)
+    assert not may_continue_session(origin, "laptop")
+
+
 # ── Lockout ──────────────────────────────────────────────────────────────────
 
 
@@ -444,6 +545,7 @@ async def test_a_working_key_does_not_reset_the_count(gw: SimpleNamespace) -> No
         [{**ENTRY, "agents": KEY}],
         [{**ENTRY, "agents": [{"id": KEY}]}],
         [{**ENTRY, "rate_limit_per_minute": KEY}],
+        [{**ENTRY, "own_sessions": KEY}],
         [{"name": "a b", "key_hash": KEY_HASH}],
         [{"name": KEY + " ", "key_hash": KEY_HASH}],
         [KEY],
@@ -463,7 +565,7 @@ def test_hashes_are_redacted_in_config_reads_and_survive_a_write_back() -> None:
     public = config.to_public_dict()
     assert KEY_HASH not in json.dumps(public, default=str)
     shown = public["gateway"]["http"]["api_keys"]
-    unset = {"agents": None, "rate_limit_per_minute": None}
+    unset = {"agents": None, "rate_limit_per_minute": None, "own_sessions": None}
     assert shown[0] == {"name": "laptop", "key_hash": "[redacted]", **unset}
     # Written back in another order, each name keeps its own hash.
     restored, _ = _restore_redacted_values(
@@ -547,6 +649,10 @@ def test_the_cli_makes_a_key_and_the_entry_that_admits_it() -> None:
     assert "agents" not in made
     refused = runner.invoke(cli, ["gateway", "api-key", "laptop", "--agent", "A b"])
     assert refused.exit_code == 2 and "--agent" in refused.output and "aosk_" not in refused.output
+
+    text = runner.invoke(cli, ["gateway", "api-key", "laptop", "--own-sessions"]).stdout
+    entry = tomllib.loads(text[text.index("[[gateway") :])["gateway"]["http"]["api_keys"][0]
+    assert entry["own_sessions"] is True and entry.keys() == {"name", "key_hash", "own_sessions"}
 
     limited = ["gateway", "api-key", "laptop", "--rate-limit", "10"]
     text = runner.invoke(cli, limited).stdout

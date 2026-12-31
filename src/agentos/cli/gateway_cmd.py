@@ -1050,6 +1050,7 @@ def make_api_key(
     json_output: bool,
     agents: list[str] | None = None,
     rate_limit: int | None = None,
+    own_sessions: bool = False,
 ) -> None:
     """Print a new API key, once, and the entry that lets it in. Writes nothing."""
     from pydantic import ValidationError
@@ -1064,6 +1065,7 @@ def make_api_key(
             key_hash=key_hash,
             agents=agents or None,
             rate_limit_per_minute=rate_limit,
+            own_sessions=own_sessions or None,
         )
     except ValidationError as exc:
         about_agents = exc.errors()[0]["loc"][0] == "agents"
@@ -1090,3 +1092,5 @@ def make_api_key(
         typer.echo(f"agents = {json.dumps(entry.agents)}")
     if entry.rate_limit_per_minute is not None:
         typer.echo(f"rate_limit_per_minute = {entry.rate_limit_per_minute}")
+    if entry.own_sessions:
+        typer.echo("own_sessions = true")

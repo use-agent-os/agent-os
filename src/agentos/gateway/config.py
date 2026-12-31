@@ -3112,7 +3112,7 @@ class GatewayApiKeyConfig(BaseModel):
     ``agents`` limits the key to those agent ids; unset allows every agent. An
     id no enabled agent has opens nothing. ``rate_limit_per_minute`` caps the
     completion requests made with the key; unset, only the limits every client
-    has apply.
+    has apply. ``own_sessions`` keeps the key to the sessions it created itself.
     """
 
     model_config = ConfigDict(extra="forbid")
@@ -3121,6 +3121,9 @@ class GatewayApiKeyConfig(BaseModel):
     key_hash: str
     agents: list[str] | None = None
     rate_limit_per_minute: int | None = Field(default=None, ge=1)
+    # ``None``, not ``False``: an unset field is left out of a written config, so
+    # the release before it still loads the file.
+    own_sessions: bool | None = None
 
     @field_validator("agents")
     @classmethod
