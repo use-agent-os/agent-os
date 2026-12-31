@@ -45,34 +45,31 @@ const WORK: Record<string, (text: string) => unknown> = {
   ],
 }
 
-/** The best of a few runs, each often enough to be measured. */
-function cost(work: (text: string) => unknown, text: string): number {
-  let best = Infinity
-  let times = 1
-  for (let run = 0; run < 5; run += 1) {
+/** The best of three runs, in milliseconds. */
+function cost(work: () => unknown): number {
+  const runs = [0, 0, 0].map(() => {
     const start = performance.now()
-    for (let i = 0; i < times; i += 1) work(text)
-    const took = performance.now() - start
-    best = Math.min(best, took / times)
-    if (took < 2) times *= 4
-  }
-  return best
+    work()
+    return performance.now() - start
+  })
+  return Math.min(...runs)
 }
 
+const EACH = Object.keys(TEXTS).flatMap((name) => Object.keys(WORK).map((w) => [name, w] as const))
+
 describe('a text that somebody else chose', () => {
-  // Four times as long may take four times as long, not sixteen times.
-  it.each(
-    Object.keys(TEXTS).flatMap((name) => Object.keys(WORK).map((work) => [name, work] as const)),
-  )('of %s costs its length: %s', (name, work) => {
-    // looksSecret looks at 8,000 characters at most.
-    for (const n of work === 'looksSecret' ? [1990, 25_000] : [25_000]) {
-      // A machine that is busy elsewhere may spoil a run or two, not all of them.
-      let growth = Infinity
-      for (let run = 0; run < 6 && growth >= 10; run += 1) {
-        const [one, four] = [n, 4 * n].map((length) => cost(WORK[work]!, TEXTS[name]!(length)))
-        growth = four! / Math.max(one!, 0.02)
-      }
-      expect(growth).toBeLessThan(10)
-    }
+  // These take a few milliseconds at most. A pattern that tries the same characters again
+  // takes seconds.
+  it.each(EACH)('of %s and 100,000 characters takes no time: %s', (name, work) => {
+    const text = TEXTS[name]!(100_000)
+    expect(cost(() => WORK[work]!(text))).toBeLessThan(250)
+  })
+
+  // Longer ones it does not look at, so its patterns are measured below its limit: well
+  // under a millisecond, and 10 to 25 with one that tries again.
+  it.each(Object.keys(TEXTS))('of %s, as long as a secret may be, takes no time', (name) => {
+    const text = TEXTS[name]!(7990)
+    expect(text.length).toBeLessThanOrEqual(8000)
+    expect(cost(() => looksSecret(text))).toBeLessThan(5)
   })
 })
