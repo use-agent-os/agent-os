@@ -342,6 +342,7 @@ async def test_a_retired_launcher_copy_never_broadcasts_unapproved(
     assert "POOLSFUN_PRIVATE_KEY" in result["message"]
 
 
+@pytest.mark.skipif(os.name == "nt", reason="the shell form below is POSIX sh")
 @pytest.mark.parametrize("script", ["pools_read.py", "pools_write.py"])
 async def test_a_retired_launcher_copy_still_runs_without_the_key(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, script: str
