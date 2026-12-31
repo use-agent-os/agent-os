@@ -684,9 +684,8 @@ read proposals but not decide them, and Settings › Agents is read-only ("Unloc
 approvals to edit agents"; so is creating an agent from the new-session dialog,
 which says so too).
 **One** dialog, **Unlock approvals**, unlocks all of it. These open it: **Unlock** in
-Settings › Approvals and
-Settings › Agents, on a setup request and beside **Undo**, and **Unlock this browser**
-in [GitHub](#github). The dialog closes by itself once the gateway knows this browser is
+Settings › Agents and Settings › Approvals, on a setup request and beside **Undo**, and
+**Unlock this browser** in [GitHub](#github). The dialog closes by itself once the gateway knows this browser is
 yours, and the keyboard goes on where you opened it. Two ways in:
 
 - Run `agentos console --unlock` in your own terminal and copy the link it prints
