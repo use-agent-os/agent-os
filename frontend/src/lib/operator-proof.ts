@@ -81,6 +81,11 @@ export function proofAllowedFor(wsUrl: string, page: { protocol: string; host: s
   return u.protocol === 'ws:' && LOOPBACK.test(u.hostname)
 }
 
+// While the gateway has not answered to a secret that was just pasted, that is presented
+// alone: else a remembered proof could be what was accepted.
+let secretAlone = false
+export const presentSecretAlone = (alone: boolean): void => void (secretAlone = alone)
+
 /**
  * The extra handshake credentials for `wsUrl`. The rule: a handshake presents what this
  * browser holds NOW, and only to the console's own gateway. So `connect()` is given this
@@ -93,7 +98,7 @@ export function operatorAuthFor(
 ): Record<string, string> | null {
   if (!proofAllowedFor(wsUrl, page)) return null
   const operatorSecret = readOperatorSecret()
-  const operatorProof = readOperatorProof()
+  const operatorProof = operatorSecret && secretAlone ? null : readOperatorProof()
   if (!operatorSecret && !operatorProof) return null
   return {
     ...(operatorSecret ? { operatorSecret } : {}),

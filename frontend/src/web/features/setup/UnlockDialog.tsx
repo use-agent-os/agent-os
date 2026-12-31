@@ -8,7 +8,6 @@ import {
   reauthenticate,
   readOperatorProof,
   readOperatorSecret,
-  storeOperatorProof,
   storeOperatorSecret,
 } from '@/lib/operator-proof'
 import { useOperatorStanding } from '@/lib/operator-standing'
@@ -121,8 +120,6 @@ export function UnlockDialog() {
     e.preventDefault()
     const secret = value.trim()
     if (!secret) return
-    // The gateway just refused what this browser had remembered: it makes room for the new one.
-    if (state === 'rejected' && standing.via === 'unbound') storeOperatorProof(null)
     storeOperatorSecret(secret)
     // What became of a link is over with this.
     useOperatorStanding.setState({ linkInvalid: false, linkUnusable: false })

@@ -684,6 +684,7 @@ read proposals but not decide them, and Settings › Agents is read-only ("Unloc
 approvals to edit agents"; so is creating an agent from the new-session dialog,
 which says so too).
 **One** dialog, **Unlock approvals**, unlocks all of it. These open it: **Unlock** in
+Settings › Approvals and
 Settings › Agents, on a setup request and beside **Undo**, and **Unlock this browser**
 in [GitHub](#github). The dialog closes by itself once the gateway knows this browser is
 yours, and the keyboard goes on where you opened it. Two ways in:
@@ -703,11 +704,14 @@ yours, and the keyboard goes on where you opened it. Two ways in:
   connected to another gateway, the dialog opens by itself, once, and says so.
 - Or paste the gateway's owner secret (the file `wallets/operator.secret` in the
   state folder) into the dialog. Once the gateway accepts it, the console trades it for the
-  same remembered proof and drops the secret, which changes at every gateway restart. If
-  that fails, only this tab is unlocked, until it is closed or the gateway restarts.
+  same remembered proof and drops the secret, which changes at every gateway restart. The
+  new proof takes the place of an older one, which the gateway then forgets; a secret that
+  is refused changes nothing. If the trade fails, only this tab is unlocked, until it is
+  closed or the gateway restarts.
 
 Both go only in the WebSocket handshake, and only to the gateway the console is served
-from (a loopback or `wss` URL on the page's own host and port; never a gateway address
+from. Each handshake carries what the browser holds then, also when a tab connects again
+by itself (the gateway's address is a loopback or `wss` URL on the page's own host and port; never one
 you typed into Settings). While an agent runs a command the gateway will not trust
 the connection ("An agent command is running"): try again when it finishes. A proof the
 gateway no longer knows (forgotten, expired, or `--lock-all`) is refused: the browser is

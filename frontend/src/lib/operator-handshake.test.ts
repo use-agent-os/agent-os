@@ -2,6 +2,8 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { connectWithOperatorProof } from './operator-connect'
 import { connectUnlocked } from './operator-fragment'
 import {
+  readOperatorProof,
+  readOperatorSecret,
   reauthenticate,
   storeOperatorProof,
   storeOperatorSecret,
@@ -132,5 +134,105 @@ describe('a handshake presents what the browser holds then', () => {
     expect(challenge()).toEqual({ token: 'its-token' })
     reauthenticate(rpc)
     expect(challenge()).toBeUndefined()
+  })
+})
+
+describe('a pasted secret beside a stored proof', () => {
+  it('is presented alone until it is answered, and costs nothing when it is refused', async () => {
+    storeOperatorProof('good')
+    connectWithOperatorProof(rpc, OWN, null)
+    expect(challenge()).toEqual({ operatorProof: 'good' })
+    welcome(false, 'window')
+    paste('typo')
+    expect(challenge()).toEqual({ operatorSecret: 'typo' })
+    // Not an answer yet: an agent command runs.
+    welcome(false, 'window')
+    reauthenticate(rpc)
+    expect(challenge()).toEqual({ operatorSecret: 'typo' })
+    welcome(false)
+    expect(readOperatorProof()).toBe('good')
+    await drop()
+    expect(challenge()).toEqual({ operatorSecret: 'typo', operatorProof: 'good' })
+    welcome(true)
+    // That was the proof, not the secret: nothing to trade.
+    await vi.advanceTimersByTimeAsync(100)
+    expect(socket().sent.map((f) => f.method)).not.toContain('operator.session.remember')
+  })
+
+  it('replaces the proof when it is accepted, and has the gateway forget the old one', async () => {
+    storeOperatorProof('expired')
+    connectWithOperatorProof(rpc, OWN, null)
+    challenge()
+    welcome(false, 'window')
+    paste('s3cret')
+    challenge()
+    welcome(false, 'window')
+    reauthenticate(rpc)
+    challenge()
+    welcome(true)
+    await answer('operator.session.remember', { proof: 'p-2' })
+    expect([readOperatorProof(), readOperatorSecret()]).toEqual(['p-2', null])
+    const revoke = socket().sent.find((f) => f.method === 'operator.session.revoke')!
+    expect(revoke.params).toEqual({ proof: 'expired' })
+    // The gateway may not know it any more: that changes nothing.
+    socket().say({ type: 'res', id: revoke.id, ok: false, error: { code: 'X', message: 'no' } })
+    await vi.advanceTimersByTimeAsync(0)
+    expect(readOperatorProof()).toBe('p-2')
+  })
+
+  it.each([{}, { proof: '' }, { proof: 7 }, null])(
+    'keeps both when the answer names no proof: %j',
+    async (payload) => {
+      storeOperatorProof('older')
+      connectWithOperatorProof(rpc, OWN, null)
+      paste('s3cret')
+      challenge()
+      welcome(true)
+      await answer('operator.session.remember', payload)
+      expect([readOperatorProof(), readOperatorSecret()]).toEqual(['older', 's3cret'])
+      expect(socket().sent.map((f) => f.method)).not.toContain('operator.session.revoke')
+    },
+  )
+
+  it('is traded once when it was pasted twice, and not again after a trade that failed', async () => {
+    connectWithOperatorProof(rpc, OWN, null)
+    paste('typo')
+    paste('s3cret')
+    challenge()
+    welcome(true)
+    await answer('operator.session.remember', null)
+    await drop()
+    challenge()
+    welcome(true)
+    await vi.advanceTimersByTimeAsync(100)
+    const sent = Socket.all.flatMap((s) => s.sent.map((f) => f.method))
+    expect(sent.filter((method) => method === 'operator.session.remember')).toHaveLength(1)
+  })
+
+  it('is never traded with another gateway, nor later with its own', async () => {
+    connectWithOperatorProof(rpc, OWN, null)
+    paste('s3cret')
+    challenge()
+    welcome(false, 'window')
+    connectWithOperatorProof(rpc, 'ws://10.9.8.7:18791/ws', null)
+    expect(challenge()).toBeUndefined()
+    welcome(true)
+    await vi.advanceTimersByTimeAsync(100)
+    connectWithOperatorProof(rpc, OWN, null)
+    expect(challenge()).toEqual({ operatorSecret: 's3cret' })
+    welcome(true)
+    await vi.advanceTimersByTimeAsync(100)
+    const methods = Socket.all.flatMap((s) => s.sent.map((f) => f.method))
+    expect(methods).not.toContain('operator.session.remember')
+    expect([readOperatorProof(), readOperatorSecret()]).toEqual([null, 's3cret'])
+  })
+
+  it('waits for nothing on a gateway that is not the console’s own', async () => {
+    connectWithOperatorProof(rpc, 'ws://10.9.8.7:18791/ws', null)
+    paste('s3cret')
+    expect(challenge()).toBeUndefined()
+    welcome(true)
+    await vi.advanceTimersByTimeAsync(100)
+    expect(socket().sent.map((f) => f.method)).toEqual(['connect'])
   })
 })

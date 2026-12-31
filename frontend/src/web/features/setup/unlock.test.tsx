@@ -355,14 +355,19 @@ describe('a pasted secret', () => {
     expect(at.signedCalls).toEqual([])
   })
 
-  it('takes the place of a proof that the gateway refused', async () => {
-    storeOperatorProof('old')
+  it('leaves a stored proof alone until it is accepted itself', async () => {
+    storeOperatorProof('of-another-tab')
     noteOperatorHello(hello(REFUSED))
-    const at = remembers()
-    await paste(at)
-    expect(at.reauthCalls).toEqual([{ operatorSecret: 's3cret' }])
+    const at = remembers().handle('operator.session.revoke', { revoked: false })
+    await paste(at, 'typo')
+    expect(at.reauthCalls).toEqual([{ operatorSecret: 'typo' }])
+    say(REFUSED)
+    await screen.findByRole('alert')
+    expect(readOperatorProof()).toBe('of-another-tab')
+    await userEvent.type(screen.getByLabelText('Owner secret'), 's3cret{Enter}')
     say(PROVED)
     await waitFor(() => expect(readOperatorProof()).toBe('p-1'))
+    expect(at.callsTo('operator.session.revoke')).toEqual([{ proof: 'of-another-tab' }])
   })
 })
 

@@ -5,6 +5,8 @@
  * stored proof (`operator-proof.ts`).
  */
 import {
+  presentSecretAlone,
+  proofAllowedFor,
   readOperatorProof,
   readOperatorSecret,
   storeOperatorProof,
@@ -58,9 +60,13 @@ export function browserLabel(ua: string = navigator.userAgent, platform = ''): s
  * The console was unlocked with the pasted secret: exchange it for a proof the
  * gateway remembers, keep that, and drop the secret (it rotates at every boot).
  * Returns whether the browser is now remembered.
+ *
+ * The rule: the stored proof changes only when the gateway said something about THAT
+ * proof, or gave a new one. So an older one stays until the new one is there; then the
+ * gateway is asked to forget it, else its list would name a browser that is no more.
  */
-export async function rememberThisBrowser(rpc: RememberRpc): Promise<boolean> {
-  if (!readOperatorSecret() || readOperatorProof()) return false
+export async function rememberThisBrowser(rpc: Pick<WsRpcClient, 'call'>): Promise<boolean> {
+  if (!readOperatorSecret()) return false
   // A paired browser would have to sign this, and nobody tapped anything:
   // a signing sheet that opens by itself is not shown. Its passkey is its
   // standing; it needs no remembered proof.
@@ -70,31 +76,42 @@ export async function rememberThisBrowser(rpc: RememberRpc): Promise<boolean> {
       label: browserLabel(),
     })
     if (typeof res?.proof !== 'string' || !res.proof) return false
+    const old = readOperatorProof()
     storeOperatorProof(res.proof)
     storeOperatorSecret(null)
+    if (old) void rpc.call('operator.session.revoke', { proof: old }).catch(() => undefined)
     return true
   } catch {
     return false
   }
 }
 
-let pasted: (() => void) | null = null
+let endWait: (() => void) | null = null
 
 /**
- * A secret was just pasted: once the gateway accepts it, trade it (`rememberThisBrowser`),
- * one time. It waits outside of the form, which is gone when the answer is there. A refused
- * secret is never traded, and nothing is tried again when the trade fails: the browser is
- * then unlocked for this tab only.
+ * A secret was just pasted for the gateway *rpc* is connected to: it is presented alone,
+ * and once that gateway accepts it, it is traded (`rememberThisBrowser`), one time. This
+ * waits outside of the form, which is gone when the answer is there. It ends with a
+ * refusal, and with the first word of another gateway, which is never asked for the trade.
+ * Nothing is tried again when the trade fails: the browser is then unlocked for this tab only.
  */
-export function rememberOnceAccepted(rpc: RememberRpc): void {
-  pasted?.()
-  pasted = useOperatorStanding.subscribe((standing) => {
+export function rememberOnceAccepted(rpc: Pick<WsRpcClient, 'call' | 'currentUrl'>): void {
+  endWait?.()
+  const url = rpc.currentUrl
+  if (!proofAllowedFor(url, location)) return
+  presentSecretAlone(true)
+  const off = useOperatorStanding.subscribe((standing) => {
+    const here = rpc.currentUrl === url
     const state = unlockState(standing)
-    if (state !== 'proved' && state !== 'rejected') return
-    pasted?.()
-    pasted = null
-    if (state === 'proved') void rememberThisBrowser(rpc)
+    if (here && state !== 'proved' && state !== 'rejected') return
+    endWait?.()
+    if (here && state === 'proved') void rememberThisBrowser(rpc)
   })
+  endWait = () => {
+    off()
+    presentSecretAlone(false)
+    endWait = null
+  }
 }
 
 export interface RememberedList {
@@ -110,11 +127,13 @@ export async function listRemembered(rpc: RememberRpc): Promise<RememberedList> 
   return { sessions: res?.sessions ?? [], lifetimeDays: res?.lifetimeDays ?? 30 }
 }
 
-/** Forget one browser by id. Forgetting this one also drops its stored proof. */
+/** Forget one browser by id. Forgetting this one also drops what it holds, so that it is locked. */
 export async function forgetRemembered(
   rpc: RememberRpc,
   browser: RememberedBrowser,
 ): Promise<void> {
   await rpc.call('operator.session.forget', { id: browser.id })
-  if (browser.current) storeOperatorProof(null)
+  if (!browser.current) return
+  storeOperatorProof(null)
+  storeOperatorSecret(null)
 }

@@ -44,6 +44,9 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 - **Web console: pasting the owner secret unlocks a browser once, as documented.** The
   console kept the secret for the tab and never traded it, so the next tab was locked
   again. It now trades it for the remembered proof that an unlock link gives, and drops it.
+- **Web console: an open tab stays unlocked when the gateway restarts.** It connected
+  again with what it had when it was loaded, so a tab that was unlocked since then, by a
+  link or a secret, was locked. It now presents what the browser holds at that moment.
 - **Trading: bridges through Across work again.** Across replaced the contract that
   takes its deposits, and the AgentOS DEX now names it by a new id. The engine still
   expected the old one, so a bridge that Across served was refused before anything was
