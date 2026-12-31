@@ -3109,12 +3109,32 @@ class GatewayApiKeyConfig(BaseModel):
     """One API key (``[[gateway.http.api_keys]]``): a name to know it by, and its hash.
 
     ``agentos gateway api-key <name>`` makes a key and prints the entry.
+    ``agents`` limits the key to those agent ids; unset allows every agent. An
+    id no enabled agent has opens nothing.
     """
 
     model_config = ConfigDict(extra="forbid")
 
     name: str = Field(pattern=r"^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$")
     key_hash: str
+    agents: list[str] | None = None
+
+    @field_validator("agents")
+    @classmethod
+    def _validate_agents(cls, value: list[str] | None) -> list[str] | None:
+        from agentos.gateway.api_keys import AGENT_ID_RE
+
+        if value is None:
+            return None
+        if not value:
+            raise ValueError("must name at least one agent; leave it out to allow every agent")
+        if not all(AGENT_ID_RE.fullmatch(agent) for agent in value):
+            raise ValueError(
+                "must be agent ids: 1 to 64 lowercase letters, digits, '-' and '_' "
+                "(helper, not agentos/helper)"
+            )
+        # ``default`` is another name for ``main``, as in a request's ``model``.
+        return list(dict.fromkeys("main" if agent == "default" else agent for agent in value))
 
     @field_validator("key_hash")
     @classmethod
@@ -3135,7 +3155,8 @@ class GatewayHttpConfig(BaseModel):
     ``chat_completions`` registers ``GET /v1/models`` and ``POST
     /v1/chat/completions`` at startup (off by default; ``gateway.openai_compat``).
     The gateway token then drives every agent through them, and so does each of
-    ``api_keys``, which is good for nothing else. ``max_body_bytes``
+    ``api_keys``, which is good for nothing else, unless the key's ``agents``
+    names the ones it may use. ``max_body_bytes``
     caps a request body, declared or chunked; ``read_timeout_s`` is how long
     the body may take to arrive (not how long the turn may run);
     ``max_concurrent_completions`` is how many completion requests may be in

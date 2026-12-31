@@ -118,9 +118,11 @@ For the [OpenAI-compatible API](http-api.md), set `model_override_allowlist`
 in `[gateway.http]` to restrict `X-AgentOS-Model` to exact provider model IDs.
 Omit it to allow all listed models or use `[]` to disable header overrides.
 
-`agentos gateway api-key <name> [--json]` makes an API key for those
+`agentos gateway api-key <name> [--agent <id>] [--json]` makes an API key for those
 endpoints: it prints the key once and the `[[gateway.http.api_keys]]` entry
 (name and hash) to add to the gateway's config, and writes nothing itself.
+`--agent` (repeatable) limits the key to those agents; without it the key reaches
+every agent.
 Apply the entry with `agentos config reload`.
 
 `agentos gateway status` (and `--json`) reports **both** the installed CLI

@@ -391,10 +391,31 @@ already running finishes. Until the reload the edit is held and the old list
 stays in force. The list is an owner-only setting, and config reads show each
 hash as `[redacted]`.
 
+By default a key reaches every agent. To limit it, name the agents:
+
+```toml
+[[gateway.http.api_keys]]
+name = "laptop"
+key_hash = "sha256:<64 hex digits>"
+agents = ["researcher"]
+```
+
+`agentos gateway api-key laptop --agent researcher` prints the entry with that
+line (repeat `--agent` for more). `GET /v1/models` then lists only those
+agents, and any other agent answers the same `404 model_not_found` as one that
+does not exist. `main` is the default agent, so `model: "agentos"` works only
+with `"main"` in the list. An empty list or a malformed id is a config error;
+an id no enabled agent has opens nothing. A gateway older than this setting
+refuses to load a config that uses it.
+
+The limit is on the agent a request names. It does not limit what that agent
+does in its turn: its tools, the provider credentials it runs on, and the other
+agents it may delegate to (`subagents.allow_agents`) stay as they are.
+
 A turn started with a key has the same limits as one started with the token,
-so a key still runs any agent's turns with that agent's tools and your
-provider credentials: keep it as private as a password. Every key reaches the
-same sessions; it does not separate one client's conversations from
+so a key runs agents' turns with their tools and your provider credentials:
+keep it as private as a password. Keys that reach the same
+agent reach the same sessions of it; a key does not separate one client's conversations from
 another's. Wrong keys count against the same lockout as wrong tokens
 (`[auth.rate_limit]`), and a correct key does not clear that count. Keys work
 with `auth.mode = "token"` only; the other modes ignore them.
