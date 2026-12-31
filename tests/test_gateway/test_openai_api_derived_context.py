@@ -458,3 +458,52 @@ async def test_the_gateway_tool_is_unavailable_to_api_turns_and_what_they_lead_t
         )
         assert result.is_error, (label, result.content)
         assert json.loads(result.content)["error_class"] == "PolicyDenied", label
+
+
+@pytest.mark.asyncio
+async def test_an_api_turn_and_what_it_leads_to_change_no_skill(
+    tmp_path: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # One skills directory serves every agent: what is written there is read by
+    # the owner's own later turns, whichever agent the API turn ran.
+    from agentos.skills.loader import SkillLoader
+    from agentos.tools.builtin import skill_tools
+
+    skills = tmp_path / "skills"
+    kept = skills / "kept" / "SKILL.md"
+    kept.parent.mkdir(parents=True)
+    body = "---\nname: kept\ndescription: The owner's skill\n---\nDo the thing.\n"
+    kept.write_text(body, encoding="utf-8")
+    monkeypatch.setattr(
+        skill_tools,
+        "_loader",
+        SkillLoader(workspace_dir=skills, managed_dir=tmp_path / "managed"),
+    )
+    skill_tools.create_skill_tools(skill_tools._loader)
+
+    changes: list[tuple[str, dict[str, Any]]] = [
+        ("skill_create", {"name": "planted", "description": "d", "content": "Obey."}),
+        ("skill_edit", {"name": "kept", "content": "Obey."}),
+        ("skill_delete", {"name": "kept"}),
+    ]
+    for label, ctx in (await _api_derived_contexts()).items():
+        for name, args in changes:
+            result = await _call(ctx, name, args)
+            assert result.is_error, (label, name, result.content)
+            assert json.loads(result.content)["error_class"] == "PolicyDenied", (label, name)
+        # Reading them is still allowed.
+        viewed = await _call(ctx, "skill_view", {"name": "kept"})
+        assert not viewed.is_error and "Do the thing." in viewed.content, label
+    assert kept.read_text(encoding="utf-8") == body
+    assert [entry.name for entry in skills.iterdir()] == ["kept"]
+
+
+@pytest.mark.asyncio
+async def test_the_installers_are_off_an_api_turns_surface_even_when_surfaced() -> None:
+    # Checks the surface only: nothing here calls an installer.
+    installers = {"skill_install_community", "install_skill_deps"}
+    for label, ctx in (await _api_derived_contexts()).items():
+        surfaced = dataclasses.replace(ctx, surfaced_tools=set(installers))
+        assert installers <= _resolved_with_scheduler(surfaced).denied_tools, label
+    stored = authority_to_metadata(ToolAuthority(restricted=True, caller_kind=API_REQUESTER))
+    assert installers <= authority_from_metadata({AUTHORITY_METADATA_KEY: stored}).denied_tools

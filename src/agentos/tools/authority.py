@@ -91,7 +91,21 @@ OWNER_DM_REQUESTER = "owner_dm"
 #: Denied to every API turn and to work derived from it (wakes/subagents).
 #: Keep this in the tools layer so authority restore can enforce current API
 #: restrictions without importing from gateway.
-API_DENIED_TOOLS = frozenset({"cron", "acp", "gateway", "node"})
+#: The skill tools change what every agent's later turns are told to do (one
+#: skills directory serves all agents) or install packages on the host.
+API_DENIED_TOOLS = frozenset(
+    {
+        "cron",
+        "acp",
+        "gateway",
+        "node",
+        "skill_create",
+        "skill_edit",
+        "skill_delete",
+        "skill_install_community",
+        "install_skill_deps",
+    }
+)
 _OPERATOR_CALLER_VALUES: frozenset[str] = frozenset(
     {*(kind.value for kind in _OPERATOR_CALLERS), OWNER_DM_REQUESTER}
 )
