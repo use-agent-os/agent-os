@@ -163,8 +163,14 @@ async def test_a_failed_sign_in_is_said_without_its_secrets(
 async def test_the_log_of_a_failed_connection_has_no_secrets(
     ctx: RpcContext, monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    import structlog
     from structlog.testing import capture_logs
 
+    from agentos.gateway import boot
+
+    # An earlier test may have left these bound to the settings of its time.
+    monkeypatch.setattr(boot, "log", structlog.get_logger())
+    monkeypatch.setattr(supervisor, "log", structlog.get_logger())
     error = RuntimeError(f"Client error '403 Forbidden' for url '{_DOCS['url']}'")
     monkeypatch.setattr(_Client, "fails", error)
     tried_again = asyncio.Event()
