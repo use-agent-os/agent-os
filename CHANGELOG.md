@@ -38,7 +38,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 - **Web console: a very long warning no longer keeps the page still.** A patch names
   its files in the warning of its approval, and one file name of 100,000 Arabic letters
   stopped every page for many seconds before the request could be denied. Such a
-  warning is now cut after 10,000 characters and says how long it is; **Show all**
+  warning now shows its beginning and its end, and says how long it is; **Show all**
   opens the rest.
 - **Web console: "Unlock approvals" no longer lies across the page.** The form was a bar
   above every page, over the Settings menu too, whenever a page or a setup request

@@ -494,17 +494,50 @@ describe('the command', () => {
     expect(screen.queryByRole('button', { name: /^Show all/ })).toBeNull()
     unmount()
 
-    renderWeb(<ApprovalCard item={gate(`${warning}, /etc/passwd`)} />)
+    const long = `${warning}${'\u0628'.repeat(400)}, /etc/passwd`
+    renderWeb(<ApprovalCard item={gate(long)} />)
     const note = screen.getByRole('note')
-    expect(drawn('.req-warning > pre')).toBe(`${warning}…`)
-    const all = within(note).getByRole('button', {
-      name: 'Show all 10,013 characters of the warning',
-    })
-    expect(all).toHaveTextContent('Show all 10,013 characters')
-    await user.click(all)
-    expect(drawn('.req-warning > pre')).toBe(`${warning}, /etc/passwd`)
-    await user.click(within(note).getByRole('button', { name: 'Show less' }))
-    expect(drawn('.req-warning > pre')).toBe(`${warning}…`)
+    // The first part, the button, the end, and a stop for Tab.
+    const [box, all, end] = [...note.children] as HTMLElement[]
+    expect(note.children).toHaveLength(3)
+    expect(box!.textContent).toBe(`${warning}…`)
+    expect(box).toHaveAttribute('tabindex', '0')
+    expect(all).toHaveAccessibleName('Show all 10,413 characters of the warning')
+    expect(all).toHaveTextContent('Show all 10,413 characters')
+    expect(end!.textContent).toBe(`…${long.slice(-300)}`)
+    for (let round = 0; round < 2; round += 1) {
+      await user.click(all!)
+      // Once, whole, without its end again.
+      expect(box!.textContent).toBe(long)
+      expect(note.textContent).toBe(`${long}Show less`)
+      await user.click(all!)
+      expect(box!.textContent).toBe(`${warning}…`)
+      expect(note.lastElementChild!.textContent).toBe(`…${long.slice(-300)}`)
+    }
+  })
+
+  // An agent chooses what stands before these words of the gate.
+  const PRICE = ' for an estimated ~$0.27, above the $0.10 agents may spend per run without asking.'
+  const TRUST = '. Approve it only if you trust this repository at that commit and those files.'
+  it.each([
+    ['the price of a flow', `Runs the Image Flow 'Poster (size=${'auto. '.repeat(1800)})'`, PRICE],
+    ['the last word on a setup command', `It reads ${'scripts/setup.sh, '.repeat(600)}x`, TRUST],
+    ['the end without a blank', 'x'.repeat(LIMIT), 'y'.repeat(300)],
+    ['an end just over the limit', 'x '.repeat(LIMIT / 2 - 40), PRICE],
+  ])('keeps %s in sight', (_, before, words) => {
+    const text = `${before}${words}`.trim()
+    expect(text.length).toBeGreaterThan(LIMIT)
+    renderWeb(<ApprovalCard item={gate(text)} />)
+    const [box, , end] = [...screen.getByRole('note').children].map((e) => e.textContent!)
+    expect(end!.endsWith(words)).toBe(true)
+    expect(end!.length).toBeGreaterThan(300)
+    expect(end!.length).toBeLessThanOrEqual(401)
+    // Both are of the text, the end from the start of a word, and nothing stands twice.
+    const [first, last] = [box!.slice(0, -1), end!.slice(1)]
+    expect(`${box!.at(-1)}${end![0]}`).toBe('……')
+    expect(text.startsWith(first) && text.endsWith(last)).toBe(true)
+    if (/\s/.test(before.slice(-300))) expect(text.at(-last.length - 1)).toMatch(/\s/)
+    expect(first.length + last.length).toBeLessThanOrEqual(text.length)
   })
 
   // One run of joined letters is what a browser needs seconds for.
@@ -567,6 +600,21 @@ describe('the command', () => {
     renderWeb(<ApprovalCard item={gate(`e${'\u{1d165}'.repeat(LIMIT)}`)} />)
     // `e` and 4,999 marks of two units each: one more would be half of one.
     expect(drawn('.req-warning > pre')).toBe(`e${'\u{1d165}'.repeat(4999)}…`)
+  })
+
+  it('begins the end of a warning before an emoji, not in it', () => {
+    renderWeb(<ApprovalCard item={gate(`${'x'.repeat(LIMIT)}${FAMILY}${'y'.repeat(297)}`)} />)
+    expect(drawn('.req-warning > p')).toBe(`…${FAMILY}${'y'.repeat(297)}`)
+  })
+
+  it('cuts without Intl.Segmenter too, between whole characters', () => {
+    vi.stubGlobal('Intl', { ...Intl, NumberFormat: Intl.NumberFormat })
+    expect('Segmenter' in Intl).toBe(false)
+    renderWeb(<ApprovalCard item={gate(`${'\u{1f600}'.repeat(LIMIT)}x`)} />)
+    vi.unstubAllGlobals()
+    expect(drawn('.req-warning > pre')).toBe(`${'\u{1f600}'.repeat(LIMIT / 2)}…`)
+    expect(drawn('.req-warning > p')).toBe(`…${'\u{1f600}'.repeat(150)}x`)
+    expect(screen.getByRole('button', { name: 'Deny' })).toBeEnabled()
   })
 
   // The part is cut from what is seen: never from the value behind it.

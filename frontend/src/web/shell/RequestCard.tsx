@@ -131,6 +131,7 @@ function Cut({
   length,
   action,
   part = 'command',
+  end,
   children,
 }: {
   /** How many characters there are. */
@@ -138,6 +139,8 @@ function Cut({
   action?: ReactNode
   /** Below the command and smaller: its folder and its variables, or the gate's warning. */
   part?: keyof typeof OF
+  /** Below the button until it is opened: the end, where that has to stay in sight. */
+  end?: string
   /** What is drawn of it, all or the first part. */
   children: (all: boolean) => ReactNode
 }) {
@@ -206,19 +209,24 @@ function Cut({
           {open ? t('webShell.trayShowLess') : all}
         </button>
       ) : null}
+      {end && !open ? <p>{end}</p> : null}
     </div>
   )
 }
 
-/** The first `max` characters at most, with a sign that there is more. */
-function firstPart(text: string, max: number): string {
-  if (text.length <= max) return text
-  // Before an emoji that the limit falls into, not through it.
-  const { index } = new Intl.Segmenter().segment(text.slice(0, max + 100)).containing(max)!
-  // One letter may have thousands of accents; then only no character is cut in two.
-  const whole = text.codePointAt(max - 1)! > 0xffff ? max - 1 : max
-  return `${text.slice(0, max - index <= 100 ? index : whole)}…`
+/** The place at or before `at` where a text can be cut: not in an emoji, never in a pair. */
+function seam(text: string, at: number): number {
+  const pair = text.codePointAt(at - 1)! > 0xffff ? at - 1 : at
+  // Older browsers do not have it, and a card without answers is worse than half an emoji.
+  if (!('Segmenter' in Intl)) return pair
+  const { index } = new Intl.Segmenter().segment(text).containing(at)!
+  // One letter may have thousands of accents, and is cut all the same.
+  return at - index <= 100 ? index : pair
 }
+
+/** The first `max` characters at most, with a sign that there is more. */
+const firstPart = (text: string, max: number): string =>
+  text.length > max ? `${text.slice(0, seam(text, max))}…` : text
 
 /** The command itself. Copy, its `action`, gives it as it is. */
 export function RequestCommand({ text, action }: { text: string; action?: ReactNode }) {
@@ -233,9 +241,14 @@ export function RequestCommand({ text, action }: { text: string; action?: ReactN
   )
 }
 
+/** The characters of a long warning's end that stay in sight, or a few more. */
+const END = 300
+
 /**
- * What the gate warns of. An agent can fill it, for example with the name of a file it
- * wants to write, so a very long one is cut as a command is.
+ * What the gate warns of. A warning mixes the gate's words with text an agent chose, in
+ * either order, so neither its beginning nor its end is ever out of sight: the files of
+ * a patch come after what the gate says, the price of a flow after a name that holds the
+ * agent's own settings.
  */
 export const RequestWarning = memo(function RequestWarning({ text }: { text: string }) {
   if (text.length <= DRAWN) {
@@ -245,9 +258,13 @@ export const RequestWarning = memo(function RequestWarning({ text }: { text: str
       </p>
     )
   }
+  const last = text.length - END
+  // From the start of a word, if one starts near.
+  const blank = text.slice(last - 100, last).search(/\s\S*$/)
+  const from = blank < 0 ? seam(text, last) : last - 100 + blank + 1
   return (
-    <Cut length={text.length} part="warning">
-      {(all) => <CommandText text={all ? text : firstPart(text, DRAWN)} />}
+    <Cut length={text.length} part="warning" end={`…${text.slice(from)}`}>
+      {(all) => <CommandText text={all ? text : firstPart(text, Math.min(DRAWN, from))} />}
     </Cut>
   )
 })

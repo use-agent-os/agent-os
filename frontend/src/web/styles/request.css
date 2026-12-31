@@ -246,7 +246,7 @@ section + section .req:first-child::before,
   font-size: 0.8125rem;
   line-height: 1.25rem;
 }
-/* A very long one, cut as a command is: five lines and a half. */
+/* A very long one, cut as a command is: five lines and a half, and its end below. */
 .req-warning > pre {
   max-height: 6.875rem;
   color: inherit;
