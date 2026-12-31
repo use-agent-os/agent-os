@@ -458,7 +458,10 @@ install --force --python <running> …` / `pipx install --force …`) — from P
 or with `--source auto` (default) from the GitHub release wheel when GitHub is
 ahead or PyPI is unreachable — then by default restarts the managed gateway and
 verifies it reports the new version before declaring success. It finds the
-gateway on the port and host it runs on, as `gateway restart` does. It never installs
+gateway on the port and host it runs on, as `gateway restart` does, and also restarts
+one that no longer answers. A gateway running with another `--config` is left alone:
+the command prints the `gateway restart --config ...` to run and exits 1 (on Windows
+before installing anything). It never installs
 from a local checkout — even when the current install came from one — because
 only `bash scripts/install_source.sh` rebuilds the React control UI before
 installing, and a release wheel already ships a CI-built one. A checkout-backed

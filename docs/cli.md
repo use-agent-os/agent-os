@@ -411,8 +411,15 @@ installed, installs the **published PyPI release** of
 success (a "successful" upgrade that leaves the daemon on old code is the
 common upgrade regret). Like `agentos gateway restart`, it looks at the port the
 running gateway listens on, and keeps that port and the host it was started on.
-When a gateway runs but does not answer there, the upgrade is installed and the command exits 1 instead of
+A gateway that `agentos gateway start` started and that no longer answers is restarted too.
+When another gateway runs but does not answer there, the upgrade is installed and the command exits 1 instead of
 saying that there is nothing to restart.
+
+A running gateway that was started with another `--config` than the one the
+upgrade targets is never stopped or restarted. The command names that config,
+prints the `agentos gateway restart --config ...` to run and exits 1. On
+Windows, where a running gateway keeps the installed files locked, it says so
+and exits 1 before it installs anything.
 
 The restart, version check and data check run in a fresh interpreter on the
 newly installed code: the `agentos upgrade` process itself still holds the old
