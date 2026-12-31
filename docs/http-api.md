@@ -832,12 +832,14 @@ changed. `state` is one of the `state` values of `channels.status`
 `terminal`, `blocked`); a channel waiting for its next automatic restart is
 sent as `retrying`. The event carries no reason: read `channels.status` for the
 rest. It goes to Control connections only (not to one opened with an agent's
-token), once per change and not once per retry. Slack in Socket Mode, Discord and
-email also report a connection that drops or returns by itself: the first change
-is sent at once, and further ones within 5 seconds are sent as one. A Discord
-channel counts as disconnected when its reconnect attempts have run out. For the
-other channels, and for a plugin's channel that does not report it, such a
-change is noticed at the next `channels.status` read or health sweep.
+token), once per change and not once per retry. Slack in Socket Mode, Discord,
+email and Telegram with polling also report a connection that drops or returns
+by itself: the first change is sent at once, and further ones within 5 seconds
+are sent as one. A Discord channel counts as disconnected when its reconnect
+attempts have run out, a Telegram one when its polls have failed for 30 seconds,
+until one succeeds. For the other channels, and for a plugin's channel that does
+not report it, such a change is noticed at the next `channels.status` read or
+health sweep.
 
 `sessions.list` returns `count` (rows returned) and `total` (all sessions before the limit).
 `sessions.list` also takes an optional `agentId` (alias `agent_id`, a non-empty string; `default` means `main`): only that agent's sessions, newest first, filtered before `limit`, with `total` counting that agent only and `includePinned` adding only that agent's pins. Without it nothing changes; a non-string or empty value, one without a letter, digit or `_` (`!!!`), and an `agentId` and `agent_id` that name different agents are `INVALID_REQUEST`. A gateway older than this ignores the param and returns every agent's rows, so a client should still check each row's `agentId`.

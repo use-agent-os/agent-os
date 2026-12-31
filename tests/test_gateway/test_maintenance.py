@@ -227,6 +227,27 @@ async def test_sweep_restarts_a_stale_socket_but_not_a_quiet_webhook() -> None:
 
 
 @pytest.mark.asyncio
+async def test_sweep_restarts_a_reconnecting_channel_only_once_it_is_stale() -> None:
+    clock = FakeClock()
+    quiet = clock.wall - 1801
+    manager = FakeManager(
+        {
+            "trying": _status("disconnected", reconnecting=True, last_event_at=clock.wall - 60),
+            "quiet": _status("disconnected", reconnecting=True, last_event_at=quiet),
+            "gave-up": _status("disconnected", reconnecting=False, last_event_at=clock.wall - 60),
+            "stuck": _status("stuck", reconnecting=True, last_event_at=clock.wall - 60),
+        }
+    )
+    maint, _ = _maint(clock, manager)
+
+    report = await maint.sweep()
+
+    assert sorted(manager.restarts) == ["gave-up", "quiet", "stuck"]
+    assert report.skipped == {"trying": "reconnecting"}
+    assert report.states["quiet"] == "disconnected"
+
+
+@pytest.mark.asyncio
 async def test_sweep_skips_busy_channels_and_retries_next_time() -> None:
     clock = FakeClock()
     manager = FakeManager({"disc": _status("disconnected")})

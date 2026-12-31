@@ -6,6 +6,7 @@ import asyncio
 import hmac
 import html
 import re
+import time
 from collections.abc import AsyncIterator, Callable
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
@@ -52,6 +53,7 @@ from agentos.channels.types import (
     NOT_TYPED_METADATA_KEY,
     Attachment,
     ChannelHealth,
+    ConnectionReporter,
     IncomingMessage,
     OutgoingMessage,
 )
@@ -96,6 +98,11 @@ FATAL_ERROR_CLASSES: tuple[str, ...] = (
 )
 
 _DEFAULT_TIMEOUT_S = 30.0
+#: Polls must keep failing this long, counted from the first failure, before the
+#: channel reads disconnected. One timed-out poll never does. About as long as
+#: Discord tries to reconnect before it reads disconnected.
+_POLL_DOWN_AFTER_S = 30.0
+_monotonic = time.monotonic
 _POLL_TIMEOUT_HEADROOM_S = 5.0
 _CONNECT_RETRY_DELAYS_S = (0.25, 0.5)
 #: Transport failures that happen before any request bytes are written, and so
@@ -282,7 +289,7 @@ def _slice_utf16(text: str, offset: int, length: int) -> str:
 
 
 @dataclass
-class TelegramChannel:
+class TelegramChannel(ConnectionReporter):
     """Managed adapter for Telegram Bot API polling or webhooks."""
 
     config: TelegramChannelConfig
@@ -715,17 +722,22 @@ class TelegramChannel:
         log.info("telegram.stopped", name=self.config.name)
 
     async def health_check(self) -> ChannelHealth:
+        extra: dict[str, Any] = {"transport": self.config.transport_name}
+        if not self._connected and self._poll_task is not None and not self._poll_task.done():
+            # The loop polls on and recovers by itself: a restart would not help.
+            extra["reconnecting"] = True
         return ChannelHealth(
             connected=self._connected,
             bot_user_id=self.bot_user_id,
             last_message_at=self._last_message_at,
-            extra={"transport": self.config.transport_name},
+            extra=extra,
         )
 
     async def _poll_loop(self) -> None:
         callback_dedupe = EventDedupeCache(max_size=self.config.event_dedupe_size)
         failed_update_id: int | None = None
         callback_failures = 0
+        failing_since: float | None = None
         while True:
             try:
                 updates = await self._api(
@@ -740,8 +752,15 @@ class TelegramChannel:
                     error_type=type(exc).__name__,
                     error=str(exc),
                 )
+                now = _monotonic()
+                if failing_since is None:
+                    failing_since = now
+                elif now - failing_since >= _POLL_DOWN_AFTER_S:
+                    self._set_connected(False)
                 await asyncio.sleep(self.config.poll_idle_sleep_s)
                 continue
+            failing_since = None
+            self._set_connected(True)
             if not isinstance(updates, list):
                 updates = []
             for update in updates:
