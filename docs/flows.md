@@ -171,13 +171,18 @@ only while `[flows].enabled` is on and at least one image model has a key.
 **The cost gate.** `flow_run` asks the engine for the estimate before
 anything is queued. A known estimate at or under
 `[flows].agent_cost_limit_usd` (default $0.50) runs at once. A higher
-estimate, or one that cannot be known, goes through the approval queue: you
-see "Runs the Image Flow 'Lighthouse study' for an estimated ~$0.27, above the
-$0.50 agents may spend per run without asking" in the same prompt that guards
-shell commands, and the turn waits for you. The approval is bound to that
-flow, its revision and those inputs; the run is then capped at the approved
-amount (if the estimate rose in between, nothing is queued and the agent is
-told). The prompt has its own approval namespace, `flow`, and offers only
+estimate, or one that cannot be known, goes through the approval queue: the
+same prompt that guards shell commands shows `flow_run Lighthouse study` with the
+warning "This run costs an estimated ~$0.67, above the $0.50 agents may spend per
+run without asking. Image Flow 'Lighthouse study'.", and the turn waits for you.
+An agent can choose a flow's name and the values it overrides, so in the warning
+the price and the limit always stand before them; they follow in quotes,
+shortened when they are long, with line breaks and hidden characters written out
+as escapes. (A prompt in a chat channel shows only `flow_run` and the name,
+without the warning.) The approval is bound to that flow,
+its revision and those inputs; the run is then capped at the approved amount
+(if the estimate rose in between, nothing is queued and the agent is told). The
+prompt has its own approval namespace, `flow`, and offers only
 allow once or deny: no "Always Allow" and no "Stop Asking" (the gateway
 ignores both for this namespace), so approving one run never unlocks the
 next, and a session bypass of shell prompts never approves a spend.
@@ -186,11 +191,11 @@ next, and a session bypass of shell prompts never approves a spend.
 to retry or work around it (fewer images, other inputs, a cheaper model,
 another flow, `image_generate`) unless you ask, and nothing is spent. For the
 next 30 minutes every `flow_run` of that flow in that session needs a fresh
-approval, even one under the limit; the prompt says "You declined a run of
-the Image Flow ... N min ago". A prompt the agent stopped waiting for counts
-when you decline it later. Approving such a prompt lifts the block. Other
-sessions and other flows are not affected; the memory is in the gateway
-process, so a gateway restart clears it. (A new chat message is not taken as
+approval, even one under the limit; the warning begins with "You declined a run
+of this Image Flow N min ago" (or "just now"). A prompt the agent stopped
+waiting for counts when you decline it later. Approving such a prompt lifts the
+block. Other sessions and other flows are not affected; the memory is in the
+gateway process, so a gateway restart clears it. (A new chat message is not taken as
 consent on its own: whether it "asks again" cannot be told reliably, so the
 fresh approval prompt is the consent.)
 
@@ -203,8 +208,11 @@ heartbeat) refuses instead of waiting. Direct tool calls over HTTP
 changes `model`, `count`, `aspect`, `resolution`, `size`, `quality` or
 `background` of an image node for that run only; the saved flow stays as it
 is. The cost gate uses the overridden estimate, and an approval is bound to
-those overrides (approving 2 images does not approve 4). The agent uses this
-for "make 4 of these with GPT Image 2" instead of saving that configuration.
+those overrides (approving 2 images does not approve 4). The warning names them
+after the price, such as "this run only: node 'i': count 4". A value longer than
+100 characters, or one with a line break or a hidden character, is refused. The
+agent uses this for "make 4 of these with GPT Image 2" instead of saving that
+configuration.
 `count` stays at most 4 per image node: for more, the agent runs again (each
 run cost-gated on its own) or asks whether 4 will do.
 

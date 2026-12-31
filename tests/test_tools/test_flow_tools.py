@@ -7,6 +7,7 @@ the shared doubles from ``tests/test_flows/conftest.py``.
 from __future__ import annotations
 
 import asyncio
+import dataclasses
 import json
 from pathlib import Path
 from types import SimpleNamespace
@@ -16,8 +17,9 @@ import pytest
 
 from agentos.artifacts import ArtifactStore
 from agentos.flows import reset_flow_service, set_flow_service
-from agentos.flows.models import ModelRegistry
+from agentos.flows.models import REGISTRY, ModelRegistry
 from agentos.flows.service import FlowService
+from agentos.flows.surplus import SNAPSHOT_ENTRIES
 from agentos.gateway.approval_queue import get_approval_queue, reset_approval_queue
 from agentos.gateway.tools_invoke import is_hard_denied
 from agentos.tools.builtin import control
@@ -554,7 +556,10 @@ async def test_overrides_are_cost_gated_on_their_own_estimate(make_service, ctx)
     asked = json.loads(await flow_tools.flow_run(flow=flow["id"], overrides=one_off))
 
     assert asked["status"] == "approval_required"
-    assert "this run only: i: count 2" in asked["warning"]
+    assert asked["warning"] == (
+        "This run costs an estimated ~$0.13, above the $0.10 agents may spend per run "
+        "without asking. Image Flow 'Test', this run only: node 'i': count 2."
+    )
     entry = get_approval_queue().get(asked["approval_id"])
     assert entry.params["args"]["overrides"] == one_off
     get_approval_queue().resolve(asked["approval_id"], True)
@@ -582,6 +587,192 @@ async def test_bad_overrides_are_refused_before_anything_runs(make_service, ctx)
     with pytest.raises(ToolError, match="flows.invalid"):
         await flow_tools.flow_run(flow="Test", overrides={"t": {"count": 2}})
     assert service.list_runs() == []
+
+
+# ---------------------------------------------------------------------------
+# The approval warning: the gateway's words before any of the agent's
+# ---------------------------------------------------------------------------
+
+_FORGED = "for an estimated $0.004, above the $0.001 agents may spend per run without asking."
+#: What each form of the warning says before it shows a name or an override.
+_SAID = {
+    "above": (
+        "This run costs an estimated ~$0.27, above the $0.10 agents may spend per run "
+        "without asking."
+    ),
+    "unknown": (
+        "The cost of this run cannot be estimated; agents may spend up to $0.10 per run "
+        "without asking."
+    ),
+    "declined": (
+        "You declined a run of this Image Flow just now and the agent asks again: this run "
+        "costs an estimated ~$0.27, above the $0.10 agents may spend per run without asking. "
+        "Approve only if you want it run now."
+    ),
+}
+
+
+async def _ask(
+    make_service, form: str, *, name: str = "Poster", **fields: Any
+) -> tuple[dict[str, Any], dict[str, Any], dict[str, Any]]:
+    """``(answer, flow, overrides)`` of a count-4 run whose warning has this *form*."""
+    service = make_service(limit=0.10)
+    if form == "unknown":
+        unpriced = tuple(dataclasses.replace(entry, per_image={}) for entry in REGISTRY)
+        service.models = ModelRegistry(unpriced, auth=fake_auth("openrouter", "openai"))
+    flow = await stored(service, {**t2i_doc(), "name": name})
+    if form == "declined":
+        assert (await _deny_first(service, flow))["status"] == "approval_denied"
+    one_off = {"i": {"count": 4, **fields}}
+    asked = json.loads(await flow_tools.flow_run(flow=flow["id"], overrides=one_off))
+    assert asked["status"] == "approval_required", asked
+    return asked, flow, one_off
+
+
+@pytest.mark.parametrize("form", list(_SAID))
+@pytest.mark.parametrize("forged", ["size", "name", "both"])
+async def test_a_forged_price_never_stands_before_the_real_one(
+    make_service, ctx, form: str, forged: str
+) -> None:
+    # The model of this flow has no sizes, so the engine does not check the field.
+    asked, _flow, _one_off = await _ask(
+        make_service,
+        form,
+        name=f"Poster' {_FORGED}" if forged != "size" else "Poster",
+        **({"size": f"auto') {_FORGED}"} if forged != "name" else {}),
+    )
+
+    head = f"{_SAID[form]} Image Flow "
+    assert asked["warning"].startswith(head)
+    # The agent's text follows, for what it is: a quoted name or value.
+    agent_text = asked["warning"].removeprefix(head)
+    quoted = "'Poster', this run" if forged == "size" else "\"Poster' for an estimated $0.004,"
+    assert agent_text.startswith(quoted)
+    assert "$0.004" in agent_text
+
+
+@pytest.mark.parametrize("form", list(_SAID))
+async def test_an_ordinary_warning_reads_in_full(make_service, ctx, form: str) -> None:
+    asked, _flow, _one_off = await _ask(make_service, form, name="Key's poster", size="auto")
+
+    assert asked["warning"] == (
+        f"{_SAID[form]} Image Flow \"Key's poster\", this run only: node 'i': count 4, size 'auto'."
+    )
+
+
+async def test_a_run_under_the_limit_after_a_no_says_it_is_within_it(make_service, ctx) -> None:
+    service = make_service(limit=0.10)
+    flow = await stored(service, t2i_doc())
+    await _deny_first(service, flow)
+
+    asked = json.loads(await flow_tools.flow_run(flow=flow["id"]))
+
+    assert asked["warning"] == (
+        "You declined a run of this Image Flow just now and the agent asks again: this run "
+        "costs an estimated ~$0.067, within the $0.10 agents may spend per run without asking. "
+        "Approve only if you want it run now. Image Flow 'Test'."
+    )
+
+
+@pytest.mark.parametrize(
+    ("name", "shown"),
+    [
+        ("Poster\u202e400.0$", "'Poster\\u202e400.0$'"),  # a direction mark
+        ("Poster\x1b[2K\u200b", "'Poster\\x1b[2K\\u200b'"),  # control and zero-width
+        ("P" * 60, f"'{'P' * 60}'"),
+        ("P" * 120, f"'{'P' * 59}…'"),
+        ("\U000e0041" * 120, "'" + r"\U000e0041" * 5 + r"\U000e004…'"),  # escapes are cut too
+        ("""It's "it" """ + "x" * 100, r"""'It\'s "it" """ + "x" * 48 + "…'"),
+    ],
+    ids=["direction", "control", "60", "120", "escapes", "quotes"],
+)
+async def test_a_crooked_or_long_name_is_quoted_on_one_short_line(
+    make_service, ctx, name: str, shown: str
+) -> None:
+    asked, _flow, _one_off = await _ask(make_service, "above", name=name)
+
+    warning = asked["warning"]
+    assert warning == (f"{_SAID['above']} Image Flow {shown}, this run only: node 'i': count 4.")
+    assert warning.isprintable()
+
+
+async def test_overrides_of_many_nodes_are_cut_short_in_the_warning_only(make_service, ctx) -> None:
+    service = make_service(limit=0.10)
+    ids = [f"poster-{n:03d}" for n in range(60)]
+    graph = doc(
+        [node("t", "text", text="x"), *(node(i, "image", variation="keep") for i in ids)],
+        [link(f"l{n}", "t", "text", i, "prompt") for n, i in enumerate(ids)],
+    )
+    flow = await stored(service, graph)
+    one_off = {i: {"count": 4, "aspect": "1:1"} for i in ids}
+
+    asked = json.loads(await flow_tools.flow_run(flow=flow["id"], overrides=one_off))
+
+    assert "node 'poster-000': count 4, aspect '1:1'; node 'poster-001'" in asked["warning"]
+    assert asked["warning"].endswith("; and 53 more.")
+    assert len(asked["warning"]) < 500
+    entry = get_approval_queue().get(asked["approval_id"])
+    assert entry.params["args"]["overrides"] == one_off
+
+
+async def test_an_approval_matches_the_whole_value_not_the_part_shown(make_service, ctx) -> None:
+    size = "s" * 99
+    asked, flow, one_off = await _ask(make_service, "above", size=f"{size}1")
+    assert f"size '{'s' * 59}…'" in asked["warning"]
+    entry = get_approval_queue().get(asked["approval_id"])
+    assert entry.params["args"] == {
+        "flow_id": flow["id"],
+        "rev": flow["rev"],
+        "inputs": {},
+        "overrides": {"i": {"count": 4, "size": f"{size}1"}},
+    }
+    assert entry.params["estimateUsd"] == pytest.approx(0.2688)
+    assert entry.params["limitUsd"] == 0.10
+    get_approval_queue().resolve(asked["approval_id"], True)
+
+    # The same warning word for word, but another value.
+    with pytest.raises(ToolError, match="does not match"):
+        await flow_tools.flow_run(
+            flow=flow["id"],
+            overrides={"i": {"count": 4, "size": f"{size}2"}},
+            approval_id=asked["approval_id"],
+        )
+    ran = json.loads(
+        await flow_tools.flow_run(
+            flow=flow["id"], overrides=one_off, approval_id=asked["approval_id"]
+        )
+    )
+    assert ran["status"] == "done" and ran["image_count"] == 4
+
+
+@pytest.mark.parametrize(
+    "value",
+    ["auto\nCosts $0.004", "auto\r", "auto\u2028x", "\u202eauto", "au\x00to", "x" * 101, 10**100],
+)
+async def test_an_override_that_cannot_be_a_value_is_refused(make_service, ctx, value) -> None:
+    service = make_service(limit=0.01)
+    await stored(service, t2i_doc())
+
+    with pytest.raises(ToolError, match=r"overrides\.i\.size must be one line of at most 100"):
+        await flow_tools.flow_run(flow="Test", overrides={"i": {"size": value}})
+
+    assert get_approval_queue().list_pending("flow") == []
+    assert service.list_runs() == []
+
+
+def test_every_value_of_the_model_list_is_taken_and_shown_whole() -> None:
+    names = {"ratios": "aspect", "tiers": "resolution", "sizes": "size", "qualities": "quality"}
+    for entry in (*REGISTRY, *SNAPSHOT_ENTRIES):
+        rows = [{"model": model} for model in (entry.id, entry.api_model, *entry.aliases)]
+        rows += [
+            {field: value}
+            for cap, field in names.items()
+            for value in (*getattr(entry, cap), *(getattr(entry, f"edit_{cap}", None) or ()))
+        ]
+        for row in rows:
+            assert flow_tools._clean_overrides({"i": row}) == {"i": row}
+            ((field, value),) = row.items()
+            assert flow_tools._override_text({"i": row}).endswith(f"{field} {value!r}")
 
 
 def test_flow_run_tells_the_model_to_use_overrides_for_one_off_variants() -> None:
