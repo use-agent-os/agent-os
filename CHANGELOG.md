@@ -6,6 +6,18 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
 ## [Unreleased]
 
+### Changed
+- **Web console: every page is one click away, and phones have a bar at the bottom.**
+  The rail at the left edge is now a rounded menu that holds every page, with Search,
+  Settings and the status menu at its foot, and marks the page you are on. The
+  **Pages** pane is gone; **View all** at the head of the Sessions list opens the
+  Sessions page. In that list a title has the whole first line, with the time below
+  it. Below 768 px a flat bar at the bottom (Sessions, Home, New session, Inbox,
+  More) replaces the bar at the top and its menu button, and steps aside while the
+  on-screen keyboard is open. At exactly 768 px the console now has the wide layout.
+  Routes and keyboard shortcuts are the same. The macOS app does not change. See
+  [`docs/web-ui.md`](docs/web-ui.md#layout-and-routes).
+
 ### Fixed
 - **Trading: bridges through Across work again.** Across replaced the contract that
   takes its deposits, and the AgentOS DEX now names it by a new id. The engine still

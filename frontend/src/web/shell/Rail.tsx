@@ -1,5 +1,5 @@
 import { MessagesSquare, Plus, Search, Settings } from 'lucide-react'
-import { lazy, Suspense } from 'react'
+import { lazy, Suspense, useEffect, useRef } from 'react'
 import { useLocation } from 'react-router'
 import { t } from '@/i18n'
 import '@/i18n/en/webShell'
@@ -37,6 +37,12 @@ export function Rail() {
   const { pathname } = useLocation()
   const sessions = t('webShell.pageSessions')
 
+  // In a window too low for every item the pages scroll: the marked one is in sight.
+  const pages = useRef<HTMLDivElement>(null)
+  useEffect(() => {
+    pages.current?.querySelector('[aria-current]')?.scrollIntoView({ block: 'nearest' })
+  }, [pathname])
+
   return (
     <nav aria-label={t('webShell.railLabel')} className="rail">
       <Suspense fallback={<MenuPlaceholder label={t('webShell.agentSwitcherLabel')} />}>
@@ -55,7 +61,7 @@ export function Rail() {
       </RailTip>
       <span aria-hidden className="rail-sep" />
       {/* Scrolls when the window is too low for every item (shell.css). */}
-      <div className="rail-pages">
+      <div ref={pages} className="rail-pages">
         <RailTip label={sessions}>
           <Button
             variant="ghost"

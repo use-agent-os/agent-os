@@ -17,6 +17,7 @@ beforeEach(resetShellState)
 afterEach(() => {
   window.matchMedia = originalMatchMedia
   vi.unstubAllGlobals()
+  vi.restoreAllMocks()
 })
 
 const KEY = 'agent:main:webchat:a'
@@ -69,6 +70,20 @@ describe('where the user is', () => {
           ? 'Sessions'
           : 'More'
     expect(marked()).toEqual([expected])
+  })
+
+  it('the rail brings the marked item into sight, for a window too low for all of them', async () => {
+    const shown: (string | null)[] = []
+    vi.spyOn(Element.prototype, 'scrollIntoView').mockImplementation(function (this: Element) {
+      shown.push(this.getAttribute('aria-label'))
+    })
+    const { router } = renderShell('/usage')
+    await screen.findByRole('navigation', { name: 'Main navigation' })
+    await act(() => router.navigate('/timeline'))
+    expect(shown.filter((name) => name === 'Usage' || name === 'Timeline')).toEqual([
+      'Usage',
+      'Timeline',
+    ])
   })
 
   it('an open pane is no second mark on another page', async () => {
@@ -397,6 +412,9 @@ describe('the on-screen keyboard', () => {
     await user.click(field)
     resize(full - 300)
     act(() => field.blur())
+    expect(bar()).not.toBeVisible()
+    // The keyboard is still on its way down: that is not the end of it.
+    resize(full - 280)
     expect(bar()).not.toBeVisible()
     // And does not wait for a viewport that never grows back.
     await waitFor(() => expect(bar()).toBeVisible())

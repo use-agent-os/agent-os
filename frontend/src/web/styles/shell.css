@@ -126,6 +126,7 @@
     padding-block: 6px;
     overflow-y: auto;
     overscroll-behavior: contain;
+    scroll-padding-block: 10px;
     scrollbar-width: none;
     mask-image: linear-gradient(transparent, #000 8px calc(100% - 8px), transparent);
   }
@@ -148,9 +149,13 @@
 }
 .phone-bar .rail-item:is(:hover, [aria-current], [data-new]) {
   background: none;
+  color: inherit;
 }
-.phone-bar .rail-item:hover {
-  color: var(--text);
+/* A finger leaves its hover behind. */
+@media (hover: hover) {
+  .phone-bar .rail-item:hover {
+    color: var(--text);
+  }
 }
 .phone-bar .rail-item:is([aria-current], [data-new]) {
   color: var(--accent);
@@ -375,9 +380,9 @@
 
 /* ---- Top bars ----------------------------------------------------------- */
 
-/* A slim notice bar above the page. It opens by
-   growing its row (no measured heights) and fades its content in; dismissal
-   is instant. Tone comes from --bar-tone. */
+/* A slim notice bar above the page. It opens by growing its row (no measured
+   heights) and fades its content in; dismissal is instant. Tone comes from
+   --bar-tone. */
 .shell-bar {
   display: grid;
   grid-template-rows: 1fr;
@@ -483,7 +488,7 @@
   /* The expanded tray (ApprovalTray.tsx). */
   --tray-width: 400px;
   --float-bottom: max(var(--float-inset), env(safe-area-inset-bottom));
-  /* Top bars (~3.5rem, plus the setup banner) and one two-line toast. */
+  /* The chat header (~3.5rem, plus the setup banner) and one two-line toast. */
   --toast-slot: 12rem;
 }
 @media (max-width: 639.98px) {
@@ -491,8 +496,7 @@
     --float-inset: 0.5rem;
   }
 }
-/* Narrower, the wrapped setup banner and the chat header stack
-   taller. */
+/* Narrower, the wrapped setup banner and the chat header stack taller. */
 @media (max-width: 1023.98px) {
   :root {
     --toast-slot: 15rem;
