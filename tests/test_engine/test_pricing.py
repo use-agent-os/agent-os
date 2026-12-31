@@ -987,6 +987,52 @@ def test_concurrent_cold_lookups_share_one_fetch(monkeypatch: pytest.MonkeyPatch
     assert len(urls) == 1
 
 
+def test_a_refresh_that_lands_during_a_lookup_is_not_repeated(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The lookup found no price, and the refresh ends as soon as it lets go of the lock."""
+    monkeypatch.setenv("AGENTOS_OPENROUTER_LIVE_PRICING", "1")
+    release = threading.Event()
+    urls: list[str] = []
+
+    def fetch(url: str) -> dict:
+        urls.append(url)
+        assert release.wait(30), "the test never released the fetch"
+        return _OPENROUTER_ENDPOINTS
+
+    monkeypatch.setattr(pricing, "_fetch_openrouter_json_sync", fetch)
+    lookup_price("vendor/cold-model")
+    [refresh] = pricing._REFRESH_INFLIGHT.values()
+    caller = threading.get_ident()
+
+    class RefreshLandsOnRelease:
+        def __init__(self) -> None:
+            self.lock = threading.RLock()
+            self.depth = 0
+
+        def __enter__(self) -> None:
+            self.lock.acquire()
+            self.depth += 1
+
+        def __exit__(self, *_exc: object) -> None:
+            self.depth -= 1
+            free = self.depth == 0
+            self.lock.release()
+            if free and threading.get_ident() == caller:
+                release.set()
+                refresh.join(30)
+
+    # The refresh is held in its fetch, so nobody holds the lock replaced here.
+    with monkeypatch.context() as patch:
+        patch.setattr(pricing, "_PRICE_LOCK", RefreshLandsOnRelease())
+        lookup_price("vendor/cold-model")
+    wait_for_price_refreshes_for_tests()
+
+    assert not refresh.is_alive()
+    assert len(urls) == 1
+    assert lookup_price("vendor/cold-model") == PriceEntry(2.0, 8.0)
+
+
 def _unparseable(*_args: object) -> object:
     raise KeyError("pricing")
 
