@@ -770,8 +770,11 @@ when Settings closes.
 - **Agents** is the Web UI's Agents screen inside the app: every agent the
   gateway runs under a summary strip (agents, custom, switched off), each
   with its ID, model, tools and skills. **New agent** opens a sheet for the
-  ID, display name, description, tools and whether it is enabled, with the
-  workspace and agent directory under **Advanced**; **Edit** reopens it for
+  ID, display name, description, tools, **Subagents at once** (how many
+  children one of its sessions runs at the same time; blank follows the
+  [gateway default](configuration.md#subagent-lanes)) and whether it is
+  enabled, with the workspace and agent directory under **Advanced**;
+  **Edit** reopens it for
   an agent of yours with the ID locked and saves only the fields you changed,
   and closing a sheet with unsaved edits asks first. **Delete** asks first and
   keeps the agent's sessions. The built-in `main` agent cannot be edited:
