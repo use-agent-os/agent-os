@@ -407,9 +407,10 @@ describe('the phone’s pages', () => {
     held()
     held()
     expect(heard).not.toHaveBeenCalled()
-    await user.keyboard('{/Escape}')
-    await user.keyboard('{Escape}')
+    // A new press counts, even when the end of the last one went to another window.
+    fireEvent.keyDown(document.activeElement!, { key: 'Escape' })
     expect(heard).toHaveBeenCalledOnce()
+    await user.keyboard('{/Escape}')
     stop()
   })
 
