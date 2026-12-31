@@ -101,7 +101,7 @@ def test_stocks_name_the_node_without_the_key(node: str, tmp_path: Path, tail: s
     said = _run(_STOCKS, argv, tmp_path)
     assert KEY not in said
     result = json.loads(said)
-    assert result["rpcUrl"] == f"{node}/…"
+    assert result["rpcUrl"] == node
     assert f"is not allowed at {node}" in result["token"]["readErrors"]["symbol"]
     assert result["token"]["isStockToken"] is None  # still a node fault, not a verdict
 
@@ -112,6 +112,15 @@ def test_stocks_survive_a_url_that_cannot_be_used(tmp_path: Path) -> None:
     said = _run(_STOCKS, argv, tmp_path)
     assert KEY not in said
     assert "control characters" in json.loads(said)["token"]["readErrors"]["symbol"]
+
+
+@pytest.mark.parametrize("port", ["99999", "abc"])
+def test_stocks_refuse_a_port_that_is_none(tmp_path: Path, port: str) -> None:
+    url = f"http://127.0.0.1:{port}/v2/{KEY}"
+    said = _run(_STOCKS, ["--address", WALLET, "--rpc-url", url], tmp_path)
+    assert json.loads(said) == {
+        "error": "invalid rpc-url: invalid port in the URL: must be 0 to 65535"
+    }
 
 
 def _pools_client(monkeypatch: pytest.MonkeyPatch, answer: Any) -> Any:
