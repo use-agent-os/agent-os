@@ -170,8 +170,7 @@ async def test_tool_timeout_tells_the_agent_which_server_and_what_to_do() -> Non
     registry = ToolRegistry()
     await discovery.discover_and_register(_demo_config(tool_timeout_seconds=0.3), registry)
     sleep = registry.get("mcp_sleep")
-    search = registry.get("mcp_search")
-    assert sleep is not None and search is not None
+    assert sleep is not None
 
     with pytest.raises(discovery.MCPToolError) as excinfo:
         await sleep.handler(seconds=5)
@@ -179,8 +178,10 @@ async def test_tool_timeout_tells_the_agent_which_server_and_what_to_do() -> Non
     message = excinfo.value.user_message
     assert "'sleep' on server 'demo' timed out after 0.3s" in message
     assert "retry once" in message and "slow or busy" in message
-    # The timeout cost one request, not the connection.
-    assert "results for after" in await search.handler(query="after")
+    # The timeout cost one request, not the connection. Asked of the client itself: the
+    # registered tool would have 0.3 s to answer, which a busy runner can exceed.
+    client = discovery.active_clients_snapshot()[0].client
+    assert "results for after" in (await client.call_tool("search", {"query": "after"})).content
 
 
 # ── server death ─────────────────────────────────────────────────────
