@@ -19,8 +19,10 @@ from reportlab.pdfgen import canvas
 
 from agentos.engine.artifact_delivery import auto_publish_omitted_workspace_artifacts
 from agentos.tools.builtin import artifacts, flow_authoring, media, memory_tools
+from agentos.tools.builtin import browser as browser_tool
 from agentos.tools.builtin import filesystem as fs
 from agentos.tools.builtin import patch as patch_tool
+from agentos.tools.builtin import skill_tools as skill_tool
 from agentos.tools.builtin import web as web_tool
 from agentos.tools.read_tracking import record_file_seen
 from agentos.tools.registry import ToolRegistry
@@ -672,6 +674,209 @@ async def test_the_made_bytes_are_published_whatever_is_swapped_in_after_the_wri
     monkeypatch.setattr(fs, "write_checked", write_then_swap)
     await _make_file(monkeypatch, tool, "new.bin")
     assert published() == [b"made"]
+
+
+# ── Notes, skills and screenshots ───────────────────────────────────────────
+
+
+@pytest.mark.parametrize("name", ["a.txt", "new.txt"])
+def test_an_append_goes_to_the_end_of_the_file(workspace: Path, way: str, name: str) -> None:
+    path = workspace / "docs" / "deep" / name
+    before = path.read_bytes() if path.exists() else b""
+    write_checked(path, b"one", append=True)
+    write_checked(path, b"two", append=True)
+    assert path.read_bytes() == before + b"onetwo"
+
+
+class _MemoryStore:
+    """A memory index; *on_index* runs before a file is indexed."""
+
+    def __init__(self, on_index: Callable[[], None] = lambda: None) -> None:
+        self.on_index = on_index
+
+    async def index_file(self, **_kwargs: Any) -> int:
+        self.on_index()
+        return 1
+
+    async def remove_file(self, _path: str) -> None:
+        return None
+
+
+async def _save_note(workspace: Path, name: str, mode: str, store: Any = None) -> None:
+    registry = ToolRegistry()
+    memory_tools.create_memory_tools(
+        stores=store or _MemoryStore(),
+        retrievers=cast(Any, SimpleNamespace()),
+        memory_dir=str(workspace / "memory"),
+        registry=registry,
+        memory_source="workspace",
+    )
+    save = registry.get("memory_save")
+    assert save is not None
+    await save.handler(content="made", path=f"memory/deep/{name}", mode=mode)
+
+
+@pytest.fixture
+def skills(workspace: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
+    """The skill tools on ``skills`` of the workspace, which has the skill ``deep``."""
+    from agentos.skills.loader import SkillLoader
+
+    monkeypatch.setattr(skill_tool, "_loader", None)
+    skill_tool.create_skill_tools(
+        SkillLoader(
+            bundled_dir=workspace.parent / "bundled",
+            workspace_dir=workspace / "skills",
+            managed_dir=workspace.parent / "managed",
+            personal_agents_dir=workspace.parent / "personal",
+            project_agents_dir=workspace.parent / "project",
+            snapshot_path=workspace.parent / "skills.snapshot.json",
+        )
+    )
+    skill = workspace / "skills" / "deep" / "SKILL.md"
+    skill.parent.mkdir(parents=True)
+    skill.write_text("---\nname: deep\ndescription: d\n---\n\nold body\n", encoding="utf-8")
+    return workspace / "skills"
+
+
+async def _skill_tool(tool: str, **arguments: Any) -> None:
+    from agentos.tools.registry import get_default_registry
+
+    registered = get_default_registry().get(tool)
+    assert registered is not None
+    await registered.handler(**arguments)
+
+
+#: What writes, the workspace directory it writes in, and the module that has the write.
+_WRITERS: dict[str, tuple[str, Any]] = {
+    "note new": ("memory", memory_tools),
+    "note append": ("memory", memory_tools),
+    "note replace": ("memory", memory_tools),
+    "skill_create": ("skills", fs),
+    "skill_edit": ("skills", fs),
+    "browser": ("screenshots", browser_tool),
+}
+
+
+async def _write_with(workspace: Path, writer: str) -> Path:
+    """Have *writer* write a file; the path it was asked to write."""
+    if writer.startswith("note"):
+        name = "new.md" if writer == "note new" else "a.md"
+        await _save_note(workspace, name, "replace" if writer == "note replace" else "append")
+        return workspace / "memory" / "deep" / name
+    if writer == "skill_create":
+        await _skill_tool(writer, name="fresh", description="d", content="made")
+        return workspace / "skills" / "fresh" / "SKILL.md"
+    if writer == "skill_edit":
+        await _skill_tool(writer, name="deep", content="made")
+        return workspace / "skills" / "deep" / "SKILL.md"
+    image = workspace.parent / "engine.png"
+    image.write_bytes(b"made")
+    target = browser_tool._screenshot_target()
+    assert target is not None
+    assert browser_tool._keep_screenshot(image, target) == 4
+    assert not image.exists()
+    return target
+
+
+def _tree(directory: Path) -> dict[str, bytes]:
+    return {
+        path.relative_to(directory).as_posix(): path.read_bytes()
+        for path in directory.rglob("*")
+        if path.is_file()
+    }
+
+
+def _swap_for_outside(directory: Path, workspace: Path) -> None:
+    directory.rename(workspace / "moved")
+    directory.symlink_to(workspace.parent / "outside", target_is_directory=True)
+
+
+@pytest.fixture
+def written_in(workspace: Path, skills: Path) -> Path:
+    """The workspace with a note, and files of the same names outside."""
+    for root in (workspace / "memory", workspace.parent / "outside"):
+        (root / "deep").mkdir(parents=True, exist_ok=True)
+        (root / "deep" / "a.md").write_text("old", encoding="utf-8")
+    (workspace.parent / "outside" / "deep" / "SKILL.md").write_text("old", encoding="utf-8")
+    (workspace / "screenshots").mkdir()
+    return workspace
+
+
+@pytest.mark.parametrize("writer", _WRITERS)
+async def test_nothing_is_written_through_a_directory_swapped_after_the_check(
+    written_in: Path, monkeypatch: pytest.MonkeyPatch, way: str, writer: str
+) -> None:
+    name, module = _WRITERS[writer]
+    before = _tree(written_in.parent / "outside")
+    _swap_before(
+        monkeypatch,
+        module,
+        "write_checked",
+        lambda: _swap_for_outside(written_in / name, written_in),
+    )
+    with pytest.raises((ToolError, PathChangedError), match="changed"):
+        await _write_with(written_in, writer)
+    assert _tree(written_in.parent / "outside") == before
+
+
+@pytest.mark.parametrize("writer", _WRITERS)
+async def test_a_directory_that_was_a_link_before_is_written_in(
+    written_in: Path, way: str, writer: str
+) -> None:
+    name, _module = _WRITERS[writer]
+    (written_in / name).rename(written_in / "real")
+    (written_in / name).symlink_to(written_in / "real", target_is_directory=True)
+    path = await _write_with(written_in, writer)
+    text = path.read_text(encoding="utf-8")
+    assert "made" in text
+    assert text.startswith("old\n\n") == (writer == "note append")
+    assert "old body" not in text
+
+
+async def test_skill_edit_does_not_read_through_a_directory_swapped_after_the_check(
+    written_in: Path, monkeypatch: pytest.MonkeyPatch, way: str
+) -> None:
+    _swap_before(
+        monkeypatch,
+        skill_tool,
+        "open_checked",
+        lambda: _swap_for_outside(written_in / "skills", written_in),
+    )
+    with pytest.raises(ToolError, match="changed while it was being read; nothing was written"):
+        await _skill_tool("skill_edit", name="deep", content="made")
+
+
+@pytest.mark.parametrize("name", ["a.md", "new.md"])
+async def test_a_note_is_not_rolled_back_through_a_swapped_directory(
+    written_in: Path, way: str, name: str
+) -> None:
+    outside = written_in.parent / "outside"
+    (outside / "deep" / "new.md").write_text("theirs", encoding="utf-8")
+    before = _tree(outside)
+
+    def swap_and_fail() -> None:
+        _swap_for_outside(written_in / "memory", written_in)
+        raise RuntimeError("index down")
+
+    with pytest.raises(RuntimeError, match="rollback failed"):
+        await _save_note(written_in, name, "append", _MemoryStore(swap_and_fail))
+    assert _tree(outside) == before
+
+
+@pytest.mark.parametrize("name", ["a.md", "new.md"])
+async def test_a_note_that_cannot_be_indexed_is_rolled_back(
+    written_in: Path, way: str, name: str
+) -> None:
+    before = _tree(written_in / "memory")
+    failures = iter([RuntimeError("index down")])
+
+    def fail_once() -> None:
+        for failure in failures:
+            raise failure
+
+    with pytest.raises(RuntimeError, match="changes rolled back"):
+        await _save_note(written_in, name, "append", _MemoryStore(fail_once))
+    assert _tree(written_in / "memory") == before
 
 
 @pytest.fixture
