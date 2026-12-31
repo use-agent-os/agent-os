@@ -149,6 +149,43 @@ def _is_redacted_keyed_url(payload: Any, source: Any, prefix: str) -> bool:
     return payload.strip() == redact_rpc_url(source)
 
 
+def _is_same_entry(entry: dict[str, Any], source: dict[str, Any]) -> bool:
+    """Whether *entry* is *source* but for its name, secrets, switches and numbers."""
+    for key, value in entry.items():
+        known = source.get(key)
+        if key == "name" or _is_sensitive_redacted_path(key):
+            continue
+        if isinstance(value, bool | int | float) or isinstance(known, bool | int | float):
+            continue
+        if isinstance(value, dict) and isinstance(known, dict):
+            if not _is_same_entry(value, known) or known.keys() - value.keys():
+                return False
+        elif (value or None) != (known or None):
+            return False
+    return True
+
+
+def _source_of_named_entry(
+    entry: dict[str, Any], index: int, source_list: list[Any], names: set[Any]
+) -> dict[str, Any] | None:
+    """The saved entry whose masked values *entry* carries, or ``None`` if it is not certain.
+
+    A position says nothing once an entry was removed, and a name may have passed
+    to another entry, so what the entry holds is compared as well.
+    """
+    sources = [item for item in source_list if isinstance(item, dict)]
+    same = [item for item in sources if _is_same_entry(entry, item)]
+    named = [item for item in sources if item.get("name") == entry["name"]]
+    if len(named) > 1:  # the name does not tell them apart, the position does
+        at_index = source_list[index] if index < len(source_list) else None
+        named = [item for item in named if item is at_index]
+    if named and (not same or any(item is named[0] for item in same)):
+        return named[0]
+    # Renamed: of the entries that look like it, the one whose name is gone.
+    found = [item for item in same if item.get("name") not in names] or same
+    return found[0] if len(found) == 1 else None
+
+
 def _restore_redacted_values(payload: Any, source: Any, prefix: str = "") -> tuple[Any, set[str]]:
     if payload == _REDACTED_PUBLIC_VALUE and _is_sensitive_redacted_path(prefix):
         if not _has_existing_redacted_source(source):
@@ -172,25 +209,24 @@ def _restore_redacted_values(payload: Any, source: Any, prefix: str = "") -> tup
         return restored, redacted_paths
     if isinstance(payload, list):
         source_list = source if isinstance(source, list) else []
-        named_sources: dict[str, Any] = {}
-        duplicate_names: set[str] = set()
-        for item in source_list:
-            if not isinstance(item, dict) or not isinstance(item.get("name"), str):
-                continue
-            name = item["name"]
-            if name in named_sources:
-                duplicate_names.add(name)
-            else:
-                named_sources[name] = item
-        for name in duplicate_names:
-            named_sources.pop(name, None)
+        names = {item.get("name") for item in payload if isinstance(item, dict)}
         restored_list: list[Any] = []
         list_redacted_paths: set[str] = set()
         for index, value in enumerate(payload):
             current = f"{prefix}.{index}" if prefix else str(index)
             source_value = source_list[index] if index < len(source_list) else None
             if isinstance(value, dict) and isinstance(value.get("name"), str):
-                source_value = named_sources.get(value["name"], source_value)
+                source_value = _source_of_named_entry(value, index, source_list, names)
+                if source_value is None and source_list:
+                    try:
+                        child, child_paths = _restore_redacted_values(value, None, current)
+                    except ValueError as exc:
+                        raise ValueError(
+                            f"{exc} of an entry named {value['name']!r}; enter it again, or "
+                            "save a new name on its own before you change anything else"
+                        ) from exc
+                    restored_list.append(child)
+                    continue
             child, child_paths = _restore_redacted_values(value, source_value, current)
             restored_list.append(child)
             list_redacted_paths.update(child_paths)
@@ -630,8 +666,10 @@ def _assert_file_only_paths_unchanged(payload: dict[str, Any], source: dict[str,
         raise ValueError("Path is file-only: tools.invoke.allow; edit agentos.toml to lift a tool")
     # Anything that is not plainly off counts as on: the model coerces 1 and "yes".
     wanted = _value_at_path(payload, "tools.node.enabled")
-    if wanted is not None and wanted is not False and (
-        _value_at_path(source, "tools.node.enabled") is not True
+    if (
+        wanted is not None
+        and wanted is not False
+        and (_value_at_path(source, "tools.node.enabled") is not True)
     ):
         raise ValueError(
             "Path is file-only: tools.node.enabled; set it in agentos.toml to turn the node tool on"
