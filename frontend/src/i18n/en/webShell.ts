@@ -139,7 +139,8 @@ export const webShell = defineNamespace('webShell', {
   trayAnnounce: 'Approval needed: {tool}',
   trayDetails: 'Details',
   trayShowAll: 'Show all {count} lines',
-  trayShowAllContext: 'Show all {count} lines of the folder and the variables',
+  trayShowAllLong: 'Show all {count} characters',
+  trayShowAllContext: '{all} of the folder and the variables',
   trayShowLess: 'Show less',
 
   // The head of a request: who wants what (request-words.ts). One line for each

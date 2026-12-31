@@ -44,6 +44,7 @@ import {
   RequestCommand,
   RequestContext,
   RequestSession,
+  inPieces,
   RequestTitle,
   trackScrollEdges,
 } from './RequestCard'
@@ -113,9 +114,20 @@ export function ApprovalCard({
   const answerReady = Object.keys(problems).length === 0
   const canGiveReason = (item.namespace || EXEC) !== 'plugin' && !ask
   const ref = useRef<HTMLLIElement>(null)
-  const command = approvalCommand(item)
+  // Once for each request, not at each letter of a reason: whoever asks chooses how long
+  // these are.
+  const { command, detail, asked, claims, forAgent, context } = useMemo(
+    () => ({
+      command: approvalCommand(item),
+      detail: approvalDetail(item),
+      asked: requestSentence(item),
+      claims: callerClaims(item),
+      forAgent: askedFor(item),
+      context: commandContext(item),
+    }),
+    [item],
+  )
   const gateWarning = gateWarningOf(item)
-  const detail = approvalDetail(item)
   const tool = item.toolName || item.title || item.namespace || EXEC
   const rpc = useRpc()
   const { pathname } = useLocation()
@@ -174,9 +186,7 @@ export function ApprovalCard({
 
   const sentence = ask
     ? askedBy(ask.agent || t('webShell.questionAgent'), 'webShell.questionFrom')
-    : requestSentence(item)
-  const forAgent = askedFor(item)
-  const context = commandContext(item)
+    : asked
 
   return (
     <RequestCard
@@ -209,19 +219,19 @@ export function ApprovalCard({
     >
       {/* Always there to be heard, seen once asked for. */}
       <p id={factsId} className={details ? 'req-facts' : 'sr-only'}>
-        {ask ? null : <span>{tool}</span>}
+        {ask ? null : <span>{inPieces(tool)}</span>}
         {/* What a caller says of itself stands below, as its word. */}
         {item.agent && !ask && !viaRpc(item) ? (
           <span>{t('webShell.trayAgent', { agent: item.agent })}</span>
         ) : null}
         {item.sessionKey && !viaRpc(item) ? (
-          <span>{t('webShell.traySession', { session: item.sessionKey })}</span>
+          <span>{inPieces(t('webShell.traySession', { session: item.sessionKey }))}</span>
         ) : null}
       </p>
       {item.sessionKey && !onScreen && !viaRpc(item) ? (
         <RequestOrigin sessionKey={item.sessionKey} />
       ) : null}
-      {callerClaims(item).map((claim) => (
+      {claims.map((claim) => (
         <p key={claim} className="req-note">
           {claim}
         </p>
