@@ -48,7 +48,7 @@ describe('ApprovalCard with a coding agent question', () => {
 
   it('shows a form instead of Allow / Always / Deny, and sends the answers', async () => {
     renderWeb(<ApprovalCard item={QUESTION} />)
-    expect(screen.getByText('Claude Code asks')).toBeInTheDocument()
+    expect(screen.getByText('Claude Code').parentElement).toHaveTextContent('Claude Code asks')
     expect(screen.getByText('Pick a database')).toBeInTheDocument()
     // The gateway's notes for CLI clients are not shown.
     expect(screen.queryByText(/Answer with payload/)).toBeNull()

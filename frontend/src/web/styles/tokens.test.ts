@@ -140,7 +140,18 @@ describe('design tokens', () => {
     ['second line of the open one', '--text-muted', TEXT, '--row-current'],
   ]
 
-  function groundViolations(css: string, theme: Theme): string[] {
+  /** Two solid colours mixed, *part* of the first. */
+  const mix = (a: string, b: string, part: number) =>
+    `#${[1, 3, 5]
+      .map((i) => {
+        const [x, y] = [a, b].map((c) => parseInt(c.slice(i, i + 2), 16))
+        return Math.round(x! * part + y! * (1 - part))
+          .toString(16)
+          .padStart(2, '0')
+      })
+      .join('')}`
+
+  function reader(css: string, theme: Theme) {
     const shared = /\/\* Theme-independent scales\. \*\/\s*:root\s*\{([^}]*)\}/.exec(css)![1]!
     const raw = parseTheme(css, theme)
     const value = (name: string) =>
@@ -156,6 +167,11 @@ describe('design tokens', () => {
       })
       return `#${mixed.map((c) => c.toString(16).padStart(2, '0')).join('')}`
     }
+    return { value, over }
+  }
+
+  function groundViolations(css: string, theme: Theme): string[] {
+    const { value, over } = reader(css, theme)
     const out: string[] = []
     const check = (what: string, ink: string, ground: string, min: number) => {
       const ratio = contrast(value(ink), ground)
@@ -176,6 +192,86 @@ describe('design tokens', () => {
     for (const [what, ink, fill, min] of ON_FILL) check(what, ink, value(fill), min)
     return out
   }
+
+  // A button has no outline: its label and its icon are what is recognised, so they
+  // hold on its fill wherever it lies. Grounds: every surface, the panels' stops, and
+  // strips tinted with a tone over the page, a card and a raised one.
+  const SOFT: Pair[] = [
+    ['neutral', '--text', TEXT, '--btn-soft'],
+    ['neutral, hover and open', '--text', TEXT, '--btn-soft-hover'],
+    ['refuse', '--danger-soft-fg', TEXT, '--danger-soft'],
+    ['refuse, hover', '--danger-soft-fg', TEXT, '--danger-soft-hover'],
+    ['ghost', '--text', TEXT],
+    ['quiet icon', '--text-muted', MARK, '--btn-soft'],
+    ['quiet icon, hover', '--text-muted', MARK, '--btn-soft-hover'],
+  ]
+  // The composer's and the header's chips have a quieter label; they lie on the
+  // panel and on the page only.
+  const CHIP: Pair[] = [
+    ['chip', '--text-muted', TEXT, '--btn-soft'],
+    ['chip, action', '--accent', TEXT, '--btn-soft'],
+  ]
+  const SOLID: [string, string, string, number][] = [
+    ['primary', '--accent-fg', '--accent', TEXT],
+    ['primary, hover', '--accent-fg', '--accent-hover', TEXT],
+    ['delete', '--danger-fg', '--danger', TEXT],
+    ['switched on', '--accent', '--accent-soft', TEXT],
+    ['choice of a segmented control', '--text', '--segment', TEXT],
+  ]
+
+  function buttonViolations(css: string, theme: Theme): string[] {
+    const { value, over } = reader(css, theme)
+    const pane = value('--pane-bg').match(/#[0-9a-f]{6}/gi)!
+    const strips = ['--warn', '--danger', '--accent', '--info'].flatMap((tone) =>
+      ['--surface-0', '--surface-1', '--surface-2'].map((s) => mix(value(tone), value(s), 0.1)),
+    )
+    const everywhere = [...SURFACES.map(value), ...pane, ...strips]
+    const out: string[] = []
+    const check = (what: string, ink: string, ground: string, min: number) => {
+      const ratio = contrast(value(ink), ground)
+      if (ratio < min) out.push(`${what}: ${ratio.toFixed(2)} on ${ground}`)
+    }
+    for (const [pairs, grounds] of [
+      [SOFT, everywhere],
+      [CHIP, [value('--surface-0'), ...pane]],
+    ] as const) {
+      for (const ground of grounds) {
+        for (const [what, ink, min, tint] of pairs) {
+          check(what, ink, tint ? over(tint, ground) : ground, min)
+        }
+      }
+    }
+    for (const [what, ink, fill, min] of SOLID) check(what, ink, value(fill), min)
+    return out
+  }
+
+  it.each(['dark', 'light'] as const)(
+    'every button can be read wherever it lies, %s theme',
+    (theme) => {
+      expect(buttonViolations(tokensCss, theme)).toEqual([])
+      // Without its own ink, the red of the text tokens is too weak on a red fill.
+      const broken = tokensCss.replace(
+        /--danger-soft-fg: #\w+;/g,
+        '--danger-soft-fg: var(--danger);',
+      )
+      expect(buttonViolations(broken, theme).join()).toMatch(/refuse, hover: /)
+    },
+  )
+
+  it.each(['dark', 'light'] as const)(
+    'a button shows its hover and its pressed state, %s theme',
+    (theme) => {
+      const { value, over } = reader(tokensCss, theme)
+      for (const [rest, used] of [
+        ['--btn-soft', '--btn-soft-hover'],
+        ['--danger-soft', '--danger-soft-hover'],
+      ]) {
+        const ground = value('--surface-1')
+        expect(contrast(over(rest!, ground), over(used!, ground))).toBeGreaterThan(1.05)
+        expect(contrast(over(rest!, ground), ground)).toBeGreaterThan(1.1)
+      }
+    },
+  )
 
   it.each(['dark', 'light'] as const)(
     'the menu and the list pane can be read on all of their ground, %s theme',
