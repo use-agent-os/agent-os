@@ -35,6 +35,7 @@ if _SRC_ROOT not in sys.path:
     sys.path.insert(0, _SRC_ROOT)
 from agentos.skill_stdio import inline_artifact_marker  # noqa: E402
 from agentos.skill_stdio import write_stdout as _write_stdout  # noqa: E402
+from agentos.trading.chains import redact_rpc_url, scrub_rpc_urls  # noqa: E402
 
 CHAIN_ID = 4663
 DEFAULT_RPC_URL = "https://rpc.mainnet.chain.robinhood.com"
@@ -160,7 +161,22 @@ def _http_json(url: str, timeout: float, payload: dict[str, Any] | None = None) 
 
 
 def _eth_call(rpc_url: str, to: str, data: str, timeout: float) -> str:
-    """Return the raw hex result of an ``eth_call``, or raise ``RpcError``."""
+    """Return the raw hex result of an ``eth_call``, or raise ``RpcError``.
+
+    A provider's refusal may repeat the URL or its key, and every error is
+    printed in ``readErrors``: none raised here carries them.
+    """
+    try:
+        return _send_eth_call(rpc_url, to, data, timeout)
+    except Exception as exc:
+        text = str(exc)
+        clean = scrub_rpc_urls(text, [rpc_url])
+        if clean == text:
+            raise
+        raise RpcError(clean, answered=getattr(exc, "answered", False)) from None
+
+
+def _send_eth_call(rpc_url: str, to: str, data: str, timeout: float) -> str:
     body = _http_json(
         rpc_url,
         timeout,
@@ -607,7 +623,7 @@ def main(argv: list[str] | None = None) -> int:
     result = {
         "query": args.query,
         "chainId": CHAIN_ID,
-        "rpcUrl": args.rpc_url,
+        "rpcUrl": redact_rpc_url(args.rpc_url),
         "explorer": f"{EXPLORER_URL}/token/{address}",
         "sources": {"tokenList": TOKEN_LIST_URL, "priceFeeds": FEEDS_URL},
         "token": state,
