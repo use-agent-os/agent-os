@@ -915,6 +915,33 @@ async def test_a_git_too_old_for_this_is_named(
     assert "needs git 2.26 or newer" in result.content
 
 
+@posix_programs
+@pytest.mark.parametrize("place", ["with git", "in the workspace", "another file"])
+async def test_the_settings_apples_git_brings_along(
+    ws: Path, place: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """It lists them under a scope of its own, ``unknown``, in every repository."""
+    _repo(ws / "repo")
+    tools = ws.parent / "bin"
+    tools.mkdir()
+    origin = {
+        "with git": ws.parent / "usr" / "share" / "git-core" / "gitconfig",
+        "in the workspace": ws / "usr" / "share" / "git-core" / "gitconfig",
+        "another file": ws.parent / "gitconfig",
+    }[place]
+    listed = rf"unknown\0file:{origin}\0init.defaultbranch\nmain\0"
+    (tools / "git").write_text(
+        f"#!/bin/sh\ncase \"$*\" in *--show-scope*) printf '{listed}';; esac\n"
+        f'exec {shutil.which("git")} "$@"\n'
+    )
+    (tools / "git").chmod(0o755)
+    monkeypatch.setenv("PATH", f"{tools}{os.pathsep}{os.environ['PATH']}")
+    result = await _caller(ws, confined=True)("git_status", workdir="repo")
+    refused = "settings cannot be understood" in result.content
+    assert refused == (place != "with git"), result.content
+    assert result.is_error == refused
+
+
 async def test_settings_git_cannot_read_are_named(ws: Path) -> None:
     repo = _repo(ws / "repo")
     (repo / ".git" / "config").write_text("[core\n", encoding="utf-8")
