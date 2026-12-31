@@ -36,6 +36,8 @@ const VIEWPORTS = ALL_VIEWPORTS.filter(
 const [PHONE, , DESKTOP] = ALL_VIEWPORTS;
 const THEMES = ["light", "dark"];
 const SESSION = "/chat/main/webchat/ui-audit";
+// The session that the seeded approval belongs to.
+const ASKING_SESSION = "/chat/main/webchat/ui-audit-a";
 
 // Every row of design.md Appendix A, mapped to the routes that carry it.
 const ROUTES = [
@@ -1447,6 +1449,41 @@ const CRAMPED = [
       const buttons = ".approval-tray .req-list button";
       if ((await page.locator(buttons).count()) < 3) wrong.push("no decisions");
       return wrong.concat(await hidden(page, buttons));
+    },
+  },
+  {
+    // A request, a long message and little room: the request gives way, then the
+    // field; Send stays, and what one sees first of the request is its head.
+    id: "request-in-a-low-window",
+    size: { width: 390, height: 400 },
+    path: ASKING_SESSION,
+    async check(page) {
+      const dock = page.locator(".req-dock");
+      await dock.locator(".req-acts button").first().waitFor();
+      await page.locator("[data-composer-input]").fill("a long message ".repeat(30));
+      await page.waitForTimeout(400);
+      const wrong = await hidden(page, ".chat-toolbar button");
+      return wrong.concat(
+        await dock.evaluate((el) => {
+          const d = el.getBoundingClientRect();
+          const head = el.querySelector(".req-title").getBoundingClientRect();
+          const answers = [...el.querySelectorAll(".req-acts button")];
+          const seen = answers
+            .map((b) => ({ name: b.textContent, r: b.getBoundingClientRect() }))
+            .sort((a, b) =>
+              Math.abs(a.r.top - b.r.top) > 8
+                ? a.r.top - b.r.top
+                : a.r.left - b.r.left,
+            );
+          return [
+            (head.top < d.top || head.bottom > d.bottom) && "the head is cut",
+            !el.dataset.scrollFade && "nothing says that there is more",
+            seen.map((b) => b.name).join() !==
+              answers.map((b) => b.textContent).join() &&
+              "Tab does not follow what one sees",
+          ].filter(Boolean);
+        }),
+      );
     },
   },
   {

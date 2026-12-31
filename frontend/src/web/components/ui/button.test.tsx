@@ -61,4 +61,11 @@ describe('Button', () => {
     const forced = css.slice(css.indexOf('@media (forced-colors: active)'))
     expect(forced).toMatch(/\.btn \{\s*border: 1px solid ButtonText/)
   })
+
+  it('looks switched on and held open, not at rest', () => {
+    const [, on] = /([^{}]*\[aria-pressed='true'\][^{}]*\{[^}]*\})/.exec(css)!
+    expect(on).toMatch(/:is\(\.btn-soft, \.btn-ghost\)\[aria-pressed='true'\]/)
+    expect(on).toMatch(/background-color: var\(--accent-soft\);\s*color: var\(--accent\)/)
+    expect(css).toMatch(/\[data-state='open'\][^{}]*\{\s*background-color: var\(--btn-soft-hover\)/)
+  })
 })
