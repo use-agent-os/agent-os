@@ -44,6 +44,7 @@ import mimetypes
 import os
 import re
 import shutil
+import socket
 import stat
 import threading
 import uuid
@@ -80,6 +81,8 @@ _SNAPSHOT_DIR = "spawn"
 #: ``validate_attachments`` drops ``_``-prefixed keys from client items).
 SNAPSHOT_KEY = "_snapshot"
 _SNAPSHOT_NAME = re.compile(r"^[0-9a-f]{32}$")
+#: How much of a snapshot's name says whose it is (:func:`snapshot_owner`).
+_OWNER_CHARS = 12
 #: Most bytes the snapshots of spawns that have not run yet may hold on disk,
 #: across the whole gateway (counted in memory). A spawn that would go past it
 #: is refused; one that loses a race for the last room starts without the image.
@@ -227,10 +230,25 @@ def snapshot_room() -> int:
     return max(0, MAX_HELD_SNAPSHOT_BYTES - _held.bytes)
 
 
-def write_snapshot(media_root: Path, session_id: str | None, payload: bytes) -> str:
+def snapshot_owner(state_dir: Path) -> str:
+    """What the names of this gateway's snapshots start with.
+
+    Gateways can share a media root, and each deletes at boot only the snapshots
+    of its own earlier process. *state_dir* is the folder one gateway at a time
+    holds the lock of; the host tells apart two machines (or containers) that
+    use the same path. A gateway whose folder or host was renamed no longer
+    knows its old ones: they go with their session.
+    """
+    place = f"{socket.gethostname()}\0{os.path.normcase(os.path.realpath(state_dir))}"
+    return hashlib.sha256(place.encode("utf-8", "surrogateescape")).hexdigest()[:_OWNER_CHARS]
+
+
+def write_snapshot(
+    media_root: Path, session_id: str | None, payload: bytes, *, owner: str = ""
+) -> str:
     """Write *payload* under *session_id*'s copy directory; return its name.
 
-    The name is the gateway's own (a random hex token), the file is created
+    The name is the gateway's own (*owner*, then random hex), the file is created
     new and private (``0600``), and it goes with the session. Raises
     :class:`SnapshotsFullError`, writing nothing, when the snapshots not yet
     read would hold more than :data:`MAX_HELD_SNAPSHOT_BYTES`.
@@ -240,7 +258,7 @@ def write_snapshot(media_root: Path, session_id: str | None, payload: bytes) -> 
     try:
         folder = session_copy_dir(media_root, session_id) / _SNAPSHOT_DIR
         folder.mkdir(parents=True, exist_ok=True, mode=0o700)
-        name = uuid.uuid4().hex
+        name = owner + uuid.uuid4().hex[len(owner) :]
         flags = (
             os.O_WRONLY
             | os.O_CREAT
@@ -278,7 +296,7 @@ def discard_snapshots(items: list[Any] | None) -> None:
                 path.unlink()
 
 
-def sweep_spawn_snapshots(media_root: Path) -> int:
+def sweep_spawn_snapshots(media_root: Path, *, owner: str = "") -> int:
     """Delete the spawn snapshots an earlier gateway process left; return how many.
 
     No queued spawn outlives the process that queued it (turn recovery carries
@@ -302,6 +320,8 @@ def sweep_spawn_snapshots(media_root: Path) -> int:
         except OSError:
             continue
         for path in leftovers:
+            if not path.name.startswith(owner):
+                continue  # another gateway's (snapshot_owner): its spawn may be queued
             with contextlib.suppress(OSError):
                 path.unlink()
                 removed += 1

@@ -27,7 +27,7 @@ SUBAGENT_NOTICE_KIND = "subagent_notice"
 #: Most held lines one boot looks at.
 _BOOT_LIMIT = 1000
 
-#: A chat route: ``(channel, to, thread)``, the parent's ``last_*`` fields.
+#: A chat route: ``(channel, to, thread)``.
 NoticeRoute = tuple[str | None, str | None, str | None]
 
 
@@ -37,10 +37,9 @@ class HeldNotice:
     cancel_source: str | None
     #: The parent's conversation when the child ended: a reset meanwhile drops it.
     parent_session_id: str | None
-    #: The chat route when the notice was held: on a session shared across
-    #: channels, the chat that speaks last before the turn ends must not
-    #: steal the line, so the watcher sends to this, not the parent's
-    #: ``last_*`` fields as they stand then.
+    #: The chat it goes to, settled when it was held: on a session shared
+    #: across channels, a chat that speaks before the turn ends must not
+    #: steal the line.
     route: NoticeRoute
     #: The spawning turn took the child's end in itself.
     heard: bool = False

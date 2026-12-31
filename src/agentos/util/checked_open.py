@@ -1,16 +1,25 @@
-"""Opening a file whose resolved path was checked, and no other file."""
+"""Opening, writing or deleting the file whose resolved path was checked, and no other."""
 
 from __future__ import annotations
 
+import contextlib
 import errno
 import os
 import stat
+from collections.abc import Iterator
 from pathlib import Path
 
 _FILE_FLAGS = (
     os.O_RDONLY
     | getattr(os, "O_NOFOLLOW", 0)
     | getattr(os, "O_NONBLOCK", 0)
+    | getattr(os, "O_CLOEXEC", 0)
+    | getattr(os, "O_BINARY", 0)
+)
+_WRITE_FLAGS = (
+    os.O_WRONLY
+    | os.O_CREAT
+    | getattr(os, "O_NOFOLLOW", 0)
     | getattr(os, "O_CLOEXEC", 0)
     | getattr(os, "O_BINARY", 0)
 )
@@ -22,7 +31,9 @@ _DIR_FLAGS = (
     | getattr(os, "O_NOFOLLOW", 0)
     | getattr(os, "O_CLOEXEC", 0)
 )
-_HAS_DIR_FD = os.open in os.supports_dir_fd and hasattr(os, "O_NOFOLLOW")
+_HAS_DIR_FD = {os.open, os.mkdir, os.unlink, os.rmdir} <= os.supports_dir_fd and hasattr(
+    os, "O_NOFOLLOW"
+)
 
 
 class PathChangedError(OSError):
@@ -58,15 +69,69 @@ def open_checked(path: Path) -> int:
     return fd
 
 
+def write_checked(path: Path, data: bytes, *, parents: bool = False) -> None:
+    """Make *data* the content of the file at *path*, reached through no link.
+
+    The file is written in place, or created, as ``open(path, "wb")`` does, and
+    *parents* also creates the directories that are missing. *path* and what is
+    refused are as for :func:`open_checked`; nothing is written then. Where the
+    file is opened by path (Windows), a directory swapped within that moment can
+    be left with an empty file or directory, never with *data*.
+    """
+    try:
+        if not _HAS_DIR_FD:
+            _write_and_compare(path, data, parents)
+            return
+        with _parent_by_walk(path, create=parents) as directory:
+            flags = _WRITE_FLAGS | os.O_TRUNC
+            with os.fdopen(os.open(path.name, flags, 0o666, dir_fd=directory), "wb") as handle:
+                handle.write(data)
+    except PathChangedError as exc:
+        cause = exc.__cause__
+        if isinstance(cause, NotADirectoryError) and os.path.realpath(path) == str(path):
+            # No link: a file is where a directory should be.
+            raise NotADirectoryError(cause.errno, cause.strerror, str(path)) from exc
+        raise
+
+
+def remove_checked(path: Path, *, directory: bool = False) -> None:
+    """Delete the file (or the empty *directory*) at *path*, reached through no link.
+
+    As :func:`open_checked`, but on Windows the path is only compared before the
+    delete, so a directory swapped right after that is not caught.
+    """
+    remove = os.rmdir if directory else os.unlink
+    if _HAS_DIR_FD:
+        with _parent_by_walk(path) as parent:
+            remove(path.name, dir_fd=parent)
+        return
+    _refuse_links(path)
+    remove(path)
+
+
 def _open_by_walk(path: Path) -> int:
+    with _parent_by_walk(path) as directory:
+        return os.open(path.name, _FILE_FLAGS, dir_fd=directory)
+
+
+@contextlib.contextmanager
+def _parent_by_walk(path: Path, *, create: bool = False) -> Iterator[int]:
+    """A descriptor of the directory *path* is in; errors name *path*."""
     directory: int | None = None
     try:
         directory = os.open(path.anchor, _DIR_FLAGS)
         for part in path.parts[1:-1]:
-            child = os.open(part, _DIR_FLAGS, dir_fd=directory)
+            try:
+                child = os.open(part, _DIR_FLAGS, dir_fd=directory)
+            except FileNotFoundError:
+                if not create:
+                    raise
+                with contextlib.suppress(FileExistsError):
+                    os.mkdir(part, dir_fd=directory)
+                child = os.open(part, _DIR_FLAGS, dir_fd=directory)
             os.close(directory)
             directory = child
-        return os.open(path.name, _FILE_FLAGS, dir_fd=directory)
+        yield directory
     except OSError as exc:
         # What a link gives, by system and by place on the path.
         if exc.errno in (errno.ELOOP, errno.EMLINK, errno.ENOTDIR):
@@ -91,3 +156,28 @@ def _open_and_compare(path: Path) -> int:
         os.close(fd)
         raise
     return fd
+
+
+def _refuse_links(path: Path) -> None:
+    # A directory made since may be spelled in another case than *path*.
+    parent = os.path.normcase(path.parent)
+    if path.is_symlink() or os.path.normcase(os.path.realpath(path.parent)) != parent:
+        raise PathChangedError(path)
+
+
+def _write_and_compare(path: Path, data: bytes, parents: bool) -> None:
+    _refuse_links(path)
+    if parents:
+        path.parent.mkdir(parents=True, exist_ok=True)
+    # Not cut before it is known to be the right file.
+    with os.fdopen(os.open(path, _WRITE_FLAGS, 0o666), "wb") as handle:
+        again = os.open(path, _WRITE_FLAGS, 0o666)
+        try:
+            same = os.path.sameopenfile(handle.fileno(), again)
+        finally:
+            os.close(again)
+        if not same:
+            raise PathChangedError(path)
+        _refuse_links(path)
+        handle.truncate(0)
+        handle.write(data)

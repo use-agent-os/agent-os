@@ -412,11 +412,36 @@ The limit is on the agent a request names. It does not limit what that agent
 does in its turn: its tools, the provider credentials it runs on, and the other
 agents it may delegate to (`subagents.allow_agents`) stay as they are.
 
+`rate_limit_per_minute = 10` in an entry (`--rate-limit 10`) caps the
+`POST /v1/chat/completions` requests made with that key in any 60 seconds. One
+more is `429` with `code: "rate_limit_exceeded"` and a `Retry-After` header,
+before its body is read. A request that is then refused for another reason
+counts too; `GET /v1/models` does not. Each key has its own count, kept in
+memory. Unset, a key has only the limits every client has: `[rate_limit]` and
+`max_concurrent_completions`.
+
+By default a key can continue any session these endpoints created, whichever
+client created it. `own_sessions = true` in an entry (`--own-sessions`) keeps
+the key to the sessions it created itself:
+
+- a session key of another client in `X-AgentOS-Session-Key` answers `400`
+  (`code: "invalid_session_key"`), also when the gateway token or a key without
+  the setting created it, or this key did before the setting was on;
+- the same `user` value from another client is another session.
+
+A key is known by its `name` here: a new key under the same name goes on with
+the sessions of the old one. The setting limits this key, not the others: the
+gateway token and keys without it can still continue its sessions, so set it on
+every key you want apart. It does not separate what the agent itself keeps
+between its sessions, such as its long-term memory and its workspace files;
+give each client an agent of its own (`agents`) for that.
+
+As with `agents`, a gateway older than `rate_limit_per_minute` or
+`own_sessions` refuses to load a config that uses it.
+
 A turn started with a key has the same limits as one started with the token,
 so a key runs agents' turns with their tools and your provider credentials:
-keep it as private as a password. Keys that reach the same
-agent reach the same sessions of it; a key does not separate one client's conversations from
-another's. Wrong keys count against the same lockout as wrong tokens
+keep it as private as a password. Wrong keys count against the same lockout as wrong tokens
 (`[auth.rate_limit]`), and a correct key does not clear that count. Keys work
 with `auth.mode = "token"` only; the other modes ignore them.
 
@@ -532,7 +557,8 @@ requests without the header and the agent's normal routing unchanged.
    `AGENTOS_SENSITIVE_PATHS_DISABLED` turns it off. A warning is logged when
    the file is read with a mode that lets anyone else read it. A file that is cut
    short is never silently replaced: requests with `user` get `503` until you
-   fix or delete it. Every client sending the same `user` shares that session;
+   fix or delete it. Every client sending the same `user` shares that session
+   (a key with `own_sessions` has its own);
    deleting the file starts every `user` afresh. Echoed in
    `X-AgentOS-Session-Key`.
 3. Neither — a throwaway session, deleted (with its task records) once the
@@ -695,7 +721,7 @@ with credentials and local paths removed from `message`:
 | `404` | `model_not_found` | `model` names no enabled agent. |
 | `408` | `request_timeout` | The body did not arrive within `read_timeout_s` (60 s). |
 | `413` | `request_too_large` | The body is over `[gateway.http] max_body_bytes` (4 MiB), declared or streamed. |
-| `429` | `rate_limit_exceeded` | More than `max_concurrent_completions` (8) completion requests in flight at once. A request counts once its body has arrived and parsed, not while it is still uploading; bodies being uploaded have a cap of their own of the same size (`429` past it too). |
+| `429` | `rate_limit_exceeded` | More than `max_concurrent_completions` (8) completion requests in flight at once. A request counts once its body has arrived and parsed, not while it is still uploading; bodies being uploaded have a cap of their own of the same size (`429` past it too). Also an API key past its own `rate_limit_per_minute`, with `Retry-After`. |
 | `429` | `queue_full` | The session's queue is full. The shared rate limit (`[rate_limit]`, by transport peer, never by `X-Forwarded-For` from an untrusted peer) answers `429` too, with the gateway's own body. |
 | `500` | `turn_failed`, … | The agent's turn failed or was cancelled. |
 | `504` | `timeout` | No answer within 15 minutes. |
@@ -911,7 +937,7 @@ before relying on it.
   checkpoint takes runs as the next turn. When the running turn does not check
   (a coding-harness turn, a turn still starting) `steer` still replaces it.
   A `noMemoryCapture` message steers too; the turn it joins then skips
-  memory capture. The send answer carries `task_id` and the effective
+  memory capture, and so do the subagents and wakes it causes from then on. The send answer carries `task_id` and the effective
   `queue_mode` (`steer`, `interrupt`, `followup`, `collect`); an explicit
   `steer` that fell back to interrupt also carries `steer_fallback`:
   `attachments` (a message with attachments always starts its own turn) or

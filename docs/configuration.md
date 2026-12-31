@@ -16,6 +16,13 @@ AgentOS reads configuration in this order:
 Use `--config ./agentos.toml` when you want to write or inspect a
 project-local config file.
 
+Saving settings in the Web UI or desktop app, or with `agentos config set`,
+keeps the keys your file already has and adds the ones you saved. Other
+settings you never wrote are not added while they are at their default, apart
+from a few AgentOS records itself (`version`, `config_path`, `state_dir`,
+`workspace_dir`). A new file, and the terminal setup commands, write every
+setting.
+
 ## Secret Handling
 
 Prefer environment-variable references for secrets:
@@ -1971,7 +1978,7 @@ max_concurrent_completions = 8  # completion requests in flight at once
 | `gateway.http.max_body_bytes` | `4194304` | Largest request body, by `Content-Length` and by the bytes that actually arrive (chunked bodies too); past it `413`. Only text is accepted, so 4 MiB holds about a million tokens of history; raise it for a client that sends more. 1 KiB to 100 MiB. |
 | `gateway.http.read_timeout_s` | `60` | How long the body may take to arrive; past it `408`. It does not limit how long the agent's turn runs. |
 | `gateway.http.max_concurrent_completions` | `8` | How many `POST /v1/chat/completions` requests may be in flight at once, across the gateway; one more is `429` (`code: "rate_limit_exceeded"`). The same number also caps how many request bodies may be uploading at once. Each holds a connection for up to 15 minutes while its agent works. 1 to 256; applies on reload. |
-| `gateway.http.api_keys` | `[]` | Keys for these endpoints only, so a client never holds the gateway token. Up to 64 `[[gateway.http.api_keys]]` entries, each a unique `name` (letters, digits, `.`, `_`, `-`) and `key_hash` (`sha256:` and 64 hex digits, never the key itself); `agentos gateway api-key <name>` makes a key and prints its entry. An optional `agents` list of agent ids limits the key to those agents; unset allows every agent, and an empty list is a config error. Token mode only. Applies on `agentos config reload`. See [HTTP API → OpenAI-compatible endpoints](http-api.md#openai-compatible-endpoints). |
+| `gateway.http.api_keys` | `[]` | Keys for these endpoints only, so a client never holds the gateway token. Up to 64 `[[gateway.http.api_keys]]` entries, each a unique `name` (letters, digits, `.`, `_`, `-`) and `key_hash` (`sha256:` and 64 hex digits, never the key itself); `agentos gateway api-key <name>` makes a key and prints its entry. An optional `agents` list of agent ids limits the key to those agents; unset allows every agent, and an empty list is a config error. An optional `rate_limit_per_minute` (at least 1) caps the completion requests made with the key. `own_sessions = true` keeps the key to the sessions it created itself; unset, it can continue any session these endpoints created. Token mode only. Applies on `agentos config reload`. See [HTTP API → OpenAI-compatible endpoints](http-api.md#openai-compatible-endpoints). |
 
 The gateway refuses to start (and a config write is refused) when
 `chat_completions = true` and `auth.mode = "none"`, unless the gateway is

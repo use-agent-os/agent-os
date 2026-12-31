@@ -510,6 +510,43 @@ async def test_a_spawn_cancelled_before_its_turn_leaves_no_snapshot(tmp_path, mo
         assert list(_spawn_dir(rig, child.session_id).iterdir()) == []
 
 
+async def test_a_second_gateway_on_the_media_root_leaves_queued_snapshots_alone(
+    tmp_path, monkeypatch
+) -> None:
+    from agentos.gateway.acp_wiring import _sweep_spawn_snapshots
+
+    async with acp_rig(tmp_path) as rig:
+        (rig.workspace / "diagram.png").write_bytes(PNG)
+        gate = _hold_turns_before_reading(monkeypatch)
+        out = await _spawn(task="look", acp_agent="claude", attachments=["diagram.png"])
+        media_root = media_root_from_config(rig.config)
+        other = rig.config.model_copy(deep=True)
+        other.state_dir = str(tmp_path / "other" / "state")
+        other.attachments.media_root = str(media_root)
+
+        await _sweep_spawn_snapshots(other)
+        gate.set()
+        await rig.task_runtime.wait(out["task_id"], timeout=5)
+        [[image]] = rig.runtime.turn_attachments
+        assert image["type"] == "image" and base64.b64decode(image["data"]) == PNG
+
+
+async def test_a_gateway_deletes_the_snapshots_it_left_itself(tmp_path, monkeypatch) -> None:
+    from agentos.gateway.acp_wiring import _sweep_spawn_snapshots
+
+    async with acp_rig(tmp_path) as rig:
+        (rig.workspace / "diagram.png").write_bytes(PNG)
+        gate = _hold_turns_before_reading(monkeypatch)
+        out = await _spawn(task="look", acp_agent="claude", attachments=["diagram.png"])
+        child = await rig.sessions.get_session(out["session_key"])
+        assert len(list(_spawn_dir(rig, child.session_id).iterdir())) == 1
+
+        await _sweep_spawn_snapshots(rig.config)  # as after a crash
+        assert not _spawn_dir(rig, child.session_id).exists()
+        gate.set()
+        await rig.task_runtime.wait(out["task_id"], timeout=5)
+
+
 async def test_spawns_past_the_snapshot_cap_are_refused_without_writing(
     tmp_path, monkeypatch
 ) -> None:

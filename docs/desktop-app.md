@@ -774,17 +774,29 @@ when Settings closes.
   **Save**; nothing is connected or disconnected before that. A disabled
   server keeps its settings and is never connected. **Disconnect** is for now
   only: the server stays enabled, and the gateway connects it again when it
-  next starts. If the configuration changed while you were editing, the page
+  next starts. **Sign in** opens the provider's page in your browser, which
+  returns to the gateway's web console; that page finishes the sign-in and the
+  app shows the new state. If the console asks for the gateway's token on the
+  way back, enter it there. **Cancel sign-in** ends one you do not want to
+  finish, and one that is not finished ends after 10 minutes. Where the app
+  does not find the console at `/control`, it says so: sign in from the web
+  console then. **Sign out** deletes the saved sign-in from the gateway and
+  disconnects the server. If the configuration changed while you were editing, the page
   says so and saves only after you confirm. **Add server** and **Edit** open a
   form for a local program, SSE or Streamable HTTP, with the same presets as
   the Web UI. **Apply** puts the change on the page, and it too waits for
   **Save**. Saving a local program runs its command on the gateway's computer,
-  which the form says. Editing keeps what the form does not show, such as the
-  tool filter, the environment and the working directory, and a changed server
+  which the form says. For a local program the form also has the working
+  directory and the environment, shown as dots until you ask; leave a saved
+  secret at `[redacted]` to keep it. For every server it has the timeouts,
+  [deferred loading](mcp.md#deferred-tools) and the
+  [tool filter](mcp.md#tool-filters): **Allowed tools** and **Blocked tools**,
+  one pattern per line on the server's own tool names. An empty **Allowed
+  tools** allows all, and a blocked tool stays blocked even if it is allowed
+  too. Editing keeps what the form does not show, and a changed server
   that is enabled is connected again. Rename a server and remove another one in
   two saves. Removing a server, renaming it or giving it another URL also
-  deletes its saved sign-in. To sign in to a server, use **Open web console**;
-  its tool filter and environment are changed in `config.toml`.
+  deletes its saved sign-in.
 - **Agents** is the Web UI's Agents screen inside the app: every agent the
   gateway runs under a summary strip (agents, custom, switched off), each
   with its ID, model, tools and skills. **New agent** opens a sheet for the

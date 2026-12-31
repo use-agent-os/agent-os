@@ -173,6 +173,10 @@ open on Windows) is logged and does not stop the removal. Resetting the session
 keeps its copies, because the harness goes on with the same conversation, which
 still links to them; they go when the session is removed.
 
+Gateways may share one media root. The copies of images a spawn has not used
+yet carry the mark of their gateway (its state directory and host), and a
+gateway that starts deletes only its own from before.
+
 The child session key looks like `agent:main:acp:1a2b3c4d`. After spawning,
 the agent calls `sessions_yield`; the harness's final answer comes back to
 the parent as a completion message with a stats line such as

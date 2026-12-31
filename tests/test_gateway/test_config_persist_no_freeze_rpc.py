@@ -104,6 +104,30 @@ async def test_config_patch_echoing_readonly_host_does_not_freeze_bind(tmp_path)
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "method,params",
+    [
+        ("config.patch", {"patches": {"search_max_results": 7}}),
+        ("config.set", {"path": "search_max_results", "value": 7}),
+        ("onboarding.search.configure", {"providerId": "duckduckgo", "maxResults": 7}),
+    ],
+)
+async def test_one_apply_writes_no_unrelated_defaults(tmp_path, method, params):
+    cfg_path = tmp_path / "config.toml"
+    cfg_path.write_text('log_level = "info"\n', encoding="utf-8")
+
+    res = await get_dispatcher().dispatch(
+        "r1", method, params, _control_ctx(GatewayConfig.load(cfg_path))
+    )
+    assert res.error is None, res.error
+
+    saved = _read(cfg_path)
+    assert saved["search_max_results"] == 7
+    others = {key for key in saved if not key.startswith("search_")}
+    assert others == {"log_level", "version", "config_path", "state_dir", "workspace_dir"}
+
+
+@pytest.mark.asyncio
 async def test_config_patch_merge_echoing_readonly_host_does_not_freeze_bind(tmp_path):
     """[FIX 2 — merge path] The dict-merge branch of config.patch collects host
     from the merge payload into explicit_paths. It must be subtracted too."""

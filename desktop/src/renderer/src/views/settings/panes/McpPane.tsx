@@ -19,7 +19,7 @@ import { useRpc } from '@/app/providers'
 import { ModalShell } from '@/components/ModalShell'
 import { useConnection } from '@/stores/connection'
 import { t as shared } from '@/i18n'
-import { createServerDraft, serverFromDraft, transportLabel } from '@/views/mcp/logic'
+import { createServerDraft, transportLabel } from '@/views/mcp/logic'
 import { presetFor } from '@/views/mcp/presets'
 import { isMethodNotFoundRpcError, type SettingsSnapshot } from '@/views/settings/snapshot'
 import { Button } from '~/components/ui/button'
@@ -40,10 +40,12 @@ import {
   pruneDraft,
   renamed,
   savedSettings,
+  serverFromForm,
   serverState,
   serverTarget,
   stagedServer,
   toolRows,
+  withEdit,
   type McpDraft,
   type McpRetry,
   type McpServer,
@@ -51,13 +53,18 @@ import {
   type McpStatus,
 } from '../mcp/logic'
 import { McpSheet, type McpForm } from '../mcp/McpSheet'
+import { moreOf } from '../mcp/more'
 import { useDraft } from '../memory/drafts'
+import { cancelSignIn, settleSignIns, startSignIn, useSignIns, type SignIn } from '../mcp/sign-in'
 import { Card, Empty, Head, Notice, Pill, Row, type Tone } from '../parts'
 import { PendingRestartNotice } from '../PendingRestartNotice'
 import { SNAPSHOT_KEY, useConfigSnapshot, withRevision } from '../use-snapshot'
 import { keepFocus, useArrivalFocus } from './focus'
 
-type Action = 'connect' | 'disconnect'
+type Action = 'connect' | 'disconnect' | 'signIn' | 'signOut'
+
+/** How often the state is read while a sign-in waits for the browser. */
+const SIGN_IN_POLL_MS = 3_000
 
 interface StatusResponse {
   servers?: McpStatus[]
@@ -104,7 +111,7 @@ function openConsole() {
  * Settings › MCP: the servers the gateway connects to. The runtime switch, a
  * server's own switch and Remove are configuration and wait for Save; Connect
  * and Disconnect act on the running gateway at once and last until it stops.
- * Signing in is the web console's.
+ * So do Sign in, which goes on in the system browser, and Sign out.
  */
 export function McpPane() {
   useArrivalFocus('mcp')
@@ -177,13 +184,39 @@ function McpBody({
   const [errors, setErrors] = useState<Record<string, string>>({})
   const [removing, setRemoving] = useState<string | null>(null)
   const [form, setForm] = useState<McpForm | null>(null)
+  const waits = useSignIns((s) => s.waits[url])
+  const waiting = Object.keys(waits ?? {}).length > 0
+
+  /** End the sign-ins that the gateway's answer, or the clock, says are over. */
+  function settle(res: StatusResponse | null) {
+    if (gatewayNow() !== url) return
+    const over = settleSignIns(url, (name) => res?.servers?.find((s) => s.name === name))
+    for (const name of over.done) {
+      toast.success(fill('settings.mcp.toast.signedIn', { name }))
+    }
+    for (const name of over.expired) {
+      setErrors((all) => ({ ...all, [name]: t('settings.mcp.signIn.expired') }))
+    }
+  }
 
   const status = useQuery<StatusResponse>({
     queryKey: ['settings', 'mcp', 'status', url],
     enabled: connected,
     retry: false,
     refetchOnWindowFocus: false,
-    queryFn: async () => (await rpc.call<StatusResponse | null>('mcp.status')) ?? {},
+    refetchInterval: waiting ? SIGN_IN_POLL_MS : false,
+    // The browser is in front then.
+    refetchIntervalInBackground: true,
+    queryFn: async () => {
+      let res: StatusResponse | null = null
+      try {
+        res = await rpc.call<StatusResponse | null>('mcp.status')
+      } finally {
+        // On a failure too: the wait has an end either way.
+        settle(res)
+      }
+      return res ?? {}
+    },
   })
   const refetchStatus = status.refetch
   const statusKnown = status.isSuccess
@@ -195,7 +228,7 @@ function McpBody({
     [reload, refetchStatus],
   )
 
-  // Back from the web console, where a server was added or signed in to.
+  // Back from the browser, where a server was signed in to, or added in the console.
   useEffect(() => {
     const onFocus = () => {
       if (useConnection.getState().state !== 'connected') return
@@ -211,15 +244,15 @@ function McpBody({
   }
 
   /** Stage what the form holds; its revision is the one it was opened on. */
-  function applyForm({ draft: filled, target, revision }: McpForm) {
+  function applyForm({ draft: filled, more, target, revision }: McpForm) {
     setForm(null)
     if (target?.kind === 'saved') {
       const { name } = target
-      const edits = { ...draft.edits, [name]: { ...draft.edits[name], ...editFromForm(filled) } }
-      edit({ edits }, revision)
+      const change = withEdit(draft.edits[name] ?? {}, editFromForm(filled, more))
+      edit({ edits: { ...draft.edits, [name]: change } }, revision)
       return
     }
-    const server = serverFromDraft(filled)
+    const server = serverFromForm(filled, more)
     const added = target
       ? draft.added.map((s, i) => (i === target.index ? server : s))
       : [...draft.added, server]
@@ -235,7 +268,7 @@ function McpBody({
     })
   }
 
-  /** Connect or disconnect now. *asked*: by a button, so it says how it went. */
+  /** Do it on the running gateway now. *asked*: by a button, so it says how it went. */
   async function act(
     name: string,
     action: Action,
@@ -250,6 +283,12 @@ function McpBody({
         const res = await rpc.call<{ connected?: boolean }>('mcp.connect', { name })
         // Without a sign-in it does not connect; the row says so once read again.
         if (asked && res?.connected) toast.success(fill('settings.mcp.toast.connected', { name }))
+      } else if (action === 'signIn') {
+        const result = await startSignIn(rpc, url, name)
+        if (result === 'connected') toast.success(fill('settings.mcp.toast.connected', { name }))
+      } else if (action === 'signOut') {
+        await rpc.call('mcp.oauth.clear', { name })
+        toast.success(fill('settings.mcp.toast.signedOut', { name }))
       } else {
         const disconnect = () => rpc.call('mcp.disconnect', { name })
         // Removed, renamed or at another URL: its saved sign-in goes too, which
@@ -271,6 +310,14 @@ function McpBody({
     await refetchStatus()
     setBusy((b) => without(b, name))
     if (asked) focusRow(name)
+  }
+
+  /** Stop waiting for the browser, and let the server's row be used again. */
+  async function cancel(name: string) {
+    await cancelSignIn(rpc, url, name)
+    if (gatewayNow() !== url) return
+    await refetchStatus()
+    focusRow(name)
   }
 
   const save = useMutation({
@@ -314,6 +361,7 @@ function McpBody({
   function openForm(server?: McpServer, name?: string) {
     setForm({
       draft: createServerDraft(server && { ...server, originalName: server.name }),
+      more: moreOf(server ?? {}),
       target: name === undefined ? null : { kind: 'saved', name },
       revision: snapshot.revision ?? null,
     })
@@ -458,13 +506,16 @@ function McpBody({
                   runtimeOn={next.enabled}
                   // Connect works on what is saved, so a pending change comes first.
                   mayAct={connected && !saving && !duplicates && draft.enabled === null}
-                  mayEdit={!locked && !duplicates}
+                  // A sign-in works on what was saved when it began, so it ends first.
+                  mayEdit={!locked && !duplicates && !waits?.[server.name]}
                   // One save does not both remove a server and rename another.
                   mayRemove={renames.every((name) => name === server.name)}
                   busy={busy[server.name]}
+                  signIn={waits?.[server.name]}
                   error={errors[server.name]}
                   onSwitch={(on) => edit({ switches: { ...draft.switches, [server.name]: on } })}
                   onAct={(action) => void act(server.name, action, { asked: true })}
+                  onCancel={() => void cancel(server.name)}
                   onEdit={() => openForm(stagedServer(server, draft), server.name)}
                   onRemove={() => setRemoving(server.name)}
                   onKeep={() => {
@@ -486,6 +537,7 @@ function McpBody({
                   mayEdit={!locked}
                   mayRemove
                   busy={undefined}
+                  signIn={undefined}
                   error={undefined}
                   onSwitch={(enabled) =>
                     edit({
@@ -493,9 +545,11 @@ function McpBody({
                     })
                   }
                   onAct={() => {}}
+                  onCancel={() => {}}
                   onEdit={() =>
                     setForm({
                       draft: createServerDraft({ ...server, originalName: server.name }),
+                      more: moreOf(server),
                       target: { kind: 'added', index },
                       revision: snapshot.revision ?? null,
                     })
@@ -517,6 +571,7 @@ function McpBody({
           form={form}
           saved={saved}
           staged={draft}
+          toolNames={(name) => toolRows(statusOf(name)).map((tool) => tool.original || tool.name)}
           onClose={() => setForm(null)}
           onApply={applyForm}
         />
@@ -580,6 +635,14 @@ function stagedText(server: McpServer, staged: Staged, runtimeOn: boolean): stri
     .join(' ')
 }
 
+/** Where a sign-in that waits for the browser is. */
+function signInText(signIn: SignIn, signedIn: boolean): string {
+  if (signedIn) return t('settings.mcp.signIn.connecting')
+  return [t('settings.mcp.signIn.waiting'), signIn.asksToken ? t('settings.mcp.signIn.token') : '']
+    .filter(Boolean)
+    .join(' ')
+}
+
 interface Staged {
   kind: 'add' | 'edit' | 'remove' | undefined
   /** The switch's new value, where it changed. */
@@ -597,9 +660,11 @@ function ServerRow({
   mayEdit,
   mayRemove,
   busy,
+  signIn,
   error,
   onSwitch,
   onAct,
+  onCancel,
   onEdit,
   onRemove,
   onKeep,
@@ -617,9 +682,13 @@ function ServerRow({
   mayEdit: boolean
   mayRemove: boolean
   busy: Action | undefined
+  /** Set while a sign-in waits for the browser. */
+  signIn: SignIn | undefined
   error: string | undefined
   onSwitch: (on: boolean) => void
   onAct: (action: Action) => void
+  /** Stop the sign-in that waits. */
+  onCancel: () => void
   onEdit: () => void
   onRemove: () => void
   onKeep: () => void
@@ -631,7 +700,7 @@ function ServerRow({
   const on = isEnabled(server)
   const target = serverTarget(server)
   const tools = toolRows(status)
-  const actOff = !mayAct || changed || busy !== undefined
+  const actOff = !mayAct || changed || busy !== undefined || signIn !== undefined
   const riskKey = state === 'connected' ? undefined : presetFor(server)?.riskKey
   const Icon = server.transport === 'stdio' ? Terminal : Server
   const meta = [
@@ -651,11 +720,13 @@ function ServerRow({
   ].filter(Boolean)
   const help = changed
     ? stagedText(server, staged, runtimeOn)
-    : state === 'retrying' && status?.retry
-      ? retryText(status.retry)
-      : STATE_HELP[state]
-        ? t(STATE_HELP[state])
-        : ''
+    : signIn
+      ? signInText(signIn, Boolean(status?.authenticated))
+      : state === 'retrying' && status?.retry
+        ? retryText(status.retry)
+        : STATE_HELP[state]
+          ? t(STATE_HELP[state])
+          : ''
 
   return (
     <li
@@ -727,13 +798,20 @@ function ServerRow({
                   busy === 'disconnect' ? 'settings.mcp.disconnecting' : 'settings.mcp.disconnect',
                 )}
               </Button>
+            ) : state === 'signIn' && signIn ? (
+              <Button
+                aria-label={fill('settings.mcp.signIn.cancel.label', { name })}
+                onClick={onCancel}
+              >
+                {t('settings.mcp.signIn.cancel')}
+              </Button>
             ) : state === 'signIn' ? (
               <Button
-                disabled={changed}
+                disabled={actOff}
                 aria-label={fill('settings.mcp.signIn.label', { name })}
-                onClick={openConsole}
+                onClick={() => onAct('signIn')}
               >
-                {t('settings.mcp.signIn')}
+                {t(busy === 'signIn' ? 'settings.mcp.signIn.starting' : 'settings.mcp.signIn')}
               </Button>
             ) : state === 'disconnected' || state === 'retrying' ? (
               <Button
@@ -742,6 +820,15 @@ function ServerRow({
                 onClick={() => onAct('connect')}
               >
                 {t(busy === 'connect' ? 'settings.mcp.connecting' : 'settings.mcp.connect')}
+              </Button>
+            ) : null}
+            {server.oauth && status?.authenticated && !added ? (
+              <Button
+                disabled={actOff}
+                aria-label={fill('settings.mcp.signOut.label', { name })}
+                onClick={() => onAct('signOut')}
+              >
+                {t(busy === 'signOut' ? 'settings.mcp.signingOut' : 'settings.mcp.signOut')}
               </Button>
             ) : null}
             <Switch

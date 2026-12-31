@@ -29,7 +29,7 @@ export const mcp = {
   'settings.mcp.empty.title': 'No MCP servers yet',
   'settings.mcp.empty.body':
     'Add a remote server by its address, or a local one by the command that starts it.',
-  'settings.mcp.manage': 'To sign in to a server, use the web console.',
+  'settings.mcp.manage': 'You sign in to a server on its own page, in your browser.',
   'settings.mcp.add': 'Add server',
 
   'settings.mcp.enable.label': 'Enable {name}',
@@ -41,7 +41,25 @@ export const mcp = {
   'settings.mcp.disconnect.label': 'Disconnect {name}',
   'settings.mcp.disconnecting': 'Disconnecting…',
   'settings.mcp.signIn': 'Sign in…',
-  'settings.mcp.signIn.label': 'Sign in to {name} in the web console',
+  'settings.mcp.signIn.label': 'Sign in to {name} in your browser',
+  'settings.mcp.signIn.starting': 'Opening…',
+  'settings.mcp.signIn.waiting':
+    'Finish the sign-in in your browser. If you closed the page or said no there, cancel and start again.',
+  'settings.mcp.signIn.token':
+    'If the web console asks for the gateway’s token on the way back, enter it and the sign-in goes on.',
+  'settings.mcp.signIn.connecting': 'Signed in. The gateway is loading its tools.',
+  'settings.mcp.signIn.cancel': 'Cancel sign-in',
+  'settings.mcp.signIn.cancel.label': 'Cancel the sign-in to {name}',
+  'settings.mcp.signIn.noConsole':
+    'A sign-in comes back through the gateway’s web console, and the app did not find it at its usual address. Use Open web console above and sign in there.',
+  'settings.mcp.signIn.noPage':
+    'The gateway gave no sign-in page for this server. Try again, or sign in from the web console.',
+  'settings.mcp.signIn.notOpened':
+    'The browser did not open. Try again, or sign in from the web console.',
+  'settings.mcp.signIn.expired': 'The sign-in was not finished in time. Start it again.',
+  'settings.mcp.signOut': 'Sign out',
+  'settings.mcp.signOut.label': 'Sign out of {name}',
+  'settings.mcp.signingOut': 'Signing out…',
   'settings.mcp.edit.label': 'Edit {name}',
   'settings.mcp.remove.label': 'Remove {name}',
   'settings.mcp.undo': 'Undo',
@@ -106,8 +124,7 @@ export const mcp = {
   'settings.mcp.sheet.add': 'Add MCP server',
   'settings.mcp.sheet.edit': 'Edit {name}',
   'settings.mcp.sheet.blurb': 'Nothing is saved or connected before you press Save on the page.',
-  'settings.mcp.sheet.kept':
-    'What this form does not show stays as it is: the tool filter, environment, working directory and connect timeout.',
+  'settings.mcp.sheet.kept': 'A setting this form does not show stays as it is.',
   'settings.mcp.sheet.cancel': 'Cancel',
   'settings.mcp.sheet.apply': 'Apply',
   'settings.mcp.sheet.gone':
@@ -118,7 +135,7 @@ export const mcp = {
   'settings.mcp.preset.custom': 'Custom',
   'settings.mcp.preset.custom.blurb': 'An address or a command of your own.',
   'settings.mcp.preset.oauth':
-    'You sign in on the provider’s page, from the web console, after you save.',
+    'You sign in on the provider’s page, in your browser, after you save.',
   'settings.mcp.preset.guide': 'Setup guide',
   'settings.mcp.preset.existing': 'Already set up as {name}. Applying this form edits that server.',
 
@@ -141,7 +158,39 @@ export const mcp = {
   'settings.mcp.field.args': 'Arguments',
   'settings.mcp.field.args.help':
     'Separated by spaces. Put an argument that contains spaces in quotes.',
+  'settings.mcp.field.cwd': 'Working directory',
+  'settings.mcp.field.cwd.help':
+    'A folder on the gateway’s computer. It must exist. Empty uses the gateway’s own.',
+  'settings.mcp.field.env': 'Environment (JSON)',
+  'settings.mcp.field.env.help':
+    'Added to the program’s environment. A saved secret shows as [redacted]: leave it so to keep it.',
+  'settings.mcp.field.env.show': 'Show environment',
+  'settings.mcp.field.env.hide': 'Hide environment',
+  'settings.mcp.field.env.json': 'Enter a JSON object, such as {"MODE": "read"}.',
+  'settings.mcp.field.env.values': 'Every value must be text in quotes.',
+  'settings.mcp.field.env.names': 'A variable needs a name, without an equals sign.',
+  'settings.mcp.field.env.masked': 'Enter the value of {name}. No saved secret has this name.',
+  'settings.mcp.field.connectTimeout': 'Connect timeout (seconds)',
+  'settings.mcp.field.connectTimeout.help': 'Empty uses the gateway’s own.',
+  'settings.mcp.field.connectTimeout.range': 'Enter up to 600 seconds, or leave it empty.',
+  'settings.mcp.field.deferLoading': 'Deferred loading',
+  'settings.mcp.field.deferLoading.help':
+    'A deferred tool costs no context until the agent looks it up with tool_search.',
+  'settings.mcp.field.deferLoading.auto': 'Automatic: when there are many tools',
+  'settings.mcp.field.deferLoading.true': 'Always',
+  'settings.mcp.field.deferLoading.false': 'Never',
+  'settings.mcp.field.include': 'Allowed tools',
+  'settings.mcp.field.include.help':
+    'One name or pattern per line, such as read_*. Empty allows every tool.',
+  'settings.mcp.field.exclude': 'Blocked tools',
+  'settings.mcp.field.exclude.help':
+    'One per line. A tool named here is blocked even if it is allowed too.',
+  'settings.mcp.filter.names':
+    'Allowed and blocked tools go by the server’s own names: read_file, not mcp_read_file.',
+  'settings.mcp.filter.tools': 'Tools registered now, by the server’s names',
   'settings.mcp.field.timeout': 'Tool timeout (seconds)',
   'settings.mcp.toast.connected': '{name} connected',
   'settings.mcp.toast.disconnected': '{name} disconnected for now',
+  'settings.mcp.toast.signedIn': 'Signed in to {name}',
+  'settings.mcp.toast.signedOut': 'Signed out of {name}',
 } as const
