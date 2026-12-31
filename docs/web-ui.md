@@ -1069,7 +1069,7 @@ edited. Appearance and other browser-only preferences apply at once.
 | Capabilities | Providers & Routers | The language model (provider, current values, router support), Pilot Router mode, judge / safety-net / Jev settings, translation cap and the tier table including the image tier, subscription logins. Every model is picked from the provider's own list, with a search field. |
 | Capabilities | Web search | Web search and X search setup, X search sign-in. |
 | Capabilities | Skills | Installed, partner and community skills; install, remove, update, dependencies, missing env keys. |
-| Capabilities | MCP | The runtime toggle, servers, connect and disconnect, OAuth. |
+| Capabilities | MCP | The runtime toggle, servers and presets, connect and disconnect, OAuth. |
 | Capabilities | Memory | Curated memory, the knowledge base, raw sources, search, reindex, embeddings. |
 | Capabilities | Learning | Owner-only review of habits learned from your own conversations: the on/off consent, suggestions waiting for review (accept, edit to a fixed variant, dismiss), accepted preferences (revoke), corrections, workflow skill drafts for download, and **Clear everything**. A paired device signs every change. |
 | Capabilities | Media | Image generation and audio. |
@@ -1203,16 +1203,25 @@ from `config.toml` in the AgentOS state directory. AgentOS applies mode `0600`
 inside a `0700` directory on POSIX systems; Windows uses the current user's
 state-directory ACL.
 
-The featured Robinhood Trading connection uses:
+The runtime switch and a one-line summary come first, then **Configured
+servers** with their state and actions. **Add server** opens a dialog that
+starts from **Custom** or from a preset. A preset fills in the form and shows
+what the server is for, how it signs in, its setup guide and its risk. It
+connects nothing by itself: **Apply** stages the server, **Save** writes it, and
+**Authorize** on its row signs in. If a server already uses the preset's
+endpoint, whatever its name, the dialog edits that one. If another server has
+the preset's name, the new one gets a number.
+
+The Robinhood agentic trading preset adds `robinhood-trading`:
 
 ```text
 https://agent.robinhood.com/mcp/trading
 ```
 
-It is configured as Streamable HTTP with OAuth. Saving the connection opens the
-provider authorization flow and loads its tools without requiring a gateway
-restart. Agentic trading involves significant risk. Review the server's access
-and action permissions before authorizing it.
+It is configured as Streamable HTTP with OAuth, and its tools load without a
+gateway restart. Its brokerage warning also stays on the server's row until it
+is connected. Agentic trading involves significant risk. Review the server's
+access and action permissions before authorizing it.
 
 ### Skills
 

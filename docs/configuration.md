@@ -1060,7 +1060,7 @@ connection cannot change `bindings`, nor a channel entry's `agent_id`. Read: [`a
 
 Use **Settings › MCP** in the Web UI for normal MCP setup. It supports
 live connect/disconnect controls, inline validation, OAuth authorization, and a
-featured Robinhood Trading preset.
+Robinhood Trading preset under **Add server**.
 
 For scripted deployments, configure servers in TOML:
 

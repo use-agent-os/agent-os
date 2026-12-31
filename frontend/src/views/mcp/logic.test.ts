@@ -1,9 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import {
-  ROBINHOOD_MCP_URL,
   createServerDraft,
   normalizeWorkspace,
-  robinhoodPresentation,
   serverFromDraft,
   serverPresentation,
   validateServerDraft,
@@ -190,7 +188,7 @@ describe('MCP view logic', () => {
     })
   })
 
-  it('derives connection and Robinhood presentation from live status', () => {
+  it('derives the connection state from live status', () => {
     expect(serverPresentation(HTTP_SERVER, undefined, false).label).toBe('Paused')
     expect(
       serverPresentation(HTTP_SERVER, { name: 'docs', authenticated: false }, true).label,
@@ -202,15 +200,6 @@ describe('MCP view logic', () => {
         true,
       ),
     ).toMatchObject({ tone: 'connected', toolCount: 2 })
-
-    const robinhood = { ...HTTP_SERVER, name: 'robinhood', url: ROBINHOOD_MCP_URL }
-    expect(
-      robinhoodPresentation(
-        [robinhood],
-        { robinhood: { name: 'robinhood', connected: true, tools: ['trade'] } },
-        true,
-      ),
-    ).toMatchObject({ tone: 'connected', detail: '1 live tool', tools: '1 registered' })
   })
 
   it('does not claim a connection state when live MCP status is unavailable', () => {
@@ -218,13 +207,6 @@ describe('MCP view logic', () => {
       tone: 'unavailable',
       label: 'Status unavailable',
       toolCount: 0,
-    })
-
-    const robinhood = { ...HTTP_SERVER, name: 'robinhood', url: ROBINHOOD_MCP_URL }
-    expect(robinhoodPresentation([robinhood], {}, true, false)).toMatchObject({
-      tone: 'unavailable',
-      label: 'Status unavailable',
-      action: 'Review connection',
     })
   })
 })

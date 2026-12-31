@@ -21,7 +21,9 @@ agentos gateway restart
 ```
 
 Or use **Settings › MCP** in the Web UI, which also handles OAuth sign-in for
-Streamable HTTP servers.
+Streamable HTTP servers. **Add server** there starts from an empty form or from
+a preset, such as Robinhood agentic trading; see
+[MCP in the Web UI guide](web-ui.md#mcp).
 
 ## Configuration
 
