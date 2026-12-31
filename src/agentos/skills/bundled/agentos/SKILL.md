@@ -273,7 +273,7 @@ Main `agentos.toml` sections (full commented reference:
 | `[scheduler]` | `startup_agent_delay_seconds` (default 120; 0 = none): agent jobs missed while the gateway was down wait this long after boot; reminders and script jobs catch up at once (at most 5, staggered over 10 s). Restart the gateway after changes |
 | `[auth]` | gateway admission: `mode` (`none` on loopback, `token`, or `trusted-proxy` behind an authenticating reverse proxy), `token`, `trusted_proxy` (proxy IPs or CIDR blocks; `X-Forwarded-For` is read only from them, right to left); `[auth.rate_limit]` throttles wrong tokens per client address, whatever its `Origin` (`enabled`, `max_failures` 10, `window_seconds` 60, `lockout_seconds` 300, `exempt_loopback` true — loopback is only slowed down, except browser attempts, which have their own lockable budget): a locked-out client gets HTTP 429 + `Retry-After`, or `UNAUTHORIZED` with `details.code = "AUTH_RATE_LIMITED"` on the WebSocket; `[auth.devices]` `mode` (`off` default \| `required`: a connection from another machine must prove a paired device key on top of the gateway token, on the WebSocket and every `/api/*` route, else `DEVICE_REQUIRED`; connections from the gateway's own machine are unaffected; pair machines with `agentos devices pair` / `enroll` before turning it on, or every remote client is locked out (a browser pairs a passkey on the console's own screen with the same code; that needs an https `[gateway] public_origin`, and from a browser every trading or wallet write, settings change and tool approval is a signed request: the console lists what is signed and asks the passkey each time); the paired set lives in `<state_dir>/wallets/devices.json`, sealed with the vault's key; see docs/remote-access.md#paired-devices); `unlock_idle_minutes` (default 15, 0-1440) and `unlock_max_hours` (default 8, 1-168): a paired browser's chat runs at Ask until its passkey unlocks that chat (`chat.unlock`, signed), and the unlock lapses after that many minutes with no turn from that browser (`0`: no unlocking, and live unlocks end when the change applies) or that many hours at most; see docs/remote-access.md#chats-from-a-browser) |
 | `[gateway]` | `bind` (`loopback` \| `lan` = 0.0.0.0, token required \| `tailnet` = `tailscale ip -4` address + 127.0.0.1, never a wildcard \| `custom` = `host`; unset = `host` decides), `public_origin` (the https origin a public console is opened at; required before the Control UI starts on a public address), `config_reload` (default true: edits to the active config file apply live, restart-only keys are reported as pending; changes to the owner-only settings — `trading`, `hooks`, `tools`, `permissions`, `sandbox`, `auth`, `safety`, `workspace_dir`, `workspace_strict`, `acp.permission_mode`, `acp.agent_permission_modes`, `acp.non_interactive_permissions`, plus `gateway_control`, `mcp`, the ACP launch settings, `skills.install_policy`, the browser binary/CDP settings, `cors`, `control_ui.allowed_origins`, `gateway.bind`/`public_origin`/`http`, `state_dir`, `observability.otlp_*`, `observability.activation_ping`, `work` — are *held*, never applied from a file edit alone and not by a restart either (boot runs on the values approved in `~/.agentos/config-approval.toml`), until the user runs `agentos config reload`; `agentos doctor` lists them); `[gateway.http]` `chat_completions` (default false; restart to turn on if it was off at startup) serves OpenAI-compatible `GET /v1/models` and `POST /v1/chat/completions` (set `stream: true` for SSE text), where `model` is `agentos` or `agentos/<agent_id>` and the gateway token runs any agent's turns — refused with `auth.mode = "none"` unless loopback with no `public_origin`; `max_body_bytes` (4 MiB), `read_timeout_s` (60), `max_concurrent_completions` (8 in flight and 8 bodies uploading, then 429); the OpenAI `user` field maps to a session keyed with the secret in `<state_dir>/openai-user-key`; owner-only, see docs/http-api.md#openai-compatible-endpoints |
-| `[gateway.http]` | `chat_completions` enables the OpenAI-compatible API. `model_override_allowlist` limits `X-AgentOS-Model` to exact provider model IDs. Omit for all listed IDs, use `[]` to disable overrides. |
+| `[gateway.http]` | `chat_completions` enables the OpenAI-compatible API. `model_override_allowlist` limits `X-AgentOS-Model` to exact provider model IDs. Omit for all listed IDs, use `[]` to disable overrides. `[[gateway.http.api_keys]]` (`name`, `key_hash`): keys good for the two `/v1` endpoints only, in token mode; the user makes one with `agentos gateway api-key <name>` (prints the key once and the entry, writes nothing) and applies it with `agentos config reload`. |
 | `[control_ui]` | `allowed_origins` for reverse-proxy setups (joins the origin allowlist with `cors.allowed_origins` and `[gateway] public_origin`; every bind refuses other browser origins except a private same-origin address or the gateway's own localhost); `show_thinking` (default true) streams model reasoning to the WebUI as collapsible blocks — WebUI-only, channels never receive it |
 | `[updates]` | `notify` (default true) — the once-per-24h "new release available" notice |
 | `[artifacts]` | `legacy_session_key_urls` (default true): the deprecated `?sessionKey=` artifact/attachment URLs keep working this release; clients mint ticketed URLs with the `artifacts.download` RPC (5-minute, connection-bound `/api/v1/artifacts/download/<conn>/<ticket>`, no auth header) |
@@ -365,6 +365,7 @@ the user's own xAI session, and no token ever reaches the conversation.
 agentos gateway start          # background; `run` = foreground
 agentos gateway start --port 9000   # `run`/`start` share --port/--bind/--listen
 agentos gateway status --json  # machine-readable status
+agentos gateway api-key laptop # make a key for the OpenAI-compatible /v1 endpoints
 agentos gateway stop
 ```
 
@@ -372,7 +373,9 @@ Default port **18791**, loopback bind. `--listen HOST` overrides
 `--bind` (use `--port PORT` to specify port, e.g. `--listen 0.0.0.0 --port 18791`).
 `--bind-mode lan|tailnet|loopback|custom` (or `[gateway] bind`) picks a listener
 without naming an address; `tailnet` fails rather than fall back to `0.0.0.0`.
-`status`/`stop`/`restart` follow the mode `start` recorded.
+`status`/`stop`/`restart` follow the mode `start` recorded. When the gateway
+ends before it is ready (port taken, bad config), `start` exits 1 at once with
+`GATEWAY_EXITED`, the reason and the log's path.
 `gateway status` (and `--json`) reports **both**
 the installed CLI version (`cliVersion`) and the running gateway's version
 (`gatewayVersion`); a `versionMismatch` diagnostic means the gateway is running
@@ -453,7 +456,8 @@ installs the **published release** of `use-agent-os[recommended]` (`uv tool
 install --force --python <running> …` / `pipx install --force …`) — from PyPI,
 or with `--source auto` (default) from the GitHub release wheel when GitHub is
 ahead or PyPI is unreachable — then by default restarts the managed gateway and
-verifies it reports the new version before declaring success. It never installs
+verifies it reports the new version before declaring success. It finds the
+gateway on the port it runs on, as `gateway restart` does. It never installs
 from a local checkout — even when the current install came from one — because
 only `bash scripts/install_source.sh` rebuilds the React control UI before
 installing, and a release wheel already ships a CI-built one. A checkout-backed

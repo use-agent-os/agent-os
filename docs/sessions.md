@@ -1065,6 +1065,14 @@ agentos sessions delete <session-key> --yes
 Deleting a session is for cleanup. Export first if you may need the transcript
 later.
 
+The files you attached are kept under `<media>/transcripts/<session id>/` and
+are deleted with the session, also when it is pruned or reaped. They stay when
+something may still need them: a session forked from it or spawned by it
+remains, or another conversation names the directory. Also kept are files from
+before a reset (the archive the reset writes refers to them) and files from
+channel messages and `agentos agent`, whose directory several sessions can
+share. A file that cannot be deleted is logged and does not stop the removal.
+
 ## ACP Harness Sessions
 
 When the agent delegates to an external coding harness with

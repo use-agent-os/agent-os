@@ -23,21 +23,30 @@ from typing import Any
 import pytest
 
 from agentos import run_kinds
+from agentos.gateway.openai_compat import API_TURN_AUTHORITY
 from agentos.gateway.routing import (
     RouteEnvelope,
     SourceKind,
     build_subagent_route_envelope,
+    build_web_route_envelope,
     tool_context_from_envelope,
 )
 from agentos.gateway.task_runtime import TaskRuntime
 from agentos.session.attempts import ATTEMPT_METADATA_KEY
 from agentos.session.storage import SessionStorage
 from agentos.tools.authority import (
+    api_restricted,
     approval_reaches_owner,
     authority_from_context,
     rooted_subagent,
 )
-from agentos.tools.types import CallerKind, InteractionMode, ToolAuthority, ToolContext
+from agentos.tools.types import (
+    SUBAGENT_TOOL_DENY,
+    CallerKind,
+    InteractionMode,
+    ToolAuthority,
+    ToolContext,
+)
 
 PARENT = "agent:main:webchat:abc123"
 CHILD = "agent:design:subagent:feedc0de"
@@ -210,6 +219,32 @@ async def test_an_unrooted_sender_gains_nothing_on_an_idle_child(
     assert rooted_subagent(ctx) is None
     assert not approval_reaches_owner(ctx)
     assert ctx.authority_ceiling is not None and ctx.authority_ceiling.restricted
+
+
+async def test_api_work_on_a_child_you_are_writing_to_runs_as_the_child(
+    storage: SessionStorage,
+) -> None:
+    rt = _Runtime(storage)
+    try:
+        await rt.spawn(API_TURN_AUTHORITY)
+        # Your own console turn on the child's session replaces its cached route.
+        rt.gate.clear()
+        await rt.runtime.enqueue(
+            build_web_route_envelope(session_key=CHILD, agent_id="design"), _HOLD
+        )
+        envelope, kind = await rt.follow_up(API_TURN_AUTHORITY)
+    finally:
+        await rt.runtime.shutdown()
+
+    ctx = _ctx(envelope)
+    assert envelope.source_kind is SourceKind.SUBAGENT
+    assert envelope.reply_target is None
+    assert ctx.interaction_mode is InteractionMode.UNATTENDED
+    assert ctx.subagent_depth == 1
+    assert SUBAGENT_TOOL_DENY <= ctx.denied_tools
+    assert api_restricted(ctx)
+    assert ctx.elevated is None
+    assert kind == "default"
 
 
 async def test_a_session_with_no_subagent_run_keeps_the_bare_route(

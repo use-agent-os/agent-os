@@ -100,8 +100,20 @@ written on a background thread, so recording never slows a turn; a write that
 fails is logged and dropped. At most 10,000 rows wait for that thread; past
 that the oldest is dropped, with a warning. A graceful stop writes what is
 waiting, for up to 5 seconds, and logs any rows it could not write. The
-history is not removed when a session is deleted; a day with no records,
-including one where writes failed, shows as zero.
+history is not removed when a session is deleted.
+
+A day without calls shows as zero. A day whose calls could not be recorded (the
+write failed, or the row was dropped) shows as not recorded, in the console's
+chart and in `agentos cost --daily`. When some of a day's calls were recorded,
+it shows their figures, which are then too low. The gateway keeps the time of
+each lost row in memory until it can write it to `usage.db`: it tries again
+after the next call, every 30 seconds while idle, and when it stops. Some gaps
+leave nothing to go by, so the day still shows as zero:
+
+- the gateway was killed, or stopped, before `usage.db` could be written again;
+- rows were still waiting when a graceful stop ran out of its 5 seconds;
+- the gateway ran with an in-memory session store, which writes no history;
+- an AgentOS version without this record ran after a downgrade.
 
 By default the history is kept for good. To keep only the last days of it:
 
@@ -138,7 +150,9 @@ read these records through the `usage.daily` RPC:
 A fixed offset is applied to the whole range, so when the range crosses a DST
 change, the days on the other side of it are cut an hour off.
 
-The answer lists every day of the range (`days`, zero where nothing ran), the
+The answer lists every day of the range (`days`, zero where nothing ran; a day
+with `missedCalls: true` had calls that could not be recorded, so its zeros
+mean "not recorded" and other figures on it are too low), the
 range's totals and its split by model (`models`, with the number of sessions
 each served), and `recordedSince`: the time of the first record. Usage from
 before that (an upgrade from a version without this record) exists only as

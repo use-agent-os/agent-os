@@ -833,6 +833,23 @@ def _live_gateway_record(config: GatewayConfig) -> dict[str, Any] | None:
     return _gateway_pid_record(config) if live_gateway_pid(state_dir) is not None else None
 
 
+def _running_elsewhere(
+    manager: GatewayLifecycleManager,
+    status: GatewayLifecycleResult,
+    *,
+    config_path: str | None,
+) -> GatewayLifecycleResult | None:
+    """The refusal to restart when ``status`` found nothing but a gateway runs.
+
+    It holds the state directory, so a gateway started here would only exit
+    again while the command waits for it.
+    """
+    if status.state not in ("not_started", "stale"):
+        return None
+    live = _live_gateway_record(_load_config_or_exit(config_path))
+    return manager.running_elsewhere_result("restart", live) if live else None
+
+
 def _call_gateway_restart(
     *, gateway_url: str, config_path: str | None, mode: str
 ) -> dict[str, Any]:
@@ -972,12 +989,36 @@ def restart_gateway(
         result = restart_gateway_in_place(
             manager, config_path=config_path, mode="force" if force else "safe"
         )
-    elif status.state in ("not_started", "stale") and (
-        live := _live_gateway_record(_load_config_or_exit(config_path))
-    ):
-        # It holds the state directory, so a gateway started here would only
-        # exit again while this command waits for it.
-        result = manager.running_elsewhere_result("restart", live)
+    elif elsewhere := _running_elsewhere(manager, status, config_path=config_path):
+        result = elsewhere
     else:
         result = manager.restart()
     _emit_lifecycle_result(result, json_output=json_output)
+
+
+def make_api_key(*, name: str, json_output: bool) -> None:
+    """Print a new API key, once, and the entry that lets it in. Writes nothing."""
+    from pydantic import ValidationError
+
+    from agentos.gateway.api_keys import new_api_key
+    from agentos.gateway.config import GatewayApiKeyConfig
+
+    key, key_hash = new_api_key()
+    try:
+        GatewayApiKeyConfig(name=name, key_hash=key_hash)
+    except ValidationError as exc:
+        typer.echo(
+            "Error: the name takes up to 64 letters, digits, dots, dashes and underscores",
+            err=True,
+        )
+        raise typer.Exit(2) from exc
+    if json_output:
+        typer.echo(json.dumps({"name": name, "key": key, "key_hash": key_hash}))
+        return
+    typer.echo(f"API key (shown once, give it to the client): {key}")
+    typer.echo("")
+    typer.echo("Add this to the gateway's config file, then run: agentos config reload")
+    typer.echo("")
+    typer.echo("[[gateway.http.api_keys]]")
+    typer.echo(f'name = "{name}"')
+    typer.echo(f'key_hash = "{key_hash}"')

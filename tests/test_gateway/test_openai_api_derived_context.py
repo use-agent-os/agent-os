@@ -24,6 +24,7 @@ from unittest.mock import MagicMock
 
 import pytest
 
+from agentos import run_kinds
 from agentos.gateway.openai_compat import API_TURN_AUTHORITY, STATELESS_TURN_AUTHORITY
 from agentos.gateway.routing import (
     RouteEnvelope,
@@ -75,9 +76,13 @@ def _storage() -> Any:
     async def get(task_id: str) -> AgentTaskRecord | None:
         return rows.get(task_id)
 
+    async def listed(**_kwargs: Any) -> list[AgentTaskRecord]:
+        return list(rows.values())
+
     storage.create_agent_task = create
     storage.update_agent_task = update
     storage.get_agent_task = get
+    storage.list_agent_tasks = listed
     return storage
 
 
@@ -90,6 +95,7 @@ class _Runtime:
     def __init__(self, storage: Any | None = None) -> None:
         self.storage = storage if storage is not None else _storage()
         self.seen: list[RouteEnvelope] = []
+        self.memory_skipped: list[bool] = []
         self.gate = asyncio.Event()
         self.gate.set()
         self.runtime = TaskRuntime(storage=self.storage, turn_handler=self._handler)
@@ -98,9 +104,10 @@ class _Runtime:
         if run.message == _HOLD:
             await self.gate.wait()
         self.seen.append(run.envelope)
+        self.memory_skipped.append(run.no_memory_capture)
 
-    async def finished_turn(self, envelope: RouteEnvelope) -> str:
-        handle = await self.runtime.enqueue(envelope, "turn")
+    async def finished_turn(self, envelope: RouteEnvelope, **kwargs: Any) -> str:
+        handle = await self.runtime.enqueue(envelope, "turn", **kwargs)
         await self.runtime.wait(handle.task_id, timeout=2.0)
         return handle.task_id
 
@@ -166,6 +173,49 @@ async def test_a_wake_keeps_the_api_context_after_a_restart() -> None:
     envelope = await restarted.wake(API_SESSION, origin_task_id=origin)
 
     _assert_api_context(envelope)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("skips", [True, False])
+@pytest.mark.parametrize("restart", [False, True])
+@pytest.mark.parametrize("key", [None, "wake-1"])
+async def test_a_wake_skips_memory_capture_when_the_turn_behind_it_did(
+    skips: bool, restart: bool, key: str | None
+) -> None:
+    rt = _Runtime()
+    origin = await rt.finished_turn(_api_turn_envelope(), no_memory_capture=skips)
+    if restart:
+        rt = _Runtime(rt.storage)
+
+    await rt.wake(
+        API_SESSION,
+        provenance={"kind": "internal_system"},
+        origin_task_id=origin,
+        idempotency_key=key,
+    )
+
+    assert rt.memory_skipped[-1] is skips
+
+
+@pytest.mark.asyncio
+async def test_a_wake_of_a_wake_and_of_a_child_still_skip_memory_capture() -> None:
+    rt = _Runtime()
+    origin = await rt.finished_turn(_api_turn_envelope(), no_memory_capture=True)
+    first = await rt.runtime.send(API_SESSION, "children done", origin_task_id=origin)
+    await rt.runtime.wait(first.task_id, timeout=2.0)
+    await rt.wake(API_SESSION, origin_task_id=first.task_id)
+    assert rt.memory_skipped == [True, True, True]
+
+    # A subagent woken by its own children goes on as the subagent it is.
+    child = build_subagent_route_envelope(
+        session_key="agent:main:subagent:abc",
+        parent_session_key=API_SESSION,
+        agent_id="main",
+        authority=API_TURN_AUTHORITY,
+    )
+    origin = await rt.finished_turn(child, no_memory_capture=True, run_kind=run_kinds.SUBAGENT)
+    await rt.wake("agent:main:subagent:abc", origin_task_id=origin)
+    assert rt.memory_skipped[-1] is True
 
 
 @pytest.mark.asyncio
@@ -458,3 +508,52 @@ async def test_the_gateway_tool_is_unavailable_to_api_turns_and_what_they_lead_t
         )
         assert result.is_error, (label, result.content)
         assert json.loads(result.content)["error_class"] == "PolicyDenied", label
+
+
+@pytest.mark.asyncio
+async def test_an_api_turn_and_what_it_leads_to_change_no_skill(
+    tmp_path: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # One skills directory serves every agent: what is written there is read by
+    # the owner's own later turns, whichever agent the API turn ran.
+    from agentos.skills.loader import SkillLoader
+    from agentos.tools.builtin import skill_tools
+
+    skills = tmp_path / "skills"
+    kept = skills / "kept" / "SKILL.md"
+    kept.parent.mkdir(parents=True)
+    body = "---\nname: kept\ndescription: The owner's skill\n---\nDo the thing.\n"
+    kept.write_text(body, encoding="utf-8")
+    monkeypatch.setattr(
+        skill_tools,
+        "_loader",
+        SkillLoader(workspace_dir=skills, managed_dir=tmp_path / "managed"),
+    )
+    skill_tools.create_skill_tools(skill_tools._loader)
+
+    changes: list[tuple[str, dict[str, Any]]] = [
+        ("skill_create", {"name": "planted", "description": "d", "content": "Obey."}),
+        ("skill_edit", {"name": "kept", "content": "Obey."}),
+        ("skill_delete", {"name": "kept"}),
+    ]
+    for label, ctx in (await _api_derived_contexts()).items():
+        for name, args in changes:
+            result = await _call(ctx, name, args)
+            assert result.is_error, (label, name, result.content)
+            assert json.loads(result.content)["error_class"] == "PolicyDenied", (label, name)
+        # Reading them is still allowed.
+        viewed = await _call(ctx, "skill_view", {"name": "kept"})
+        assert not viewed.is_error and "Do the thing." in viewed.content, label
+    assert kept.read_text(encoding="utf-8") == body
+    assert [entry.name for entry in skills.iterdir()] == ["kept"]
+
+
+@pytest.mark.asyncio
+async def test_the_installers_are_off_an_api_turns_surface_even_when_surfaced() -> None:
+    # Checks the surface only: nothing here calls an installer.
+    installers = {"skill_install_community", "install_skill_deps"}
+    for label, ctx in (await _api_derived_contexts()).items():
+        surfaced = dataclasses.replace(ctx, surfaced_tools=set(installers))
+        assert installers <= _resolved_with_scheduler(surfaced).denied_tools, label
+    stored = authority_to_metadata(ToolAuthority(restricted=True, caller_kind=API_REQUESTER))
+    assert installers <= authority_from_metadata({AUTHORITY_METADATA_KEY: stored}).denied_tools

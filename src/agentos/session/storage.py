@@ -1678,6 +1678,33 @@ class SessionStorage:
                 "Cleanup after removing session %s failed", session.session_key, exc_info=True
             )
 
+    async def removed_session_in_use(self, session_key: str, session_id: str) -> bool:
+        """Whether a remaining session may still need the files of a removed one.
+
+        True when the id is a session's again, when a session forked from it or
+        spawned by it remains (it has the parent's rows, or was given its files),
+        and when any stored conversation names its attachment directory
+        (``transcripts/<session_id>``). Reads every transcript: ask only when
+        there are files to delete.
+        """
+        path = f"%transcripts%{session_id}%"  # "/", "\\" or a JSON-escaped "\\"
+        async with self.conn.execute(
+            """
+            SELECT EXISTS (SELECT 1 FROM sessions
+                           WHERE session_id = ? OR parent_session_key = ? OR spawned_by = ?)
+                OR EXISTS (SELECT 1 FROM transcript_entries
+                           WHERE content LIKE ? OR tool_calls LIKE ? OR provider_messages LIKE ?)
+                OR EXISTS (SELECT 1 FROM compacted_transcript_entries
+                           WHERE content LIKE ? OR tool_calls LIKE ? OR provider_messages LIKE ?)
+                OR EXISTS (SELECT 1 FROM session_summaries
+                           WHERE summary_text LIKE ? OR summary_payload LIKE ?)
+                OR EXISTS (SELECT 1 FROM session_context_states WHERE payload LIKE ?)
+            """,
+            (session_id, session_key, session_key, *[path] * 9),
+        ) as cur:
+            row = await cur.fetchone()
+        return row is None or bool(row[0])
+
     @_serialized_write
     async def _delete_session_rows(self, session_key: str) -> SessionNode | None:
         """Delete the rows; the session they belonged to, ``None`` when there was none."""

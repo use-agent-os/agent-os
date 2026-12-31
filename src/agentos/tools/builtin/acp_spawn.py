@@ -746,7 +746,8 @@ def _snapshot_image(path: Path, raw: str) -> bytes | None:
     Read here, right after the checks, and carried to the harness turn as a
     snapshot file (:func:`stage_spawn_attachments`): the turn never opens the
     path again, so a file swapped in later is not what the harness gets. A
-    link, FIFO or device at *path* is refused, never followed or waited on; an
+    link, FIFO or device at *path* is refused, never followed or waited on, and
+    so is a link that replaced a directory on the way there; an
     image over the inline cap is not read at all and goes as a file link.
     """
     from agentos.acp.attachments import MAX_INLINE_IMAGE_BYTES, read_regular_file
@@ -759,7 +760,7 @@ def _snapshot_image(path: Path, raw: str) -> bytes | None:
         raise ToolError(f"attachments: {raw} is not a regular file and cannot be attached")
     if info.st_size > MAX_INLINE_IMAGE_BYTES:
         return None
-    payload = read_regular_file(path, MAX_INLINE_IMAGE_BYTES)
+    payload = read_regular_file(path, MAX_INLINE_IMAGE_BYTES, checked=True)
     if payload is None:
         raise ToolError(f"attachments: {raw} changed while it was read; attach it again")
     return payload
@@ -779,7 +780,7 @@ def _attachment_from_path(raw: str) -> dict[str, Any]:
 
     if not isinstance(raw, str) or not raw.strip():
         raise ToolError("attachments entries must be non-empty file paths")
-    path = filesystem._resolve_path(raw.strip())
+    path = filesystem._resolve_path(raw.strip()).resolve()
     marker, _action, verdict = filesystem._protected_path(path)
     if marker is not None and verdict is not Verdict.ALLOW:
         raise ToolError(f"attachments: {raw} is a protected path and cannot be attached")

@@ -87,6 +87,7 @@ from agentos.channels.contract import (
 from agentos.channels.types import (
     Attachment,
     ChannelHealth,
+    ConnectionReporter,
     IncomingMessage,
     OutgoingMessage,
     UnsupportedChannelOperation,
@@ -377,7 +378,7 @@ def reply_subject(subject: str) -> str:
 
 
 @dataclass
-class EmailChannel:
+class EmailChannel(ConnectionReporter):
     """IMAP/SMTP adapter implementing ``ManagedChannel``.
 
     Inbound polls IMAP on a background task; outbound sends over SMTP. Both
@@ -547,12 +548,12 @@ class EmailChannel:
             except asyncio.CancelledError:
                 raise
             except Exception as exc:  # noqa: BLE001 — a bad poll must not kill the loop
-                self._connected = False
                 self._last_error = str(exc)
+                self._set_connected(False)
                 log.warning("email.poll_failed", name=self.config.name, error=str(exc))
             else:
-                self._connected = True
                 self._last_error = ""
+                self._set_connected(True)
                 for message in messages:
                     self.enqueue(message)
             await asyncio.sleep(max(1.0, self.config.poll_interval_s))

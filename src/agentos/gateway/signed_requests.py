@@ -596,8 +596,7 @@ class _Spelled:
     ``"all"``, or ``params.wallet`` as one address, never both: the handler
     reads ``wallets`` first). ``one_of``: spellings of which the handler reads
     only the first one present, so at most one may be sent (for a chain, a
-    key counts as sent when it is there at all). ``unread``:
-    params the handler ignores that a person would read as a term.
+    key counts as sent when it is there at all).
     ``pool``: the param that pins a pool by its id (32 bytes, never an
     address or a symbol), and what it must stand beside (``_check_pool``).
     """
@@ -605,7 +604,6 @@ class _Spelled:
     names: tuple[str, ...]
     wallet: str = "wallet"
     one_of: tuple[tuple[str, ...], ...] = ()
-    unread: tuple[str, ...] = ()
     pool: str | None = None
 
 
@@ -626,12 +624,17 @@ _READ_WHEN_PRESENT = (_CHAIN, _TO_CHAIN)
 #: an ``approvalDigest``.)
 _ADDRESS_PARAMS: dict[str, _Spelled] = {
     "trading.swap": _Spelled(("tokenIn", "tokenOut"), "wallets", (_CHAIN,)),
-    # ``recipients`` replaces ``to`` when both are sent.
-    "trading.send": _Spelled(("token", "to"), one_of=(_CHAIN, ("recipients", "to"))),
-    # A bridge lands in the same wallet on the other chain: there is no ``to``.
-    "trading.bridge.create": _Spelled(
-        ("token",), one_of=(_CHAIN, _TO_CHAIN), unread=("to", "recipients")
+    # ``recipients`` replaces ``to`` and its amount when both are sent.
+    "trading.send": _Spelled(
+        ("token", "to"),
+        one_of=(
+            _CHAIN,
+            ("recipients", "to"),
+            ("recipients", "amount"),
+            ("recipients", "amountUsd"),
+        ),
     ),
+    "trading.bridge.create": _Spelled(("token",), one_of=(_CHAIN, _TO_CHAIN)),
     "trading.dca.create": _Spelled(("token", "quote"), one_of=(_CHAIN,)),
     "trading.trigger.create": _Spelled(("token", "quote"), one_of=(_CHAIN,)),
     "trading.bracket.create": _Spelled(("token", "quote"), one_of=(_CHAIN,)),
@@ -643,6 +646,79 @@ _ADDRESS_PARAMS: dict[str, _Spelled] = {
     "trading.allowances.revoke": _Spelled(("token", "spender"), one_of=(_CHAIN,)),
     "trading.unwrap": _Spelled((), one_of=(_CHAIN,)),
 }
+
+#: Who asks and for which chat (``rpc_trading._initiator``).
+_ASKED = ("initiator", "sessionKey")
+#: What every signed trading write accepts: the params its handler in
+#: ``rpc_trading`` reads. The sheet shows any other param as a raw row, which a
+#: person may read as a term nobody keeps, so it is refused (``_check_read``).
+#: ``tests/test_gateway/test_signed_trading_params.py`` holds this to the
+#: handlers and to what the web console sends.
+SIGNED_TRADING_PARAMS: dict[str, frozenset[str]] = {
+    method: frozenset(names)
+    for method, names in {
+        "trading.allowances.revoke": (
+            *_CHAIN, *_ASKED, "wallet", "token", "spender", "note", "wait",
+        ),
+        "trading.bracket.approve": ("bracketId", "approvalDigest"),
+        "trading.bracket.create": (
+            *_CHAIN, *_ASKED, "kind", "token", "quote", "takeProfit", "stopLoss", "trailPct",
+            "amountUsd", "amountPct", "amount", "tpPct", "wallet", "slippagePct", "name",
+            "validForSeconds",
+        ),
+        "trading.bracket.fire": ("bracketId", "leg", "wait"),
+        "trading.bracket.resume": ("bracketId",),
+        "trading.bridge.create": (
+            *_CHAIN, *_TO_CHAIN, *_ASKED, "token", "amount", "amountUsd", "amountPct", "wallet",
+            "minOutRaw", "expectedOutRaw", "note", "wait", "clientOrderId",
+        ),
+        "trading.dca.approve": ("mandateId", "approvalDigest"),
+        "trading.dca.create": (
+            *_CHAIN, *_ASKED, "token", "quote", "usdPerRun", "capUsd", "runsMax", "everySeconds",
+            "maxPriceUsd", "wallet", "slippagePct", "name", "startNow",
+        ),
+        "trading.dca.resume": ("mandateId",),
+        "trading.dca.run": ("mandateId", "wait"),
+        "trading.dca.update": (
+            "mandateId", "usdPerRun", "capUsd", "runsMax", "everySeconds", "maxPriceUsd", "name",
+        ),
+        "trading.lot.setCost": ("entryId", "costUsdPerToken"),
+        "trading.lp.add": (
+            *_CHAIN, *_ASKED, "token", "target", "poolId", "toPosition", "quote", "feePct", "usd",
+            "amountBase", "amountQuote", "range", "wallet", "slippagePct", "note", "clientOrderId",
+        ),
+        "trading.lp.collect": (
+            *_CHAIN, *_ASKED, "tokenId", "allowEmpty", "note", "clientOrderId",
+        ),
+        "trading.lp.remove": (
+            *_CHAIN, *_ASKED, "tokenId", "pct", "slippagePct", "note", "clientOrderId",
+        ),
+        "trading.orders.approve": ("orderId", "approvalDigest", "wait"),
+        "trading.probe": (),
+        "trading.send": (
+            *_CHAIN, *_ASKED, "wallet", "token", "recipients", "to", "amount", "amountUsd",
+            "note", "wait", "clientOrderId",
+        ),
+        "trading.swap": (
+            *_CHAIN, *_ASKED, "wallets", "wallet", "tokenIn", "tokenOut", "amountIn", "amountPct",
+            "amountUsd", "slippagePct", "expectedOutRaw", "minOutRaw", "quoteId", "note", "wait",
+            "clientOrderId",
+        ),
+        "trading.sync": ("wallet", "full"),
+        "trading.tokens.hide": (*_CHAIN, "address", "hidden"),
+        "trading.trigger.approve": ("triggerId", "approvalDigest"),
+        "trading.trigger.create": (
+            *_CHAIN, *_ASKED, "kind", "token", "quote", "direction", "price", "trailPct",
+            "amountUsd", "amountPct", "amount", "wallet", "slippagePct", "name",
+            "validForSeconds",
+        ),
+        "trading.trigger.fire": ("triggerId", "wait"),
+        "trading.trigger.resume": ("triggerId",),
+        "trading.unwrap": (*_CHAIN, "wallet", "amount"),
+    }.items()
+}  # fmt: skip
+#: What one entry of a send's ``recipients`` holds.
+SIGNED_RECIPIENT_PARAMS = frozenset({"to", "amount", "amountUsd"})
 
 
 def _ambiguous(message: str) -> SignedRequestError:
@@ -679,8 +755,36 @@ def _check_pool(method: str, name: str, params: dict[str, Any]) -> None:
         )
 
 
+def _check_read(method: str, params: dict[str, Any]) -> None:
+    """Refuse a signed trading write with a param its handler does not read."""
+    read = SIGNED_TRADING_PARAMS.get(method)
+    if read is None:
+        return
+    unread = [name for name in params if name not in read]
+    if unread == ["wallets"] and "wallet" in read:
+        raise _ambiguous(
+            f"{method} does not read params.wallets: name the wallet's address in params.wallet."
+        )
+    if unread:
+        raise _ambiguous(_unread(method, "params", unread))
+    recipients = params.get("recipients")
+    for item in recipients if isinstance(recipients, list) else ():
+        if isinstance(item, dict):
+            unread = [name for name in item if name not in SIGNED_RECIPIENT_PARAMS]
+            if unread:
+                raise _ambiguous(_unread(method, "params.recipients[]", unread))
+
+
+def _unread(method: str, where: str, names: list[str]) -> str:
+    # A name is the client's own text: a few of them, cut short.
+    named = ", ".join(f"{where}.{name[:40]}" for name in names[:5])
+    return f"{method} does not read {named}: leave it out of what is signed."
+
+
 def check_unambiguous(method: str, params: dict[str, Any]) -> None:
     """Refuse a signed trading write that leaves the engine something to pick.
+
+    Nor may it carry a param the handler does not read (``_check_read``).
 
     Amounts as a share of the balance (``amountPct``), ``wallets: "all"`` on a
     swap (the one write that reads ``wallets``) and a quote refreshed inside
@@ -694,6 +798,7 @@ def check_unambiguous(method: str, params: dict[str, Any]) -> None:
             'Name the leg in params.leg ("tp" or "sl") in a signed request: without it'
             " trading.bracket.fire picks the one nearest the price when it runs."
         )
+    _check_read(method, params)
     rule = _ADDRESS_PARAMS.get(method)
     if rule is None:
         return
@@ -706,11 +811,6 @@ def check_unambiguous(method: str, params: dict[str, Any]) -> None:
             raise _ambiguous(
                 f"Send one of params.{' or params.'.join(sent)} in a signed request:"
                 f" {method} reads only params.{sent[0]}."
-            )
-    for name in rule.unread:
-        if name in params:
-            raise _ambiguous(
-                f"{method} does not read params.{name}: leave it out of what is signed."
             )
     for name in rule.names:
         value = params.get(name)
@@ -739,11 +839,6 @@ def check_unambiguous(method: str, params: dict[str, Any]) -> None:
         if isinstance(wallets, list) and len({w.lower() for w in wallets}) != len(wallets):
             raise _ambiguous("params.wallets must name each wallet once in a signed request.")
     else:
-        if "wallets" in params:
-            raise _ambiguous(
-                f"{method} does not read params.wallets: name the wallet's address in"
-                " params.wallet."
-            )
         # A deposit into a position that exists: its owner pays, as for a
         # collect or a remove, and the handler has no other wallet to pick.
         owner_pays = (
@@ -827,6 +922,8 @@ __all__ = [
     "SECRETS_SALT_BYTES",
     "STATEMENT_VERSION",
     "SECRET_PARAMS",
+    "SIGNED_RECIPIENT_PARAMS",
+    "SIGNED_TRADING_PARAMS",
     "ChallengeStore",
     "SignedRequest",
     "SignedRequestError",

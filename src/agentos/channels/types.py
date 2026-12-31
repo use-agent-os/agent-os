@@ -2,11 +2,15 @@
 
 from __future__ import annotations
 
+from collections.abc import Callable
 from dataclasses import dataclass, field
 from datetime import datetime
 from typing import Any, Protocol, runtime_checkable
 
+import structlog
 from pydantic import BaseModel, Field
+
+log = structlog.get_logger(__name__)
 
 # ---------------------------------------------------------------------------
 # Message models (external API data → Pydantic)
@@ -162,6 +166,31 @@ class ManagedChannel(Channel, Protocol):
     async def health_check(self) -> ChannelHealth:
         """Return current health status of the adapter."""
         ...
+
+
+class ConnectionReporter:
+    """Mixin for an adapter that notices its own connection come and go.
+
+    ``ChannelManager`` sets ``on_connection_change`` on every adapter that has
+    the attribute, and reads the new state through ``health_check()``. Call
+    ``_set_connected`` where the connection drops or returns by itself; in
+    ``start()`` and ``stop()`` assign ``_connected``, since the manager knows
+    about those. The callback must run on the gateway's event loop.
+    """
+
+    on_connection_change: Callable[[], None] | None = None
+    _connected: bool
+
+    def _set_connected(self, connected: bool) -> None:
+        if self._connected == connected:
+            return
+        self._connected = connected
+        if self.on_connection_change is None:
+            return
+        try:
+            self.on_connection_change()
+        except Exception as exc:  # noqa: BLE001 - a listener must not break the connection
+            log.warning("channel.connection_change_failed", error_type=type(exc).__name__)
 
 
 # ---------------------------------------------------------------------------

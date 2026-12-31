@@ -87,6 +87,7 @@ agentos gateway restart
 agentos gateway stop
 agentos gateway install --port 18791
 agentos gateway uninstall
+agentos gateway api-key laptop
 ```
 
 `gateway run` and `gateway start` take `--port`, `--bind` / `--listen HOST`
@@ -106,9 +107,20 @@ public_origin = "https://<the address you open>"` (or
 so.
 See [Gateway → Host and Port](gateway.md#host-and-port).
 
+`gateway start` waits up to `--timeout` seconds (default 60) for the gateway to
+become ready. When the gateway ends before that, for example because the port is
+taken, the command stops waiting and exits 1 with `GATEWAY_EXITED`, the reason
+and the path of the log. With `--json`, `details` has `exitCode` and `reason`.
+`restart` starts the gateway the same way.
+
 For the [OpenAI-compatible API](http-api.md), set `model_override_allowlist`
 in `[gateway.http]` to restrict `X-AgentOS-Model` to exact provider model IDs.
 Omit it to allow all listed models or use `[]` to disable header overrides.
+
+`agentos gateway api-key <name> [--json]` makes an API key for those
+endpoints: it prints the key once and the `[[gateway.http.api_keys]]` entry
+(name and hash) to add to the gateway's config, and writes nothing itself.
+Apply the entry with `agentos config reload`.
 
 `agentos gateway status` (and `--json`) reports **both** the installed CLI
 version (`cliVersion`) and the running gateway's version (`gatewayVersion`);
@@ -396,7 +408,10 @@ installed, installs the **published PyPI release** of
 `use-agent-os[recommended]`, and — by default — restarts the managed gateway and
 **verifies** the running gateway reports the new version before declaring
 success (a "successful" upgrade that leaves the daemon on old code is the
-common upgrade regret).
+common upgrade regret). Like `agentos gateway restart`, it looks at the port the
+running gateway listens on, and keeps that port. When a gateway runs but does
+not answer there, the upgrade is installed and the command exits 1 instead of
+saying that there is nothing to restart.
 
 The restart, version check and data check run in a fresh interpreter on the
 newly installed code: the `agentos upgrade` process itself still holds the old
@@ -429,7 +444,7 @@ agentos upgrade --restore-snapshot latest   # put the last snapshot back
 | `--no-restart` | Upgrade the package but do not restart the gateway. Prints an unmissable warning that it still runs the old version; run `agentos gateway restart` yourself. The data check is skipped too — only a restarted gateway has migrated anything. Without the flag, a gateway the CLI does not manage (desktop app, launchd, systemd, a terminal) is restarted in place over `gateway.restart` rather than skipped. |
 | `--timeout` | Upgrade-subprocess timeout in seconds (default 600). On timeout the tool's process group is killed with recovery guidance — never a half-state. |
 | `--verify-data` | Run `PRAGMA quick_check` on every SQLite file under `~/.agentos/state/` and exit; nothing else happens. Exit 1 on a problem, naming the last snapshot. |
-| `--restore-snapshot DIR\|latest` | Copy a pre-upgrade snapshot back file for file. Refuses while a gateway answers on the configured endpoint (a live database would replay its journal over the restored file). |
+| `--restore-snapshot DIR\|latest` | Copy a pre-upgrade snapshot back file for file. Refuses while a gateway answers on the port the running gateway listens on (a live database would replay its journal over the restored file). |
 | `--config` | Target a specific config file for the gateway restart. |
 | `--json` | Machine-readable output. |
 
@@ -2595,10 +2610,12 @@ Usage page shows. They differ from the other views:
   and the total is complete. They take no agent, channel, tool or skill filter
   and no `--limit`; combining them is an error, as is using more than one of
   `--by-model`, `--daily` and `--by-agent`.
-- A day before the first recorded call is shown as "not recorded", not as $0.
+- A day before the first recorded call, or on which calls were made but none
+  could be recorded, is shown as "not recorded", not as $0.
   In `--json` that day has `recorded: false` and `null` figures (empty cells in
   CSV), and `totals` is `null` when nothing in the range was recorded. A day
-  after the first record on which nothing was written shows $0.
+  after the first record without calls shows $0. `missedCalls: true` on a
+  recorded day says that some of its calls are not in its figures.
 - Usage with no agent id is listed as "Unattributed" (`agentId: ""`).
 - Usage across all agents is yours: from an agent's shell they are refused
   (`usage.operator_required`), even with the agent's token.
@@ -2947,6 +2964,10 @@ names are reserved. Plugin channels cannot mount webhooks. A plugin may
 register up to 64 channels. Declare a `policy` of type `ChannelAccessPolicy`
 or a synchronous `evaluate_access` function on each adapter. Restrict direct
 messages to the intended senders. A default policy allows direct messages.
+An adapter with an `on_connection_change` attribute (initially `None`) gets a
+function there before `start()`. Call it on the gateway's event loop, without
+arguments, when the connection drops or returns by itself, so that
+`channel.status` is sent at once.
 
 **Failures never stop the gateway.** A plugin that is not installed, has an
 `invalid` or `duplicate` manifest, raises while it is imported or while it

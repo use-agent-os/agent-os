@@ -2952,7 +2952,7 @@ async def build_services(
 
     session_storage = get_session_storage(session_manager)
 
-    # The files copied out for a coding-harness session go when it does.
+    # A session's stored attachments and harness copies go when it does.
     from agentos.gateway.acp_wiring import remove_copies_with_sessions
 
     remove_copies_with_sessions(config, session_storage)
