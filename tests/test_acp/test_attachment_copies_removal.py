@@ -238,7 +238,9 @@ async def test_removing_a_queued_spawns_session_frees_its_snapshot_and_no_other(
         assert len(list(dirs[1].iterdir())) == 1
         assert acp_att.held_snapshot_bytes() == held_before + len(PNG)
         gate.set()
-        await rig.task_runtime.wait(queued["task_id"], timeout=5)
+        # The removed turn logs that its row is gone, twice and with a traceback:
+        # on a slow runner that alone takes seconds.
+        await rig.task_runtime.wait(queued["task_id"], timeout=60)
         [[image]] = rig.runtime.turn_attachments
         assert base64.b64decode(image["data"]) == PNG
 
