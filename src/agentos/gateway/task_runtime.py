@@ -4238,7 +4238,7 @@ class TaskRuntime:
                     error_message=error_message,
                 ),
             )
-        except Exception:
+        except Exception as exc:
             # task.terminal_emitted is already claimed above, so a redundant
             # call from another path (e.g. a DROP_OLDEST eviction racing this
             # task's own cancellation) is now permanently a no-op -- if the
@@ -4249,28 +4249,35 @@ class TaskRuntime:
             # details-merge DB read) that is far less likely to fail the same
             # way, so the record still reaches a terminal status in the
             # common (transient-failure) case.
-            log.warning(
-                "task_runtime.mark_terminal_write_failed",
-                task_id=task.task_id,
-                status=status.value,
-                exc_info=True,
-            )
-            try:
-                await self._storage.update_agent_task(
-                    task.task_id,
-                    status=status,
-                    finished_at=_epoch_time_ms(),
-                    terminal_reason=terminal_reason,
-                    error_class=error_class,
-                    error_message=error_message,
+            if await self._row_was_removed(task, exc):
+                log.info(
+                    "task_runtime.mark_terminal_row_removed",
+                    task_id=task.task_id,
+                    status=status.value,
                 )
-            except Exception:
+            else:
                 log.warning(
-                    "task_runtime.mark_terminal_fallback_write_failed",
+                    "task_runtime.mark_terminal_write_failed",
                     task_id=task.task_id,
                     status=status.value,
                     exc_info=True,
                 )
+                try:
+                    await self._storage.update_agent_task(
+                        task.task_id,
+                        status=status,
+                        finished_at=_epoch_time_ms(),
+                        terminal_reason=terminal_reason,
+                        error_class=error_class,
+                        error_message=error_message,
+                    )
+                except Exception:
+                    log.warning(
+                        "task_runtime.mark_terminal_fallback_write_failed",
+                        task_id=task.task_id,
+                        status=status.value,
+                        exc_info=True,
+                    )
         task.open_tools.clear()
         task.current_tool = task.tool_started_ms = None
         self._notify_changed("finished")
@@ -4485,6 +4492,15 @@ class TaskRuntime:
                 parent_session_key=parent_session_key,
                 exc_info=True,
             )
+
+    async def _row_was_removed(self, task: _RuntimeTask, exc: Exception) -> bool:
+        """Whether *exc* only says that the row of *task* went with its session."""
+        if not isinstance(exc, KeyError):
+            return False
+        try:
+            return await self._storage.get_agent_task(task.task_id) is None
+        except Exception:
+            return False
 
     async def _terminal_details_update(
         self,
