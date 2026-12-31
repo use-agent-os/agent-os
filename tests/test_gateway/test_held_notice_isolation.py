@@ -78,7 +78,7 @@ async def _hold(task_id: str, runtime: _Runtime, adapter: _Adapter) -> None:
         },
         cancel_source=None,
         parent_session_id="s1",
-        parent=parent,
+        route=(parent.last_channel, parent.last_to, parent.last_thread_id),
         channel_manager=SimpleNamespace(get=lambda name: adapter),
         session_manager=_Sessions(),
         task_runtime=runtime,

@@ -2596,6 +2596,56 @@ async def test_a_notice_held_for_a_turn_that_does_not_yield_goes_when_it_ends(
     assert await rig.wake_rows() == {}
 
 
+@pytest.mark.parametrize("report", ["held", "late"])
+async def test_a_notice_goes_to_the_chat_that_started_the_helper(
+    rigs: Callable[[Any, _Chat], _Rig], storage: SessionStorage, report: str
+) -> None:
+    """Another chat on the same session spoke last: the line is not for it.
+
+    The helper ends while main's turn still runs (its line is ``held``) or after it (``late``).
+    """
+    team = _SlowParent(
+        SessionManager(storage, inject_time_prefix=False),
+        yields=False,
+        helper_waits=report == "late",
+    )
+    chat = _Chat()
+    rig = rigs(team, chat)
+    await rig.manager.get_or_create(MAIN, last_channel="tg", last_to="another-chat")
+    main_task = await rig.ask("look into the numbers")
+    if report == "held":
+        await _helpers_reported(rig)
+    team.go_on.set()
+    await rig.runtime.wait(main_task, timeout=_PATIENCE)
+    team.gate.set()
+    await _until(lambda: bool(chat.sent), "the notice")
+    await _settled(rig)
+
+    assert [message.reply_to for message in chat.sent] == [CHAT]
+
+
+async def test_a_notice_of_a_console_turn_goes_to_the_chat_the_session_knows(
+    rigs: Callable[[Any, _Chat], _Rig], storage: SessionStorage
+) -> None:
+    """The spawning turn came from no chat, so the session's own route is used."""
+    team = _SlowParent(SessionManager(storage, inject_time_prefix=False), yields=False)
+    chat = _Chat()
+    rig = rigs(team, chat)
+    await rig.manager.get_or_create(MAIN, last_channel="tg", last_to="known-chat")
+    team.go_on.set()
+    await rig.runtime.enqueue(
+        RouteEnvelope(
+            source_kind=SourceKind.WEB, source_name="test", agent_id="main", session_key=MAIN
+        ),
+        "look into the numbers",
+        run_kind=run_kinds.SESSION_TURN,
+    )
+    await _until(lambda: bool(chat.sent), "the notice")
+    await _settled(rig)
+
+    assert [message.reply_to for message in chat.sent] == ["known-chat"]
+
+
 async def test_settled_waits_for_a_held_notice_that_is_still_on_its_way(
     rigs: Callable[[Any, _Chat], _Rig], storage: SessionStorage, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -3188,6 +3238,26 @@ async def test_a_helper_main_waited_for_still_tells_your_chat_when_main_then_fai
     assert _helper_notices(chat) == [
         "Subagent main completed with status succeeded.\nHELPER-DONE: 42"
     ]
+
+
+async def test_another_chat_gets_no_line_for_a_helper_whose_result_your_chat_was_told(
+    rigs: Callable[[Any, _Chat], _Rig], storage: SessionStorage
+) -> None:
+    """Main answered your chat with the result; the chat that spoke last did not ask for it."""
+    team = _Waiting(
+        SessionManager(storage, inject_time_prefix=False),
+        "yield",
+        ends="answers",
+        helper_says="HELPER-DONE: 42",
+    )
+    chat = _Chat()
+    rig = rigs(team, chat)
+    await rig.manager.get_or_create(MAIN, last_channel="tg", last_to="another-chat")
+    main_task = await rig.ask("look into the numbers")
+    await rig.runtime.wait(main_task, timeout=_PATIENCE)
+    await _settled(rig)
+
+    assert _helper_notices(chat) == []
 
 
 #: How a turn that waited for its helper can end, and whether the helper's line
