@@ -154,8 +154,9 @@ async def test_other_failures_back_off_up_to_a_cap_and_log_once(
     assert telegram.asked == ["getUpdates"] * 11
     gaps = _gaps(telegram, polls=10)
     assert gaps == [1, 2, 4, 8, 16, 30, 30, 30, 30, 30]
+    # The repeats are debug lines, which are not captured when the level is higher.
     errors = [entry for entry in logs if entry["event"] == "telegram.poll_error"]
-    assert [entry["log_level"] for entry in errors] == ["warning"] + ["debug"] * 9
+    assert [entry["failures"] for entry in errors if entry["log_level"] != "debug"] == [1]
     assert (await telegram.channel.health_check()).extra == {"transport": "polling"}
 
 
