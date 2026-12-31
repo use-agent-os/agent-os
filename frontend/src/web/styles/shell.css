@@ -19,9 +19,9 @@
 
 /* ---- The menu ----------------------------------------------------------- */
 
-/* A rounded panel with the same gap on every side, dark in both themes: it is
-   drawn with the dark theme's tokens (tokens.css lists `.rail` beside it).
-   Unlayered, so these rules outrank the buttons' utilities. */
+/* A rounded panel with the same gap on every side, on the list pane's ground in
+   the light theme and a deeper one in the dark. Unlayered, so these rules
+   outrank the buttons' utilities. */
 .rail {
   display: flex;
   flex-direction: column;
@@ -70,13 +70,13 @@
   stroke-width: 1.9;
 }
 .rail-item:hover {
-  background-color: rgb(255 255 255 / 0.08);
-  color: #fff;
+  background-color: var(--rail-hover);
+  color: var(--rail-hover-ink);
 }
-/* Where the user is, the one lime mark. */
+/* Where the user is, the one mark in the accent. */
 .rail-item[aria-current],
 .rail-item[aria-current]:hover {
-  background-color: rgb(204 255 0 / 0.14);
+  background-color: var(--rail-current);
   color: var(--accent);
 }
 .rail-new {
@@ -96,17 +96,20 @@
   height: 21px;
 }
 .rail-avatar {
-  background: var(--avatar-bg);
+  background: linear-gradient(
+    160deg,
+    color-mix(in oklab, var(--surface-3), var(--text) 6%),
+    var(--surface-2)
+  );
   box-shadow: 0 0 0 1px var(--border-strong);
-  color: var(--avatar-ink);
 }
 /* The item's name, beside it: over the pane, never under it. */
 .rail-tip {
   border: 0;
   border-radius: 9px;
   padding: 5px 11px;
-  background: var(--rail-tip-bg);
-  color: var(--rail-tip-ink);
+  background: var(--accent);
+  color: var(--accent-fg);
   font-size: 0.78125rem;
   font-weight: 600;
 }

@@ -111,30 +111,83 @@ describe('design tokens', () => {
     )
   })
 
-  // The menu and the list pane are gradients: their ink holds on every stop.
-  it('keeps the ink of the menu and of the list pane readable on all of their ground', () => {
-    const value = (name: string, theme: Theme) =>
-      parseTheme(tokensCss, theme)[name] ??
-      new RegExp(`${name}:\\s*([^;]+);`).exec(tokensCss)?.[1] ??
-      ''
-    const pairs: [Theme, string, string, number][] = [
-      ['dark', '--rail-ink', '--rail-bg', 4.5],
-      ['dark', '--accent', '--rail-bg', 4.5],
-      ['dark', '--badge-ink', '--badge-bg', 4.5],
-      ['dark', '--rail-tip-ink', '--rail-tip-bg', 4.5],
-      ...(['dark', 'light'] as const).flatMap((theme): [Theme, string, string, number][] => [
-        [theme, '--text', '--pane-bg', 4.5],
-        [theme, '--text-muted', '--pane-bg', 4.5],
-        [theme, '--accent', '--pane-bg', 4.5],
-      ]),
-    ]
-    for (const [theme, ink, ground, min] of pairs) {
-      const stops = value(ground, theme).match(/#[0-9a-f]{6}/gi)!
-      expect(stops.length, ground).toBeGreaterThan(0)
+  // In the dark theme the menu and the list pane are gradients: what stands on
+  // them holds on every stop. A tint counts as it looks on the ground below it.
+  const TEXT = 4.5
+  const MARK = 3
+  type Pair = [name: string, ink: string, min: number, tint?: string]
+  const ON_MENU: Pair[] = [
+    ['icon', '--rail-ink', MARK],
+    ['icon under the pointer', '--rail-hover-ink', MARK, '--rail-hover'],
+    ['marked item', '--accent', MARK, '--rail-current'],
+    ['New session on the menu', '--accent', MARK],
+    ['focus ring', '--ring', MARK],
+    ...['--ok', '--warn', '--danger', '--text-muted'].map((tone): Pair => [
+      `status dot ${tone}`,
+      tone,
+      MARK,
+    ]),
+  ]
+  const ON_FILL: [string, string, string, number][] = [
+    ['the plus of New session', '--accent-fg', '--accent', MARK],
+    ['tooltip', '--accent-fg', '--accent', TEXT],
+    ['badge', '--badge-ink', '--badge-bg', TEXT],
+  ]
+  const ON_PANE: Pair[] = [
+    ['title', '--text', TEXT],
+    ['second line', '--text-muted', TEXT],
+    ['open title', '--accent', TEXT, '--row-current'],
+    ['second line of the open one', '--text-muted', TEXT, '--row-current'],
+  ]
+
+  function groundViolations(css: string, theme: Theme): string[] {
+    const shared = /\/\* Theme-independent scales\. \*\/\s*:root\s*\{([^}]*)\}/.exec(css)![1]!
+    const raw = parseTheme(css, theme)
+    const value = (name: string) =>
+      raw[name] ?? new RegExp(`${name}:\\s*([^;]+);`).exec(shared)?.[1] ?? name
+    /** `rgb(r g b / a)` laid over a solid colour. */
+    const over = (tint: string, ground: string) => {
+      const [r, g, b, alpha] = value(tint)
+        .match(/[\d.]+/g)!
+        .map(Number)
+      const mixed = [r!, g!, b!].map((c, i) => {
+        const below = parseInt(ground.slice(1 + 2 * i, 3 + 2 * i), 16)
+        return Math.round(c * alpha! + below * (1 - alpha!))
+      })
+      return `#${mixed.map((c) => c.toString(16).padStart(2, '0')).join('')}`
+    }
+    const out: string[] = []
+    const check = (what: string, ink: string, ground: string, min: number) => {
+      const ratio = contrast(value(ink), ground)
+      if (ratio < min) out.push(`${what}: ${ratio.toFixed(2)} on ${ground}`)
+    }
+    for (const [ground, pairs] of [
+      ['--rail-bg', ON_MENU],
+      ['--pane-bg', ON_PANE],
+    ] as const) {
+      const stops = value(ground).match(/#[0-9a-f]{6}/gi)
+      if (!stops) throw new Error(`no colour in ${ground}`)
       for (const stop of stops) {
-        expect(contrast(value(ink, theme), stop), `${theme} ${ink} on ${stop}`).toBeGreaterThan(min)
+        for (const [what, ink, min, tint] of pairs) {
+          check(what, ink, tint ? over(tint, stop) : stop, min)
+        }
       }
     }
+    for (const [what, ink, fill, min] of ON_FILL) check(what, ink, value(fill), min)
+    return out
+  }
+
+  it.each(['dark', 'light'] as const)(
+    'the menu and the list pane can be read on all of their ground, %s theme',
+    (theme) => expect(groundViolations(tokensCss, theme)).toEqual([]),
+  )
+
+  it('the menu follows the theme: the light one has no dark ground', () => {
+    expect(parseTheme(tokensCss, 'light')['--rail-bg']).toBe('#ffffff')
+    const dark = /--rail-bg: (linear-gradient[^;]+);/.exec(tokensCss)![1]!
+    const broken = tokensCss.replace('--rail-bg: var(--pane-bg);', `--rail-bg: ${dark};`)
+    expect(broken).not.toBe(tokensCss)
+    expect(groundViolations(broken, 'light').join()).toMatch(/icon: .*marked item: /)
   })
 
   it('uses lime on dark and olive on light as the accent', () => {

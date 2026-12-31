@@ -134,15 +134,15 @@ non-root mounts such as `/console/` work without rebuilding. Root, `/api`, and
 
 The console is chat-first. On screens 768 px wide and wider it has three columns:
 
-- **Menu** (the rail at the left edge, dark in both themes): the agent filter,
+- **Menu** (the rail at the left edge): the agent filter,
   **New session**, **Sessions** and one item for every page: **Home**,
   **Inbox** (with a badge counting approvals, trades, agent questions and
   runtime issues), **Task Manager**, **GitHub**, **Scheduled jobs**, **Usage**,
   **Trading** and **Timeline**; at the foot **Search**, **Settings** and the
   status menu (connection state, theme, keyboard shortcuts, Settings). An
   item's name appears beside it on hover and on keyboard focus. One item is
-  marked in lime: the page you are on. In a chat, on New session and on the
-  Sessions page that is **Sessions**. In a low window the items stand closer
+  marked in the accent colour: the page you are on. In a chat, on New session
+  and on the Sessions page that is **Sessions**. In a low window the items stand closer
   together, and when they still do not fit, the pages scroll between New
   session and Search.
 - **List pane**: the Sessions list. **Sessions** in the menu, or Ctrl+B (⌘B on
