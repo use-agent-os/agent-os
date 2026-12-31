@@ -1082,13 +1082,14 @@ async def _capture_delivery_target(
     """The chat a turn of *parent_task_id*'s group answers; ``None`` at the console.
 
     A wake turn runs on the session's last route, which another chat may have
-    left: it answers the chat that began the work. So does a turn that is over,
-    whose own route only its task record still has.
+    left: it answers the chat that began the work, also when a restart cut it
+    short and it was resumed. So does a turn that is over, whose own route only
+    its task record still has.
     """
     envelope = _parent_envelope(task_runtime, parent_task_id)
-    from agentos.gateway.subagent_announce import is_wake_provenance
+    from agentos.gateway.subagent_announce import turn_it_carries_on
 
-    if envelope is None or is_wake_provenance(getattr(envelope, "input_provenance", None)):
+    if envelope is None or turn_it_carries_on(getattr(envelope, "input_provenance", None)):
         began = await _delivery_target_behind_wakes(session_manager, parent_task_id)
         if began is not None:
             return began
