@@ -1952,13 +1952,21 @@ browser for every new approval, even with the console closed (HTTPS or
 Every approval card (the tray, the chat's own requests, Settings › Approvals and
 the Inbox) begins with a sentence that says who wants what: "**builder** wants to
 run a command", "wants to write a file", "wants to run an Image Flow". A tool the
-console has no sentence for is named. **Details** at the end of that line shows
-the tool's name and the session; **Open session** is there when the request is
-not of the chat on screen. The command stands below, with **Copy command**, and
-scrolls when it is long; the gate's warning follows it. **Allow once** and the
-other ways to allow are at the start of the row, **Add a reason** and **Deny** at
-its end. Where the card is narrow, on a phone and in the tray, they stand in
-columns with **Deny** first. **Allow and switch to Auto** is
+console has no sentence for is named. Of a request made over the gateway's API
+the card tells only the tool the caller named ("A connected program wants to use
+deploy"), and an agent's name in it as the caller's word. **Details** at the end
+of that line shows the tool's name and the session. When the request is not of
+the chat on screen, a line says where it comes from, such as *Telegram · Ops
+group*, beside **Open session**. The command stands below, with **Copy command**,
+then the folder it runs in and the variables it is given, then the gate's
+warning. A command longer than five lines says how long it is: **Show all 24
+lines** opens it in place. **Allow once** and the other ways to allow are at the
+start of the row, **Add a reason** and **Deny** at its end. Where the card is
+narrow, on a phone and in the tray, they stand in columns with **Deny** first; Tab
+follows what one sees in both. **Add a reason** opens a field and closes it again;
+a reason goes out only with **Deny**, and only while its field is open. For half a
+second after the answers have moved, because a reason opened or a request came or
+went, they take no press, so a double click cannot answer what slid under it. **Allow and switch to Auto** is
 offered only for a request raised under Ask: under Auto or Bypass permissions
 it would change nothing, since Auto still asks before what cannot be undone
 and before secret files. Neither it nor **Always allow** is offered where the
@@ -1973,9 +1981,10 @@ is down the cards stay listed, with their buttons disabled and the reason
 shown, since an answer could not be delivered. A pending approval from another
 session waits in the approval tray at the bottom right of every page; it can
 collapse to a count but stays until every request is resolved, so the rest of
-the console and its shortcuts stay usable. Deciding several approvals in quick
-succession sends every decision. The [attention inbox](#attention-inbox) lists
-the same approvals next to agent questions and runtime issues.
+the console and its shortcuts stay usable. Deciding several approvals one after
+another sends every decision made more than half a second after the last card
+went. The [attention inbox](#attention-inbox) lists the same approvals next to
+agent questions and runtime issues.
 
 ## Scheduled jobs
 

@@ -30,44 +30,42 @@ export function Decision({
   const spec = DECISIONS[kind]
   const batch = (legs ?? 0) > 1
   const size = card ? 'md' : 'sm'
-  const answers = (
-    <>
-      <Button
-        size={size}
-        data-act="once"
-        variant="primary"
-        disabled={write.isPending}
-        onClick={() =>
-          write.mutate({
-            method: spec.approve,
-            params: { [spec.id]: id, ...(digest ? { approvalDigest: digest } : {}) },
-            done: t('webTrading.approved'),
-          })
-        }
-      >
-        {batch ? t('webTrading.approveBatch', { count: legs ?? 0 }) : t('webTrading.approve')}
-      </Button>
-      <Button
-        size={size}
-        data-act="deny"
-        variant="danger-soft"
-        disabled={write.isPending}
-        onClick={() =>
-          write.mutate({
-            method: spec.reject,
-            params: { [spec.id]: id },
-            done: t('webTrading.rejected'),
-          })
-        }
-      >
-        {batch ? t('webTrading.rejectBatch', { count: legs ?? 0 }) : t('webTrading.reject')}
-      </Button>
-    </>
-  )
+  const answers = [
+    <Button
+      key="approve"
+      size={size}
+      data-act="once"
+      variant="primary"
+      disabled={write.isPending}
+      onClick={() =>
+        write.mutate({
+          method: spec.approve,
+          params: { [spec.id]: id, ...(digest ? { approvalDigest: digest } : {}) },
+          done: t('webTrading.approved'),
+        })
+      }
+    >
+      {batch ? t('webTrading.approveBatch', { count: legs ?? 0 }) : t('webTrading.approve')}
+    </Button>,
+    <Button
+      key="reject"
+      size={size}
+      data-act="deny"
+      variant="danger-soft"
+      disabled={write.isPending}
+      onClick={() =>
+        write.mutate({
+          method: spec.reject,
+          params: { [spec.id]: id },
+          done: t('webTrading.rejected'),
+        })
+      }
+    >
+      {batch ? t('webTrading.rejectBatch', { count: legs ?? 0 }) : t('webTrading.reject')}
+    </Button>,
+  ]
   return card ? (
-    <Decisions data-count={2} data-testid="trd-decision">
-      {answers}
-    </Decisions>
+    <Decisions data-testid="trd-decision">{answers}</Decisions>
   ) : (
     <div className="flex shrink-0 flex-wrap items-center gap-2" data-testid="trd-decision">
       {answers}

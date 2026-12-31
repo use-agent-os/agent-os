@@ -56,28 +56,45 @@ export interface RequestSentence {
 /** Stands for the name in a sentence, so it can be drawn apart from the rest. */
 export const WHO = '\u0001'
 
+/** A name as a part of a sentence: one line of sane length, without control or direction marks. */
+export function clip(name: string, max: number): string {
+  const chars = Array.from(name.replace(/[\p{Cc}\p{Cf}\s]+/gu, ' ').trim())
+  return chars.length > max ? `${chars.slice(0, max - 1).join('')}…` : chars.join('')
+}
+const WHO_MAX = 40
+const TOOL_MAX = 60
+
 /** A sentence whose only gap is the name. */
-export function askedBy(who: string, key: MessageKey): RequestSentence {
-  return { who, text: t(key as 'webShell.askCommand', { agent: WHO }) }
+export function askedBy(name: string, key: MessageKey): RequestSentence {
+  return { who: clip(name, WHO_MAX), text: t(key as 'webShell.askCommand', { agent: WHO }) }
 }
 
 const text = (value: unknown): string => (typeof value === 'string' ? value : '')
 
 export function requestSentence(item: Approval): RequestSentence {
   const params = (item.params ?? {}) as Record<string, unknown>
-  const tool = item.toolName || item.title || item.namespace || 'exec'
-  const plugin = text(params.pluginId)
+  const tool = clip(item.toolName || item.title || item.namespace || 'exec', TOOL_MAX)
+  const plugin = clip(text(params.pluginId), TOOL_MAX)
+  if (viaRpc(item)) {
+    // The words are the caller's, so none of the lines that say what a tool does. An
+    // agent's own connection cannot name an agent; the gateway binds it to its session.
+    const name =
+      (!item.agent && agentOfSessionKey(item.sessionKey ?? '')) || t('webShell.askerProgram')
+    const who = clip(name, WHO_MAX)
+    return item.namespace === 'plugin'
+      ? { who, text: t('webShell.askPermissionsFor', { agent: WHO, plugin: plugin || tool }) }
+      : { who, text: t('webShell.askTool', { agent: WHO, tool }) }
+  }
   if (item.namespace === 'plugin' && params.source !== 'plugin_hook') {
     return askedBy(
       plugin ? t('webShell.askerPlugin', { plugin }) : t('webShell.askerSomePlugin'),
       'webShell.askPermissions',
     )
   }
-  const who =
-    item.agent ||
-    agentOfSessionKey(item.sessionKey ?? '') ||
-    // Asked for over the gateway's API: by whom, only its caller knows.
-    t(params.requestedVia === 'rpc' ? 'webShell.askerProgram' : 'webShell.askerAgent')
+  const who = clip(
+    item.agent || agentOfSessionKey(item.sessionKey ?? '') || t('webShell.askerAgent'),
+    WHO_MAX,
+  )
   if (item.namespace === 'plugin') {
     return { who, text: t('webShell.askPluginHook', { agent: WHO, tool, plugin }) }
   }
@@ -87,6 +104,30 @@ export function requestSentence(item: Approval): RequestSentence {
   }
   const known = own(BY_TOOL, tool)
   return known ? askedBy(who, known) : { who, text: t('webShell.askTool', { agent: WHO, tool }) }
+}
+
+/** Asked for over the gateway's API (`requestedVia`), not by a tool's own gate. */
+function viaRpc(item: Approval): boolean {
+  return (item.params as Record<string, unknown> | undefined)?.requestedVia === 'rpc'
+}
+
+/** The agent such a caller says it is or works for: a claim, never the sentence's name. */
+export function claimedAgent(item: Approval): string {
+  return viaRpc(item) ? clip(item.agent ?? '', WHO_MAX) : ''
+}
+
+/** Where a command runs and the variables it is given, as the gateway lists them. */
+export function commandContext(item: Approval): string {
+  const args = (item.args ?? {}) as Record<string, unknown>
+  const env = args.env && typeof args.env === 'object' ? Object.entries(args.env) : []
+  return [
+    text(args.workdir) ? t('webShell.askedIn', { path: text(args.workdir) }) : '',
+    env.length > 0
+      ? t('webShell.askedWith', { vars: env.map(([k, v]) => `${k}=${String(v)}`).join('  ') })
+      : '',
+  ]
+    .filter(Boolean)
+    .join('\n')
 }
 
 /** The agent a subagent's coding agent asks for, as the gateway names it. */

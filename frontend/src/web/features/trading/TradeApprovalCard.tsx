@@ -26,6 +26,7 @@ import {
   type Order,
 } from '@/views/trading/types'
 import { RequestCard, RequestSession, RequestTitle } from '@/web/shell/RequestCard'
+import { RequestOrigin } from '@/web/shell/RequestOrigin'
 import { askedBy } from '@/web/shell/request-words'
 import '@/web/styles/page-trading.css'
 import {
@@ -346,6 +347,7 @@ export function TradeApprovalCard({
         ) : null
       }
     >
+      {showSession && sessionKey ? <RequestOrigin sessionKey={sessionKey} /> : null}
       <div className="req-body flex min-w-0 flex-col gap-2.5">
         <div className="flex min-w-0 flex-wrap items-center gap-2">
           <span className="font-semibold">{title}</span>

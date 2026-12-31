@@ -1,3 +1,4 @@
+import { answersFree } from '@/test/render-web'
 import '@/test/web'
 import { readFileSync } from 'node:fs'
 import { act, screen, waitFor, within } from '@testing-library/react'
@@ -131,6 +132,7 @@ describe('approval tray', () => {
     for (const name of ['Allow once', 'Always allow', 'Allow and switch to Auto', 'Deny']) {
       expect(within(tray).getByRole('button', { name })).toBeInTheDocument()
     }
+    await answersFree()
     await user.click(within(tray).getByRole('button', { name: 'Deny' }))
     await waitFor(() => expect(fetchMock).toHaveBeenCalled())
     const [url, init] = fetchMock.mock.calls[0] as unknown as [string, RequestInit]
@@ -151,12 +153,14 @@ describe('approval tray', () => {
     act(() => useApprovals.getState().upsert(approval()))
     const tray = await screen.findByRole('complementary', { name: 'Pending approvals' })
     expect(within(tray).queryByRole('textbox')).not.toBeInTheDocument()
+    await answersFree()
     await user.click(within(tray).getByRole('button', { name: 'Add a reason' }))
     const box = within(tray).getByRole('textbox', {
       name: 'Why you deny it (the agent reads this)',
     })
     expect(box).toHaveAttribute('maxlength', '300')
     await user.type(box, 'keep the build dir')
+    await answersFree()
     await user.click(within(tray).getByRole('button', { name: 'Deny' }))
     await waitFor(() => expect(fetchMock).toHaveBeenCalled())
     const [, init] = fetchMock.mock.calls[0] as unknown as [string, RequestInit]

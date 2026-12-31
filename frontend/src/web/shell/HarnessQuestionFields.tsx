@@ -10,6 +10,7 @@ import {
   type HarnessQuestion,
 } from '@/services/harness-question'
 import { Input } from '@/web/components/ui/input'
+import { enterSends } from './answer-hold'
 
 const OPTION = 'flex items-start gap-2 text-small [overflow-wrap:anywhere]'
 
@@ -122,7 +123,7 @@ function QuestionField({
         value={typeof value === 'string' ? value : ''}
         onChange={(e) => set(e.target.value)}
         onKeyDown={(e) => {
-          if (e.key === 'Enter') onSubmit()
+          if (enterSends(e)) onSubmit()
         }}
       />
       {hint ? (

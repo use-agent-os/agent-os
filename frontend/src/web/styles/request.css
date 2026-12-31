@@ -11,7 +11,6 @@
   --req-link-hit: 24px;
   --req-out: -7px;
   position: relative;
-  container: req / inline-size;
   min-width: 0;
   padding: 16px var(--req-pad);
   overflow-wrap: anywhere;
@@ -138,6 +137,18 @@ section + section .req:first-child::before,
 .req-facts > span + span::before {
   content: ' · ';
 }
+/* Where it comes from: one line, the whole of it in Details. */
+.req-origin {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+/* Where a command runs, and with what: a part of what is approved. */
+.req-context {
+  max-height: 5.625rem;
+  font-family: var(--font-mono);
+  white-space: pre-wrap;
+}
 
 /* ---- What it is about ------------------------------------------------------ */
 
@@ -160,16 +171,47 @@ section + section .req:first-child::before,
 .req-cmd > pre[data-copy] {
   padding-right: 36px;
 }
+.req-cmd > pre[data-open] {
+  max-height: none;
+}
 /* Level with the first line of the command. */
-.req-cmd > button {
+.req-cmd > .req-copy {
   position: absolute;
   top: 0.75rem;
   right: var(--req-out);
   translate: 0 -50%;
   color: var(--text-muted);
 }
-.req-cmd > button:hover {
+.req-cmd > .req-copy:hover {
   color: var(--text);
+}
+.req-all {
+  display: flex;
+  align-items: center;
+  border-radius: 9999px;
+  color: var(--accent);
+  font-size: 0.75rem;
+  font-weight: 500;
+}
+.req-all:hover {
+  text-decoration: underline;
+  text-underline-offset: 2px;
+}
+/* On touch Details and Copy, one above the other, have 44 px each: the first reaches
+   up to the card's edge and the second down from it, with their icons on their line. */
+@media (pointer: coarse) {
+  .req-more {
+    margin-block: -14px -9px;
+    padding-top: 5px;
+  }
+  .req-cmd {
+    margin-top: 14px;
+  }
+  .req-cmd > .req-copy {
+    top: -5px;
+    padding-bottom: 10px;
+    translate: none;
+  }
 }
 .req-warning {
   margin-top: 4px;
@@ -203,10 +245,10 @@ section + section .req:first-child::before,
 /* ---- The answers ------------------------------------------------------------- */
 
 /* In columns, two by two, or three where two would leave one alone. With room for
-   all of them (the count sets how much), one row: the refusal and its reason at the
-   far end. */
+   all of them one row (`data-row`): the reason and the refusal at the far end.
+   RequestCard measures the room and puts them in the order they are seen in. */
 .req-acts {
-  display: var(--req-display, grid);
+  display: grid;
   grid-template-columns: repeat(6, minmax(0, 1fr));
   align-items: stretch;
   gap: 8px;
@@ -214,10 +256,9 @@ section + section .req:first-child::before,
 }
 .req-acts > * {
   grid-column: span 3;
-  order: calc(var(--req-place) * var(--req-columns, 1));
   height: auto;
   min-height: 36px;
-  padding: 4px var(--req-inline, 4px);
+  padding: 4px;
   line-height: 1.2;
   white-space: normal;
 }
@@ -226,53 +267,26 @@ section + section .req:first-child::before,
     min-height: 44px;
   }
 }
-.req-acts > [data-act='deny'] {
-  --req-place: 1;
-}
-.req-acts > [data-act='once'] {
-  --req-place: 2;
-}
-.req-acts > [data-act='reason'] {
-  --req-place: 3;
-}
-.req-acts > [data-act='always'] {
-  --req-place: 4;
-}
-.req-acts > :is([data-act='unlock'], [data-act='bypass']) {
-  --req-place: 5;
-}
 .req-acts[data-count='3'] {
   grid-template-columns: repeat(3, auto);
 }
 .req-acts[data-count='3'] > * {
   grid-column: auto;
 }
-.req-acts[data-count='5'] > :is([data-act='deny'], [data-act='once'], [data-act='reason']),
-.req-acts[data-count='5']:not(:has([data-act='reason'])) > [data-act='always'] {
+.req-acts[data-count='5'] > :nth-child(-n + 3) {
   grid-column: span 2;
 }
-/* The room is measured on the card, so the tray's narrow one has its columns too. */
-@container req (width >= 31rem) {
-  .req-acts:not([data-count='5'], [data-count='6']) {
-    --req-display: flex;
-    --req-columns: 0;
-    --req-inline: 16px;
-    --req-push: auto;
-  }
+.req-acts[data-row] {
+  display: flex;
 }
-@container req (width >= 39rem) {
-  .req-acts[data-count='5'] {
-    --req-display: flex;
-    --req-columns: 0;
-    --req-inline: 16px;
-    --req-push: auto;
-  }
+.req-acts[data-row] > * {
+  padding-inline: 16px;
 }
-.req-acts > [data-act='reason'],
-.req-acts:not(:has([data-act='reason'])) > [data-act='deny'] {
-  margin-left: var(--req-push, 0);
+.req-acts[data-row] > [data-act='reason'],
+.req-acts[data-row]:not(:has([data-act='reason'])) > [data-act='deny'] {
+  margin-left: auto;
 }
-.req-acts > [data-act='reason']:not(:hover) {
+.req-acts > [data-act='reason']:not(:hover, [aria-expanded='true']) {
   color: var(--text-muted);
 }
 
@@ -284,15 +298,7 @@ section + section .req:first-child::before,
 }
 /* Capped, so the conversation above and the field below keep their room. */
 .req-dock {
-  max-height: clamp(
-    7rem,
-    calc(var(--shell-height, 100dvh) - var(--shell-bottom, 0px) - 12rem),
-    calc(var(--shell-height, 100dvh) * 0.55)
-  );
-}
-/* The shell already ends at the keyboard. */
-.app-shell[data-foot='keyboard'] .req-dock {
-  --shell-bottom: 0px;
+  max-height: calc(var(--shell-height, 100dvh) * 0.55);
 }
 .req-rule {
   height: 1px;

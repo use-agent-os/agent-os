@@ -37,15 +37,17 @@ import {
 } from '@/web/features/chat/chat-unlock'
 import { HarnessQuestionFields } from './HarnessQuestionFields'
 import { useDisplayedConnection } from './use-displayed-connection'
+import { enterSends, holdAnswers } from './answer-hold'
 import {
-  CommandText,
   Decisions,
   RequestCard,
+  RequestCommand,
   RequestSession,
   RequestTitle,
   trackScrollEdges,
 } from './RequestCard'
-import { askedBy, askedFor, requestSentence } from './request-words'
+import { RequestOrigin } from './RequestOrigin'
+import { askedBy, askedFor, claimedAgent, commandContext, requestSentence } from './request-words'
 import { pathToSessionKey } from './session-url'
 import { usePhone } from './use-media-query'
 
@@ -84,9 +86,10 @@ export function ApprovalCard({
   // Why it is denied, sent with Deny only: the agent reads it in the denied
   // call's result. Plugin installs take no reason.
   const [reasonOpen, setReasonOpen] = useState(false)
-  // The tool's own name and the session, which the sentence leaves out.
+  // The tool's own name and the session's key, which the sentence leaves out.
   const [details, setDetails] = useState(false)
   const factsId = useId()
+  const reasonId = useId()
   const [reason, setReason] = useState('')
   // A coding agent's question (ACP elicitation): answered with a form, or
   // declined, never allowed "always" or with a reason.
@@ -133,7 +136,8 @@ export function ApprovalCard({
     setBusy(true)
     setError(null)
     try {
-      const why = action === 'deny' ? reason.trim() : ''
+      // Only what one sees: a field that was closed again sends nothing.
+      const why = action === 'deny' && reasonOpen ? reason.trim() : ''
       const unlocked = await (payload
         ? approvalMonitor.resolve(item, action, undefined, payload)
         : why
@@ -155,6 +159,11 @@ export function ApprovalCard({
       : decide('once'))
   }
 
+  const toggleReason = () => {
+    holdAnswers()
+    setReasonOpen(!reasonOpen)
+  }
+
   const copy = () =>
     void copyWithFallback(command)
       .then(() => toast.success(t('webShell.trayCopied')))
@@ -164,6 +173,8 @@ export function ApprovalCard({
     ? askedBy(ask.agent || t('webShell.questionAgent'), 'webShell.questionFrom')
     : requestSentence(item)
   const forAgent = askedFor(item)
+  const claimed = claimedAgent(item)
+  const context = commandContext(item)
 
   return (
     <RequestCard
@@ -202,6 +213,8 @@ export function ApprovalCard({
           <span>{t('webShell.traySession', { session: item.sessionKey })}</span>
         ) : null}
       </p>
+      {item.sessionKey && !onScreen ? <RequestOrigin sessionKey={item.sessionKey} /> : null}
+      {claimed ? <p className="req-note">{t('webShell.askedClaim', { agent: claimed })}</p> : null}
       {forAgent ? <p className="req-note">{t('webShell.askedFor', { agent: forAgent })}</p> : null}
       {ask ? (
         <div className="req-body">
@@ -216,27 +229,33 @@ export function ApprovalCard({
           />
         </div>
       ) : command || detail ? (
-        <div className="req-cmd">
-          <pre
-            ref={trackScrollEdges}
-            tabIndex={0}
-            className="scroll-contained"
-            data-copy={command ? '' : undefined}
-          >
-            <CommandText text={command || detail} />
-          </pre>
-          {command ? (
-            <Button
-              size="icon-sm"
-              variant="ghost"
-              aria-label={t('webShell.trayCopyCommand')}
-              title={t('webShell.trayCopyCommand')}
-              onClick={copy}
-            >
-              <Copy />
-            </Button>
-          ) : null}
-        </div>
+        <RequestCommand
+          text={command || detail}
+          action={
+            command ? (
+              <Button
+                size="icon-sm"
+                variant="ghost"
+                aria-label={t('webShell.trayCopyCommand')}
+                title={t('webShell.trayCopyCommand')}
+                onClick={copy}
+                className="req-copy"
+              >
+                <Copy />
+              </Button>
+            ) : null
+          }
+        />
+      ) : null}
+      {command && context ? (
+        <p
+          ref={trackScrollEdges}
+          // A stop for Tab only where it may scroll.
+          tabIndex={context.length > 200 ? 0 : undefined}
+          className="req-note req-context scroll-contained"
+        >
+          {context}
+        </p>
       ) : null}
       {gateWarning ? (
         <p role="note" className="req-warning">
@@ -251,6 +270,7 @@ export function ApprovalCard({
       {offline.reason ? <p className="req-note">{offline.reason}</p> : null}
       {reasonOpen ? (
         <input
+          id={reasonId}
           type="text"
           value={reason}
           maxLength={DENY_REASON_MAX}
@@ -260,7 +280,7 @@ export function ApprovalCard({
           placeholder={t('webShell.trayDenyReasonPlaceholder')}
           onChange={(e) => setReason(e.target.value)}
           onKeyDown={(e) => {
-            if (e.key === 'Enter' && !busy && !offline.disabled) void decide('deny')
+            if (enterSends(e) && !busy && !offline.disabled) void decide('deny')
           }}
           className="req-reason"
         />
@@ -324,12 +344,14 @@ export function ApprovalCard({
               {t('webShell.trayBypass')}
             </Button>
           ) : null}
-          {canGiveReason && !reasonOpen ? (
+          {canGiveReason ? (
             <Button
               data-act="reason"
               variant="ghost"
               disabled={busy || offline.disabled}
-              onClick={() => setReasonOpen(true)}
+              aria-expanded={reasonOpen}
+              aria-controls={reasonOpen ? reasonId : undefined}
+              onClick={toggleReason}
             >
               {t('webShell.trayDenyAddReason')}
             </Button>

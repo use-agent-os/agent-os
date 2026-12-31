@@ -3,7 +3,7 @@ import userEvent from '@testing-library/user-event'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { approvalMonitor, type Approval } from '@/services/approval-monitor'
 import { useConnection } from '@/stores/connection'
-import { renderWeb } from '@/test/render-web'
+import { answersFree, renderWeb } from '@/test/render-web'
 import { ApprovalCard } from './ApprovalTray'
 
 /** A coding agent's question as the gateway lists it (acp/elicitation.py). */
@@ -67,6 +67,7 @@ describe('ApprovalCard with a coding agent question', () => {
     await userEvent.type(screen.getByLabelText('Port'), '5432')
     expect(send).toBeEnabled()
 
+    await answersFree()
     await userEvent.click(send)
     expect(resolve).toHaveBeenCalledWith(QUESTION, 'once', undefined, {
       content: { engine: 'sqlite', port: 5432 },
@@ -75,6 +76,7 @@ describe('ApprovalCard with a coding agent question', () => {
 
   it('declines without answers', async () => {
     renderWeb(<ApprovalCard item={QUESTION} />)
+    await answersFree()
     await userEvent.click(screen.getByRole('button', { name: 'Decline' }))
     expect(resolve).toHaveBeenCalledWith(QUESTION, 'deny')
   })
@@ -94,6 +96,7 @@ describe('ApprovalCard with a coding agent question', () => {
     const link = screen.getByRole('link', { name: /example\.com\/oauth/ })
     expect(link).toHaveAttribute('href', 'https://example.com/oauth')
     expect(link).toHaveAttribute('rel', 'noopener noreferrer')
+    await answersFree()
     await userEvent.click(screen.getByRole('button', { name: 'Continue' }))
     expect(resolve).toHaveBeenCalledWith(step, 'once')
   })

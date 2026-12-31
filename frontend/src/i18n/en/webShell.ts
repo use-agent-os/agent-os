@@ -138,6 +138,8 @@ export const webShell = defineNamespace('webShell', {
   trayFailed: "Couldn't resolve: {message}",
   trayAnnounce: 'Approval needed: {tool}',
   trayDetails: 'Details',
+  trayShowAll: 'Show all {count} lines',
+  trayShowLess: 'Show less',
 
   // The head of a request: who wants what (request-words.ts). One line for each
   // tool that can ask; `askTool` for one without a line.
@@ -146,6 +148,11 @@ export const webShell = defineNamespace('webShell', {
   askerPlugin: 'Plugin {plugin}',
   askerSomePlugin: 'A plugin',
   askedFor: 'Asked for the agent {agent}',
+  askedClaim: 'The caller says it is the agent {agent}',
+  askedFrom: '{channel} · {title}',
+  askedIn: 'In {path}',
+  askedWith: 'With {vars}',
+  originWebchat: 'Web chat',
   askCommand: '{agent} wants to run a command',
   askCode: '{agent} wants to run code',
   askInput: '{agent} wants to send input to a running process',
@@ -171,6 +178,7 @@ export const webShell = defineNamespace('webShell', {
   askTool: '{agent} wants to use {tool}',
   askPluginHook: '{agent} wants to use {tool}, and the plugin {plugin} asks you first',
   askPermissions: '{agent} asks for permissions',
+  askPermissionsFor: '{agent} asks for permissions for the plugin {plugin}',
   // A coding agent's question on the approval card (HarnessQuestionFields)
   questionFrom: '{agent} asks',
   questionAgent: 'The coding agent',
