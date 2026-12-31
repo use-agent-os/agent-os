@@ -284,6 +284,16 @@ describe('design tokens', () => {
     const broken = tokensCss.replace('--rail-bg: var(--pane-bg);', `--rail-bg: ${dark};`)
     expect(broken).not.toBe(tokensCss)
     expect(groundViolations(broken, 'light').join()).toMatch(/icon: .*marked item: /)
+    // Nor by another way: the menu takes no theme's block, and its rules no colour of their own.
+    expect(tokensCss).not.toMatch(/\.rail\b/)
+    const shellCss = readFileSync('src/web/styles/shell.css', 'utf8')
+    const rules = [...shellCss.matchAll(/^\.rail[^{]*\{([^}]*)\}/gm)]
+    expect(rules.length).toBeGreaterThan(8)
+    for (const [rule, body] of rules)
+      expect(body, rule).not.toMatch(/#[0-9a-f]{3}|\b(rgb|hsl)a?\(/i)
+    expect(shellCss).toMatch(
+      /^\.rail-tip \{[^}]*background: var\(--accent\);\s*color: var\(--accent-fg\);/m,
+    )
   })
 
   it('uses lime on dark and olive on light as the accent', () => {

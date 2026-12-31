@@ -6,6 +6,11 @@ const CLEARLY_SMALLER_PX = 120
 const SETTLE_MS = 300
 /** What stays between a field and the edge it is brought away from. */
 const REVEAL_PX = 12
+/** The line that was tapped, above and below the point. */
+const LINE_PX = 24
+
+/** Where in a field the last tap was, below the start of its content. */
+type Tap = { field: Element; y: number }
 
 function takesText(target: EventTarget | null): boolean {
   if (!(target instanceof HTMLElement)) return false
@@ -16,15 +21,23 @@ function takesText(target: EventTarget | null): boolean {
 }
 
 /**
- * Brings the field into what is left of the boxes it scrolls in. Not
+ * Brings the field into what is left of the boxes it scrolls in; of one that is
+ * higher than its box, the line that was tapped, if it was a tap. Not
  * `scrollIntoView`: that would pan the page as well, which moves the shell.
  */
-function reveal(field: Element | null): void {
+function reveal(field: Element | null, tap: Tap | null): void {
   for (let box = field?.parentElement; field && box; box = box.parentElement) {
     if (box.scrollHeight <= box.clientHeight) continue
     if (!/auto|scroll/.test(getComputedStyle(box).overflowY)) continue
-    const { top, bottom } = field.getBoundingClientRect()
+    let { top, bottom } = field.getBoundingClientRect()
     const seen = box.getBoundingClientRect()
+    if (bottom - top > seen.height - 2 * REVEAL_PX) {
+      if (tap?.field !== field) continue
+      // The field may have scrolled inside itself since.
+      const line = Math.max(top, Math.min(bottom, top + tap.y - field.scrollTop))
+      top = line - LINE_PX
+      bottom = line + LINE_PX
+    }
     if (bottom > seen.bottom - REVEAL_PX) box.scrollTop += bottom - seen.bottom + REVEAL_PX
     else if (top < seen.top + REVEAL_PX) box.scrollTop -= seen.top + REVEAL_PX - top
   }
@@ -55,6 +68,7 @@ export function useScreenKeyboard(enabled: boolean): boolean {
     let height = 0
     let settling = 0
     let revealing = 0
+    let tap: Tap | null = null
 
     const clear = () => {
       root.removeProperty('--shell-height')
@@ -80,7 +94,7 @@ export function useScreenKeyboard(enabled: boolean): boolean {
         if (typing && viewport.height !== height) {
           height = viewport.height
           cancelAnimationFrame(revealing)
-          revealing = requestAnimationFrame(() => reveal(document.activeElement))
+          revealing = requestAnimationFrame(() => reveal(document.activeElement, tap))
         }
       } else if (!next) {
         clear()
@@ -97,6 +111,19 @@ export function useScreenKeyboard(enabled: boolean): boolean {
       window.clearTimeout(settling)
       settling = window.setTimeout(() => measure(true), SETTLE_MS)
     }
+    // A click, not the pointer going down: a finger that scrolls is no tap.
+    const onClick = ({ target, clientY }: MouseEvent) => {
+      const field = target as Element
+      tap = takesText(target)
+        ? { field, y: clientY - field.getBoundingClientRect().top + field.scrollTop }
+        : null
+    }
+    // Typing moves the caret on, and the browser follows it.
+    const onInput = () => {
+      tap = null
+    }
+    document.addEventListener('click', onClick, true)
+    document.addEventListener('input', onInput, true)
     viewport.addEventListener('resize', onViewport)
     viewport.addEventListener('scroll', onViewport)
     document.addEventListener('focusin', onViewport)
@@ -106,6 +133,8 @@ export function useScreenKeyboard(enabled: boolean): boolean {
     return () => {
       window.clearTimeout(settling)
       cancelAnimationFrame(revealing)
+      document.removeEventListener('click', onClick, true)
+      document.removeEventListener('input', onInput, true)
       viewport.removeEventListener('resize', onViewport)
       viewport.removeEventListener('scroll', onViewport)
       document.removeEventListener('focusin', onViewport)

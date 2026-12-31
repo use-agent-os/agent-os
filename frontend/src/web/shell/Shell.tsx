@@ -10,7 +10,7 @@ import '@/web/styles/shell.css'
 import { useConnectGate } from './use-connect-gate'
 import { useEdgeSwipe } from './edge-swipe'
 import { PhoneBar } from './PhoneBar'
-import { stepDrawn, usePhonePage } from './phone-page'
+import { stepDrawn, useEscapeCloses, usePhonePage } from './phone-page'
 import { Rail } from './Rail'
 import { pathToSessionKey } from './session-url'
 import { ShellToaster } from './ShellToaster'
@@ -114,7 +114,7 @@ function Workspace() {
   const navigate = useNavigate()
   const location = useLocation()
   const handle = useRouteHandle()
-  const { page, open } = usePhonePage()
+  const { page, open, close } = usePhonePage()
   const phonePage = phone ? page : null
   const typing = useScreenKeyboard(phone)
   useDocumentTitle()
@@ -140,6 +140,13 @@ function Workspace() {
     useShell.setState({ paneOpen: false })
     return () => useShell.setState({ paneOpen: true })
   }, [inSettings])
+
+  // Here and not on the page itself: its chunk may still be on the way after a
+  // reload, when the chat already listens for the Escape that stops its turn.
+  useEscapeCloses(
+    phonePage !== null,
+    useCallback(() => close(), [close]),
+  )
 
   const openSessions = useCallback(() => open('sessions'), [open])
   useEdgeSwipe(phone, openSessions)

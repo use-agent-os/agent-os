@@ -485,10 +485,12 @@
         publishes its own height as --tray-stack (ApprovalTray.tsx);
      3. toasts sit above both, at the same right edge as the tray.
 
-   The tray never grows into the top --toast-slot of the viewport, and the
-   toast offset is capped to that slot's bottom edge: when the docked bar
-   and the tray leave no room above them, the toast sits in the slot (just
-   below the notice bars), still clear of the tray and of the composer.
+   The tray leaves the top --toast-slot of the viewport free, and the toast
+   offset is capped to that slot's bottom edge: when the docked bar and the
+   tray leave no room above them, the toast sits in the slot (just below the
+   notice bars), clear of the tray and of the composer. In a low window the
+   tray comes first and grows into the slot: a toast then lies over it until
+   it goes.
    Nothing else floats at the top, so no toast covers a page title or a header
    action. Toasts stay below any open sheet and its scrim. */
 :root {
