@@ -3,7 +3,8 @@ from __future__ import annotations
 import asyncio
 import threading
 import time
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Coroutine
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
@@ -234,11 +235,26 @@ async def test_agentos_router_timeout_fails_open_for_blocking_router(
     # the test lets it go. That the pipeline did not wait for it is then seen
     # from the router itself (it has not finished when the pipeline returns),
     # not from a stopwatch: "under 75 ms against an 80 ms sleep" left 5 ms for
-    # a busy runner, and one took 133 ms.
+    # a busy runner, and one took 133 ms. The limit starts only once the router
+    # blocks: a thread that starts later than 10 ms is cancelled before it runs
+    # the router, and then there is no blocking router to prove anything with.
+    blocking = threading.Event()
     released = threading.Event()
     routed = threading.Event()
+    router = RouterStepRunner()
+
+    def run_until_blocking(coro: Coroutine[Any, Any, Any]) -> asyncio.Future[Any]:
+        future = router.run(coro)
+        assert blocking.wait(_PIPELINE_PATIENCE)
+        return future
+
+    monkeypatch.setattr(
+        "agentos.engine.runtime.router_step_runner",
+        lambda: SimpleNamespace(run=run_until_blocking),
+    )
 
     async def blocking_router(ctx: TurnContext) -> TurnContext:
+        blocking.set()
         released.wait(timeout=5.0)
         ctx.model = "should-not-route"
         routed.set()
