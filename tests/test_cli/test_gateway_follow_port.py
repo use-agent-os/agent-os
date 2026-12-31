@@ -51,8 +51,14 @@ def hold_lock() -> Iterator[Callable[..., None]]:
     """Write ``gateway.pid`` and, for a live gateway, hold its lock."""
     handles: list[Any] = []
 
-    def _hold(*, port: int | None, live: bool = True, start_ts: str = "first") -> None:
-        state = default_agentos_home() / "state"
+    def _hold(
+        *,
+        port: int | None,
+        live: bool = True,
+        start_ts: str = "first",
+        state: Path | None = None,
+    ) -> None:
+        state = state or default_agentos_home() / "state"
         state.mkdir(parents=True, exist_ok=True)
         record: dict[str, Any] = {"pid": GATEWAY_PID, "start_ts": start_ts}
         if port is not None:
@@ -514,3 +520,158 @@ def test_a_host_left_by_a_crash_is_not_used_again(monkeypatch) -> None:
 
     assert code == 0
     assert [_bind(argv) for argv in spawned] == [["127.0.0.1", str(CONFIG_PORT)]]
+
+
+def _first_and_second(tmp_path: Path) -> tuple[Path, Path]:
+    first, second = tmp_path / "first.toml", tmp_path / "second.toml"
+    for config in (first, second):
+        config.write_text("", encoding="utf-8")
+    return first, second
+
+
+def _upgrade(monkeypatch: pytest.MonkeyPatch, *args: str) -> tuple[Any, list[str]]:
+    """Run ``agentos upgrade`` with a fake installer on Windows; also what it installed."""
+    from agentos.compat.install_method import InstallMethod, UpgradePlan
+
+    installed: list[str] = []
+
+    def _install(*_args: Any, **_kwargs: Any) -> upgrade_cmd.UpgradeRunResult:
+        installed.append("installed")
+        return upgrade_cmd.UpgradeRunResult(
+            ok=True, timed_out=False, returncode=0, stdout="", stderr=""
+        )
+
+    plan = UpgradePlan(
+        method=InstallMethod.UV_TOOL, delegated=True, tool="uv", command=["uv"], manual_hint="uv"
+    )
+    choice = upgrade_cmd.ReleaseChoice(source="pypi", spec="x", pypi=NEW_VERSION, github=None)
+    monkeypatch.setattr(upgrade_cmd, "_ON_WINDOWS", True)
+    monkeypatch.setattr(upgrade_cmd, "_choose_release", lambda source: choice)
+    monkeypatch.setattr(upgrade_cmd, "build_upgrade_plan", lambda **_: plan)
+    monkeypatch.setattr(upgrade_cmd, "installed_from_directory", lambda: None)
+    monkeypatch.setattr(upgrade_cmd, "_installed_version_via", lambda *a, **k: NEW_VERSION)
+    monkeypatch.setattr(upgrade_cmd, "_run_upgrade_subprocess", _install)
+    monkeypatch.setattr(
+        upgrade_cmd, "_finish_in_fresh_process", lambda **kwargs: {"verified": True}
+    )
+    return runner.invoke(app, ["upgrade", "--no-snapshot", *args]), installed
+
+
+def test_upgrade_restarts_a_managed_gateway_that_does_not_answer(monkeypatch, hold_lock) -> None:
+    hold_lock(port=OTHER_PORT)
+    _managed_record(OTHER_PORT)
+    _pids(monkeypatch, GATEWAY_PID)
+    _answering(monkeypatch)
+    _versions(monkeypatch)
+    spawned = _record_spawns(monkeypatch)
+
+    assert _finish() is True
+    assert [_bind(argv) for argv in spawned] == [["127.0.0.1", str(OTHER_PORT)]]
+
+
+@pytest.mark.parametrize("requested", [None, "second.toml"])
+def test_upgrade_leaves_a_recorded_pid_another_program_has_now(
+    monkeypatch, tmp_path: Path, hold_lock, requested: str | None
+) -> None:
+    """No gateway holds the lock, so there is none to restart or to complain about."""
+    first, _second = _first_and_second(tmp_path)
+    hold_lock(port=CONFIG_PORT, live=False)
+    _managed_record(CONFIG_PORT, config_path=str(first))
+    _pids(monkeypatch, GATEWAY_PID)
+    _answering(monkeypatch)
+    if requested is not None:
+        monkeypatch.setenv("AGENTOS_GATEWAY_CONFIG_PATH", str(tmp_path / requested))
+
+    def _no_signal(self: Any, pid: int) -> bool:
+        raise AssertionError("must not signal an unverified pid")
+
+    monkeypatch.setattr(Manager, "_terminate_pid", _no_signal)
+
+    assert _finish() is True
+    assert upgrade_cmd._stop_gateway_before_upgrade(requested) is None
+
+
+@pytest.mark.parametrize("own_state_dir", [False, True])
+def test_upgrade_names_the_config_of_a_gateway_it_did_not_restart(
+    monkeypatch, tmp_path: Path, hold_lock, capsys, own_state_dir: bool
+) -> None:
+    first, second = _first_and_second(tmp_path)
+    own_state = tmp_path / "own-state" if own_state_dir else None
+    if own_state is not None:
+        first.write_text(f"state_dir = {json.dumps(str(own_state))}\n", encoding="utf-8")
+    hold_lock(port=OTHER_PORT, state=own_state)
+    _managed_record(OTHER_PORT, config_path=str(first))
+    _pids(monkeypatch, GATEWAY_PID)
+    _answering(monkeypatch, OTHER_PORT)
+    monkeypatch.setenv("AGENTOS_GATEWAY_CONFIG_PATH", str(second))
+
+    assert _finish() is False
+    out = capsys.readouterr().out
+    assert "not running" not in out
+    assert f"agentos gateway restart --config {first}" in out.replace("'", "").replace('"', "")
+    assert upgrade_cmd._gateway_answering(None) is True
+
+
+def test_windows_upgrade_stops_a_gateway_that_does_not_answer(monkeypatch, hold_lock) -> None:
+    hold_lock(port=OTHER_PORT)
+    _managed_record(OTHER_PORT)
+    _pids(monkeypatch, GATEWAY_PID)
+    _answering(monkeypatch)
+    _record_spawns(monkeypatch)
+
+    manager = upgrade_cmd._stop_gateway_before_upgrade(None)
+
+    assert manager is not None
+    assert manager.port == OTHER_PORT
+    assert not manager.pidfile.exists()
+
+
+def test_windows_upgrade_refuses_before_the_install_when_another_config_runs(
+    monkeypatch, tmp_path: Path, hold_lock
+) -> None:
+    first, second = _first_and_second(tmp_path)
+    hold_lock(port=OTHER_PORT)
+    _managed_record(OTHER_PORT, config_path=str(first))
+    _pids(monkeypatch, GATEWAY_PID)
+    _answering(monkeypatch, OTHER_PORT)
+
+    result, installed = _upgrade(monkeypatch, "--config", str(second))
+
+    assert (result.exit_code, installed) == (1, [])
+    out = result.stdout.replace("'", "").replace('"', "")
+    assert f"agentos upgrade --config {first}" in out
+    assert f"agentos gateway stop --config {first}" in out
+    assert gateway_lifecycle.gateway_pidfile_path().exists()
+
+
+def test_a_config_is_recorded_absolute_and_found_however_it_is_typed(
+    monkeypatch, tmp_path: Path
+) -> None:
+    first, second = _first_and_second(tmp_path)
+    monkeypatch.chdir(tmp_path)
+    _answering(monkeypatch)
+    _record_spawns(monkeypatch)
+    code, _payload = _invoke("start", "--config", "./first.toml")
+    assert code == 0
+    record = json.loads(gateway_lifecycle.gateway_pidfile_path().read_text(encoding="utf-8"))
+    assert record["configPath"] == str(first)
+
+    _pids(monkeypatch, 5555)
+    _answering(monkeypatch, CONFIG_PORT)
+    for typed in ("./first.toml", "first.toml", str(first)):
+        assert _invoke("status", "--config", typed)[1]["state"] == "running"
+    assert _invoke("status", "--config", str(second))[1]["state"] == "target_mismatch"
+    monkeypatch.chdir(tmp_path.parent)
+    assert _invoke("status", "--config", "first.toml")[1]["state"] == "target_mismatch"
+
+
+def test_a_relative_config_of_an_older_record_matches_as_typed(monkeypatch, tmp_path: Path) -> None:
+    """The folder it was typed in is not known, so nothing else can be compared."""
+    first, _second = _first_and_second(tmp_path)
+    monkeypatch.chdir(tmp_path)
+    _managed_record(CONFIG_PORT, config_path="./first.toml")
+    _pids(monkeypatch, GATEWAY_PID)
+    _answering(monkeypatch, CONFIG_PORT)
+
+    assert _invoke("status", "--config", "./first.toml")[1]["state"] == "running"
+    assert _invoke("status", "--config", str(first))[1]["state"] == "target_mismatch"

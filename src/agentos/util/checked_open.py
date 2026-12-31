@@ -38,7 +38,8 @@ def open_checked(path: Path) -> int:
     *path* is absolute and already resolved (``Path.resolve``), and the checks
     were made on it, so a link anywhere on it was put there since:
     :class:`PathChangedError`. Each directory is opened from the one before,
-    so none can be swapped on the way.
+    so none can be swapped on the way. A directory at *path* fails as it does
+    with ``open``.
 
     Without descriptor-relative opens (Windows) the file is opened by path and
     compared with what the path, still without a link, names afterwards. A
@@ -46,7 +47,10 @@ def open_checked(path: Path) -> int:
     """
     fd = _open_by_walk(path) if _HAS_DIR_FD else _open_and_compare(path)
     try:
-        if not stat.S_ISREG(os.fstat(fd).st_mode):
+        mode = os.fstat(fd).st_mode
+        if stat.S_ISDIR(mode):
+            raise IsADirectoryError(errno.EISDIR, os.strerror(errno.EISDIR), str(path))
+        if not stat.S_ISREG(mode):
             raise PathChangedError(path)
     except BaseException:
         os.close(fd)

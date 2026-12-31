@@ -22,6 +22,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import os
 import re
 from dataclasses import dataclass
 from datetime import datetime
@@ -53,6 +54,7 @@ from agentos.memory.types import (
 from agentos.safety.injection_guard import classify_injection
 from agentos.tools.registry import tool
 from agentos.tools.types import ToolError, current_tool_context
+from agentos.util.checked_open import PathChangedError, open_checked
 
 if TYPE_CHECKING:
     from agentos.memory.retrieval import MemoryRetriever
@@ -1475,9 +1477,9 @@ def create_memory_tools(
             return "Error: workspace directory not configured."
 
         workspace_dir = Path(r.workspace_dir)
-        file_path = workspace_dir / path
+        file_path = (workspace_dir / path).resolve()
         try:
-            file_path.resolve().relative_to(workspace_dir.resolve())
+            file_path.relative_to(workspace_dir.resolve())
         except ValueError:
             return "Error: path traversal not allowed."
 
@@ -1487,7 +1489,11 @@ def create_memory_tools(
         if not file_path.exists():
             return f"Error: {path} not found."
 
-        content = file_path.read_text(encoding="utf-8", errors="replace")
+        try:
+            with os.fdopen(open_checked(file_path), encoding="utf-8", errors="replace") as handle:
+                content = handle.read()
+        except PathChangedError:
+            return f"Error: {path} changed while it was being read; read it again."
         if from_line is not None or lines is not None:
             # ``split_lines_keepends`` rather than ``str.splitlines()``: the
             # latter also breaks on a form feed, a lone CR, NEL and U+2028

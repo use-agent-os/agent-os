@@ -13,10 +13,12 @@ import {
   ListChecks,
   MessagesSquare,
   Palette,
+  Plug,
   Puzzle,
   Route,
   Search,
   Server,
+  ShieldCheck,
   SlidersHorizontal,
   Wrench,
   type LucideIcon,
@@ -34,11 +36,13 @@ import { AboutPane } from './panes/AboutPane'
 import { AdvancedPane } from './panes/AdvancedPane'
 import { AgentsPane } from './panes/AgentsPane'
 import { AppearancePane } from './panes/AppearancePane'
+import { ApprovalsPane } from './panes/ApprovalsPane'
 import { BehaviourPane } from './panes/BehaviourPane'
 import { CapabilitiesPane } from './panes/CapabilitiesPane'
 import { ChannelsPane } from './panes/ChannelsPane'
 import { EnvironmentPane } from './panes/EnvironmentPane'
 import { GatewayPane } from './panes/GatewayPane'
+import { McpPane } from './panes/McpPane'
 import { MemoryPane } from './panes/MemoryPane'
 import { NotificationsPane } from './panes/NotificationsPane'
 import { OverviewPane } from './panes/OverviewPane'
@@ -57,7 +61,9 @@ const PANE: Record<SettingsSection, () => React.JSX.Element> = {
   memory: MemoryPane,
   capabilities: CapabilitiesPane,
   skills: SkillsPane,
+  mcp: McpPane,
   agents: AgentsPane,
+  approvals: ApprovalsPane,
   channels: ChannelsPane,
   environment: EnvironmentPane,
   trading: TradingPane,
@@ -81,7 +87,9 @@ const ICON: Record<SettingsSection, LucideIcon> = {
   memory: Brain,
   capabilities: Blocks,
   skills: Puzzle,
+  mcp: Plug,
   agents: Bot,
+  approvals: ShieldCheck,
   channels: MessagesSquare,
   environment: KeyRound,
   trading: CandlestickChart,

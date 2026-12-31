@@ -7,7 +7,8 @@ endpoint") can then drive an AgentOS agent with the gateway token.
 
 * ``model`` names an **agent**, never a provider model: ``agentos`` is the
   default agent (``main``), ``agentos/<agent_id>`` any other. An unknown or
-  disabled agent is ``404 model_not_found``.
+  disabled agent is ``404 model_not_found``, and so is one the caller's API
+  key is not for (its ``agents`` list, :func:`reachable_agent_ids`).
 * Session: the ``X-AgentOS-Session-Key`` header, which may name only a
   session this API keeps (``agent:<agent_id>:openai-...``, and if it exists,
   one this API created: :data:`API_SESSION_ORIGIN`), never the operator's
@@ -81,6 +82,7 @@ from starlette.responses import JSONResponse, Response
 from starlette.routing import Route
 from starlette.types import Receive, Scope, Send
 
+from agentos.gateway.api_keys import AGENT_ID_RE
 from agentos.gateway.config import GatewayConfig, chat_completions_auth_problem
 from agentos.tools.authority import API_DENIED_TOOLS as API_DENIED_TOOLS
 from agentos.tools.types import CallerKind, ClientTools, ToolAuthority
@@ -149,7 +151,6 @@ API_SESSION_ORIGIN = {"kind": "openai"}
 USER_KEY_FILE = "openai-user-key"
 _USER_KEY_BYTES = 32
 
-_AGENT_ID_RE = re.compile(r"^[a-z0-9_-]{1,64}$")
 _MAX_SESSION_KEY_CHARS = 256
 _MAX_MODEL_CHARS = 200
 _MAX_USER_CHARS = 512
@@ -228,7 +229,7 @@ def agent_id_for_model(model: Any) -> str:
         return "main"
     prefix = f"{MODEL_PREFIX}/"
     agent_id = text[len(prefix) :] if text.startswith(prefix) else ""
-    if not _AGENT_ID_RE.match(agent_id):
+    if not AGENT_ID_RE.fullmatch(agent_id):
         raise _model_not_found(text)
     return "main" if agent_id == "default" else agent_id
 
@@ -261,8 +262,17 @@ async def enabled_agent_ids(agent_registry: Any, config: GatewayConfig) -> list[
     return ids
 
 
+async def reachable_agent_ids(ctx: Any, agent_registry: Any, config: GatewayConfig) -> list[str]:
+    """The enabled agents this caller may use: all, or those its API key names."""
+    ids = await enabled_agent_ids(getattr(ctx, "agent_registry", agent_registry), config)
+    allowed = ctx.access.api_key_agents
+    return ids if allowed is None else [agent_id for agent_id in ids if agent_id in allowed]
+
+
 def models_payload(agent_ids: list[str], created: int) -> dict[str, Any]:
-    names = [MODEL_PREFIX, *(f"{MODEL_PREFIX}/{agent_id}" for agent_id in agent_ids)]
+    # ``agentos`` is ``main``, so it is listed only with it.
+    default = [MODEL_PREFIX] if "main" in agent_ids else []
+    names = [*default, *(f"{MODEL_PREFIX}/{agent_id}" for agent_id in agent_ids)]
     return {
         "object": "list",
         "data": [
@@ -1107,7 +1117,7 @@ def register_openai_compat_routes(
     async def models(request: Request) -> JSONResponse:
         try:
             ctx = admit(request)
-            ids = await enabled_agent_ids(getattr(ctx, "agent_registry", agent_registry), config)
+            ids = await reachable_agent_ids(ctx, agent_registry, config)
         except OpenAIError as exc:
             return exc.response()
         except Exception as exc:  # noqa: BLE001 - logged redacted, answered generically
@@ -1187,8 +1197,7 @@ def register_openai_compat_routes(
         client_tools = check_supported_params(body)
         model = body.get("model")
         agent_id = agent_id_for_model(model)
-        registry = getattr(ctx, "agent_registry", agent_registry)
-        if agent_id not in await enabled_agent_ids(registry, config):
+        if agent_id not in await reachable_agent_ids(ctx, agent_registry, config):
             raise _model_not_found(str(model))
         session_key, stateless = session_key_for(
             agent_id,
@@ -1634,6 +1643,7 @@ __all__ = [
     "check_model_override",
     "check_supported_params",
     "enabled_agent_ids",
+    "reachable_agent_ids",
     "model_override_for",
     "public_error_text",
     "read_bounded_body",

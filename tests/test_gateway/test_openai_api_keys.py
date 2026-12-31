@@ -208,6 +208,124 @@ def test_keys_do_not_make_an_open_gateway_acceptable() -> None:
     assert chat_completions_auth_problem(config) is not None
 
 
+# ── The agents a key is for ──────────────────────────────────────────────────
+
+LIMITED = {**ENTRY, "agents": ["helper"]}
+
+
+def _limit(gw: SimpleNamespace, *agents: str) -> None:
+    entries = [{**ENTRY, "agents": list(agents)}, {"name": "other", "key_hash": OTHER_HASH}]
+    gw.config.gateway.http = GatewayHttpConfig(chat_completions=True, api_keys=entries)
+
+
+async def _listed(gw: SimpleNamespace, key: str) -> list[str]:
+    response = await gw.client.get("/v1/models", headers=_bearer(key))
+    assert response.status_code == 200
+    return [model["id"] for model in response.json()["data"]]
+
+
+async def test_a_limited_key_lists_and_runs_only_its_agents(gw: SimpleNamespace) -> None:
+    everything = ["agentos", "agentos/main", "agentos/helper"]
+    _limit(gw, "helper")
+    assert await _listed(gw, KEY) == ["agentos/helper"]
+    body = _body(model="agentos/helper")
+    answer = await gw.client.post("/v1/chat/completions", json=body, headers=_bearer(KEY))
+    assert answer.status_code == 200, answer.text
+    assert gw.model.calls[-1]["session_key"].startswith("agent:helper:")
+    # Another key and the gateway token are as before.
+    assert await _listed(gw, OTHER_KEY) == await _listed(gw, TOKEN) == everything
+    for alias in ("main", "default"):
+        _limit(gw, alias)
+        assert await _listed(gw, KEY) == ["agentos", "agentos/main"]
+        answer = await gw.client.post("/v1/chat/completions", json=_body(), headers=_bearer(KEY))
+        assert answer.status_code == 200, answer.text
+
+
+@pytest.mark.parametrize("stream", [False, True], ids=["json", "stream"])
+@pytest.mark.parametrize(
+    "model",
+    [
+        "agentos",
+        " agentos ",
+        "agentos/main",
+        "agentos/default",
+        "agentos/main\n",
+        "agentos/Main",
+        "agentos/helper/../main",
+        "agentos/helper,main",
+        "agentos/",
+        "main",
+    ],
+)
+async def test_another_agent_is_a_model_that_does_not_exist(
+    gw: SimpleNamespace, model: str, stream: bool
+) -> None:
+    _limit(gw, "helper")
+
+    async def ask(name: str, **extra: str) -> httpx.Response:
+        return await gw.client.post(
+            "/v1/chat/completions",
+            json=_body(model=name, stream=stream, user="alice"),
+            headers={**_bearer(KEY), **extra},
+        )
+
+    refused, missing = await ask(model), await ask("agentos/nobody")
+    assert refused.status_code == missing.status_code == 404
+    expected = missing.json()
+    expected["error"]["message"] = expected["error"]["message"].replace(
+        "agentos/nobody", refused.json()["error"]["message"].split("'")[1]
+    )
+    assert refused.json() == expected and expected["error"]["code"] == "model_not_found"
+    # Nor do the other headers tell the two apart.
+    extra = {"x-agentos-session-key": "agent:main:openai-x", "x-agentos-model": "no/such"}
+    assert (await ask(model, **extra)).json() == refused.json()
+    assert gw.model.calls == [] and await gw.storage.list_sessions() == []
+
+
+async def test_a_limited_key_cannot_continue_another_agents_session(gw: SimpleNamespace) -> None:
+    session = {"x-agentos-session-key": "agent:main:openai-notes"}
+    made = await gw.client.post("/v1/chat/completions", json=_body(), headers=session)
+    assert made.status_code == 200
+    _limit(gw, "helper")
+    for model, status in (("agentos/helper", 400), ("agentos", 404)):
+        response = await gw.client.post(
+            "/v1/chat/completions", json=_body(model=model), headers={**_bearer(KEY), **session}
+        )
+        assert response.status_code == status, response.text
+    assert len(gw.model.calls) == 1
+
+
+async def test_a_key_for_agents_that_are_missing_or_off_opens_none(gw: SimpleNamespace) -> None:
+    _limit(gw, "nobody", "off")
+    assert await _listed(gw, KEY) == []
+    for model in ("agentos", "agentos/nobody", "agentos/off", "agentos/helper"):
+        response = await gw.client.post(
+            "/v1/chat/completions", json=_body(model=model), headers=_bearer(KEY)
+        )
+        assert response.status_code == 404
+
+
+@pytest.mark.parametrize(
+    "agents",
+    [[], [""], ["*"], ["Helper"], ["agentos/helper"], ["helper\n"], ["a" * 65], "helper", [1]],
+    ids=repr,
+)
+def test_a_bad_agents_list_is_a_config_error(agents: Any) -> None:
+    with pytest.raises(ValidationError, match="agents"):
+        GatewayHttpConfig(chat_completions=True, api_keys=[{**ENTRY, "agents": agents}])
+
+
+def test_the_agents_of_a_key_survive_a_config_round_trip() -> None:
+    config = _config(api_keys=[LIMITED])
+    assert config.to_toml_dict()["gateway"]["http"]["api_keys"] == [LIMITED]
+    shown = config.to_public_dict()["gateway"]["http"]["api_keys"]
+    assert shown == [{**LIMITED, "key_hash": "[redacted]"}]
+    restored, _ = _restore_redacted_values(
+        {"gateway": {"http": {"api_keys": shown}}}, config.model_dump()
+    )
+    assert restored["gateway"]["http"]["api_keys"] == [LIMITED]
+
+
 # ── Lockout ──────────────────────────────────────────────────────────────────
 
 
@@ -252,6 +370,9 @@ async def test_a_working_key_does_not_reset_the_count(gw: SimpleNamespace) -> No
         [{"name": "a"}],
         [{"key_hash": KEY_HASH}],
         [{"name": "a", "key": KEY}],
+        [{**ENTRY, "agents": [KEY]}],
+        [{**ENTRY, "agents": KEY}],
+        [{**ENTRY, "agents": [{"id": KEY}]}],
         [{"name": "a b", "key_hash": KEY_HASH}],
         [{"name": KEY + " ", "key_hash": KEY_HASH}],
         [KEY],
@@ -271,14 +392,14 @@ def test_hashes_are_redacted_in_config_reads_and_survive_a_write_back() -> None:
     public = config.to_public_dict()
     assert KEY_HASH not in json.dumps(public, default=str)
     shown = public["gateway"]["http"]["api_keys"]
-    assert shown[0] == {"name": "laptop", "key_hash": "[redacted]"}
+    assert shown[0] == {"name": "laptop", "key_hash": "[redacted]", "agents": None}
     # Written back in another order, each name keeps its own hash.
     restored, _ = _restore_redacted_values(
         {"gateway": {"http": {"api_keys": shown[::-1]}}}, config.model_dump()
     )
     assert restored["gateway"]["http"]["api_keys"] == [
-        {"name": "other", "key_hash": OTHER_HASH},
-        ENTRY,
+        {"name": "other", "key_hash": OTHER_HASH, "agents": None},
+        {**ENTRY, "agents": None},
     ]
 
 
@@ -345,6 +466,15 @@ def test_the_cli_makes_a_key_and_the_entry_that_admits_it() -> None:
     key = next(word for word in text.split() if word.startswith("aosk_"))
     assert entry == {"name": "laptop", "key_hash": hash_api_key(key)}
     assert key != made["key"]
+
+    limited = ["gateway", "api-key", "laptop", "--agent", "helper", "--agent", "main"]
+    text = runner.invoke(cli, limited).stdout
+    entry = tomllib.loads(text[text.index("[[gateway") :])["gateway"]["http"]["api_keys"][0]
+    assert entry["agents"] == ["helper", "main"]
+    assert json.loads(runner.invoke(cli, [*limited, "--json"]).stdout)["agents"] == entry["agents"]
+    assert "agents" not in made
+    refused = runner.invoke(cli, ["gateway", "api-key", "laptop", "--agent", "A b"])
+    assert refused.exit_code == 2 and "--agent" in refused.output and "aosk_" not in refused.output
 
     refused = runner.invoke(cli, ["gateway", "api-key", 'a"b'])
     assert refused.exit_code == 2 and "aosk_" not in refused.output
