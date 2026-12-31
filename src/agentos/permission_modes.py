@@ -550,6 +550,11 @@ class _OneCommandRule(_Rule):
         self.chain_pattern = ".*".join(parts)
 
     def search(self, text: str) -> bool:
+        # A command is a piece of *text* cut at characters that are no part of a
+        # word, so a first part (``git push``) found in one is found in *text*.
+        # Most lines have none: they need no look at each of their commands.
+        if not any(chain[0].search(text) for chain in self._chains):
+            return False
         return any(super(_OneCommandRule, self).search(part) for part in _command_segments(text))
 
 
