@@ -349,6 +349,23 @@ describe('tickets', () => {
     expect(screen.queryByText(/is not in the lists shown/)).toBeNull()
   })
 
+  it('are said to be none only once those that need you were read', async () => {
+    let release = () => {}
+    const gate = new Promise<void>((done) => (release = done))
+    await open((work) => {
+      const real = work.rpc.handlers.get('work.tickets')!
+      work.rpc.handle('work.tickets', async (params: Record<string, unknown>) => {
+        if (params.stage === 'needs_you') await gate
+        return real(params)
+      })
+    })
+    await screen.findByText('No comment has been decided yet.')
+    expect(await within(area('tickets')!).findByText('Loading tickets…')).toBeInTheDocument()
+    expect(screen.queryByText('No tickets yet')).toBeNull()
+    release()
+    expect(await screen.findByText('No tickets yet')).toBeVisible()
+  })
+
   it('load older ones on request', async () => {
     await open((work) => void (work.tickets = Array.from({ length: 25 }, (_, i) => ticket(i + 1))))
     await waitFor(() => expect(listed()).toHaveLength(20))

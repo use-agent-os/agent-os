@@ -10,7 +10,13 @@ import { Shown, spelled } from '@/lib/github/marks'
 import { useOwnerProof } from '@/lib/github/owner-proof'
 import { threadOf } from '@/lib/github/tickets'
 import { useKeepFocus } from '@/lib/github/use-keep-focus'
-import { olderOf, rowsOf, useAllTickets, type TicketQuery } from '@/lib/github/use-tickets'
+import {
+  isUnread,
+  olderOf,
+  rowsOf,
+  useAllTickets,
+  type TicketQuery,
+} from '@/lib/github/use-tickets'
 import { useSlow } from '@/lib/github/use-slow'
 import { useEvents, useHeldChanges, useWorkLive, useWorkStatus } from '@/lib/github/use-work'
 import { heldLabel } from '@/lib/github/waiting'
@@ -338,9 +344,10 @@ function Work({
   const needs = shownRows([tickets.needs])
   const count = needs.length + (hold?.data ? 1 : 0)
   const listed = shown.flatMap((group) => groups[group])
-  const loading = listed.some((query) => !query.data && !query.isError)
   const failed = listed.find((query) => query.isError)
   const noOthers = listed.every((query) => query.data && !query.data.rows.length)
+  // "No tickets yet" speaks for those that need you too.
+  const loading = listed.some(isUnread) || (noOthers && show === 'all' && isUnread(tickets.needs))
   // Could not be read: a ticket may be there that nothing here knows of.
   const needsUnread = tickets.needs.isError
   // Opened by a link, or left out by the filter since. Said once every list answered.
