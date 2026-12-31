@@ -883,6 +883,7 @@ export const CONFIG_SECRET_KEYS: readonly string[] = [
   'signing_secret',
   'app_secret',
   'verification_token',
+  'key_hash',
 ]
 export const CONFIG_SECRET_SUFFIXES: readonly string[] = [
   '_token',
