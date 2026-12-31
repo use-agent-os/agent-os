@@ -99,8 +99,7 @@ FATAL_ERROR_CLASSES: tuple[str, ...] = (
 
 _DEFAULT_TIMEOUT_S = 30.0
 #: Polls must keep failing this long, counted from the first failure, before the
-#: channel reads disconnected. One timed-out poll never does. About as long as
-#: Discord tries to reconnect before it reads disconnected.
+#: channel reads disconnected. One timed-out poll never does.
 _POLL_DOWN_AFTER_S = 30.0
 _monotonic = time.monotonic
 _POLL_TIMEOUT_HEADROOM_S = 5.0

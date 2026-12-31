@@ -79,6 +79,36 @@ _MAX_CACHED_CHANNEL_CONTEXTS = 10_000
 _CHANNEL_TYPE_LOOKUP_TIMEOUT_S = 3.0
 _CHANNEL_TYPE_LOOKUP_BACKOFF_S = 60.0
 
+#: Close codes after which Discord says not to reconnect, and what to do about
+#: them. https://docs.discord.com/developers/topics/opcodes-and-status-codes
+_PERMANENT_CLOSE_CODES = {
+    4004: "authentication failed: the bot token is wrong or was revoked",
+    4010: "invalid shard",
+    4011: "sharding required: the bot is in too many servers for one connection",
+    4012: "invalid gateway API version",
+    4013: "invalid intents",
+    4014: (
+        "disallowed intents: turn on the Message Content intent for the bot "
+        "in the Discord Developer Portal"
+    ),
+}
+#: Close codes after which the old session cannot be resumed, only a new one opened.
+_SESSION_LOST_CLOSE_CODES = frozenset({4007, 4009})
+
+
+def _permanent_close_reason(code: int | None) -> str | None:
+    detail = _PERMANENT_CLOSE_CODES.get(code or 0)
+    return f"Discord closed the connection ({code}): {detail}" if detail else None
+
+
+class DiscordPermanentCloseError(RuntimeError):
+    """Discord ended the login with a close code that no reconnect can fix."""
+
+    def __init__(self, reason: str) -> None:
+        super().__init__(reason)
+        self.terminal_reason = reason
+
+
 # Gateway intents bitmask
 GATEWAY_INTENTS = (
     (1 << 0)  # GUILDS
@@ -206,11 +236,19 @@ class DiscordChannel(ConnectionReporter):
     # snapshot this before taking the lock so a second waiter does not IDENTIFY
     # again on a socket the first waiter already replaced.
     _reconnect_generation: int = field(default=0, init=False, repr=False)
-    # Consecutive failed reconnect attempts. Reset on a successful reconnect;
+    # Consecutive failed reconnect attempts. Reset by READY or RESUMED only: a
+    # login Discord refuses also gets as far as IDENTIFY;
     # when it reaches config.reconnect_max_retries the channel goes dead
     # (_connected=False) instead of spinning forever or dying with an
     # unobserved task exception.
     _reconnect_failures: int = field(default=0, init=False, repr=False)
+    # A reconnect got its socket, but READY or RESUMED has not come yet.
+    _awaiting_ready: bool = field(default=False, init=False, repr=False)
+    # A reconnect attempt failed and none has succeeded since. ``_connected``
+    # stays True meanwhile: it is what keeps the dispatch loop trying.
+    _link_down: bool = field(default=False, init=False, repr=False)
+    # Why Discord closed the connection for good; an operator restart clears it.
+    _terminal_reason: str | None = field(default=None, init=False, repr=False)
     _dedupe: EventDedupeCache = field(
         default_factory=lambda: EventDedupeCache(max_size=10_000),
         init=False,
@@ -486,7 +524,9 @@ class DiscordChannel(ConnectionReporter):
         a duplicate IDENTIFY.
 
         Exceptions from ``_do_reconnect`` are contained and retried up to
-        ``reconnect_max_retries``. When retries are exhausted, the channel
+        ``reconnect_max_retries``; a connection that ended before READY or
+        RESUMED counts as a failed attempt too. When retries are exhausted,
+        or Discord closed with a code that no reconnect can fix, the channel
         is marked dead (``_connected=False``) so the dispatch loop exits
         and operators see an accurate status.
         """
@@ -498,45 +538,83 @@ class DiscordChannel(ConnectionReporter):
                 log.info("discord.reconnect_skipped_already_in_flight")
                 return
             self._reconnecting = True
+            error: Exception | None = None
+            if self._awaiting_ready:
+                error = ConnectionError("connection ended before READY or RESUMED")
             try:
-                try:
-                    await self._do_reconnect()
-                except Exception as exc:  # noqa: BLE001
-                    self._reconnect_failures += 1
-                    backoff = min(
-                        60.0,
-                        self.config.reconnect_base_delay_s
-                        * (2 ** max(0, self._reconnect_failures - 1)),
-                    )
-                    log.warning(
-                        "discord.reconnect_attempt_connect_failed",
-                        attempt=self._reconnect_failures,
-                        max_retries=self.config.reconnect_max_retries,
-                        backoff_s=round(backoff, 3),
-                        error_type=type(exc).__name__,
-                        error=str(exc),
-                    )
-                    if self._reconnect_failures >= self.config.reconnect_max_retries:
-                        log.error(
-                            "discord.reconnect_exhausted",
-                            attempts=self._reconnect_failures,
-                            max_retries=self.config.reconnect_max_retries,
-                        )
-                        self._set_connected(False)
-                        if self._heartbeat_task is not None and not self._heartbeat_task.done():
-                            self._heartbeat_task.cancel()
-                        raise
-                    await asyncio.sleep(backoff)
+                while True:
+                    if self._stopped_by_close_code():
+                        return
+                    if error is not None:
+                        await self._note_reconnect_failure(error)
+                    try:
+                        await self._do_reconnect()
+                    except Exception as exc:  # noqa: BLE001
+                        error = exc
+                        continue
+                    self._awaiting_ready = True
+                    self._reconnect_generation += 1
                     return
-                self._reconnect_generation += 1
-                if self._reconnect_failures:
-                    log.info(
-                        "discord.reconnect_recovered",
-                        after_failures=self._reconnect_failures,
-                    )
-                    self._reconnect_failures = 0
             finally:
                 self._reconnecting = False
+
+    def _stopped_by_close_code(self) -> bool:
+        """Act on the code Discord closed the socket with; True when it is permanent."""
+        code = getattr(self._ws, "close_code", None)
+        if code in _SESSION_LOST_CLOSE_CODES:
+            self._state.session_id = None
+            self._state.sequence = None
+        reason = _permanent_close_reason(code)
+        if reason is None:
+            return False
+        log.error("discord.connection_refused", code=code, reason=reason)
+        self._terminal_reason = reason
+        self._give_up()
+        return True
+
+    async def _note_reconnect_failure(self, exc: Exception) -> None:
+        """Count a failed attempt and back off, or give up and raise it."""
+        self._reconnect_failures += 1
+        backoff = min(
+            60.0,
+            self.config.reconnect_base_delay_s * (2 ** max(0, self._reconnect_failures - 1)),
+        )
+        log.warning(
+            "discord.reconnect_attempt_connect_failed",
+            attempt=self._reconnect_failures,
+            max_retries=self.config.reconnect_max_retries,
+            backoff_s=round(backoff, 3),
+            error_type=type(exc).__name__,
+            error=str(exc),
+        )
+        if self._reconnect_failures >= self.config.reconnect_max_retries:
+            log.error(
+                "discord.reconnect_exhausted",
+                attempts=self._reconnect_failures,
+                max_retries=self.config.reconnect_max_retries,
+            )
+            self._give_up()
+            raise exc
+        self._set_link_down(True)
+        await asyncio.sleep(backoff)
+
+    def _give_up(self) -> None:
+        self._set_connected(False)
+        if self._heartbeat_task is not None and not self._heartbeat_task.done():
+            self._heartbeat_task.cancel()
+
+    def _set_link_down(self, down: bool) -> None:
+        if self._link_down != down:
+            self._link_down = down
+            self._report_connection_change()
+
+    def _note_link_ready(self) -> None:
+        """READY or RESUMED: Discord accepted the login."""
+        self._awaiting_ready = False
+        if self._reconnect_failures:
+            log.info("discord.reconnect_recovered", after_failures=self._reconnect_failures)
+            self._reconnect_failures = 0
+        self._set_link_down(False)
 
     async def _do_reconnect(self) -> None:
         log.info("discord.reconnecting", session_id=self._state.session_id)
@@ -575,6 +653,9 @@ class DiscordChannel(ConnectionReporter):
     async def _dispatch_loop(self) -> None:
         while self._connected:
             try:
+                if self._reconnecting:
+                    # The heartbeat is replacing the socket: wait for it below.
+                    raise websockets.exceptions.ConnectionClosedError(None, None)
                 raw = await self._ws_recv()
             except (
                 websockets.exceptions.ConnectionClosed,
@@ -645,6 +726,7 @@ class DiscordChannel(ConnectionReporter):
                 user=data["user"]["username"],
                 guilds=len(data.get("guilds", [])),
             )
+            self._note_link_ready()
         elif event_type == "MESSAGE_CREATE":
             if data.get("author", {}).get("id") == self.bot_user_id:
                 return
@@ -685,6 +767,7 @@ class DiscordChannel(ConnectionReporter):
                     self._cache_channel_context(thread)
         elif event_type == "RESUMED":
             log.info("discord.resumed")
+            self._note_link_ready()
 
     def _cache_channel_context(self, data: dict[str, Any]) -> None:
         channel_id = data.get("id")
@@ -1211,6 +1294,8 @@ class DiscordChannel(ConnectionReporter):
     async def start(self) -> None:
         """Connect to the Discord gateway and begin dispatch/heartbeat loops."""
         self._admission.log_if_closed()
+        self._terminal_reason = None
+        self._reset_link_state()
         url = self.config.gateway_url
         self._ws = await self._connect_ws(url)
 
@@ -1222,7 +1307,13 @@ class DiscordChannel(ConnectionReporter):
         await self._identify()
 
         # Receive Ready
-        ready = await self._ws_recv()
+        try:
+            ready = await self._ws_recv()
+        except websockets.exceptions.ConnectionClosed as exc:
+            reason = _permanent_close_reason(exc.rcvd.code if exc.rcvd else None)
+            if reason:
+                raise DiscordPermanentCloseError(reason) from exc
+            raise
         if ready.get("t") == "READY":
             await self._handle_dispatch("READY", ready.get("d", {}))
 
@@ -1264,7 +1355,7 @@ class DiscordChannel(ConnectionReporter):
     async def stop(self) -> None:
         """Disconnect from gateway and clean up."""
         self._connected = False
-        self._reconnect_failures = 0
+        self._reset_link_state()
         if self._heartbeat_task is not None:
             self._heartbeat_task.cancel()
             self._heartbeat_task = None
@@ -1277,20 +1368,34 @@ class DiscordChannel(ConnectionReporter):
             self._client = None
         log.info("discord.stopped")
 
-    def is_connected(self) -> bool:
+    def _reset_link_state(self) -> None:
+        self._reconnect_failures = 0
+        self._awaiting_ready = False
+        self._link_down = False
+
+    def _is_running(self) -> bool:
         return (
             self._connected and self._dispatch_task is not None and not self._dispatch_task.done()
         )
 
+    def is_connected(self) -> bool:
+        return self._is_running() and not self._link_down
+
     async def health_check(self) -> ChannelHealth:
+        extra: dict[str, Any] = {
+            "session_id": self._state.session_id,
+            "sequence": self._state.sequence,
+        }
+        if self._link_down and self._is_running():
+            # The dispatch loop is still trying: a restart would not help.
+            extra["reconnecting"] = True
+        if self._terminal_reason:
+            extra["terminal_reason"] = self._terminal_reason
         return ChannelHealth(
             connected=self.is_connected(),
             bot_user_id=self.bot_user_id,
             last_message_at=self._last_message_at,
-            extra={
-                "session_id": self._state.session_id,
-                "sequence": self._state.sequence,
-            },
+            extra=extra,
         )
 
     # ------------------------------------------------------------------

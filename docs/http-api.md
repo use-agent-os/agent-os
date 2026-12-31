@@ -835,8 +835,8 @@ rest. It goes to Control connections only (not to one opened with an agent's
 token), once per change and not once per retry. Slack in Socket Mode, Discord,
 email and Telegram with polling also report a connection that drops or returns
 by itself: the first change is sent at once, and further ones within 5 seconds
-are sent as one. A Discord channel counts as disconnected when its reconnect
-attempts have run out, a Telegram one when its polls have failed for 30 seconds,
+are sent as one. A Discord channel counts as disconnected when a reconnect
+attempt has failed, a Telegram one when its polls have failed for 30 seconds,
 until one succeeds. For the other channels, and for a plugin's channel that does
 not report it, such a change is noticed at the next `channels.status` read or
 health sweep.
