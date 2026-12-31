@@ -7,14 +7,19 @@ nothing here reaches api.x.ai or needs a credential.
 from __future__ import annotations
 
 import json
+import socket
+import threading
 from collections.abc import Awaitable, Callable
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any, cast
 
+import httpcore
 import httpx
 import pytest
+import structlog
 
+from agentos.tools import ssrf
 from agentos.tools.builtin import x_search as x_search_mod
 from agentos.tools.registry import get_default_registry
 from agentos.tools.visibility import effective_tool_context
@@ -84,6 +89,18 @@ class _Recorder:
         return cast(dict[str, Any], self.last_payload["tools"][0])
 
 
+def _resolve_every_host_to(monkeypatch: pytest.MonkeyPatch, address: str) -> list[str]:
+    """Answer every DNS lookup with *address*; returns the hosts looked up."""
+    looked_up: list[str] = []
+
+    def _getaddrinfo(host: str, port: int | None, *args: Any, **kwargs: Any) -> list[Any]:
+        looked_up.append(host)
+        return [(socket.AF_INET, socket.SOCK_STREAM, 6, "", (address, port or 443))]
+
+    monkeypatch.setattr(socket, "getaddrinfo", _getaddrinfo)
+    return looked_up
+
+
 @pytest.fixture(autouse=True)
 def _clean_runtime(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
     # Point the OAuth store at an empty temp file. Without this the tests read
@@ -91,6 +108,8 @@ def _clean_runtime(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
     # be logged in to xAI would take the OAuth branch instead of the key path.
     monkeypatch.setenv("AGENTOS_AUTH_STORE", str(tmp_path / "auth.json"))
     monkeypatch.setenv(ENV_KEY, FAKE_KEY)
+    # A call resolves the host before it sends the bearer token.
+    _resolve_every_host_to(monkeypatch, "93.184.216.34")
     x_search_mod.reset_x_search_runtime()
     yield
     x_search_mod.reset_x_search_runtime()
@@ -563,13 +582,48 @@ class TestConfiguration:
         x_search_mod.configure_x_search(_Cfg(api_key_env="MY_XAI_KEY"))
         assert x_search_mod._resolve_api_key() == "from-custom-env"
 
+    @pytest.mark.parametrize("enabled", [True, False])
     @pytest.mark.parametrize(
         "base_url",
-        ["http://api.x.ai/v1", "https://169.254.169.254/latest", ""],
+        [
+            "http://api.x.ai/v1",
+            "https://169.254.169.254/latest",
+            "https://100.100.100.200/v1",
+            "https://[::ffff:169.254.169.254]/v1",
+            "https://metadata.google.internal/v1",
+            "https://Metadata.Goog./v1",
+            "",
+        ],
     )
-    def test_an_unusable_base_url_falls_back_to_the_default(self, base_url: str) -> None:
-        x_search_mod.configure_x_search(_Cfg(base_url=base_url))
+    def test_an_unusable_base_url_falls_back_to_the_default(
+        self, base_url: str, enabled: bool
+    ) -> None:
+        x_search_mod.configure_x_search(_Cfg(base_url=base_url, enabled=enabled))
         assert x_search_mod._active_base_url == "https://api.x.ai/v1"
+
+    @pytest.mark.parametrize("enabled", [True, False])
+    @pytest.mark.parametrize("base_url", ["https://api.x.ai/v1", "https://proxy.example.test/v1"])
+    def test_configuring_never_resolves_a_host(
+        self, monkeypatch: pytest.MonkeyPatch, base_url: str, enabled: bool
+    ) -> None:
+        """It runs on the event loop at every boot; a slow resolver would stall it."""
+        looked_up = _resolve_every_host_to(monkeypatch, "93.184.216.34")
+        x_search_mod.configure_x_search(_Cfg(base_url=base_url, enabled=enabled))
+        assert looked_up == []
+        assert x_search_mod._active_base_url == base_url
+
+    @pytest.mark.parametrize(
+        ("base_url", "reason"),
+        [
+            ("http://user:s3cret@proxy.example.test/v1?key=s3cret", "not_https"),
+            ("https://user:s3cret@169.254.169.254/v1", "metadata_endpoint"),
+        ],
+    )
+    def test_a_rejected_base_url_is_logged_by_reason_only(self, base_url: str, reason: str) -> None:
+        with structlog.testing.capture_logs() as logs:
+            x_search_mod.configure_x_search(_Cfg(base_url=base_url))
+        assert [entry["reason"] for entry in logs] == [reason]
+        assert "s3cret" not in repr(logs)
 
     def test_a_trailing_slash_is_trimmed(self) -> None:
         x_search_mod.configure_x_search(_Cfg(base_url="https://proxy.example.test/v1/"))
@@ -581,6 +635,58 @@ class TestConfiguration:
         monkeypatch.setenv(ENV_KEY, FAKE_KEY)
         x_search_mod.configure_x_search(_Cfg(enabled=False))
         assert x_search_mod.x_search_available() is False
+
+
+class TestRequestEndpointPolicy:
+    """Configuring checks the URL as text; a call checks what the host resolves to."""
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("address", ["169.254.169.254", "100.100.100.200"])
+    async def test_a_host_that_resolves_to_metadata_gets_no_request(
+        self, answered: _Recorder, monkeypatch: pytest.MonkeyPatch, address: str
+    ) -> None:
+        # The fake client never resolves anything, like a client behind a proxy.
+        x_search_mod.configure_x_search(_Cfg(base_url="https://rebound.example.test/v1"))
+        looked_up = _resolve_every_host_to(monkeypatch, address)
+        result = await _call(query="grok")
+        assert result["success"] is False
+        assert result["error_type"] == "SSRFBlockedError"
+        assert looked_up == ["rebound.example.test"]
+        assert answered.call_count == 0
+
+    @pytest.mark.asyncio
+    async def test_the_socket_is_not_opened_when_the_host_rebinds(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """The first lookup is clean, the one for the connection is not."""
+        monkeypatch.setattr(x_search_mod, "_trust_env", lambda: False)
+        x_search_mod.configure_x_search(_Cfg(base_url="https://rebound.example.test/v1"))
+        monkeypatch.setattr(x_search_mod, "assert_not_metadata_endpoint", lambda url: None)
+        _resolve_every_host_to(monkeypatch, "169.254.169.254")
+        dialled: list[str] = []
+
+        async def _connect(self: Any, host: str, *args: Any, **kwargs: Any) -> Any:
+            dialled.append(host)
+            raise AssertionError("must not connect")
+
+        monkeypatch.setattr(httpcore.AnyIOBackend, "connect_tcp", _connect)
+        result = await _call(query="grok")
+        assert result["error_type"] == "SSRFBlockedError"
+        assert dialled == []
+
+    @pytest.mark.asyncio
+    async def test_the_lookup_runs_off_the_event_loop(
+        self, answered: _Recorder, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        threads: list[threading.Thread] = []
+
+        def _getaddrinfo(*args: Any, **kwargs: Any) -> list[Any]:
+            threads.append(threading.current_thread())
+            return []
+
+        monkeypatch.setattr(ssrf.socket, "getaddrinfo", _getaddrinfo)
+        assert (await _call(query="grok"))["success"] is True
+        assert threads and threading.current_thread() not in threads
 
 
 class TestCredentialSelection:
