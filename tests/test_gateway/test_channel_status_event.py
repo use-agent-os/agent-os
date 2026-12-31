@@ -421,6 +421,8 @@ class _Polls:
         self.up = True
         self.channel = TelegramChannel(TelegramChannelConfig(token="t", poll_idle_sleep_s=0))
         monkeypatch.setattr("agentos.channels.telegram._monotonic", lambda: self.now, raising=False)
+        # The clock is not the one the wait after a failed poll sleeps on.
+        monkeypatch.setattr("agentos.channels.telegram._POLL_RETRY_MIN_S", 0)
         monkeypatch.setattr(self.channel, "_api", self._api)
 
     async def _api(self, method: str, payload: dict[str, Any] | None = None) -> Any:

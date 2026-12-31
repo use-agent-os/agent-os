@@ -103,6 +103,10 @@ _DEFAULT_TIMEOUT_S = 30.0
 #: Discord tries to reconnect before it reads disconnected.
 _POLL_DOWN_AFTER_S = 30.0
 _monotonic = time.monotonic
+#: Wait after a failed poll: doubled from the first value up to the second, or
+#: as long as a 429 asks for when that is longer.
+_POLL_RETRY_MIN_S = 1.0
+_POLL_RETRY_MAX_S = 30.0
 _POLL_TIMEOUT_HEADROOM_S = 5.0
 _CONNECT_RETRY_DELAYS_S = (0.25, 0.5)
 #: Transport failures that happen before any request bytes are written, and so
@@ -168,6 +172,11 @@ _EDIT_IS_A_NO_OP = "message is not modified"
 
 class TelegramApiError(RuntimeError):
     """Raised when the Telegram Bot API returns ``ok: false``."""
+
+    #: What Telegram answered with an HTTP error, when it said more than the status.
+    description: str | None = None
+    #: Set when Telegram refused the bot token: no retry can fix that.
+    terminal_reason: str | None = None
 
 
 class TelegramFloodError(TelegramApiError):
@@ -315,6 +324,8 @@ class TelegramChannel(ConnectionReporter):
     _update_offset: int | None = field(default=None, init=False, repr=False)
     _dedupe: EventDedupeCache = field(init=False, repr=False)
     _connected: bool = field(default=False, init=False, repr=False)
+    # Why polling stopped for good; an operator restart clears it.
+    _terminal_reason: str | None = field(default=None, init=False, repr=False)
     _last_message_at: datetime | None = field(default=None, init=False, repr=False)
     bot_user_id: str | None = None
     bot_username: str | None = None
@@ -584,16 +595,29 @@ class TelegramChannel(ConnectionReporter):
         except httpx.HTTPStatusError:
             status_code = getattr(response, "status_code", "unknown")
             message = f"Telegram {method} failed with HTTP {status_code}"
+            try:
+                body = response.json()
+            except (TypeError, ValueError):
+                body = None
             if status_code == 429:
-                try:
-                    body = response.json()
-                except (TypeError, ValueError):
-                    body = None
                 raise TelegramFloodError(
                     message,
                     retry_after=self._retry_after_seconds(body) or 1.0,
                 ) from None
-            raise TelegramApiError(message) from None
+            error = TelegramApiError(message)
+            answered = isinstance(body, dict) and body.get("error_code") == status_code
+            if answered and body.get("description"):
+                error.description = self._safe_api_error_detail(body["description"], "")
+            # An unknown token is answered 401, a malformed one 404. A 404 that is
+            # not Telegram's own answer comes from a proxy or a wrong address.
+            if status_code == 401 or (
+                status_code == 404 and answered and method in {"getMe", "getUpdates"}
+            ):
+                error.terminal_reason = (
+                    f"Telegram refused the bot token (HTTP {status_code}): "
+                    "it is wrong or was revoked"
+                )
+            raise error from None
         try:
             data = response.json()
         except (TypeError, ValueError):
@@ -653,6 +677,7 @@ class TelegramChannel(ConnectionReporter):
         return self._parse_api_response(response, method)
 
     async def start(self) -> None:
+        self._terminal_reason = None
         if not self.config.token:
             raise ValueError("telegram.start: token is required")
         if self.config.transport_name == "webhook":
@@ -726,6 +751,8 @@ class TelegramChannel(ConnectionReporter):
         if not self._connected and self._poll_task is not None and not self._poll_task.done():
             # The loop polls on and recovers by itself: a restart would not help.
             extra["reconnecting"] = True
+        if self._terminal_reason:
+            extra["terminal_reason"] = self._terminal_reason
         return ChannelHealth(
             connected=self._connected,
             bot_user_id=self.bot_user_id,
@@ -733,11 +760,22 @@ class TelegramChannel(ConnectionReporter):
             extra=extra,
         )
 
+    async def _wait_after_failed_poll(self, delay: float, *, down_at: float) -> None:
+        """Sleep ``delay``; reading disconnected from ``down_at`` does not wait for its end."""
+        until_down = down_at - _monotonic()
+        if self._connected and 0 < until_down < delay:
+            await asyncio.sleep(until_down)
+            self._set_connected(False)
+            delay -= until_down
+        await asyncio.sleep(delay)
+
     async def _poll_loop(self) -> None:
         callback_dedupe = EventDedupeCache(max_size=self.config.event_dedupe_size)
         failed_update_id: int | None = None
         callback_failures = 0
         failing_since: float | None = None
+        failures = 0
+        logged_error = ""
         while True:
             try:
                 updates = await self._api(
@@ -747,19 +785,41 @@ class TelegramChannel(ConnectionReporter):
             except asyncio.CancelledError:
                 raise
             except Exception as exc:  # noqa: BLE001 - polling must survive transient faults.
-                log.warning(
+                reason = getattr(exc, "terminal_reason", None)
+                if reason:
+                    log.error("telegram.polling_stopped", name=self.config.name, reason=reason)
+                    self._terminal_reason = reason
+                    self._set_connected(False)
+                    return
+                failures += 1
+                delay = min(_POLL_RETRY_MIN_S * 2 ** min(failures - 1, 10), _POLL_RETRY_MAX_S)
+                if isinstance(exc, TelegramFloodError):
+                    delay = max(delay, exc.retry_after)
+                # The same failure over and over is one warning.
+                write = log.debug if str(exc) == logged_error else log.warning
+                logged_error = str(exc)
+                write(
                     "telegram.poll_error",
                     error_type=type(exc).__name__,
                     error=str(exc),
+                    detail=getattr(exc, "description", None),
+                    failures=failures,
+                    retry_in_s=delay,
                 )
                 now = _monotonic()
                 if failing_since is None:
                     failing_since = now
                 elif now - failing_since >= _POLL_DOWN_AFTER_S:
                     self._set_connected(False)
-                await asyncio.sleep(self.config.poll_idle_sleep_s)
+                await self._wait_after_failed_poll(
+                    delay, down_at=failing_since + _POLL_DOWN_AFTER_S
+                )
                 continue
+            if failures:
+                log.info("telegram.poll_recovered", after_failures=failures)
             failing_since = None
+            failures = 0
+            logged_error = ""
             self._set_connected(True)
             if not isinstance(updates, list):
                 updates = []

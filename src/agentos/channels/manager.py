@@ -45,7 +45,14 @@ _TERMINAL_ERROR_RE = re.compile(
 
 
 def terminal_reason_for(exc: BaseException) -> str | None:
-    """``"auth: <message>"`` for a credential-class failure, else ``None``."""
+    """``"auth: <message>"`` for a credential-class failure, else ``None``.
+
+    An adapter that knows a failure is permanent says so with a
+    ``terminal_reason`` on the exception.
+    """
+    known = getattr(exc, "terminal_reason", None)
+    if isinstance(known, str) and known:
+        return known
     text = f"{type(exc).__name__}: {exc}"
     if _TERMINAL_ERROR_RE.search(text):
         return f"auth: {text[:200]}"
