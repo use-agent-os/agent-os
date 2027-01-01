@@ -414,6 +414,16 @@
       background: var(--surface-1);
       box-shadow: var(--shadow-card);
     }
+    /* On its way out (motion/Rows.tsx) what is around its content closes with it. */
+    .sx-table tbody tr[inert] {
+      margin-bottom: -0.5rem;
+      padding-block: 0;
+      border-block-width: 0;
+      transition:
+        margin var(--duration-base) var(--ease-in-out),
+        padding var(--duration-base) var(--ease-in-out),
+        border-width var(--duration-base) var(--ease-in-out);
+    }
     .sx-table tbody tr[data-selected] {
       border-color: color-mix(in oklab, var(--accent) 45%, transparent);
       background: color-mix(in oklab, var(--surface-1), var(--accent) 7%);
