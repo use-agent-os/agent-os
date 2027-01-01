@@ -157,6 +157,8 @@ _STATUS_NAMES = {"A": "added", "D": "deleted", "M": "modified", "T": "modified",
 class _Candidates:
     files: list[str] = field(default_factory=list)
     oversize: list[str] = field(default_factory=list)
+    #: Folders that are git repositories of their own.
+    nested: list[str] = field(default_factory=list)
     total_bytes: int = 0
 
 
@@ -375,6 +377,9 @@ class CheckpointStore:
                         st = os.lstat(self.root / rel)
                     except OSError:
                         continue  # tracked but deleted: the snapshot records the deletion
+                    if stat.S_ISDIR(st.st_mode):
+                        found.nested.append(rel.rstrip("/"))
+                        continue
                     if st.st_size > policy.max_file_bytes:
                         found.oversize.append(rel)
                         continue
@@ -393,13 +398,17 @@ class CheckpointStore:
         return found
 
     def _stage(self, deadline: float) -> str:
-        """Bring the shadow index in line with the workspace; return the tree."""
+        """Bring the shadow index in line with the workspace; return the tree.
+
+        A repository inside the workspace is left out. Git would record it as
+        a submodule, which a restore never touches, and refuses the whole
+        ``add`` while that repository has no commit yet.
+        """
         found = self._scan(deadline)
-        if found.oversize:
-            spec = b"\0".join(
-                [b"."] + [b":(exclude,literal)" + os.fsencode(p) for p in found.oversize]
-            )
-            drop = b"\0".join(os.fsencode(p) for p in found.oversize) + b"\0"
+        left_out = found.oversize + found.nested
+        if left_out:
+            spec = b"\0".join([b"."] + [b":(exclude,literal)" + os.fsencode(p) for p in left_out])
+            drop = b"\0".join(os.fsencode(p) for p in left_out) + b"\0"
             self._git(
                 "update-index",
                 "--force-remove",
