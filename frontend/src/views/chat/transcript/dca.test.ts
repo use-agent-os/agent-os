@@ -1366,6 +1366,37 @@ describe('control → RPC → payload swap', () => {
       expect(runs(call)).toBe(1)
     })
 
+    it('does not hold up the buttons that buy nothing', async () => {
+      const call = vi.fn(() => Promise.reject(new Error('no')))
+      const hand = pressClock()
+      const { host } = mountWith(active(), call)
+      await flush()
+      hand.pause()
+      button(host, 'run').click()
+      await flush()
+      hand.pass(100)
+      button(host, 'pause').click()
+      expect(call).toHaveBeenLastCalledWith('trading.dca.pause', expect.anything())
+    })
+
+    it('is not held up by what another row of the card did', async () => {
+      const call = vi.fn(() => Promise.reject(new Error('no')))
+      const hand = pressClock()
+      const { host } = mountWith(fixture('mandates'), call)
+      await flush()
+      const buy = button(host, 'run')
+      const others = [...host.querySelectorAll<HTMLButtonElement>('[data-dca-action="stop"]')]
+      const other = others.find((b) => b.closest('.dca-actions') !== buy.closest('.dca-actions'))!
+      hand.pause()
+      other.click()
+      other.click()
+      await flush()
+      expect(call).toHaveBeenLastCalledWith('trading.dca.stop', expect.anything())
+      hand.pass(100)
+      buy.click()
+      expect(call).toHaveBeenLastCalledWith('trading.dca.run', expect.anything())
+    })
+
     it.each([60, 120, 200, 300, 420])('on Pause, %i ms later, does not resume', async (gap) => {
       const call = vi.fn((method: string) =>
         Promise.resolve(mandatePayloadFor(method.endsWith('pause') ? 'paused' : 'active')),
