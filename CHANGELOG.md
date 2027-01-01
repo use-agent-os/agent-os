@@ -10,6 +10,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 - **Web console: the pages are in the menu, and phones have a bar at the bottom.**
   The rail at the left edge is now a rounded menu with an item for each page, with
   Search, Settings and the status menu at its foot, and marks the page you are on. The
+  AgentOS mark is still at its top, and on a phone beside the title of **More**. The
   **Pages** pane is gone; **View all** at the head of the Sessions list opens the
   Sessions page. In that list a title has the whole first line, with the time below
   it. Below 768 px a flat bar at the bottom (Sessions, Home, New session, Inbox,
@@ -71,12 +72,15 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
   now says what the run costs. `flow_run` also refuses an override that is longer than 100
   characters or has a line break or a hidden character in it. What an approval covers and
   the amount the run is capped at have not changed. See [`docs/flows.md`](docs/flows.md#agent-tools).
-- **Web console: "Unlock approvals" no longer lies across the page.** The form was a bar
-  above every page, over the Settings menu too, whenever a page or a setup request
-  needed it. It is now one dialog that opens from where you need it: **Unlock** in
-  Settings › Agents and Settings › Approvals, on a setup request and beside **Undo**,
-  **Unlock this browser** in GitHub. It closes by itself once the browser is unlocked. An
-  unlock link that was used or has expired opens it on the page the link leads to. See [`docs/web-ui.md`](docs/web-ui.md#setup-requests).
+- **Web console: "Unlock approvals" is now "Unlock this browser", and no longer lies
+  across the page.** The form was a bar above every page, over the Settings menu too,
+  whenever a page or a setup request needed it. It is now one dialog that opens from
+  where you need it: **Unlock** in Settings › Agents and Settings › Approvals, on a setup
+  request and beside **Undo**, **Unlock this browser** in GitHub. The old name was
+  misleading: your answer to an agent's command approval needs no unlock. The dialog
+  closes by itself once the browser is unlocked. An unlock link that was used or has
+  expired opens it on the page the link leads to. See
+  [`docs/web-ui.md`](docs/web-ui.md#setup-requests).
 - **Web console: pasting the owner secret unlocks a browser once, as documented.** The
   console kept the secret for the tab and never traded it, so the next tab was locked
   again. It now trades it for the remembered proof that an unlock link gives, and drops it.
