@@ -1,7 +1,16 @@
 // What a `<details>` shows, and a part that is there only while it is open: they move by a
 // press and by nothing else, and the browser keeps what it does with them.
 import { act, fireEvent, render, screen } from '@testing-library/react'
-import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import {
+  afterAll,
+  afterEach,
+  beforeEach,
+  describe,
+  expect,
+  it,
+  vi,
+  type MockInstance,
+} from 'vitest'
 import { finishAll, letThingsMove, moves, withMotion } from '@/test/web-motion'
 import { DetailsBody } from './Details'
 import { Unfold } from './Fold'
@@ -23,11 +32,13 @@ beforeEach(() => {
   vi.stubGlobal(
     'ResizeObserver',
     class {
-      constructor(told: () => void) {
+      constructor(private told: () => void) {
         resized.push(told)
       }
       observe() {}
-      disconnect() {}
+      disconnect() {
+        resized = resized.filter((told) => told !== this.told)
+      }
     },
   )
 })
@@ -225,5 +236,52 @@ describe('a part that is there only while it is open', () => {
     whole = 340
     act(() => resized.forEach((told) => told()))
     expect(moves()).toEqual(before)
+  })
+
+  describe('opened while one above it closes', () => {
+    /** Where it begins on the screen, and how far its page is scrolled. */
+    let rect: MockInstance<() => DOMRect>
+    async function opens() {
+      rect = vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect')
+      const top = (at: number) => rect.mockReturnValue({ top: at } as DOMRect)
+      top(400)
+      const page = (open: boolean) => (
+        <div data-testid="page" style={{ overflowY: 'auto' }}>
+          {ui(open)}
+        </div>
+      )
+      const { rerender } = render(page(false))
+      await ready()
+      await act(async () => rerender(page(true)))
+      const scroller = screen.getByTestId('page')
+      scroller.scrollTop = 300
+      /** The one above is this much lower now: all below it is higher on the screen. */
+      const closes = (by: number) => {
+        top(400 - by)
+        act(() => resized.forEach((told) => told()))
+      }
+      return { scroller, closes }
+    }
+    afterEach(() => rect.mockRestore())
+
+    it('begins where it was pressed: the page scrolls by what is gone', async () => {
+      const { scroller, closes } = await opens()
+      closes(60)
+      expect(scroller.scrollTop).toBe(240)
+      // The browser keeps nothing else in place meanwhile, and does again after it.
+      expect(scroller.style.overflowAnchor).toBe('none')
+      await arrive()
+      expect(scroller.style.overflowAnchor).toBe('')
+      closes(60)
+      expect(scroller.scrollTop).toBe(240)
+    })
+
+    it.each(['wheel', 'touchmove', 'keydown', 'pointerdown'])('lets go at a %s', async (what) => {
+      const { scroller, closes } = await opens()
+      fireEvent(scroller, new Event(what))
+      closes(60)
+      expect(scroller.scrollTop).toBe(300)
+      expect(scroller.style.overflowAnchor).toBe('')
+    })
   })
 })
