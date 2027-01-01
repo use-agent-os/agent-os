@@ -80,26 +80,17 @@
     rotate: 180deg;
   }
 
-  /* ---- Rows (and whole groups) enter and leave ---------------------------- */
+  /* ---- Rows (and whole groups) ------------------------------------------- */
 
-  /* They fade where they stand, and a gap closes in one step: most rows hold answers,
-     which never move by an animation. */
-
-  /* minmax(0, 1fr): a row's one-line preview must not widen the list. */
+  /* They only fade (`anim-fade-in`, `anim-leave`), and a gap closes in one step: most of
+     them hold answers, which never move by an animation.
+     minmax(0, 1fr): a row's one-line preview must not widen the list. */
   .ib-presence {
     display: grid;
     grid-template-columns: minmax(0, 1fr);
-    grid-template-rows: 1fr;
   }
   .ib-presence > * {
     min-width: 0;
-    min-height: 0;
-    animation: agentos-fade-in var(--duration-enter) var(--ease-out) both;
-    animation-delay: calc(var(--stagger-i, 0) * var(--stagger-step));
-  }
-  .ib-presence[data-leaving] {
-    pointer-events: none;
-    animation: agentos-fade-out var(--duration-exit) var(--ease-in) both;
   }
 
   /* ---- All caught up ----------------------------------------------------- */

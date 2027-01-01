@@ -89,10 +89,6 @@
     border-radius: var(--radius-card);
     background: var(--surface-1);
     box-shadow: var(--elevation-card);
-    animation: agentos-rise var(--duration-enter) var(--ease-enter) both;
-  }
-  .am-day {
-    animation-delay: var(--stagger-step);
   }
 
   /* The lead: a wash of the next job's tone from the top-left corner. */
@@ -223,11 +219,6 @@
   }
   .am-lane:first-child .am-tick:first-child {
     box-shadow: 0 0 0 3px color-mix(in oklab, var(--am-tone) 22%, transparent);
-  }
-  /* Ticks grow in lane by lane, once, when the page first loads. */
-  .am-timeline[data-animate] .am-tick {
-    animation: am-tick-in var(--duration-enter) var(--ease-spring) both;
-    animation-delay: calc(80ms + var(--lane-i, 0) * var(--stagger-step));
   }
   .am-axis-scale {
     position: relative;

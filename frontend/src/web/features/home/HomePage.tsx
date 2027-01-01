@@ -85,7 +85,7 @@ import {
   type NeedsState,
 } from './needs-you'
 import { NeedsYou } from './NeedsYou'
-import { DetailsLink, PAGE_CLASS, staggerStyle, type OverviewTone } from './overview-ui'
+import { DetailsLink, PAGE_CLASS, type OverviewTone } from './overview-ui'
 
 // Home (shell spec "Home page"): what needs the operator, then how the runtime
 // is doing, then what it is busy with. Every figure is its own query, so one
@@ -299,7 +299,6 @@ const QUIET_LINK = 'text-text-muted hover:text-accent group-hover/details:text-a
  */
 function Tile({
   area,
-  index,
   title,
   icon,
   to,
@@ -310,7 +309,6 @@ function Tile({
   children,
 }: {
   area: string
-  index: number
   title: string
   /** A block's; cells do without. */
   icon?: ReactNode
@@ -385,11 +383,8 @@ function Tile({
       aria-label={title}
       data-area={area}
       className={
-        cell
-          ? 'hm-cell hm-rise group flex flex-col gap-2'
-          : 'hm-block hm-rise flex min-w-0 flex-col gap-4'
+        cell ? 'hm-cell group flex flex-col gap-2' : 'hm-block flex min-w-0 flex-col gap-4'
       }
-      style={staggerStyle(index)}
     >
       {content}
     </section>
@@ -517,14 +512,12 @@ function Readiness({
   doctor,
   listed,
   offline,
-  index,
 }: {
   doctor: FigureQuery & { data?: DoctorPayload }
   /** Findings "Needs you" already has, by id: not listed a second time. */
   listed: ReadonlySet<string>
   /** The report is from before the connection dropped: shown without its colours. */
   offline: boolean
-  index: number
 }) {
   const data = doctor.data
   const tone = readinessTone(data?.status)
@@ -544,8 +537,7 @@ function Readiness({
     <section
       aria-label={t('webPagesOverview.homeReadiness')}
       data-area="ready"
-      className="hm-rise flex min-w-0 flex-col gap-3"
-      style={staggerStyle(index)}
+      className="flex min-w-0 flex-col gap-3"
     >
       <header className="flex min-w-0 items-center gap-2 text-text-muted">
         <h3 className="min-w-0 flex-1 truncate text-label">
@@ -761,7 +753,7 @@ const EVENT_TEXT: Record<OverviewTone, string> = {
 }
 
 /** The live feed of gateway events (every frame, newest first, capped at 30). */
-function EventConsole({ live, index }: { live: boolean; index: number }) {
+function EventConsole({ live }: { live: boolean }) {
   const rpc = useRpc()
   const [events, setEvents] = useState<EventEntry[]>([])
   const seq = useRef(0)
@@ -784,8 +776,7 @@ function EventConsole({ live, index }: { live: boolean; index: number }) {
     <section
       aria-label={t('webPagesOverview.homeEvents')}
       data-area="events"
-      className="hm-block hm-rise flex min-w-0 flex-col gap-4"
-      style={staggerStyle(index)}
+      className="hm-block flex min-w-0 flex-col gap-4"
     >
       <header className="flex min-w-0 items-center gap-2 text-text-muted">
         <Activity aria-hidden className="size-3.5 shrink-0" />
@@ -1065,10 +1056,9 @@ export function HomePage() {
                 <RefreshCw className={refreshing ? 'animate-spin' : undefined} aria-hidden />
               </Button>
             </div>
-            <Readiness doctor={doctor} listed={listed} offline={offline} index={1} />
+            <Readiness doctor={doctor} listed={listed} offline={offline} />
             <Tile
               area="prov"
-              index={1}
               variant="cell"
               title={t('webPagesOverview.homeProvider')}
               to="/settings/models"
@@ -1089,7 +1079,6 @@ export function HomePage() {
 
             <Tile
               area="up"
-              index={2}
               variant="cell"
               title={t('webPagesOverview.homeUptime')}
               to="/settings/gateway"
@@ -1115,7 +1104,6 @@ export function HomePage() {
             </h2>
             <Tile
               area="sess"
-              index={3}
               title={t('webPagesOverview.homeSessions')}
               icon={<MessageSquare />}
               to="/sessions"
@@ -1146,7 +1134,6 @@ export function HomePage() {
 
             <Tile
               area="next"
-              index={4}
               title={t('webPagesOverview.homeNextRun')}
               icon={<CalendarClock />}
               to="/automations"
@@ -1192,7 +1179,6 @@ export function HomePage() {
 
             <Tile
               area="usage"
-              index={5}
               title={t(today ? 'webPagesOverview.homeUsageToday' : 'webPagesOverview.homeUsage')}
               icon={<Coins />}
               to="/usage"
@@ -1276,7 +1262,7 @@ export function HomePage() {
               </div>
             </Tile>
 
-            <EventConsole live={!offline} index={5} />
+            <EventConsole live={!offline} />
           </section>
         </div>
       </div>

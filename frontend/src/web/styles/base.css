@@ -504,6 +504,11 @@ input[type='search']::-webkit-search-decoration {
   .anim-fade-in {
     animation: agentos-fade-in var(--duration-base) var(--ease-out) both;
   }
+  /* What is resolved fades where it stands, out of reach; then its place closes. */
+  .anim-leave {
+    pointer-events: none;
+    animation: agentos-fade-out var(--duration-exit) var(--ease-in) both;
+  }
   /* A one-shot scale-in from the element's own transform-origin (set
      `origin-*` to point it at its trigger). */
   .anim-scale-in {

@@ -1,12 +1,12 @@
 import { ChevronRight } from 'lucide-react'
-import { useEffect, useState, type CSSProperties, type ReactNode } from 'react'
+import { useEffect, useState, type ReactNode } from 'react'
 import { Link } from 'react-router'
 import { cn } from '@/lib/utils'
 import '@/web/styles/overview.css'
 
 // Pieces shared by the overview pages (Home, Usage, Inbox): an icon in a
-// soft tile, a meter, the "Details" link and the presence of a list whose
-// items animate out. Styles live in styles/overview.css.
+// soft tile, the "Details" link and the presence of a list whose items fade
+// out where they stand. Styles live in styles/overview.css.
 
 export type OverviewTone = 'neutral' | 'accent' | 'ok' | 'warn' | 'danger' | 'info'
 
@@ -68,53 +68,6 @@ export function StatWord({ children }: { children: string }) {
   )
 }
 
-/** Inline style carrying a stagger index (capped at 5, the entrance budget). */
-export function staggerStyle(index: number, style?: CSSProperties): CSSProperties {
-  return { ...style, '--stagger-i': Math.min(Math.max(index, 0), 5) } as CSSProperties
-}
-
-/** One clipped fill on a track: from `from`% to `to`% of its width. */
-function fillStyle(from: number, to: number): CSSProperties {
-  const clamp = (n: number) => (Number.isFinite(n) ? Math.min(100, Math.max(0, n)) : 0)
-  return { '--from': clamp(from), '--to': clamp(to) } as CSSProperties
-}
-
-/**
- * A horizontal meter. Its fills reveal left to right on mount (staggered by
- * `index`) and glide when their values change. Decorative: the figure it
- * shows is always in text beside it.
- */
-export function Meter({
-  segments,
-  index = 0,
-  className,
-}: {
-  /** Percent widths laid end to end; `series` picks the colour. */
-  segments: readonly { pct: number; series?: 'input' | 'output' }[]
-  index?: number
-  className?: string
-}) {
-  // Each fill starts where the previous one ends. Fills stay mounted at 0%
-  // so a value that grows from nothing glides in too.
-  const starts = segments.map((_, i) =>
-    segments.slice(0, i).reduce((sum, segment) => sum + segment.pct, 0),
-  )
-  return (
-    <span aria-hidden className={cn('ov-track', className)} style={staggerStyle(index)}>
-      <span className="ov-reveal">
-        {segments.map((segment, i) => (
-          <span
-            key={i}
-            className="ov-fill"
-            data-series={segment.series}
-            style={fillStyle(starts[i]!, starts[i]! + segment.pct)}
-          />
-        ))}
-      </span>
-    </span>
-  )
-}
-
 /**
  * A figure's "Details" link: a pill-shaped target whose chevron nudges on
  * hover. `stretched` lets the whole card (a `relative group` parent) take the
@@ -166,18 +119,23 @@ export interface Presence<T> {
   item: T
   /** The item is gone from the source list and is playing its exit. */
   leaving: boolean
+  /** It was not there yet when the list was first drawn: it has an entrance of its own. */
+  late: boolean
 }
 
 /**
  * Keeps items that dropped out of `items` for the length of their exit
- * animation, at the place they left, so a resolved card fades and the list
- * closes up instead of the card vanishing. Call `done(id)` from the leaving
- * element's `animationend`. Under reduced motion items leave at once.
+ * animation, at the place they left, so a resolved card fades where it stands
+ * (`anim-leave`) and then the list closes up in one step. For items that hold
+ * the answers of a request, which no animation moves; other lists use
+ * `motion/Rows`. Call `done(id)` from the leaving element's `animationend`.
+ * Under reduced motion items leave at once.
  */
 export function usePresence<T>(
   items: readonly T[],
   idOf: (item: T) => string,
 ): { entries: Presence<T>[]; done: (id: string) => void } {
+  const [first] = useState(() => new Set(items.map(idOf)))
   const [state, setState] = useState<{
     prev: readonly T[]
     leaving: { item: T; index: number }[]
@@ -211,9 +169,17 @@ export function usePresence<T>(
     return () => window.clearTimeout(timer)
   }, [pending])
 
-  const entries: Presence<T>[] = items.map((item) => ({ item, leaving: false }))
+  const entries: Presence<T>[] = items.map((item) => ({
+    item,
+    leaving: false,
+    late: !first.has(idOf(item)),
+  }))
   for (const l of [...leaving].sort((a, b) => a.index - b.index)) {
-    entries.splice(Math.min(l.index, entries.length), 0, { item: l.item, leaving: true })
+    entries.splice(Math.min(l.index, entries.length), 0, {
+      item: l.item,
+      leaving: true,
+      late: false,
+    })
   }
   return { entries, done }
 }

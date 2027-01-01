@@ -125,9 +125,13 @@ export function Rows({ quiet = null, children }: { quiet?: string | null; childr
   )
 }
 
-const TAGS = { li: m.li, section: m.section } as const
+// The height of a `tr` is its cells': it fades, and then the gap closes in one step.
+const TAGS = { li: m.li, section: m.section, div: m.div, tr: m.tr } as const
 
-/** One row of `Rows`, or a group of rows. On its way out nothing in it can be reached. */
+/**
+ * One row of `Rows`, or a group of rows. On its way out nothing in it can be reached. What
+ * gives it its height is inside it: a padding or a gap of its own would not close.
+ */
 export function Row({
   as = 'li',
   ...props

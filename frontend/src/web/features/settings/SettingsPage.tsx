@@ -56,6 +56,7 @@ import { Input } from '@/web/components/ui/input'
 import { SectionHeader } from '@/web/components/ui/section-header'
 import { useGlide } from '@/web/components/ui/use-glide'
 import { EmptyState, ErrorState, LoadingRegion, Skeleton } from '@/web/components/ui/states'
+import { useChanged } from '@/web/motion/motion-state'
 import { useRestartNotice } from './config-editor'
 import { useSettingsFields } from './fields'
 import { findSection, SETTINGS_GROUPS, SETTINGS_SECTIONS } from './registry'
@@ -602,6 +603,8 @@ function useFocusField() {
 /** `/settings` and `/settings/:section`: the hub (settings spec "Settings hub layout"). */
 export function SettingsPage() {
   const { section } = useParams()
+  // The first section comes in with the page.
+  const another = useChanged(section)
   useFocusField()
   const meta = section ? findSection(section) : null
   const Section = meta ? SECTION_COMPONENTS[meta.id] : null
@@ -632,7 +635,10 @@ export function SettingsPage() {
       >
         <div
           key={section ?? ''}
-          className="anim-fade-in mx-auto w-full max-w-[52rem] px-4 pt-4 pb-10 md:px-8 md:pt-8"
+          className={cn(
+            'mx-auto w-full max-w-[52rem] px-4 pt-4 pb-10 md:px-8 md:pt-8',
+            another && 'anim-fade-in',
+          )}
         >
           {section ? (
             <Link

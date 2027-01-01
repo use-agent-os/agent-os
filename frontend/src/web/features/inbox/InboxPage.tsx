@@ -77,7 +77,6 @@ import { TicketName, TO_TICKET } from '@/web/features/github/waiting'
 import {
   IconTile,
   PAGE_CLASS,
-  staggerStyle,
   usePresence,
   type OverviewTone,
   type Presence,
@@ -850,7 +849,7 @@ function IssueItem({
       {stepsOpen && issue.fixSteps.length > 0 ? (
         <ol
           aria-label={t('webPagesOverview.inboxFixSteps')}
-          className="anim-enter flex flex-col gap-3 rounded-control border border-border bg-surface-inset p-3 shadow-inset"
+          className="anim-fade-in flex flex-col gap-3 rounded-control border border-border bg-surface-inset p-3 shadow-inset"
         >
           {issue.fixSteps.map((step, i) => (
             <li key={`${i}:${step.label ?? ''}`} className="flex gap-2.5">
@@ -1034,7 +1033,7 @@ function ZeroState({
       aria-label={
         live ? t('webPagesOverview.inboxCaughtUp') : t('webPagesOverview.inboxEmptyUnknown')
       }
-      className="anim-enter flex flex-col items-center gap-5 px-4 pt-10 pb-6 text-center sm:pt-16"
+      className="anim-fade-in flex flex-col items-center gap-5 px-4 pt-10 pb-6 text-center sm:pt-16"
     >
       {live ? (
         <span aria-hidden className="ib-done">
@@ -1213,7 +1212,7 @@ export function InboxPage() {
         <ZeroState live={live} rechecking={rechecking} onRecheck={() => void recheck()} />
       ) : (
         <section aria-label={t('webPagesOverview.inboxList')} className="-mb-7 flex flex-col">
-          {groups.map((group, gi) => {
+          {groups.map((group) => {
             const count = group.entries
               .filter((e) => !e.leaving)
               .reduce((n, e) => n + e.item.members.length, 0)
@@ -1223,11 +1222,12 @@ export function InboxPage() {
             return (
               <div
                 key={group.kind}
-                className="ib-presence"
-                data-leaving={leaving || undefined}
+                className={cn(
+                  'ib-presence',
+                  leaving ? 'anim-leave' : group.entries.every((e) => e.late) && 'anim-fade-in',
+                )}
                 aria-hidden={leaving || undefined}
                 inert={leaving}
-                style={staggerStyle(gi)}
               >
                 <section
                   aria-labelledby={`inbox-group-${group.kind}`}
@@ -1262,21 +1262,22 @@ export function InboxPage() {
                   </header>
                   <div className="ib-list">
                     {group.entries.map((entry) => {
-                      const { item, leaving } = entry
+                      const { item, leaving, late } = entry
                       const index = leaving ? -1 : shown++
                       return (
-                        // One wrapper per row: it fades in, and when the item is
-                        // resolved it fades where it stands before it is gone.
+                        // One wrapper per row: one that comes later fades in, and a
+                        // resolved one fades where it stands before it is gone.
                         <div
                           key={item.id}
-                          className="ib-presence"
-                          data-leaving={leaving || undefined}
+                          className={cn(
+                            'ib-presence',
+                            leaving ? 'anim-leave' : late && 'anim-fade-in',
+                          )}
                           aria-hidden={leaving || undefined}
                           inert={leaving}
                           onAnimationEnd={(e) => {
                             if (leaving && e.target === e.currentTarget) done(item.id)
                           }}
-                          style={staggerStyle(gi + Math.max(index, 0))}
                         >
                           <div>{renderItem(item, !leaving && isOpen(entry, index))}</div>
                         </div>

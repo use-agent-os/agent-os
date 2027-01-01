@@ -1,4 +1,4 @@
-import { createContext, use, useLayoutEffect, useRef, type RefObject } from 'react'
+import { createContext, use, useLayoutEffect, useRef, useState, type RefObject } from 'react'
 
 export type Loaded = typeof import('./features')
 
@@ -35,4 +35,15 @@ export function useEntrance(
     const el = typeof target === 'string' ? document.getElementById(target) : target.current
     if (el && !reduced) loaded?.play(el, what)
   }, [there, loaded, reduced, target, what])
+}
+
+/**
+ * Whether it changed since it was first drawn. What is there when a page opens comes in
+ * with the page; only what follows has an entrance of its own.
+ */
+export function useChanged(value: unknown): boolean {
+  const [first] = useState(value)
+  const [changed, setChanged] = useState(false)
+  if (!changed && value !== first) setChanged(true)
+  return changed || value !== first
 }

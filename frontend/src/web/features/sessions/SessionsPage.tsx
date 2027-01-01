@@ -69,6 +69,7 @@ import {
   DropdownMenuTrigger,
 } from '@/web/components/ui/dropdown-menu'
 import { EmptyState, ErrorState, LoadingRegion, Skeleton } from '@/web/components/ui/states'
+import { Row, Rows } from '@/web/motion/Rows'
 import {
   useAgents,
   useSessionsList,
@@ -90,7 +91,6 @@ import { hueOf } from './hue'
 import { FilterMenu, type FilterOption } from './FilterMenu'
 import { NewSessionDialog } from './session-dialogs'
 import { sessionsTotal, type SessionsTotal } from './sessions-total'
-import { useArrival, useFreshKeys } from './use-arrival'
 import '@/web/styles/page-sessions.css'
 
 // `/sessions` (task 8.2): every session in one refined list, on
@@ -178,14 +178,6 @@ export function SessionsPage() {
   const allVisibleSelected = selectable.length > 0 && selectable.every((r) => selected.has(r.key))
   const someVisibleSelected = !allVisibleSelected && selectable.some((r) => selected.has(r.key))
   const filtersActive = !!search.trim() || activeAgent !== ALL || statusFilter !== ALL
-  // Rows rise in once, when the list first arrives; never on a refetch. A
-  // row that shows up later (created, moved in) rises in on its own.
-  const arriving = useArrival(!sessions.isPending)
-  const fresh = useFreshKeys(
-    useMemo(() => rows.map((r) => r.key), [rows]),
-    !arriving,
-  )
-
   const toggle = (key: string, on: boolean) =>
     setSelected((prev) => {
       const next = new Set(prev)
@@ -484,20 +476,30 @@ export function SessionsPage() {
                   </th>
                 </tr>
               </thead>
-              <tbody className={cn(arriving && 'anim-stagger')}>
-                {visible.map((row) => (
-                  <SessionTableRow
-                    key={row.key}
-                    row={row}
-                    fresh={fresh.has(row.key)}
-                    selected={selected.has(row.key)}
-                    onSelect={(on) => toggle(row.key, on)}
-                    agentsById={agentsById}
-                    agentsLoaded={agents.isSuccess}
-                    act={act}
-                    onDelete={() => setConfirm({ keys: [row.key] })}
-                  />
-                ))}
+              <tbody>
+                <Rows
+                  quiet={JSON.stringify([
+                    sortCol,
+                    sortAsc,
+                    search,
+                    agentFilter,
+                    statusFilter,
+                    limit,
+                  ])}
+                >
+                  {visible.map((row) => (
+                    <SessionTableRow
+                      key={row.key}
+                      row={row}
+                      selected={selected.has(row.key)}
+                      onSelect={(on) => toggle(row.key, on)}
+                      agentsById={agentsById}
+                      agentsLoaded={agents.isSuccess}
+                      act={act}
+                      onDelete={() => setConfirm({ keys: [row.key] })}
+                    />
+                  ))}
+                </Rows>
               </tbody>
             </table>
             {filtered.length > visible.length ? (
@@ -518,7 +520,7 @@ export function SessionsPage() {
           <div
             role="region"
             aria-label={t('webPagesWork.bulkRegion')}
-            className="sx-bulk anim-enter"
+            className="sx-bulk anim-fade-in"
           >
             <span className="flex min-w-0 items-center gap-1 max-sm:w-full">
               <Button
@@ -717,7 +719,7 @@ const GHOSTS = [
 function SessionsEmpty({ action }: { action: ReactNode }) {
   const titleId = useId()
   return (
-    <section aria-labelledby={titleId} className="sx-empty anim-enter">
+    <section aria-labelledby={titleId} className="sx-empty">
       <div aria-hidden className="sx-ghost">
         {GHOSTS.map((g) => (
           <div key={g.hue} className="sx-ghost-row">
@@ -872,7 +874,6 @@ function SessionTile({ row, live }: { row: SessionRow; live: boolean }) {
 
 function SessionTableRow({
   row,
-  fresh,
   selected,
   onSelect,
   agentsById,
@@ -881,7 +882,6 @@ function SessionTableRow({
   onDelete,
 }: {
   row: SessionRow
-  fresh: boolean
   selected: boolean
   onSelect: (on: boolean) => void
   agentsById: Map<string, { id: string; name: string }>
@@ -948,10 +948,11 @@ function SessionTableRow({
   }
 
   return (
-    <tr
+    <Row
+      as="tr"
       data-session-key={row.key}
       data-selected={selected || undefined}
-      className={cn('sx-row', fresh && 'anim-enter')}
+      className="sx-row"
     >
       <td data-col="check">
         {row.provisional ? null : (
@@ -1127,6 +1128,6 @@ function SessionTableRow({
           </DropdownMenu>
         )}
       </td>
-    </tr>
+    </Row>
   )
 }
