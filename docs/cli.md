@@ -890,13 +890,15 @@ For security, interactive approvals are:
   `setup_approvers` may decide; with none configured the prompt carries no buttons and says to
   approve in the console.
 - **What it shows (exec approvals)**: the tool's name and the command, both as code that they cannot
-  close, so nothing an agent writes there reads as AgentOS's own words, a link or a mention. A
-  character that would be drawn as nothing, or as a space it is not, is written as a code: `\r` for a
-  carriage return, `\u202e` for a direction mark, `\xa0` for a no-break space. That includes the
-  joiners that Persian and Hindi use between letters, and those inside an emoji: `❤️` is shown as
-  `❤\ufe0f`. On Telegram, and in email, backticks are shown as they are; on Slack, Discord and
-  Teams three or more in a row are written as `\x60` each, because they would end the code block. A
-  message with such a code says so.
+  close, so nothing an agent writes there reads as AgentOS's own words, a link or a mention. These are
+  written as codes: control, format, unassigned and private characters (`\r` for a carriage return,
+  `\u202e` for a direction mark), every space but the ordinary one (`\xa0` for a no-break space), and
+  the characters that Unicode defines as blank or that are known to be drawn as nothing. That includes
+  the joiners that Persian and Hindi use between letters, the signs that stack Khmer and Burmese
+  letters, and the selectors and joiners inside an emoji: `❤️` is shown as `❤\ufe0f`. How any other
+  character looks depends on the font of the chat app. On Telegram, and in email, backticks are shown
+  as they are; on Slack, Discord and Teams three or more in a row are written as `\x60` each, because
+  they would end the code block. A message with such a code says so.
 - **Long commands (exec approvals)**: a command that does not fit in one message comes in up to eight
   parts, with the buttons under the last. Each part names the approval by a short id and its number,
   and says so when it continues the same line. Two prompts in one chat never mix their parts. A

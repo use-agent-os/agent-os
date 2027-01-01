@@ -42,8 +42,8 @@ _NAME_UNITS = 400
 
 _BACKTICK = "\\x60"
 _CODES_NOTE = (
-    "Hidden characters, and backticks that would end the code block, are shown as codes "
-    "(\\x60 is a backtick)."
+    "Codes such as \\x60 (a backtick) stand for hidden characters, and for backticks that would "
+    "end the code block."
 )
 _ESCAPED_WIDTH = {"&": 5, "<": 4, ">": 4, '"': 6, "'": 6}
 
@@ -83,15 +83,18 @@ def _pieces(units: list[str], room: int) -> list[tuple[int, int]]:
     At most one part more than :data:`MAX_PARTS`, which says that they are too many.
     """
     pieces: list[tuple[int, int]] = []
+    # Line breaks that end the command are shown with its last character, if they fit.
     last = next((at for at in range(len(units) - 1, -1, -1) if units[at] != "\n"), 0)
+    together = _width("".join(units[last:])) <= room
     start = 0
     while (end := _fits(units, start, room)) < len(units) and len(pieces) < MAX_PARTS:
-        # Line breaks that end the command are shown with its last character, not alone.
-        if last > start:
+        if together and start < last:
             end = min(end, last)
         half = start + (end - start) // 2
-        # The line break itself is not shown, so it may be the one that no longer fits.
-        cut = next((at for at in range(end + 1, half, -1) if units[at - 1] == "\n"), end)
+        # The line break itself is not shown, so it may be the one that no longer fits,
+        # but the one that ends the command has to be.
+        edge = min(end + 1, len(units) - 1)
+        cut = next((at for at in range(edge, half, -1) if units[at - 1] == "\n"), end)
         pieces.append((start, cut))
         start = cut
     return [*pieces, (start, end)]

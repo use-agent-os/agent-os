@@ -11,7 +11,7 @@ very surfaces an approval is decided from (WAL-13).
   symbols and names): controls are dropped, whitespace collapses to one
   space. Every client then shows the same, plain text.
 * :func:`shown_units` / :func:`shown` are for a command or a name on an approval
-  prompt: whatever would be drawn as nothing, or as an ordinary space, is a code.
+  prompt: characters that are invisible or blank by definition are shown as codes.
 * :func:`quoted` is for an agent's text inside a sentence of the gateway's,
   on an approval prompt: in quotes the text cannot close.
 * :func:`terminal_text` / :func:`display_safe` are for a terminal sink:
@@ -50,14 +50,24 @@ def terminal_text(value: Any, *, keep_newlines: bool = False) -> str:
     return pattern.sub(_visible, text)
 
 
-#: Categories that are drawn as nothing or change how the rest is drawn: controls,
-#: format characters, separators, private use, surrogates and unassigned.
+#: Categories without a picture of their own, or that change how the rest is drawn:
+#: controls, format characters, separators, private use, surrogates and unassigned.
 HIDDEN_CATEGORIES = frozenset({"Cc", "Cf", "Zl", "Zp", "Co", "Cs", "Cn"})
-#: Letters, marks and symbols that are drawn as nothing: joiners, fillers, the blank
-#: Braille cell, notehead and hieroglyphs, and the variation selectors.
+#: Letters, marks and symbols that Unicode defines as blank, or as drawn only through
+#: what they do to their neighbours, and U+FFFC, which common fonts leave empty. What
+#: any other character looks like is up to the font.
 _BLANK = re.compile(
-    "[\u034f\u115f\u1160\u17b4\u17b5\u180b-\u180f\u2800\u3164\uffa0\ufe00-\ufe0f"
-    "\U00013441\U00013442\U0001d159\U000e0100-\U000e01ef]"
+    "["
+    # fillers, the inherent vowels of Khmer, blank signs and variation selectors
+    "\u034f\u115f\u1160\u17b4\u17b5\u180b-\u180f\u2800\u3164\ufe00-\ufe0f\uffa0\ufffc"
+    "\U00013441\U00013442\U00016fe4\U0001d159\U000e0100-\U000e01ef"
+    # joiners and stackers of letters (Indic_Syllabic_Category Invisible_Stacker and
+    # Number_Joiner, and the Tifinagh joiner)
+    "\u1039\u17d2\u1a60\u1bab\u2d7f\uaaf6\U00010a3f\U0001107f\U00011133\U000113d0"
+    "\U0001193e\U00011a47\U00011a99\U00011d45\U00011d97\U00011f42"
+    # signs that only turn, fill or thicken the one beside them
+    "\U00013440\U0001bc9d\U0001da9b-\U0001da9f\U0001daa1-\U0001daaf"
+    "]"
 )
 
 
@@ -74,8 +84,9 @@ def _hidden(char: str) -> bool:
 def shown_units(text: str) -> list[str]:
     """Each character of *text* as an approval prompt shows it.
 
-    A character that is drawn as nothing, or as a space it is not, becomes a code
-    such as ``\\u202e``, inside an emoji too. Line breaks and tabs stay.
+    :data:`HIDDEN_CATEGORIES`, every space but the ordinary one and :data:`_BLANK`
+    become codes such as ``\\u202e``, inside an emoji too. Line breaks and tabs stay.
+    A font can still draw some other character as nothing.
     """
     return [
         char.encode("unicode_escape").decode("ascii")

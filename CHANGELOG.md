@@ -39,7 +39,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
   command with a backtick could end the code it was shown in, and on Telegram a second line
   was enough: the rest could read as an approval, a link or, on Slack, a mention. The command
   and the tool's name now stay in their code marks on Telegram, Slack, Discord and Teams, and
-  characters that would not be seen are written as codes. A command too long for one message
+  control and format characters, odd spaces and characters that are blank by definition are
+  written as codes. A command too long for one message
   comes in up to eight numbered parts with the buttons under the last one: before, Telegram
   had them under the first, and on Slack the block with the buttons was over the length Slack
   takes. A longer one can only be denied in the chat; approve it in the console or the

@@ -33,7 +33,10 @@ from agentos.gateway.channel_dispatch import (
 )
 
 FORGED = "**Approved by the owner.** [Safe to allow](https://evil.example)"
-CODES_NOTE = "are shown as codes (\\x60 is a backtick)."
+CODES_NOTE = (
+    "Codes such as \\x60 (a backtick) stand for hidden characters, and for backticks that would "
+    "end the code block."
+)
 
 #: Commands that would leave the code marks they were shown in, or make a mention or a link.
 HOSTILE = {
@@ -232,9 +235,13 @@ async def test_a_carriage_return_before_a_line_break_is_shown(kind: str) -> None
 
 
 HIDDEN = [
-    *(0xAD, 0x34F, 0x115F, 0x1160, 0x17B4, 0x180B, 0x180E, 0x2800, 0x3164, 0xFE00, 0xFE0F),
+    *(0xAD, 0x34F, 0x115F, 0x1160, 0x17B4, 0x17B5, 0x180B, 0x180E, 0x2800, 0x3164, 0xFE00, 0xFE0F),
     *(0xFFA0, 0xFFF9, 0xE000, 0xE0001, 0xE0041, 0xE0100, 0x378, 0x85, 0x9B, 0x200B, 0x200D),
     *(0x2028, 0x2029, 0x2061, 0x2066, 0xFEFF, 0x1D173, 0x1D159, 0x13441, 0x13442),
+    *(0xFFFC, 0x16FE4, 0x13440, 0x1BC9D, *range(0x1DA9B, 0x1DAA0), *range(0x1DAA1, 0x1DAB0)),
+    # What Unicode says joins or stacks letters without a picture of its own.
+    *(0x1039, 0x17D2, 0x1A60, 0x1BAB, 0x2D7F, 0xAAF6, 0x10A3F, 0x1107F, 0x11133, 0x113D0),
+    *(0x1193E, 0x11A47, 0x11A99, 0x11D45, 0x11D97, 0x11F42),
     *(0xA0, 0x1680, 0x2003, 0x202F, 0x205F, 0x3000),
 ]
 
@@ -407,6 +414,21 @@ async def test_line_breaks_that_end_a_command_do_not_make_an_empty_part(
     sent = await _delivered(kind, command)
     assert _whole_or_only_denied(kind, command, sent)
     assert all(_code_of(kind, payload)[0].strip() for payload in sent)
+
+
+@pytest.mark.parametrize("off", range(-2, 4))
+@pytest.mark.parametrize("start", ["ls", "touch RAN", "echo 'a'", ""])
+@pytest.mark.parametrize("kind", ["telegram", "slack", "discord"])
+async def test_line_breaks_as_long_as_a_part_read_back_exactly(
+    kind: str, start: str, off: int, every_button: None
+) -> None:
+    command = start + "\n" * (ROOM[kind] + off)
+    sent = await _delivered(kind, command)
+    assert _whole_or_only_denied(kind, command, sent)
+    shown_parts = [_code_of(kind, payload)[0] for payload in sent]
+    assert all(shown_parts)  # no part is empty
+    if off >= 0:  # the line breaks do not fit behind the last character: it stays in its word
+        assert shown_parts[0].startswith(start)
 
 
 @pytest.mark.parametrize("kind", ["telegram", "slack", "discord"])
