@@ -171,6 +171,13 @@ class MemorySyncManager:
         initial_failures = await self._do_file_sync()
         if initial_failures:
             self._requeue(initial_failures, reason="initial")
+        # A note deleted while nothing ran is no difference to the watcher
+        # either: only the index still knows it.
+        orphans = await self._indexed_notes_without_file()
+        if orphans:
+            orphan_failures = await self._do_file_sync(changes=set(), deletes=orphans)
+            if orphan_failures:
+                self._requeue(orphan_failures, reason="initial")
         await self._do_session_sync(reason="initial")
         # 3. Now start background loops.
         self._poll_task = asyncio.create_task(self._poll_loop())
@@ -330,6 +337,27 @@ class MemorySyncManager:
                         continue
         return result
 
+    async def _indexed_notes_without_file(self) -> set[str]:
+        """Indexed memory notes whose file is gone.
+
+        Notes only: a document ingested by an older version may have no file
+        here, and the session indexer drops its own stale documents.
+        """
+        list_paths = getattr(self._store, "list_paths", None)
+        if not callable(list_paths):
+            return set()
+        try:
+            indexed = await list_paths(source=MemorySource.memory)
+        except Exception:
+            logger.warning("sync_manager.list_paths_failed", exc_info=True)
+            return set()
+        unseen = [path for path in indexed if path not in self._mtimes]
+
+        def _gone() -> set[str]:
+            return {path for path in unseen if not (self._workspace_dir / path).is_file()}
+
+        return await asyncio.to_thread(_gone) if unseen else set()
+
     async def _do_file_sync(
         self,
         *,
@@ -358,7 +386,7 @@ class MemorySyncManager:
 
             for path, mtime in current.items():
                 old_mtime = self._mtimes.get(path)
-                if force or old_mtime is None or mtime > old_mtime:
+                if force or mtime != old_mtime:
                     changes.add(path)
 
             for path in set(self._mtimes) - set(current):
@@ -466,7 +494,9 @@ class MemorySyncManager:
 
                 for path, mtime in current.items():
                     old = self._mtimes.get(path)
-                    if old is None or mtime > old:
+                    # Any other time, not only a newer one: a restored backup
+                    # keeps the time it had.
+                    if mtime != old:
                         self._pending_changes.add(path)
                         self._last_change_time = now
 
