@@ -19,6 +19,7 @@ import {
   useState,
   type DragEvent,
   type KeyboardEvent,
+  type MouseEvent,
   type ReactNode,
 } from 'react'
 import { Link, useHref, useLocation, useNavigate } from 'react-router'
@@ -69,10 +70,12 @@ import {
 import { Input } from '@/web/components/ui/input'
 import { EmptyState, ErrorState, LoadingRegion, Skeleton } from '@/web/components/ui/states'
 import { Row, Rows } from '@/web/motion/Rows'
+import { AgentFilter } from './AgentFilter'
 import { ChannelIcon } from './channel-icon'
 import { exportSessionMarkdown } from './session-actions'
 import { SESSIONS_QUERY_KEY, useSessionsList, type SessionsListData } from './session-data'
 import {
+  NO_FILTERS,
   PINS_KEY,
   groupSessions,
   hasActiveFilters,
@@ -250,7 +253,7 @@ export function SessionList({ phone = false }: { phone?: boolean }) {
   const sessions = useSessionsList()
   const filters = useShell((s) => s.filters)
   const setFilters = useShell((s) => s.setFilters)
-  const clearFilters = useShell((s) => s.clearFilters)
+  const field = useRef<HTMLInputElement>(null)
   const [pinOrder, setPins] = usePins()
   const { pathname } = useLocation()
   const { onChoose } = usePhonePage()
@@ -276,6 +279,12 @@ export function SessionList({ phone = false }: { phone?: boolean }) {
         : [],
     [tree, currentKey],
   )
+
+  // What was pressed is gone with its filter: a keyboard goes on in the field.
+  const clear = (e: MouseEvent, patch: Partial<SessionFilters> = NO_FILTERS) => {
+    setFilters(patch)
+    if (e.detail === 0) field.current?.focus()
+  }
 
   // What a parent closed by hand under a filter is closed for: that filter.
   const reveal = active ? JSON.stringify(filters) : null
@@ -308,19 +317,23 @@ export function SessionList({ phone = false }: { phone?: boolean }) {
             {t('webShell.sessionsAll')}
           </Link>
         </div>
-        <label className="block">
-          <span className="sr-only">{t('webShell.sessionsFilter')}</span>
-          <Input
-            type="search"
-            size="sm"
-            icon={<Search />}
-            value={filters.text}
-            onChange={(e) => setFilters({ text: e.target.value })}
-            placeholder={t('webShell.sessionsFilter')}
-            className="session-filter touch:h-11"
-          />
-        </label>
-        {active ? <ActiveFilters filters={filters} onClear={clearFilters} /> : null}
+        <div className="flex items-center gap-2">
+          <label className="block min-w-0 flex-1">
+            <span className="sr-only">{t('webShell.sessionsFilter')}</span>
+            <Input
+              ref={field}
+              type="search"
+              size="sm"
+              icon={<Search />}
+              value={filters.text}
+              onChange={(e) => setFilters({ text: e.target.value })}
+              placeholder={t('webShell.sessionsFilter')}
+              className="session-filter touch:h-11"
+            />
+          </label>
+          <AgentFilter field={field} />
+        </div>
+        {active ? <ActiveFilters filters={filters} onSet={clear} /> : null}
       </div>
 
       <div className="scroll-contained min-h-0 flex-1 px-2 pt-1">
@@ -344,7 +357,7 @@ export function SessionList({ phone = false }: { phone?: boolean }) {
               title={t('webShell.sessionsNoMatch')}
               description={<FilterSummary filters={filters} />}
               action={
-                <Button size="sm" variant="outline" onClick={clearFilters}>
+                <Button size="sm" variant="outline" onClick={(e) => clear(e)}>
                   {t('webShell.sessionsClearFilters')}
                 </Button>
               }
@@ -418,8 +431,13 @@ function filterChips(filters: SessionFilters) {
   return chips
 }
 
-function ActiveFilters({ filters, onClear }: { filters: SessionFilters; onClear: () => void }) {
-  const setFilters = useShell((s) => s.setFilters)
+function ActiveFilters({
+  filters,
+  onSet,
+}: {
+  filters: SessionFilters
+  onSet: (e: MouseEvent, patch?: Partial<SessionFilters>) => void
+}) {
   return (
     <div
       role="group"
@@ -430,14 +448,14 @@ function ActiveFilters({ filters, onClear }: { filters: SessionFilters; onClear:
         <button
           key={chip.key}
           type="button"
-          onClick={() => setFilters({ [chip.key]: chip.key === 'text' ? '' : null })}
-          className="press btn-soft target inline-flex items-center gap-1 rounded-full px-2.5 text-small"
+          onClick={(e) => onSet(e, { [chip.key]: NO_FILTERS[chip.key] })}
+          className="press btn-soft target inline-flex max-w-full items-center gap-1 rounded-full px-2.5 text-small"
         >
-          {chip.label}
-          <X className="size-3" aria-hidden />
+          <span className="truncate">{chip.label}</span>
+          <X className="size-3 shrink-0" aria-hidden />
         </button>
       ))}
-      <Button size="sm" variant="link" onClick={onClear} className="h-6 px-1">
+      <Button size="sm" variant="link" onClick={(e) => onSet(e)} className="h-6 px-1">
         {t('webShell.sessionsClearFilters')}
       </Button>
     </div>
