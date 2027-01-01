@@ -178,3 +178,65 @@ async def test_run_now_reports_no_handler_without_reserving_when_none_is_registe
         assert stored is not None
         assert not stored.reservation_token
         assert stored.status is JobStatus.PENDING
+
+
+def _one_shot(due_in: timedelta, *, delete_after_run: bool) -> CronJob:
+    job = _cron_job()
+    job.schedule_kind = ScheduleKind.AT
+    job.next_run_at = datetime.now(UTC) + due_in
+    job.cron_expr = job.next_run_at.isoformat()
+    job.delete_after_run = delete_after_run
+    return job
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("delete_after_run", [True, False])
+@pytest.mark.parametrize("error", [None, "boom", "401 invalid api key"])
+async def test_run_now_leaves_a_one_shot_job_its_own_time(
+    delete_after_run: bool, error: str | None
+) -> None:
+    async with JobStore(":memory:") as store:
+        job = _one_shot(timedelta(hours=3), delete_after_run=delete_after_run)
+        await store.save(job)
+        engine = SchedulerEngine(store)
+
+        async def handler(job: CronJob) -> str:
+            if error is not None:
+                raise RuntimeError(error)
+            return "ok"
+
+        engine._timer._handlers["agent_run"] = handler
+
+        for _ in range(4):  # past the number of failures that ends a one-shot job
+            result = await engine.run_job_now(_JOB_ID)
+            assert result.status is ManualRunStatus.ACCEPTED
+
+        stored = await store.get(_JOB_ID)
+        assert stored is not None
+        assert (stored.status, stored.enabled) == (JobStatus.PENDING, True)
+        assert stored.next_run_at == job.next_run_at
+        assert stored.backoff_until is None
+        assert not stored.reservation_token
+        assert stored.run_count == 4
+        assert (stored.last_error is None) is (error is None)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("delete_after_run", [True, False])
+async def test_run_now_on_a_one_shot_job_already_due_is_its_run(delete_after_run: bool) -> None:
+    async with JobStore(":memory:") as store:
+        await store.save(_one_shot(-timedelta(seconds=1), delete_after_run=delete_after_run))
+        engine = SchedulerEngine(store)
+
+        async def handler(job: CronJob) -> str:
+            return "ok"
+
+        engine._timer._handlers["agent_run"] = handler
+        await engine.run_job_now(_JOB_ID)
+
+        stored = await store.get(_JOB_ID)
+        if delete_after_run:
+            assert stored is None
+        else:
+            assert stored is not None
+            assert stored.status is JobStatus.DISABLED

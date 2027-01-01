@@ -778,6 +778,117 @@ mcp:
     assert transports["srv-two"] == "sse"
 
 
+def _migrate_mcp(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, config: str
+) -> tuple[dict, dict[str, dict]]:
+    import tomllib
+
+    source = _make_hermes_home_with_user_data(tmp_path)
+    (source / "config.yaml").write_text(config, encoding="utf-8")
+    home = tmp_path / "agentos-home"
+    monkeypatch.setenv("AGENTOS_STATE_DIR", str(home))
+    report = HermesMigrator(HermesMigrationOptions(source=source, apply=True)).migrate()
+    item = next(i for i in report["items"] if i["kind"] == "mcp-servers")
+    cfg = tomllib.loads((home / "config.toml").read_text(encoding="utf-8"))
+    return item, {s["name"]: s for s in cfg["mcp"]["servers"]}
+
+
+def test_mcp_servers_under_the_hermes_key_are_migrated(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # Hermes writes its servers under the top-level ``mcp_servers``, never
+    # under ``mcp.servers``, so a real home reported "no MCP servers found".
+    item, servers = _migrate_mcp(
+        tmp_path,
+        monkeypatch,
+        """mcp_servers:
+  time:
+    command: uvx
+    args: ["mcp-server-time"]
+  notion:
+    url: https://mcp.notion.example/mcp
+    auth: oauth
+  old:
+    url: https://old.example/sse
+    transport: sse
+    headers:
+      X-Team: blue
+""",
+    )
+
+    assert item["status"] == "migrated"
+    assert item["details"]["added"] == ["time", "notion", "old"]
+    assert servers["time"]["transport"] == "stdio"
+    assert servers["time"]["args"] == ["mcp-server-time"]
+    assert servers["notion"]["transport"] == "streamable_http"
+    assert servers["notion"]["oauth"] is True
+    assert servers["old"]["transport"] == "sse"
+    assert servers["old"]["headers"] == {"X-Team": "blue"}
+
+
+def test_mcp_server_limits_come_along(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    # A server switched off in Hermes must not start here, and a tool it kept
+    # away from the agent must not show up.
+    item, servers = _migrate_mcp(
+        tmp_path,
+        monkeypatch,
+        """mcp_servers:
+  parked:
+    command: node
+    enabled: false
+  github:
+    command: npx
+    timeout: 90
+    connect_timeout: 20
+    idle_timeout_seconds: 5
+    env:
+      TOKEN: "${GITHUB_TOKEN}"
+    tools:
+      include: [create_issue]
+      exclude: [create_issue, delete_issue]
+  stripe:
+    command: npx
+    tools:
+      exclude: delete_customer
+  stranger:
+    command: node
+    trust: untrusted
+""",
+    )
+
+    assert servers["parked"]["enabled"] is False
+    github = servers["github"]
+    assert github["tool_timeout_seconds"] == 90
+    assert github["connect_timeout_seconds"] == 20
+    assert github["tool_filter"] == {"include": ["create_issue"], "exclude": []}
+    assert servers["stripe"]["tool_filter"] == {"include": [], "exclude": ["delete_customer"]}
+    assert item["details"]["unsupported_fields"] == {"github": ["idle_timeout_seconds"]}
+    references, untrusted = item["details"]["manual_steps"]
+    assert references.endswith("for: github.")
+    assert servers["stranger"]["enabled"] is False
+    assert untrusted.endswith("switched off: stranger.")
+
+
+def test_mcp_server_with_unquoted_yaml_numbers_does_not_abort(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _, servers = _migrate_mcp(
+        tmp_path,
+        monkeypatch,
+        """mcp_servers:
+  local:
+    command: node
+    args: [server.js, --port, 8080]
+    env:
+      PORT: 8080
+      EMPTY:
+""",
+    )
+
+    assert servers["local"]["args"] == ["server.js", "--port", "8080"]
+    assert servers["local"]["env"] == {"PORT": "8080"}
+
+
 def test_mcp_servers_malformed_entries_are_reported_as_dropped(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
