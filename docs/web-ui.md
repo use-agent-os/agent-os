@@ -167,8 +167,10 @@ non-root mounts such as `/console/` work without rebuilding. Root, `/api`, and
   colours draw that of boxes, wells and fields. What is a box itself and has the focus
   shows the ring.
   All of it is in `styles/base.css` and `styles/tokens.css`; `styles/boxes.test.ts`
-  fails when a stylesheet or the classes of one element give an edge to a surface, or a
-  stylesheet a shadow, and names who may; `styles/tokens.test.ts` holds the contrast.
+  fails when a stylesheet or the classes of one element give an edge to a surface (what
+  stands beside `box` or `well` in the markup, or has a ground of theirs), or a stylesheet
+  draws a shadow that is not inset, and names who may; `styles/tokens.test.ts` holds the
+  contrast.
   Only what floats over the page (menus, dialogs, toasts, the approval tray, the side
   panel when it lies over the conversation) has a shadow.
   The chat is made of the same boxes and wells. In a conversation the boxes have a
