@@ -24,7 +24,7 @@ const ASK: HarnessAsk = {
   batches: 1,
 }
 
-it('does not submit on the Enter that accepts an input method word', async () => {
+function show() {
   const onSubmit = vi.fn()
   const hand = pressClock()
   render(
@@ -38,7 +38,11 @@ it('does not submit on the Enter that accepts an input method word', async () =>
       onSubmit={onSubmit}
     />,
   )
-  const box = screen.getByRole('textbox', { name: 'Name' })
+  return { onSubmit, hand, box: screen.getByRole('textbox', { name: 'Name' }) }
+}
+
+it('does not submit on the Enter that accepts an input method word', async () => {
+  const { onSubmit, hand, box } = show()
   hand.pause()
   await userEvent.click(box)
   hand.pause()
@@ -46,4 +50,26 @@ it('does not submit on the Enter that accepts an input method word', async () =>
   expect(onSubmit).not.toHaveBeenCalled()
   fireEvent.keyDown(box, { key: 'Enter' })
   expect(onSubmit).toHaveBeenCalledOnce()
+})
+
+it('submits what has been typed with one Enter, not with a held one or the next', () => {
+  const { onSubmit, hand, box } = show()
+  hand.pause()
+  fireEvent.input(box, { target: { value: 'ok' } })
+  fireEvent.keyDown(box, { key: 'Enter' })
+  expect(onSubmit).toHaveBeenCalledOnce()
+  hand.pass(100)
+  fireEvent.keyDown(box, { key: 'Enter' })
+  expect(onSubmit).toHaveBeenCalledOnce()
+  fireEvent.input(box, { target: { value: 'okay' } })
+  fireEvent.keyDown(box, { key: 'Enter', repeat: true })
+  expect(onSubmit).toHaveBeenCalledOnce()
+})
+
+it('does not take a space for something typed', () => {
+  const { onSubmit, hand, box } = show()
+  hand.pause()
+  fireEvent.input(box, { target: { value: ' ' }, data: ' ' })
+  fireEvent.keyDown(box, { key: 'Enter' })
+  expect(onSubmit).not.toHaveBeenCalled()
 })

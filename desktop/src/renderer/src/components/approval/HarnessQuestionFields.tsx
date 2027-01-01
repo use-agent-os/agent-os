@@ -1,3 +1,4 @@
+import { useRef } from 'react'
 import {
   togglePick,
   withHarnessAnswer,
@@ -8,6 +9,7 @@ import {
 } from '@/services/harness-question'
 import { answerField, enterAnswers } from '@/lib/answer-press'
 import { t } from '~/i18n'
+import { useStood } from '~/lib/use-stood'
 
 function problemText(problem: HarnessProblem | undefined): string {
   if (problem === 'number') return t('approval.question.notNumber')
@@ -33,6 +35,8 @@ function QuestionField({
   onSubmit: () => void
 }) {
   const value = answers[question.id]
+  const typed = useRef(false)
+  const stood = useStood(question.id)
   const name = `${formId}-${question.id}`
   const set = (next: HarnessAnswers[string]) =>
     onChange(withHarnessAnswer(answers, question.id, next))
@@ -112,12 +116,19 @@ function QuestionField({
         aria-invalid={hint ? true : undefined}
         aria-describedby={hintId}
         value={typeof value === 'string' ? value : ''}
-        onChange={(e) => set(e.target.value)}
+        onChange={(e) => {
+          if (e.target.value.trim()) typed.current = true
+          set(e.target.value)
+        }}
         onKeyDown={(e) => {
           // Enter that accepts an input method's word is not the answer yet.
           if (e.nativeEvent.isComposing || e.keyCode === 229) return
-          // Nor one that was on its way when the question came (lib/answer-press.ts).
-          if (enterAnswers(e)) onSubmit()
+          if (e.key !== 'Enter') return
+          // Nor one that was on its way when the question came (lib/answer-press.ts). Who
+          // has typed means this field, though it may just have moved: for one Enter.
+          const meant = typed.current && !e.repeat && stood()
+          typed.current = false
+          if (meant || enterAnswers(e)) onSubmit()
         }}
       />
       {hint ? (

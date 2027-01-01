@@ -645,6 +645,25 @@ describe('a question with a field', () => {
     expect(answers()).toEqual([['one', { content: { name: 'ok' } }]])
   })
 
+  it('sends what has been typed though the field has just moved, but not at once when it came', async () => {
+    let y = 0
+    vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockImplementation(
+      () => new DOMRect(0, y, 200, 24),
+    )
+    answering(asks)
+    const hand = pressClock()
+    show(<ApprovalDialog />)
+    const user = userEvent.setup()
+    hand.pass(300)
+    await user.keyboard('ok{Enter}')
+    expect(answers()).toEqual([])
+    hand.pass(300)
+    y = 40
+    await user.keyboard('!{Enter}')
+    expect(answers()).toEqual([['one', { content: { name: 'ok!' } }]])
+    vi.restoreAllMocks()
+  })
+
   it('leaves nothing for the next one, not the focus and not the text', async () => {
     answering(asks)
     const hand = pressClock()
