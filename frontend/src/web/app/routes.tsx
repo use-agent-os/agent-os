@@ -4,7 +4,7 @@ import type { MessageKey } from '@/i18n'
 import '@/i18n/en/webShell'
 import { useEntrance } from '@/web/motion/motion-state'
 import { LEGACY_PAGE_PATHS, LEGACY_SETTINGS_PATHS, legacyRedirect } from './legacy-redirect'
-import { useRouteHandle } from '@/web/shell/use-destination'
+import { useCreated, useRouteHandle } from '@/web/shell/use-destination'
 import { NotFound, RoutePending } from './fallbacks'
 import { RouteErrorBoundary } from './RouteErrorBoundary'
 
@@ -89,7 +89,7 @@ const ChatIndex = lazy(async () => ({
 
 /** Beside the page inside its Suspense: there when the page is, not while it loads. */
 function PageEntrance() {
-  useEntrance('page', 'main-content')
+  useEntrance('page', 'main-content', !useCreated())
   return null
 }
 

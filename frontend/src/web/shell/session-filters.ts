@@ -1,6 +1,7 @@
 /** Sessions-list filter state, kept apart so the eager shell store stays small. */
 export interface SessionFilters {
   text: string
+  /** Also the agent New session preselects. */
   agent: string | null
 }
 

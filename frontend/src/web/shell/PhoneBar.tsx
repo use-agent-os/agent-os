@@ -16,7 +16,7 @@ function BarButton({
 }: { label: string } & ComponentProps<typeof Button>) {
   return (
     <Button variant="ghost" size="icon" aria-label={label} className="rail-item" {...props}>
-      {props['aria-current'] ? <RailMark /> : null}
+      {props['aria-current'] ? <RailMark of="phone-bar" /> : null}
       {children}
     </Button>
   )
@@ -46,6 +46,7 @@ export function PhoneBar({ hidden }: { hidden: boolean }) {
     onClick: () => toggle(id),
   })
   const link = (path: string) => ({
+    menu: 'phone-bar' as const,
     current: here === path,
     replace: page !== null,
     onClick: (event: MouseEvent) => onChoose(event, path),

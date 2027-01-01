@@ -137,7 +137,7 @@ export function CommandPalette({
     sessionKey: currentKey,
     sessionRunning: currentRow ? sessionIsRunning(currentRow) : false,
     newSession: () => {
-      const agent = useShell.getState().activeAgent
+      const agent = useShell.getState().filters.agent
       navigate(agent ? `/new?agent=${encodeURIComponent(agent)}` : '/new')
     },
     canSwitchAgent: pathname.startsWith('/chat/') || pathname === '/new',

@@ -7,6 +7,7 @@ import { ErrorState } from '@/web/components/ui/states'
 import { useAgents } from '@/web/shell/session-data'
 import { useEntrance } from '@/web/motion/motion-state'
 import { agentOfSessionKey } from '@/web/shell/session-url'
+import { useCreated } from '@/web/shell/use-destination'
 import { EmptyConversation } from '../ChatStage'
 import type { TranscriptState, Turn } from '../model/types'
 import { AgentNameContext, ChatActionsContext } from './context'
@@ -69,8 +70,10 @@ export function TranscriptView(props: TranscriptViewProps) {
     [followRef],
   )
 
-  // A chat that opens: its conversation comes in as one, once it is there.
-  useEntrance('transcript', scroller, !loading)
+  // A chat that opens: its conversation comes in as one, once it is there. Not one that
+  // New session just made: its first message goes on from there.
+  const created = useCreated()
+  useEntrance('transcript', scroller, !loading && !created)
 
   useEffect(() => {
     if (followSignal > 0) resume()

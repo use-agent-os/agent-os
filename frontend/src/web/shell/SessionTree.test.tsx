@@ -1,6 +1,6 @@
 import '@/test/web'
 import { readFileSync } from 'node:fs'
-import { act, render, screen, waitFor, within } from '@testing-library/react'
+import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { MemoryRouter } from 'react-router'
 import { beforeEach, describe, expect, it } from 'vitest'
@@ -518,5 +518,44 @@ describe('Session tree: the shared state glyphs', () => {
     ).toBeInTheDocument()
     const quiet = screen.getByRole('link', { name: /quiet/ })
     expect(within(quiet.closest('li')!).queryByRole('img', { name: 'Needs you' })).toBeNull()
+  })
+})
+
+describe('dragging a pin', () => {
+  /** A drag from one element onto another, as the browser tells of it. */
+  function drag(from: Element, onto: Element) {
+    const data = new Map<string, string>()
+    const dataTransfer = {
+      setData: (type: string, value: string) => data.set(type, value),
+      getData: (type: string) => data.get(type) ?? '',
+      get types() {
+        return [...data.keys()]
+      },
+    }
+    fireEvent.dragStart(from, { dataTransfer })
+    // Where nothing takes it, the browser drops nothing.
+    if (!fireEvent.dragOver(onto, { dataTransfer })) fireEvent.drop(onto, { dataTransfer })
+  }
+  const LAST = 'agent:main:webchat:last'
+  const pinned = (at: number) => ({ pinned: true, pinned_at: at, updated_at: NOW - at })
+  const pins = () =>
+    [...document.querySelectorAll('section:first-of-type > ul > li')].map((li) =>
+      li.getAttribute('data-session-key'),
+    )
+
+  it('puts it in the place of the pin it is dropped on, or on an open child of', async () => {
+    const user = userEvent.setup()
+    const rows = family().map((row) =>
+      row.key === P ? { ...row, ...pinned(1) } : row.key === OTHER ? { ...row, ...pinned(2) } : row,
+    )
+    const last = sessionRow(LAST, { display_name: 'Last pin', ...pinned(3) })
+    renderShell('/home', shellRpc([...rows, last]))
+    await openParent(user)
+    expect(pins()).toEqual([P, OTHER, LAST])
+    expect(item(LAST)).toHaveAttribute('draggable', 'true')
+    drag(rowLink(LAST), rowLink(OTHER))
+    await waitFor(() => expect(pins()).toEqual([P, LAST, OTHER]))
+    drag(rowLink(OTHER), rowLink(C_DONE))
+    await waitFor(() => expect(pins()).toEqual([OTHER, P, LAST]))
   })
 })
