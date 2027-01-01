@@ -208,7 +208,7 @@ function Items({
 }) {
   return groupItems(items).map((group) =>
     group.activity ? (
-      <div key={group.key} className="chat-activity">
+      <div key={group.key} className="box chat-activity">
         {group.items.map((item) => (
           <Arrival
             key={item.kind === 'toolCall' ? item.toolUseId : item.id}
@@ -317,7 +317,7 @@ function WorkedFor({
         <ChevronRight className="chat-chevron" aria-hidden />
       </button>
       <Fold open={open} was={settled}>
-        <div className="chat-fold-body">
+        <div className="box chat-fold-body">
           <Items items={work} live={live} answered={false} />
         </div>
       </Fold>
@@ -330,7 +330,7 @@ function FailedTurn({ turn }: { turn: Turn }) {
   const notSent = turn.userMessage?.delivery === 'not_sent'
   const reason = turn.failure
   return (
-    <div role="alert" className="chat-turn-error">
+    <div role="alert" className="well chat-turn-error">
       <span className="chat-turn-error-icon" aria-hidden>
         <CircleAlert data-status-icon />
       </span>

@@ -54,9 +54,9 @@ const SetupToolCard = lazy(async () => ({
 
 const TRADING = new Set(['dca', 'lp', 'markets', 'trigger'])
 
-/** The surface every transcript card shares: a raised card, icon in a tile. */
-export const CARD = 'chat-card'
-export const CARD_PLACEHOLDER = 'chat-card skeleton-shimmer h-28'
+/** What every transcript card is: a box, its icon in a tile. */
+export const CARD = 'box chat-card'
+export const CARD_PLACEHOLDER = 'box chat-card skeleton-shimmer h-28'
 
 export function CardHeader({
   icon,
@@ -100,7 +100,7 @@ function CardShell({
   children?: React.ReactNode
 }) {
   return (
-    <section className={cn(CARD, 'text-[length:var(--text-prose)]')}>
+    <section className={cn(CARD, 'text-[length:var(--text-prose)]')} data-tone={tone}>
       <CardHeader icon={icon} tile={tile} title={title} tone={tone} />
       {children}
     </section>
@@ -145,7 +145,7 @@ export function AskCard({ payload, answered }: { payload: unknown; answered: boo
             {q.options.map((opt) => {
               const checked = picks[qi]?.includes(opt.label) ?? false
               return (
-                <label key={opt.label} className="chat-option">
+                <label key={opt.label} className="well chat-option">
                   <input
                     type={q.multiSelect ? 'checkbox' : 'radio'}
                     name={`ask-${qi}`}
@@ -218,7 +218,7 @@ export function ArtifactChip({ item }: { item: Extract<Item, { kind: 'artifact' 
   const kind = artifactKind(artifact)
   const hasFile = artifactTarget(artifact) !== null
   return (
-    <div className="chat-card chat-artifact lift">
+    <div className="box chat-card chat-artifact">
       {isImageArtifact(artifact) && hasFile ? (
         <ArtifactThumb artifact={artifact} sessionKey={sessionKey} />
       ) : (
@@ -419,9 +419,7 @@ export function CardItem({ item, answered }: { item: Item; answered: boolean }) 
           <Route className="size-3.5" aria-hidden />
           {t('webChat.routerDecision', { model: modelDisplayName(item.model) })}
           {item.tier ? (
-            <span className="rounded-md border border-border bg-surface-2 px-1.5 font-mono text-small">
-              {item.tier}
-            </span>
+            <span className="rounded-full bg-soft px-1.5 font-mono text-small">{item.tier}</span>
           ) : null}
         </p>
       )
@@ -512,7 +510,7 @@ export function CardItem({ item, answered }: { item: Item; answered: boolean }) 
     case 'note':
       // Local output (`/model`): plain text, shown as written.
       return (
-        <pre data-role="note" className="chat-note">
+        <pre data-role="note" className="well chat-note">
           {item.text}
         </pre>
       )

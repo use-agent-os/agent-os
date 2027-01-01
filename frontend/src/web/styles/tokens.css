@@ -37,7 +37,6 @@
   --accent-soft: #232d0a;
   --accent-hover: #d9ff40;
   --accent-tint: rgb(204 255 0 / 0.08); /* active nav, selected row wash */
-  --accent-glow: rgb(204 255 0 / 0.3);
 
   --ok: #4ade80;
   --ok-fg: #0e0f12;
@@ -63,14 +62,9 @@
 
   /* Depth. The highlight is the 1px top edge light on raised dark surfaces. */
   --highlight: inset 0 1px 0 0 rgb(255 255 255 / 0.05);
-  --inset-shadow: inset 0 1px 2px rgb(0 0 0 / 0.4);
   --elevation-1: 0 1px 2px rgb(0 0 0 / 0.4);
   --elevation-2: 0 2px 4px rgb(0 0 0 / 0.28), 0 8px 24px -4px rgb(0 0 0 / 0.45);
   --elevation-3: 0 4px 8px rgb(0 0 0 / 0.3), 0 24px 56px -8px rgb(0 0 0 / 0.6);
-  --elevation-card: inset 0 1px 0 0 rgb(255 255 255 / 0.04), 0 1px 2px rgb(0 0 0 / 0.35);
-  --elevation-card-hover:
-    inset 0 1px 0 0 rgb(255 255 255 / 0.06), 0 2px 4px rgb(0 0 0 / 0.3),
-    0 12px 28px -8px rgb(0 0 0 / 0.55);
   --elevation-overlay:
     inset 0 1px 0 0 rgb(255 255 255 / 0.06), 0 4px 8px rgb(0 0 0 / 0.3),
     0 20px 48px -8px rgb(0 0 0 / 0.6);
@@ -89,6 +83,8 @@
   --field-hover: rgb(236 238 241 / 0.15);
   --field-hint: #b2b8c0; /* a placeholder: muted text is too weak there */
   --well: rgb(236 238 241 / 0.05);
+  --well-solid: #1b1d1b; /* a well in a box, for code that scrolls under its line numbers */
+  --quiet-box: var(--well); /* a box of a conversation, quieter than what asks there */
 
   /* The ground of a box and of the list pane beside the menu, and the tint of the
      current row. */
@@ -136,7 +132,6 @@
   --accent-soft: #eef3dc;
   --accent-hover: #435900;
   --accent-tint: rgb(77 102 0 / 0.08);
-  --accent-glow: rgb(77 102 0 / 0.24);
 
   --ok: #166534;
   --ok-fg: #ffffff;
@@ -154,19 +149,16 @@
   --hl-keyword: #b0215c;
   --hl-string: #2b6d1f;
   --hl-number: #8a4b00;
-  --hl-comment: #5e6670;
+  --hl-comment: #59616b;
   --hl-title: #1f5fa8;
   --hl-attr: #6d3fc0;
   --hl-builtin: #0b6b66;
   --shadow-color: 220 10% 20%;
 
   --highlight: inset 0 1px 0 0 rgb(255 255 255 / 0.9);
-  --inset-shadow: inset 0 1px 2px rgb(23 25 20 / 0.07);
   --elevation-1: 0 1px 2px rgb(23 25 20 / 0.06), 0 1px 1px rgb(23 25 20 / 0.03);
   --elevation-2: 0 2px 4px rgb(23 25 20 / 0.04), 0 8px 20px -4px rgb(23 25 20 / 0.1);
   --elevation-3: 0 4px 8px rgb(23 25 20 / 0.05), 0 24px 56px -8px rgb(23 25 20 / 0.18);
-  --elevation-card: 0 1px 2px rgb(23 25 20 / 0.05), 0 1px 1px rgb(23 25 20 / 0.02);
-  --elevation-card-hover: 0 2px 4px rgb(23 25 20 / 0.04), 0 12px 28px -8px rgb(23 25 20 / 0.14);
   --elevation-overlay: 0 4px 8px rgb(23 25 20 / 0.05), 0 18px 44px -8px rgb(23 25 20 / 0.18);
 
   --btn-soft: rgb(22 24 29 / 0.07);
@@ -178,7 +170,9 @@
   --field: rgb(22 24 29 / 0.105);
   --field-hover: rgb(22 24 29 / 0.135);
   --field-hint: #4f555f;
-  --well: rgb(22 24 29 / 0.045);
+  --well: rgb(82 82 2 / 0.075); /* warm, as the paper of the page */
+  --well-solid: #f2f2ec;
+  --quiet-box: #ffffff;
 
   --pane-top: #ffffff;
   --pane-bg: #ffffff;
@@ -384,7 +378,6 @@
   --shadow-2: var(--elevation-2);
   --shadow-3: var(--elevation-3);
   --shadow-overlay: var(--elevation-overlay);
-  --shadow-highlight: var(--highlight);
 
   /* Chat prose, composer, tool rows and side panels scale with the text-size
      preference; interface chrome (text-ui) does not. */

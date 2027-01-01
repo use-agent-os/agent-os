@@ -119,24 +119,16 @@
   /* ---- The mark -------------------------------------------------------- */
 
   .stage-mark {
-    position: relative;
-    isolation: isolate;
     display: inline-grid;
     place-items: center;
     width: 60px;
     height: 60px;
     flex-shrink: 0;
     border-radius: 18px;
-    border: 1px solid var(--border-strong);
-    background: linear-gradient(
-      180deg,
-      color-mix(in oklab, var(--surface-2), var(--accent) 3%),
-      color-mix(in oklab, var(--surface-1), var(--accent) 7%)
-    );
-    box-shadow:
-      var(--highlight),
-      0 1px 2px hsl(var(--shadow-color) / 0.3),
-      0 14px 40px -12px var(--accent-glow);
+    background: var(--accent-soft);
+  }
+  :root[data-theme='light'] .stage-mark {
+    background: var(--surface-1);
   }
   .stage-mark[data-size='md'] {
     width: 48px;
@@ -146,7 +138,6 @@
   .stage-mark > .shell-brand-mark {
     width: 30px;
     height: 30px;
-    filter: drop-shadow(0 0 6px var(--accent-glow));
   }
   .stage-mark[data-size='md'] > .shell-brand-mark {
     width: 24px;
@@ -245,41 +236,6 @@
       transform: translateY(-4px);
     }
   }
-  /* The breathing halo behind the tile. */
-  .stage-mark::before {
-    content: '';
-    position: absolute;
-    inset: -44px;
-    z-index: -1;
-    border-radius: 9999px;
-    background: radial-gradient(
-      closest-side,
-      color-mix(in oklab, var(--accent) 22%, transparent),
-      transparent
-    );
-    opacity: 0.6;
-    animation: stage-breathe calc(var(--pulse-period) * 3) var(--ease-in-out) infinite alternate;
-  }
-  :root[data-theme='light'] .stage-mark {
-    background: linear-gradient(180deg, var(--surface-1), var(--accent-soft));
-    box-shadow:
-      var(--highlight),
-      0 1px 2px hsl(var(--shadow-color) / 0.08),
-      0 14px 36px -14px var(--accent-glow);
-  }
-  :root[data-theme='light'] .stage-mark::before {
-    background: radial-gradient(
-      closest-side,
-      color-mix(in oklab, var(--accent) 14%, transparent),
-      transparent
-    );
-  }
-  @keyframes stage-breathe {
-    to {
-      opacity: 1;
-      transform: scale(1.12);
-    }
-  }
 
   /* ---- Display heading ------------------------------------------------- */
 
@@ -314,7 +270,6 @@
   }
   .stage-title-dot {
     color: var(--accent);
-    text-shadow: 0 0 18px var(--accent-glow);
   }
 
   /* ---- Entrance: mark -> heading -> composer -> suggestions -> hints ---- */
@@ -384,29 +339,24 @@
     color: var(--text-muted);
     font-size: 0.75rem;
   }
-  /* Each hint is a small glass bubble. */
+  /* A hint and a note: a flat pill on the backdrop. */
+  .stage-hint,
+  .stage-note {
+    border: 1px solid transparent; /* for forced colours */
+    border-radius: 18px;
+    background: var(--surface-overlay);
+  }
   .stage-hint {
     display: flex;
     align-items: center;
     gap: 8px;
     padding: 5px 12px 5px 6px;
-    border-radius: 9999px;
-    border: 1px solid var(--border);
-    background: color-mix(in oklab, var(--surface-2), transparent 30%);
-    box-shadow:
-      var(--highlight),
-      0 8px 22px -12px hsl(var(--shadow-color) / 0.5);
-    backdrop-filter: blur(10px);
     white-space: nowrap;
   }
   .stage-hint > span {
     display: flex;
     align-items: center;
     gap: 2px;
-  }
-  :root[data-theme='light'] .stage-hint {
-    background: color-mix(in oklab, var(--surface-1), transparent 15%);
-    box-shadow: 0 6px 18px -10px hsl(var(--shadow-color) / 0.25);
   }
   @media (pointer: coarse) {
     .stage-hints {
@@ -421,10 +371,6 @@
     align-items: center;
     gap: 8px;
     padding: 8px 14px 8px 10px;
-    border-radius: 9999px;
-    border: 1px solid var(--border);
-    background: color-mix(in oklab, var(--surface-1), transparent 15%);
-    box-shadow: var(--highlight);
     color: var(--text-muted);
     font-size: 0.8125rem;
   }
@@ -437,8 +383,7 @@
     color: var(--warn);
   }
   .stage-note[data-tone='danger'] {
-    border-color: color-mix(in oklab, var(--danger), transparent 70%);
-    background: color-mix(in oklab, var(--surface-1), var(--danger) 6%);
+    background: color-mix(in oklab, var(--surface-overlay), var(--danger) 10%);
     color: var(--text);
   }
   .stage-note[data-tone='danger'] > svg {
@@ -502,6 +447,13 @@
     .chat-composer,
     .chat-composer[data-size='hero'] {
       --composer-pad: 14px;
+    }
+  }
+  /* With more contrast the field has its edge, as every other (base.css). */
+  @media (prefers-contrast: more) {
+    .chat-composer {
+      outline: 1px solid var(--border-control);
+      outline-offset: -1px;
     }
   }
   /* The field has the focus: a ring around the panel, as around any control. */
@@ -935,11 +887,7 @@
     max-width: 16rem;
     align-items: center;
     gap: 10px;
-    padding: 5px;
-    border: 1px solid var(--border);
-    border-radius: var(--chat-radius-inner);
-    background: color-mix(in oklab, var(--surface-2), transparent 25%);
-    box-shadow: var(--highlight);
+    padding: 6px;
     font-size: max(0.75rem, calc(0.75rem * var(--text-scale)));
   }
   .chat-chip-thumb {
@@ -950,7 +898,7 @@
     height: 36px;
     overflow: hidden;
     border-radius: 10px;
-    background: var(--surface-3);
+    background: var(--btn-soft);
     color: var(--text-muted);
   }
   .chat-chip-remove {
@@ -1099,7 +1047,6 @@
     width: 28px;
     justify-content: center;
     padding-inline: 0;
-    border: 1px solid var(--border);
   }
   /* The agent chip folds to a circle where its name is hidden (the name shows
    * from `@lg/chat`), with the avatar as the whole circle, as in the composer. */
@@ -1213,7 +1160,6 @@
   }
   .chat-header::before,
   .chat-header::after,
-  .stage-mark::before,
   .chat-composer::after {
     display: none;
   }

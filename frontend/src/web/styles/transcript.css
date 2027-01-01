@@ -94,9 +94,7 @@
 }
 .prose-chat blockquote {
   border-left: 3px solid color-mix(in oklab, var(--accent), transparent 40%);
-  border-radius: 2px 10px 10px 2px;
-  padding: 0.6em 1em;
-  background: color-mix(in oklab, var(--surface-1), transparent 30%);
+  padding: 0.1em 1em;
   color: var(--text-muted);
 }
 .prose-chat hr {
@@ -108,7 +106,6 @@
 .prose-chat img {
   max-width: 100%;
   border-radius: var(--radius-lg);
-  border: 1px solid var(--border);
 }
 .prose-chat input[type='checkbox'] {
   accent-color: var(--accent);
@@ -120,23 +117,19 @@
   font-size: 0.86em;
 }
 .prose-chat :not(pre) > code {
-  background: var(--surface-2);
-  border: 1px solid var(--border);
+  background: var(--btn-soft);
+  border: 1px solid transparent;
   border-radius: 5px;
   padding: 0.12em 0.38em;
   white-space: break-spaces;
 }
 
-/* Tables: a rounded frame, header on a raised step, row dividers only.
- * Wide tables scroll inside their own frame, never the page. */
+/* Tables: the lines between the rows and nothing around them, in line with the text.
+ * A wide one scrolls by itself, never the page. */
 .prose-chat .table-scroll {
   overflow-x: auto;
   max-width: 100%;
   width: fit-content;
-  border: 1px solid var(--border);
-  border-radius: var(--chat-radius-card, 14px);
-  box-shadow: var(--elevation-card);
-  background: var(--surface-1);
 }
 .prose-chat table {
   border-collapse: collapse;
@@ -149,8 +142,10 @@
   text-align: left;
   vertical-align: top;
 }
+.prose-chat :is(th, td):first-child {
+  padding-left: 0;
+}
 .prose-chat th {
-  background: var(--surface-2);
   border-bottom: 1px solid var(--border-strong);
   color: var(--text-muted);
   font-size: max(0.75rem, 0.92em);
@@ -178,43 +173,41 @@
 .prose-chat tr:first-child > td {
   border-top: 0;
 }
-.prose-chat tbody tr {
-  transition: background-color var(--duration-fast) var(--ease-out);
-}
-@media (hover: hover) {
-  .prose-chat tbody tr:hover {
-    background: color-mix(in oklab, var(--surface-2), transparent 40%);
-  }
-}
 
-/* Code blocks: a card with a header (language, Copy). */
+/* Code blocks: a well (base.css) with the language and Copy at its top. */
 .prose-chat .code-block {
-  border: 1px solid var(--border);
-  border-radius: var(--chat-radius-inner, 14px);
-  background: var(--code-bg);
+  border: 1px solid transparent; /* for forced colours */
+  border-radius: var(--radius-well);
+  background: var(--well);
   color: var(--code-text);
   overflow: hidden;
-  box-shadow: var(--highlight);
+}
+/* In one's own message it stands on the ground of the page: the colours of code are too
+ * weak on a wash over the tint. */
+.chat-user-bubble .code-block {
+  background: var(--surface-0);
 }
 .prose-chat .code-block-header {
   display: flex;
   align-items: center;
   justify-content: space-between;
   min-height: 36px;
-  padding: 0 0.4em 0 1em;
-  border-bottom: 1px solid var(--border);
-  background: color-mix(in oklab, var(--code-bg), var(--text) 3%);
+  padding: 0 0.4em 0 1.15em;
   font-family: var(--font-mono);
   font-size: 0.75rem;
   color: var(--text-muted);
 }
 .prose-chat .code-block pre {
   margin: 0;
-  padding: 0.85em 1em;
+  padding: 0.2em 1em 1em;
   overflow-x: auto;
   font-size: 0.88em;
   line-height: 1.6;
   tab-size: 2;
+}
+/* The block cuts what stands out of it. */
+.prose-chat .code-block pre:focus-visible {
+  outline-offset: -2px;
 }
 .prose-chat .copy-btn {
   display: inline-flex;
