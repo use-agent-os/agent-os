@@ -6,18 +6,21 @@
  * is there a press to a click that assistive technology makes: both begin now.
  */
 export function watchPresses(): { began: () => number; stop: () => void } {
-  let began: number | null = null
-  const other = (e: Event) => e instanceof KeyboardEvent && (e.key !== ' ' || e.repeat)
+  let press: { at: number; by: string | number } | null = null
+  /** The key, or which pointer. */
+  const by = (e: Event) => (e instanceof KeyboardEvent ? e.key : (e as PointerEvent).pointerId)
   const down = (e: Event) => {
-    if (!other(e)) began = e.timeStamp
+    if (e instanceof KeyboardEvent && (e.key !== ' ' || e.repeat)) return
+    press = { at: e.timeStamp, by: by(e) }
   }
-  // Wherever it ends, or is taken away. Its click comes right after.
+  // Wherever it ends, or is taken away, but not with something else that is let go, nor with
+  // the blur of the field that had the focus. Its click comes right after.
   const over = (e: Event) => {
-    const ended = began
-    if (!other(e))
-      setTimeout(() => {
-        if (began === ended) began = null
-      })
+    const ended = press
+    if (e.type === 'blur' ? e.target !== e.currentTarget : by(e) !== ended?.by) return
+    setTimeout(() => {
+      if (press === ended) press = null
+    })
   }
   const listeners = [
     ['pointerdown', down],
@@ -29,7 +32,7 @@ export function watchPresses(): { began: () => number; stop: () => void } {
   ] as const
   for (const [type, listener] of listeners) window.addEventListener(type, listener, true)
   return {
-    began: () => began ?? performance.now(),
+    began: () => press?.at ?? performance.now(),
     stop: () => {
       for (const [type, listener] of listeners) window.removeEventListener(type, listener, true)
     },

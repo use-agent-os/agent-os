@@ -1378,12 +1378,14 @@ describe('control → RPC → payload swap', () => {
       const user = userEvent.setup()
       hand.pause()
       const buy = button(host, 'run')
+      const field = document.body.appendChild(document.createElement('input'))
       while (document.activeElement !== buy) await user.tab()
       const press = async (held: number) => {
         down(buy, of)
         hand.pass(held)
-        // Another key does not end it.
+        // Nothing else ends it: another key, or the field that had the focus until now.
         fireEvent.keyUp(buy, { key: 'Shift' })
+        fireEvent.blur(field)
         await new Promise((done) => setTimeout(done))
         up(buy, of)
         fireEvent.click(buy, { detail: 'key' in of ? 0 : 1 })

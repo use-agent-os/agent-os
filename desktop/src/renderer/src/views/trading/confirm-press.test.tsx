@@ -264,11 +264,14 @@ describe.each(['swap', 'bridge'])('Confirm %s', (kind) => {
     'a press %s that begins right after a new price and is held: not sent',
     async (_how, down, up, of) => {
       const hand = open()
+      const field = document.body.appendChild(document.createElement('input'))
+      onTestFinished(() => field.remove())
       const press = async (held: number) => {
         down(confirm(), of)
         hand.pass(held)
-        // Another key does not end it.
+        // Nothing else ends it: another key, or the field that had the focus until now.
         fireEvent.keyUp(confirm(), { key: 'Shift' })
+        fireEvent.blur(field)
         await new Promise((done) => setTimeout(done))
         up(confirm(), of)
         fireEvent.click(confirm(), { detail: 'key' in of ? 0 : 1 })
