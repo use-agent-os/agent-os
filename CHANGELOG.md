@@ -61,6 +61,15 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
   show their result at once. When a page opens, its parts come in together with it instead
   of one after the other. A dialog that asks about something names it until it is gone.
   The macOS app does not change.
+- **Web console: what you open on a page opens and closes softly, as in a chat.** The output
+  of a scheduled run, the models of a session in Usage, a GitHub ticket, the value of a
+  variable, the hidden tokens of Trading and the folded parts of Settings make their room
+  and give it back, and what they load once they are open makes its room too. Where only one
+  is open at a time, the row you press stays under your finger while the one above it closes,
+  as far as the page can scroll and until you scroll yourself. Beside an
+  approval, or someone who waits to be let in, they open at once. In a browser that cannot
+  show what a closed part held, the folded parts of Settings close at once. The macOS app
+  does not change.
 - **Web console: fields and boxes are flat, like the menu and the buttons.** A field is a
   rounded ground a step stronger than a button, without an outline, and so is a select; what
   you cannot change has a dashed edge instead of a ground. A box on every page has the

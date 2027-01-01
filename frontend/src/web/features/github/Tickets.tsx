@@ -21,6 +21,7 @@ import { StatusGlyph } from '@/views/activity/StatusGlyph'
 import { Button } from '@/web/components/ui/button'
 import { LoadingRegion, Skeleton } from '@/web/components/ui/states'
 import { sessionKeyToPath } from '@/web/shell/session-url'
+import { Unfold } from '@/web/motion/Fold'
 import { DecisionList } from './Decisions'
 import { GitHubLink, Older, ReadError, Setting, When } from './parts'
 
@@ -222,7 +223,9 @@ export function TicketRow({ ticket, context }: { ticket: WorkTicket; context: Ro
         </div>
         <ChevronDown aria-hidden className="gh-chevron" />
       </div>
-      {open ? <Detail ticket={ticket} id={id} context={context} /> : null}
+      <Unfold open={open}>
+        <Detail ticket={ticket} id={id} context={context} />
+      </Unfold>
     </li>
   )
 }

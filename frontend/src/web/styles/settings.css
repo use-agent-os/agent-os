@@ -259,15 +259,12 @@
   .set-disclosure[open] > summary .set-disclosure-chevron {
     rotate: 90deg;
   }
-  .set-disclosure[open] > .set-disclosure-body {
-    animation: agentos-rise var(--duration-base) var(--ease-out) both;
-  }
   /* Boxed variant: the disclosure is its own card. */
   .set-disclosure[data-variant='card'] {
     padding: 0.5rem var(--box-pad);
   }
-  .set-disclosure[data-variant='card'][open] {
-    padding-bottom: 1.25rem;
+  .set-disclosure[data-variant='card'] .set-disclosure-body {
+    padding-bottom: 0.75rem;
   }
 
   /* ---- Save bar ---------------------------------------------------------- */

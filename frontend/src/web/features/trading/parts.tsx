@@ -12,6 +12,7 @@ import type {
   LpStatus,
 } from '@/views/trading/types'
 import { Badge } from '@/web/components/ui/badge'
+import { DetailsBody } from '@/web/motion/Details'
 import { BALANCE_MASK, clampSym, clampText, useBalancePrivacy } from './safety'
 
 /**
@@ -207,11 +208,13 @@ export function ChainReadWarning({ problems }: { problems: readonly ChainRead[] 
       </p>
       <details className="trd-read-warn__details">
         <summary>{t('webTrading.readReasons')}</summary>
-        <ul>
-          {reasons.map((r) => (
-            <li key={r}>{r}</li>
-          ))}
-        </ul>
+        <DetailsBody>
+          <ul>
+            {reasons.map((r) => (
+              <li key={r}>{r}</li>
+            ))}
+          </ul>
+        </DetailsBody>
       </details>
     </div>
   )

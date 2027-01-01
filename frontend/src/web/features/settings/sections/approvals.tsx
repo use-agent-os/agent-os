@@ -25,6 +25,7 @@ import { EmptyState } from '@/web/components/ui/states'
 import { usePresence } from '@/web/features/home/overview-ui'
 import { ApprovalCard } from '@/web/shell/ApprovalTray'
 import { useDisplayedConnection } from '@/web/shell/use-displayed-connection'
+import { Steady } from '@/web/motion/Steady'
 import { useConfigEditor } from '../config-editor'
 import type { ConfigEditor } from '../config-editor'
 import { ConfigField, useRegisterFields } from '../fields'
@@ -262,40 +263,42 @@ function PendingRequests({ write }: { write: Gate }) {
           description={t('webSetAccess.apEmptyBody')}
         />
       ) : (
-        <div className="req-panel">
-          {entries.map(({ item, leaving, late }) => {
-            const full = approvalCardDetail(item)
-            return (
-              <div
-                key={item.id}
-                className={leaving ? 'anim-leave' : late ? 'anim-fade-in' : undefined}
-                aria-hidden={leaving || undefined}
-                inert={leaving}
-                onAnimationEnd={(e) => {
-                  if (leaving && e.target === e.currentTarget) done(item.id)
-                }}
-              >
-                <ul role="list">
-                  <ApprovalCard item={item} />
-                </ul>
-                {full ? (
-                  <Disclosure
-                    className="req-more-args text-small"
-                    summary={t('webSetAccess.apFullArgs')}
-                    bodyClassName="pt-1"
-                  >
-                    <pre
-                      tabIndex={0}
-                      className="well max-h-96 overflow-auto p-3 font-mono text-small whitespace-pre-wrap"
+        <Steady still>
+          <div className="req-panel">
+            {entries.map(({ item, leaving, late }) => {
+              const full = approvalCardDetail(item)
+              return (
+                <div
+                  key={item.id}
+                  className={leaving ? 'anim-leave' : late ? 'anim-fade-in' : undefined}
+                  aria-hidden={leaving || undefined}
+                  inert={leaving}
+                  onAnimationEnd={(e) => {
+                    if (leaving && e.target === e.currentTarget) done(item.id)
+                  }}
+                >
+                  <ul role="list">
+                    <ApprovalCard item={item} />
+                  </ul>
+                  {full ? (
+                    <Disclosure
+                      className="req-more-args text-small"
+                      summary={t('webSetAccess.apFullArgs')}
+                      bodyClassName="pt-1"
                     >
-                      {full}
-                    </pre>
-                  </Disclosure>
-                ) : null}
-              </div>
-            )
-          })}
-        </div>
+                      <pre
+                        tabIndex={0}
+                        className="well max-h-96 overflow-auto p-3 font-mono text-small whitespace-pre-wrap"
+                      >
+                        {full}
+                      </pre>
+                    </Disclosure>
+                  ) : null}
+                </div>
+              )
+            })}
+          </div>
+        </Steady>
       )}
     </section>
   )

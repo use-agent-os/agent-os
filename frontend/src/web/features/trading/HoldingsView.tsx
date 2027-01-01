@@ -14,6 +14,7 @@ import type { ChainRead, Holding, Portfolio } from '@/views/trading/types'
 import { Button } from '@/web/components/ui/button'
 import { Card } from '@/web/components/ui/card'
 import { EmptyState } from '@/web/components/ui/states'
+import { Unfold } from '@/web/motion/Fold'
 import { useHiddenHoldings } from './data'
 import { Amount, ChainReadWarning, Money, SyncNote, TokenCell } from './parts'
 import { PriceChart } from './PriceChart'
@@ -114,32 +115,36 @@ function HiddenTokens({
       >
         {t(open ? 'webTrading.hiddenClose' : 'webTrading.hiddenOpen')}
       </Button>
-      {!open ? null : hidden.isPending ? (
-        <p className="trd-note">{t('webTrading.swapReading')}</p>
-      ) : hidden.isError ? (
-        <p role="alert" className="text-small text-danger">
-          {t('webTrading.hiddenFailed')}
-        </p>
-      ) : hidden.data.length === 0 ? (
-        <p className="trd-note">{t('webTrading.hiddenNone')}</p>
-      ) : (
-        <ul className="flex flex-col gap-1">
-          {hidden.data.map((h) => (
-            <li key={holdingKey(h)} className="flex items-center justify-between gap-3">
-              <TokenCell
-                symbol={h.token.symbol}
-                name={h.token.name}
-                address={h.token.address}
-                chainId={h.chainId}
-                verified={h.token.verified}
-              />
-              <Button variant="outline" size="sm" onClick={() => onShow(h)}>
-                {t('webTrading.showToken')}
-              </Button>
-            </li>
-          ))}
-        </ul>
-      )}
+      <Unfold open={open} className="-mt-2">
+        <div className="pt-2">
+          {hidden.isPending ? (
+            <p className="trd-note">{t('webTrading.swapReading')}</p>
+          ) : hidden.isError ? (
+            <p role="alert" className="text-small text-danger">
+              {t('webTrading.hiddenFailed')}
+            </p>
+          ) : hidden.data.length === 0 ? (
+            <p className="trd-note">{t('webTrading.hiddenNone')}</p>
+          ) : (
+            <ul className="flex flex-col gap-1">
+              {hidden.data.map((h) => (
+                <li key={holdingKey(h)} className="flex items-center justify-between gap-3">
+                  <TokenCell
+                    symbol={h.token.symbol}
+                    name={h.token.name}
+                    address={h.token.address}
+                    chainId={h.chainId}
+                    verified={h.token.verified}
+                  />
+                  <Button variant="outline" size="sm" onClick={() => onShow(h)}>
+                    {t('webTrading.showToken')}
+                  </Button>
+                </li>
+              ))}
+            </ul>
+          )}
+        </div>
+      </Unfold>
     </div>
   )
 }

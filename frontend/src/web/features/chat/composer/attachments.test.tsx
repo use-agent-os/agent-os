@@ -1,7 +1,7 @@
 // The attachments of the composer: one that is removed is gone at once, and the others glide
 // along their line, but only where there is one. Under a request nothing moves at all.
 import { stubMatchMedia } from '@/test/web'
-import { render, screen } from '@testing-library/react'
+import { act, render, screen } from '@testing-library/react'
 import { use } from 'react'
 import { afterAll, beforeEach, expect, it, vi } from 'vitest'
 import type { PendingAttachment } from '@/views/chat/logic'
@@ -13,6 +13,8 @@ import { AttachmentTray } from './parts'
 const moves: string[] = []
 /** How many of them were ended before their time. */
 let ended = 0
+/** Each of them has come to its end by itself. */
+let arrive: (() => void)[] = []
 const originals = new Map<string, PropertyDescriptor | undefined>()
 function stub(name: string, descriptor: PropertyDescriptor) {
   originals.set(name, Object.getOwnPropertyDescriptor(HTMLElement.prototype, name))
@@ -45,7 +47,12 @@ stub('animate', {
   value: vi.fn(function (this: HTMLElement, to: Record<string, unknown[]>) {
     const what = Object.entries(to).map(([name, [first]]) => `${name} from ${String(first)}`)
     moves.push(`${(this.textContent ?? '').slice(0, 1)} ${what.join()}`)
-    return { cancel() {}, finish: () => void ended++, commitStyles() {}, playState: 'running' }
+    const one = {
+      ...{ cancel() {}, finish: () => void ended++, commitStyles() {}, playState: 'running' },
+      onfinish: null as (() => void) | null,
+    }
+    arrive.push(() => one.onfinish?.())
+    return one
   }),
 })
 afterAll(() => {
@@ -120,6 +127,23 @@ it('has arrived then also when there was another change on its way', async () =>
   rerender(ui('b'))
   rerender(ui('bc'))
   rerender(ui('bc', true))
+  expect(ended).toBe(1)
+})
+
+it('has nothing to end when what was on its way has arrived, or was stopped', async () => {
+  const { rerender } = await start('ab')
+  arrive = []
+  rerender(ui('b'))
+  await act(async () => arrive.forEach((end) => end()))
+  ended = 0
+  rerender(ui('b', true))
+  expect(ended).toBe(0)
+  // One chip that glides again, before it was there: one glide to end, not two.
+  rerender(ui('ab'))
+  rerender(ui('b'))
+  rerender(ui('ab'))
+  ended = 0
+  rerender(ui('ab', true))
   expect(ended).toBe(1)
 })
 

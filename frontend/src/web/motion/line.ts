@@ -10,8 +10,9 @@ import { MotionContext } from './motion-state'
 export function useLine(line: RefObject<HTMLElement | null>, change: string) {
   const { loaded, reduced } = use(MotionContext)
   const last = useRef<Map<string, number> | null>(null)
-  // All that are on their way, also from the change before this one.
-  const going = useRef(new Set<ReturnType<NonNullable<typeof loaded>['glide']>>())
+  // What is on its way, also from the change before this one. One each: the library stops
+  // the glide before, and does not say so.
+  const going = useRef(new Map<HTMLElement, ReturnType<NonNullable<typeof loaded>['glide']>>())
   useLayoutEffect(() => {
     if (reduced) going.current.forEach((one) => one.complete())
   }, [reduced])
@@ -29,8 +30,10 @@ export function useLine(line: RefObject<HTMLElement | null>, change: string) {
       const by = from === undefined ? 0 : from - last.current!.get(item.dataset.id!)!
       if (Math.abs(by) < 1) continue
       const one = loaded.glide(item, by)
-      going.current.add(one)
-      void one.then(() => going.current.delete(one))
+      going.current.set(item, one)
+      void one.then(() => {
+        if (going.current.get(item) === one) going.current.delete(item)
+      })
     }
   }, [line, change, loaded, reduced])
 }

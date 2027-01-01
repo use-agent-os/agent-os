@@ -6,12 +6,19 @@ const Waiting = createContext<(by: 1 | -1) => void>(() => {})
 /**
  * A part of the page that can hold a request. While one waits in it, nothing in it moves:
  * what opens, closes, comes or goes does so at once, and what is on its way arrives. So
- * the answers stand in their place from the first moment they are seen.
+ * the answers stand in their place from the first moment they are seen. What holds them
+ * says so (`useSteady`), or the page does (`still`).
  */
-export function Steady({ children }: { children: ReactNode }) {
+export function Steady({
+  still: always = false,
+  children,
+}: {
+  still?: boolean
+  children: ReactNode
+}) {
   const motion = use(MotionContext)
   const [waiting, change] = useReducer((count: number, by: 1 | -1) => count + by, 0)
-  const still = waiting > 0
+  const still = always || waiting > 0
   return (
     <Waiting value={change}>
       <MotionContext
