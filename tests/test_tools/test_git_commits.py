@@ -191,6 +191,10 @@ async def test_an_owner_who_works_meanwhile_loses_nothing(ws: Path) -> None:
                 assert _git(repo, "show", "HEAD:owner.txt") == str(number)
 
     working = asyncio.create_task(asyncio.to_thread(owner))
+    # The owner's first one is made alone: on a slow machine one job right after the
+    # other can keep the index locked through all of the owner's tries.
+    while not made and not working.done():
+        await asyncio.sleep(0.01)
     number = 0
     while not working.done():
         number += 1

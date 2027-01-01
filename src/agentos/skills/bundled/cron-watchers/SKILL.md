@@ -1,6 +1,6 @@
 ---
 name: cron-watchers
-description: "Ready-made watcher scripts for cron script jobs — poll an RSS feed, a JSON endpoint, or a GitHub repo on a schedule and report only what is new, without spending a model call. Use when the user wants to be told about new items from a feed/API/repo, or wants a scheduled check that stays quiet until something changes."
+description: "Ready-made watcher scripts for cron script jobs: poll an RSS feed, a JSON endpoint or a GitHub repo and report only what is new, or when a number in a JSON response crosses a threshold, with no model call. Use when the user wants to hear about new items or a low number, or a check that is quiet until something changes."
 always: false
 triggers:
   - watch
@@ -22,18 +22,20 @@ metadata:
 
 # Cron watchers
 
-Three scripts that answer "tell me when something new shows up" without a model
-in the loop. Each one polls a source, remembers what it has already reported,
-prints a line per new item, and prints **nothing** when there is nothing new —
-which is exactly the contract a cron `script` job wants.
+Scripts that answer "tell me when something new shows up" or "tell me when this
+number gets too low" without a model in the loop. Each one polls a source,
+remembers what it has already reported, prints a line per new item or crossing,
+and prints **nothing** when there is nothing new — which is exactly the contract
+a cron `script` job wants.
 
 | Script | Watches | Key arguments |
 | --- | --- | --- |
 | `watch_rss.py` | An RSS or Atom feed | `--url`, `--name` |
 | `watch_http_json.py` | A JSON endpoint returning a list | `--url`, `--name`, `--id-field`, `--items-path`, `--field`, `--header` |
 | `watch_github.py` | A repo's issues, pulls, or releases | `--repo`, `--scope`, `--name` |
+| `watch_threshold.py` | One number in a JSON response | `--url`, `--name`, `--field`, `--threshold`, `--scale`, `--timestamp-field`, `--max-age`, `--header` |
 
-All three also take `--limit` (max lines per run, default 10) and
+The first three also take `--limit` (max lines per run, default 10) and
 `--first-run-reports` (report on the first run instead of starting quiet).
 When more than `--limit` items are new, the run reports the oldest of them and
 leaves the rest for the following runs; only what was reported is marked seen.
@@ -55,7 +57,7 @@ cp {baseDir}/scripts/watch_rss.py ~/.agentos/scripts/
 ```
 
 `_watermark.py` (shared state-keeping) and `_url.py` (the `http(s)` check on
-`--url`) are used by all three — copy both alongside whichever watcher you
+`--url`) are used by every watcher — copy both alongside whichever watcher you
 install, or it will fail to start with an `ImportError`.
 
 ## Schedule one
@@ -85,6 +87,39 @@ From the `cron` tool, the same two shapes are `job_kind='script'` and
 a script requires an interactive CLI or Web caller — it will be refused from a
 chat channel.
 
+## Watch a number
+
+`watch_threshold.py` reads one number from a JSON response and prints one line
+when it falls below `--threshold` and one when it is back at or above it. It
+fits a remaining budget, stock on hand, free capacity or a balance:
+
+```sh
+agentos cron add --every 5m --name budget-floor --script watch_threshold.py \
+  --script-arg --name --script-arg budget \
+  --script-arg --url --script-arg https://api.example.com/v1/budget \
+  --script-arg --field --script-arg data.remaining \
+  --script-arg --threshold --script-arg 100
+```
+
+- `--field` is a dotted path through objects. The value may be a JSON number or
+  a string holding one, and is compared as an exact decimal.
+- `--scale 6` reads an integer in millionths: `1500000` is `1.5`. The threshold
+  is in the scaled unit. A value that is not an integer is then refused.
+- `--timestamp-field data.updatedAt --max-age 900` refuses an observation older
+  than 900 seconds, for an endpoint that may serve a cached one. The field holds
+  epoch seconds, epoch milliseconds or an ISO 8601 time with a time zone. One
+  dated more than 5 minutes ahead is refused too.
+- The first run only records which side the number is on, so a number that
+  starts below the floor is not reported. Pass `--first-run-reports` to be told.
+- A number that is missing, stale or invalid (`true`, `NaN`, `Infinity`) exits 1
+  and keeps the last good state: a drop during an outage is reported once the
+  endpoint answers again.
+- State is separate for each `--name`, URL, field, threshold and scale, and holds
+  only which side the number was on. Changing one of them starts over silently.
+
+Errors never repeat the URL or a header. The arguments themselves are stored
+with the cron job, so give a watcher a read-only key.
+
 ## Behaviour worth knowing
 
 - **The first run is silent by default.** A watcher that has never run cannot
@@ -93,6 +128,7 @@ chat channel.
 - **State lives outside the scripts directory**, in
   `~/.agentos/state/cron-watchers/<name>.json`. Use a distinct `--name` per
   source or two watchers will suppress each other's items.
+  (`watch_threshold.py` adds a digest of what it watches to the file name.)
 - **A non-zero exit is delivered as an alert**, so a feed that starts returning
   502s surfaces instead of going quiet.
 - **`watch_http_json.py` refuses an `--id-field` that matches nothing.** When

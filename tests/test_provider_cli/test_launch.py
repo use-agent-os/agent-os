@@ -170,7 +170,13 @@ def test_codex_fresh_session_argv(tmp_path: Path) -> None:
     instructions = Path(json.loads(overrides["model_instructions_file"]))
     text = instructions.read_text(encoding="utf-8")
     assert text.startswith("You are the AgentOS agent.")
-    assert "mcp__agentos__" in text
+    # The note is about Codex's own tools. "Shell commands ... are disabled" read
+    # as if the AgentOS exec_command and apply_patch were restricted.
+    note = text.removeprefix("You are the AgentOS agent.")
+    assert "Codex's own built-in tools" in note
+    assert "`mcp__agentos__*` tools you are given" in note
+    assert "including any for shell commands and files" in note
+    assert "disabled" not in note
     # The prompt goes in on stdin.
     assert argv[-2:] == ["--", "-"]
     assert launch.stdin == b"hello"

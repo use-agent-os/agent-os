@@ -5,6 +5,7 @@ import { controlBasePath } from '@/lib/control-base'
 import { useApprovalSurface } from '@/services/approval-monitor'
 import { initPreferences } from '@/stores/preferences'
 import { TooltipProvider } from '@/web/components/ui/tooltip'
+import { MotionProvider } from '@/web/motion/MotionProvider'
 import { ShortcutOverviewHost } from '@/web/features/palette/overview-host'
 import { Shell } from '@/web/shell/Shell'
 import { RouteErrorBoundary } from './RouteErrorBoundary'
@@ -34,9 +35,11 @@ export function WebApp({ router }: { router: ReturnType<typeof createWebRouter> 
   useApprovalSurface()
   return (
     <AppProviders shortcutHelp={ShortcutOverviewHost}>
-      <TooltipProvider>
-        <RouterProvider router={router} />
-      </TooltipProvider>
+      <MotionProvider>
+        <TooltipProvider>
+          <RouterProvider router={router} />
+        </TooltipProvider>
+      </MotionProvider>
     </AppProviders>
   )
 }

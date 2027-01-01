@@ -318,7 +318,8 @@ half the gateway paired.
   as before.
 - **Outside `/api/`.** `/metrics` answers the gateway token alone. So do the
   OpenAI-compatible endpoints (`/v1/models`, `/v1/chat/completions`) when
-  `[gateway.http] chat_completions` is on (default off): an API client has no
+  `[gateway.http] chat_completions` is on (default off), and they answer an
+  API key (`[[gateway.http.api_keys]]`) too: an API client has no
   device key, and a turn it starts runs without the owner's standing.
   `agentos doctor` warns when both are on (`gateway.devices_chat_completions`).
 - **Turning it off.** `auth.devices` changes only from a connection that
@@ -589,8 +590,8 @@ that commit money or change who is trusted, the gateway wants the request
 itself signed by the device key: minting a pairing code, approving an order,
 approving, resuming or changing a DCA mandate, approving or resuming a trigger
 or a bracket, exporting a wallet key, approving a change of the code
-(`work.change.approve`, for a later release), and turning `[auth.devices] mode`
-back to `off`. Unsigned, these are refused with `device.signature_required`.
+(`work.change.approve`), and turning `[auth.devices] mode` back to `off`.
+Unsigned, these are refused with `device.signature_required`.
 
 A paired browser is asked for more: every trading and wallet write, every
 change to settings, secrets, agents, skills, schedules, MCP servers and
@@ -694,7 +695,9 @@ size reads "SELL ALL of the balance", and an order that does not name what
 it is paid in says the gateway uses the chain's USDC. Tokens are named by
 address; a request that acts on an order without naming its id is not
 signed. Buy now and Fire now
-name the order by its id. For a swap:
+name the order by its id, and Fire now on a bracket also names the leg: a
+signed request without one is refused, since the gateway would pick the leg
+nearest the price at that moment. For a swap:
 the network, the address of the token sold and of the token bought, the
 wallet, the least amount that may come back (in the bought token's smallest
 unit) and the slippage limit, or, when the request names none, that the
@@ -705,10 +708,14 @@ the ones to check. Every trading request that spends from a wallet names
 it by its address, in the parameter the gateway reads: `wallets` for a
 swap (a list of addresses, each once, or `"all"`), `wallet` for everything
 else, never both (a liquidity collect or remove names the position, whose
-owner pays); and a
+owner pays, and so may a deposit into a position that exists: with no wallet
+named the sheet says that the position's owner pays); and a
 term spelled two ways (`chainId` and `chain`, `to` and `recipients`) is
 refused, so the gateway never picks a wallet or reads a value the sheet did
-not show. A liquidity
+not show. A signed trading request also carries only parameters that its method
+reads: any other (a `from` on a send, a `wallet` on a liquidity collect) is
+refused with `trading.signed_params_ambiguous` and the name of the parameter,
+so nothing on the sheet reads as a term that nobody keeps. A liquidity
 request names the position by its number (or, for a new one, the token's
 address, the pool by its id when the request pins one (the deposit then
 goes into that pool or is refused; without it the sheet says the gateway
@@ -989,7 +996,14 @@ command left open across lines by a quote, heredoc, `$(` or backslash
 continuation), at an elevation no lower than the one the process started at;
 otherwise it asks. In a shell that may expand history (bash, csh or another
 shell started with `-i`, or after `set -H` / `set -o history`), input with a
-history designator (`!…`, a leading `^`) asks. Interactive zsh reads a `#` at
+history designator (`!…`, a leading `^`) asks. Input with a control character
+other than tab and newline (backspace, Ctrl-U, escape, a carriage return in a
+line) asks in every session: a terminal, or the shell's line editor, acts on
+those before the shell reads the line, so the line that runs may not be the line
+sent. A Ctrl-C written alone and a `\r\n` line end do not ask by themselves. The
+input is then read in each way a pipe or a terminal may take it, and asks if one
+of them would. To stop a process, `process` kill works too and does not ask.
+Interactive zsh reads a `#` at
 the start of a word as text, not a comment, unless `interactive_comments` is
 set: in a zsh that may read its input interactively (`zsh -i`, zsh given `-o`
 or a long option, `$SHELL -i` or another program filled in at run time, or a
@@ -1034,10 +1048,17 @@ their arguments counts. Input the reader
 cannot follow (it asks) may have started any shell, so input after it is read as
 for an interactive zsh. Plain `sh` and bash read comments as before, unless input
 to them started one of these or a one-shot terminal command (`ssh host uptime`,
-`tmux ls`). A
+`tmux ls`), or the shell may be interactive (`bash -i`, or one that may expand
+history, as above): bash there takes a `#` as text once `interactive_comments` is
+off, so input is read both ways and asks if either reading does. A comment whose
+text opens a quote or heredoc (`# don't`) keeps the input pending until it
+closes, and asks when a line after it has a `#` too. A
 heredoc whose delimiter is not
 a plain word (`<<$(…)`, `<< <(…)`) asks, and so does one a command never closes,
-or input still holding one at end of input. A complete line that cannot be
+or input still holding one at end of input. In a shell that may expand history,
+a command that runs a line of it or stores one without a designator asks too:
+zsh's and ksh's `r`, `print -s` or `-S`, `fc` and ksh's `hist` unless they list
+(`-l`). A program of your own named `r` asks there as well (`./r` does not). A complete line that cannot be
 classed asks once, and the lines after it are decided on their own. Input not yet run is limited to 64 KiB;
 killing and restarting the process resets it. A foreground
 `exec_command` starts with its input closed. The prompt names the process (its id

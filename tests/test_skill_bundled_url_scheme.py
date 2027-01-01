@@ -131,16 +131,6 @@ def test_watcher_refuses_file_url_without_opening_it(
 # --- the JSON-RPC skills --------------------------------------------------
 
 
-def test_poolsfun_rpc_override_must_be_http() -> None:
-    scripts = _BUNDLED / "poolsdotfun-token-launcher" / "scripts"
-    chains = _load_package("poolsfun", scripts, "chains")
-    with pytest.raises(ValueError, match="must be http"):
-        chains.resolve_rpc_url("file:///etc/passwd")
-    # The constant default and a real override still resolve.
-    assert chains.resolve_rpc_url().startswith("http")
-    assert chains.resolve_rpc_url("https://rpc.example.com") == "https://rpc.example.com"
-
-
 def test_unilp_rpc_override_must_be_http() -> None:
     scripts = _BUNDLED / "senior-unilp-manager" / "scripts"
     chains = _load_package("unilp", scripts, "chains")

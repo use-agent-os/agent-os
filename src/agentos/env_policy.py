@@ -174,9 +174,10 @@ GATEWAY_CREDENTIAL_ENV: frozenset[str] = frozenset(
     }
 )
 
-#: Hot-wallet signing keys that bundled skills sign with outside the trading
-#: engine (``senior-unilp-manager``, ``poolsdotfun-token-launcher``, the
-#: ``gmgn-*`` CLI). They never cross into a child process the agent can drive;
+#: Hot-wallet signing keys that skills sign with outside the trading engine
+#: (``senior-unilp-manager``, the ``gmgn-*`` CLI, and the pools.fun launcher,
+#: which is no longer bundled but whose key may still be set). They never cross
+#: into a child process the agent can drive;
 #: ``agentos.tools.skill_signing`` hands one to a single direct invocation of
 #: the skill's own entry point, and only after the operator approved it when
 #: that invocation moves funds.

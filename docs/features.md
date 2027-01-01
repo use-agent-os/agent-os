@@ -17,7 +17,7 @@ channels, scheduling, and reusable skills.
 
 ### Agentic Trading
 
-Trading is a first-class capability. A featured Robinhood Trading MCP preset and
+Trading is a first-class capability. A Robinhood Trading MCP preset and
 bundled skills cover market research, portfolio analysis, order execution, and
 liquidity management, behind explicit confirmation and the standard approval
 layers.

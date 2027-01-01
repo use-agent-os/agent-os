@@ -66,6 +66,7 @@ class _Runner:
                 "allowed_tools": None if ctx.allowed_tools is None else set(ctx.allowed_tools),
                 "provenance": dict(kwargs.get("input_provenance") or {}),
                 "persisted_user_message_id": kwargs.get("persisted_user_message_id"),
+                "no_memory_capture": kwargs.get("no_memory_capture"),
             }
         )
         if self.release is not None:
@@ -334,6 +335,23 @@ async def test_unanswered_message_resumes_with_the_full_tool_set(env: _Env) -> N
         "unanswered_input",
         1,
     )
+
+
+@pytest.mark.parametrize("skips", [True, False, None])
+async def test_a_resume_skips_memory_capture_when_the_interrupted_turn_did(
+    tmp_path: Path, skips: bool | None
+) -> None:
+    """Every attempt does. ``None``: a row without the flag."""
+    details = {} if skips is None else {"no_memory_capture": skips}
+    first = _Env(tmp_path)
+    await first.open(fail=1)
+    await _interrupted_session(first, tail="none", details=details)
+    recovery = first.recovery(max_attempts=2)
+    await recovery.scan()
+    await recovery.wait_idle(timeout=RECOVERY_IDLE_TIMEOUT_S)
+    assert first.runner is not None
+    assert [turn["no_memory_capture"] for turn in first.runner.turns] == [skips is True] * 2
+    await first.close()
 
 
 async def test_completed_round_resumes_normally(env: _Env) -> None:
@@ -766,6 +784,73 @@ async def test_revoked_pairing_closes_without_resuming_or_replying(env: _Env) ->
         run_kind="channel_turn",
         details=_channel_details(),
     )
+    recovery = env.recovery(channel_manager_ref=lambda: manager)
+    await recovery.scan()
+    await recovery.wait_idle(timeout=RECOVERY_IDLE_TIMEOUT_S)
+
+    assert env.runner is not None and env.runner.turns == []
+    assert adapter.sent == []
+    state = await _state(env, record.task_id)
+    assert (state["state"], state["reason"]) == ("closed", "pairing_revoked")
+
+
+async def _interrupted_wake(env: _Env, *, source_kind: str) -> AgentTaskRecord:
+    """A wake turn for work that chat-9 began, cut short on the route another chat left."""
+    key = "agent:main:main"
+    asked = AgentTaskRecord(
+        session_key=key,
+        source_kind="channel",
+        run_kind="channel_turn",
+        status=AgentTaskStatus.SUCCEEDED,
+        created_at=int(time.time() * 1000) - 60_000,
+        details=_channel_details(),
+    )
+    assert env.storage is not None
+    await env.storage.create_agent_task(asked)
+    details = _channel_details()
+    route = details["route"]
+    route.pop("channel_admission")
+    if source_kind == "channel":
+        route["channel_id"] = route["reply_target"]["to"] = "another-chat"
+    else:
+        details["route"] = {"interaction_mode": "interactive"}
+    details["input_provenance"] = {
+        "kind": "internal_system",
+        "source_tool": "subagent_completion",
+        "parent_task_id": asked.task_id,
+    }
+    return await _interrupted_session(
+        env, tail="round_complete", key=key, source_kind=source_kind, details=details
+    )
+
+
+@pytest.mark.parametrize("last_route", ["channel", "web"])
+@pytest.mark.parametrize("resumes", [True, False], ids=["answer", "note"])
+async def test_a_resumed_wake_turn_answers_the_chat_that_began_the_work(
+    env: _Env, last_route: str, resumes: bool
+) -> None:
+    """Another chat, or the console, used the session last."""
+    adapter = _Adapter()
+    adapter.pairing_store = _PairingStore(valid=True)  # type: ignore[attr-defined]
+    manager = _ChannelManager(adapter)
+    record = await _interrupted_wake(env, source_kind=last_route)
+    recovery = env.recovery(channel_manager_ref=lambda: manager, auto_resume=resumes)
+    await recovery.scan()
+    await recovery.wait_idle(timeout=RECOVERY_IDLE_TIMEOUT_S)
+
+    state = (await _state(env, record.task_id))["state"]
+    assert state == ("resumed" if resumes else "reported")
+    assert len(adapter.sent) == 1
+    if resumes:
+        assert adapter.sent[0].content == "Picked it back up."
+    assert [call["to"] for call in manager.resolved] == ["chat-9"]
+
+
+async def test_a_wake_turn_is_not_resumed_for_a_chat_whose_pairing_was_revoked(env: _Env) -> None:
+    adapter = _Adapter()
+    adapter.pairing_store = _PairingStore(valid=False)  # type: ignore[attr-defined]
+    manager = _ChannelManager(adapter)
+    record = await _interrupted_wake(env, source_kind="channel")
     recovery = env.recovery(channel_manager_ref=lambda: manager)
     await recovery.scan()
     await recovery.wait_idle(timeout=RECOVERY_IDLE_TIMEOUT_S)

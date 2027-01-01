@@ -1,12 +1,19 @@
 import { useEffect, useRef } from 'react'
+import { overlayDepth } from '@/components/overlay-layer'
 
 const EDGE_PX = 24
 const OPEN_DISTANCE_PX = 56
 
+function covered(target: EventTarget | null): boolean {
+  if (overlayDepth() > 0) return true
+  // The chat's workspace panel is a sheet of its own on a phone.
+  return target instanceof Element && target.closest("[data-presentation='sheet']") !== null
+}
+
 /**
- * Open the drawer on a deliberate rightward swipe that starts at the left
+ * Open the list of sessions on a deliberate rightward swipe that starts at the left
  * edge. A gesture that is more vertical than horizontal (scrolling the
- * transcript) never opens it.
+ * transcript) never opens it, nor one over a dialog or a sheet, which covers it.
  */
 export function useEdgeSwipe(enabled: boolean, onOpen: () => void): void {
   const start = useRef<{ x: number; y: number } | null>(null)
@@ -15,7 +22,9 @@ export function useEdgeSwipe(enabled: boolean, onOpen: () => void): void {
     const onStart = (e: TouchEvent) => {
       const touch = e.touches[0]
       start.current =
-        touch && touch.clientX <= EDGE_PX ? { x: touch.clientX, y: touch.clientY } : null
+        touch && touch.clientX <= EDGE_PX && !covered(e.target)
+          ? { x: touch.clientX, y: touch.clientY }
+          : null
     }
     const onMove = (e: TouchEvent) => {
       const origin = start.current
@@ -46,14 +55,4 @@ export function useEdgeSwipe(enabled: boolean, onOpen: () => void): void {
       document.removeEventListener('touchcancel', onEnd)
     }
   }, [enabled, onOpen])
-}
-
-/** Focus the chat composer if the new route has one, else the main area. */
-export function focusMainTarget(): void {
-  window.setTimeout(() => {
-    const target =
-      document.querySelector<HTMLElement>('[data-composer-input]') ??
-      document.getElementById('main-content')
-    target?.focus({ preventScroll: true })
-  }, 0)
 }

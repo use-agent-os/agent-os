@@ -138,7 +138,8 @@ class Git(Protocol):
 
 class Outbox(Protocol):
     async def owe(self, delivery: str, ticket: Row, payload: Row, *, since_ms: int) -> bool:
-        """See that the delivery is on its way. ``False``: it was given up since *since_ms*."""
+        """See that the delivery is on its way. ``False``: it was given up since *since_ms*,
+        or that is seven days ago."""
         ...
 
     async def drop(self, delivery: str, *, reason: str) -> None: ...
@@ -188,8 +189,9 @@ class Publisher:
     # ── what is owed ─────────────────────────────────────────────────────────
 
     async def stage(self) -> None:
-        """Owe a publication for every change that is approved. Asked before each round.
+        """Owe a publication for every change that is approved, for seven days from then on.
 
+        Asked before each round, also while nothing may be published.
         Read from the changes every time, not handed over by the approval: so none is
         lost when the process dies right after one, or when a version is approved again
         while the row of its first approval is being settled.

@@ -19,6 +19,7 @@ import {
   useState,
   type DragEvent,
   type KeyboardEvent,
+  type MouseEvent,
   type ReactNode,
 } from 'react'
 import { Link, useHref, useLocation, useNavigate } from 'react-router'
@@ -68,10 +69,13 @@ import {
 } from '@/web/components/ui/dropdown-menu'
 import { Input } from '@/web/components/ui/input'
 import { EmptyState, ErrorState, LoadingRegion, Skeleton } from '@/web/components/ui/states'
+import { Row, Rows } from '@/web/motion/Rows'
+import { AgentFilter } from './AgentFilter'
 import { ChannelIcon } from './channel-icon'
 import { exportSessionMarkdown } from './session-actions'
 import { SESSIONS_QUERY_KEY, useSessionsList, type SessionsListData } from './session-data'
 import {
+  NO_FILTERS,
   PINS_KEY,
   groupSessions,
   hasActiveFilters,
@@ -92,6 +96,7 @@ import {
   type SessionRow,
   type SessionSection,
 } from './session-list'
+import { usePhonePage } from './phone-page'
 import { pathToSessionKey, sessionKeyToPath } from './session-url'
 import { useShell } from './shell-store'
 
@@ -214,8 +219,8 @@ function errorMessage(error: unknown): string {
 
 // ── The list ────────────────────────────────────────────────────────────────
 
-// Rows rise in once, on the first load of this page only: re-opening the pane
-// or switching back from Pages shows the list as it is.
+// Rows rise in once, on the first load of this page only: re-opening the list
+// shows it as it is.
 let listEntered = false
 
 /** Whether this mount should stagger its first rows in. */
@@ -234,7 +239,7 @@ function useFirstLoadStagger(ready: boolean): boolean {
 function RowSkeleton({ wide }: { wide: boolean }) {
   return (
     <div className="flex items-center gap-2.5 px-2 py-1.5">
-      <Skeleton className="size-7 shrink-0 rounded-full" />
+      <Skeleton className="size-6 shrink-0 rounded-full" />
       <div className="flex min-w-0 flex-1 flex-col gap-1.5">
         <Skeleton className={wide ? 'h-3 w-4/5' : 'h-3 w-3/5'} />
         <Skeleton className="h-2.5 w-1/3" />
@@ -243,13 +248,15 @@ function RowSkeleton({ wide }: { wide: boolean }) {
   )
 }
 
-export function SessionList({ onNavigate }: { onNavigate?: () => void }) {
+/** The list of sessions: in the pane beside the rail, or the phone's page above the bar. */
+export function SessionList({ phone = false }: { phone?: boolean }) {
   const sessions = useSessionsList()
   const filters = useShell((s) => s.filters)
   const setFilters = useShell((s) => s.setFilters)
-  const clearFilters = useShell((s) => s.clearFilters)
+  const field = useRef<HTMLInputElement>(null)
   const [pinOrder, setPins] = usePins()
   const { pathname } = useLocation()
+  const { onChoose } = usePhonePage()
   const currentKey = pathname.startsWith('/chat/') ? pathToSessionKey(pathname) : null
 
   const rows = sessions.rows
@@ -273,13 +280,21 @@ export function SessionList({ onNavigate }: { onNavigate?: () => void }) {
     [tree, currentKey],
   )
 
+  // What was pressed is gone with its filter: a keyboard goes on in the field.
+  const clear = (e: MouseEvent, patch: Partial<SessionFilters> = NO_FILTERS) => {
+    setFilters(patch)
+    if (e.detail === 0) field.current?.focus()
+  }
+
   // What a parent closed by hand under a filter is closed for: that filter.
   const reveal = active ? JSON.stringify(filters) : null
 
-  const stagger = useFirstLoadStagger(!sessions.isPending && sections.length > 0)
+  const firstLoad = useFirstLoadStagger(!sessions.isPending && sections.length > 0)
+  // The phone's page comes in as a whole (PhonePages.tsx): not its rows once more.
+  const stagger = firstLoad && !phone
 
   return (
-    <div className="flex min-h-0 flex-1 flex-col">
+    <div className="session-list">
       <div className="flex flex-col gap-2.5 px-3 pt-3 pb-2">
         <div className="flex h-7 items-center gap-0.5 pl-1">
           <h2 className="text-section">{t('webShell.sessionsHeading')}</h2>
@@ -291,23 +306,37 @@ export function SessionList({ onNavigate }: { onNavigate?: () => void }) {
               {rows.length}
             </span>
           ) : null}
+          <Link
+            to="/sessions"
+            replace={phone}
+            onClick={(e) => onChoose(e, '/sessions')}
+            aria-label={t('webShell.sessionsAllLabel')}
+            aria-current={pathname === '/sessions' ? 'page' : undefined}
+            className="sessions-all target"
+          >
+            {t('webShell.sessionsAll')}
+          </Link>
         </div>
-        <label className="block">
-          <span className="sr-only">{t('webShell.sessionsFilter')}</span>
-          <Input
-            type="search"
-            size="sm"
-            icon={<Search />}
-            value={filters.text}
-            onChange={(e) => setFilters({ text: e.target.value })}
-            placeholder={t('webShell.sessionsFilter')}
-            className="session-filter touch:h-11"
-          />
-        </label>
-        {active ? <ActiveFilters filters={filters} onClear={clearFilters} /> : null}
+        <div className="flex items-center gap-2">
+          <label className="block min-w-0 flex-1">
+            <span className="sr-only">{t('webShell.sessionsFilter')}</span>
+            <Input
+              ref={field}
+              type="search"
+              size="sm"
+              icon={<Search />}
+              value={filters.text}
+              onChange={(e) => setFilters({ text: e.target.value })}
+              placeholder={t('webShell.sessionsFilter')}
+              className="session-filter touch:h-11"
+            />
+          </label>
+          <AgentFilter field={field} />
+        </div>
+        {active ? <ActiveFilters filters={filters} onSet={clear} /> : null}
       </div>
 
-      <div className="scroll-contained min-h-0 flex-1 px-2 pb-3">
+      <div className="scroll-contained min-h-0 flex-1 px-2 pt-1">
         {sessions.isPending ? (
           <LoadingRegion className="pt-2">
             {Array.from({ length: 7 }, (_, i) => (
@@ -328,7 +357,7 @@ export function SessionList({ onNavigate }: { onNavigate?: () => void }) {
               title={t('webShell.sessionsNoMatch')}
               description={<FilterSummary filters={filters} />}
               action={
-                <Button size="sm" variant="outline" onClick={clearFilters}>
+                <Button size="sm" variant="outline" onClick={(e) => clear(e)}>
                   {t('webShell.sessionsClearFilters')}
                 </Button>
               }
@@ -342,34 +371,35 @@ export function SessionList({ onNavigate }: { onNavigate?: () => void }) {
             />
           )
         ) : (
-          sections.map((section) => (
-            <section
-              key={section.id}
-              aria-label={sectionTitle(section)}
-              className="mt-4 first:mt-1"
-            >
-              <h3 className="pane-group-label">{sectionTitle(section)}</h3>
-              <ul
-                role="list"
-                className={stagger ? 'anim-stagger flex flex-col gap-px' : 'flex flex-col gap-px'}
-              >
-                {section.nodes.map((node, index) => (
-                  <SessionItem
-                    key={node.row.key}
-                    node={node}
-                    depth={0}
-                    currentKey={currentKey}
-                    openTo={openTo}
-                    reveal={reveal}
-                    pins={pins}
-                    setPins={setPins}
-                    pinnedIndex={section.id === 'pinned' ? index : -1}
-                    onNavigate={onNavigate}
-                  />
-                ))}
-              </ul>
-            </section>
-          ))
+          <Rows quiet={reveal}>
+            {sections.map((section) => (
+              <Row as="section" key={section.id} aria-label={sectionTitle(section)}>
+                <h3 className="pane-group-label">{sectionTitle(section)}</h3>
+                <ul
+                  role="list"
+                  className={stagger ? 'session-group anim-stagger' : 'session-group'}
+                >
+                  <Rows quiet={reveal}>
+                    {section.nodes.map((node, index) => (
+                      <SessionItem
+                        key={node.row.key}
+                        node={node}
+                        depth={0}
+                        currentKey={currentKey}
+                        openTo={openTo}
+                        reveal={reveal}
+                        pins={pins}
+                        setPins={setPins}
+                        pinnedIndex={section.id === 'pinned' ? index : -1}
+                        phone={phone}
+                        onChoose={onChoose}
+                      />
+                    ))}
+                  </Rows>
+                </ul>
+              </Row>
+            ))}
+          </Rows>
         )}
       </div>
     </div>
@@ -401,8 +431,13 @@ function filterChips(filters: SessionFilters) {
   return chips
 }
 
-function ActiveFilters({ filters, onClear }: { filters: SessionFilters; onClear: () => void }) {
-  const setFilters = useShell((s) => s.setFilters)
+function ActiveFilters({
+  filters,
+  onSet,
+}: {
+  filters: SessionFilters
+  onSet: (e: MouseEvent, patch?: Partial<SessionFilters>) => void
+}) {
   return (
     <div
       role="group"
@@ -413,14 +448,14 @@ function ActiveFilters({ filters, onClear }: { filters: SessionFilters; onClear:
         <button
           key={chip.key}
           type="button"
-          onClick={() => setFilters({ [chip.key]: chip.key === 'text' ? '' : null })}
-          className="press target inline-flex items-center gap-1 rounded-full border border-accent/30 bg-accent-tint px-2 text-small text-text hover:border-accent/60"
+          onClick={(e) => onSet(e, { [chip.key]: NO_FILTERS[chip.key] })}
+          className="press btn-soft target inline-flex max-w-full items-center gap-1 rounded-full px-2.5 text-small"
         >
-          {chip.label}
-          <X className="size-3" aria-hidden />
+          <span className="truncate">{chip.label}</span>
+          <X className="size-3 shrink-0" aria-hidden />
         </button>
       ))}
-      <Button size="sm" variant="link" onClick={onClear} className="h-6 px-1">
+      <Button size="sm" variant="link" onClick={(e) => onSet(e)} className="h-6 px-1">
         {t('webShell.sessionsClearFilters')}
       </Button>
     </div>
@@ -444,7 +479,9 @@ interface ItemProps {
   setPins: (next: string[]) => void
   /** Index within the Pinned section, or -1. */
   pinnedIndex: number
-  onNavigate?: () => void
+  /** On the phone's page: opening a session closes it. */
+  phone: boolean
+  onChoose: ReturnType<typeof usePhonePage>['onChoose']
 }
 
 type ActionId = 'rename' | 'pin' | 'move-up' | 'move-down' | 'reset' | 'export' | 'copy' | 'delete'
@@ -462,7 +499,6 @@ export function openInNewTab(url: string): void {
 
 function SessionItem(props: ItemProps) {
   const { node, depth, currentKey, openTo, reveal, pins, setPins, pinnedIndex } = props
-  const { onNavigate } = props
   const row = node.row
   const rpc = useRpc()
   const queryClient = useQueryClient()
@@ -671,7 +707,8 @@ function SessionItem(props: ItemProps) {
     pinnedIndex >= 0
       ? {
           draggable: true,
-          onDragStart: (e: DragEvent) => {
+          // As the event comes down: `onDragStart` of a `Row` is the library's own, for its type.
+          onDragStartCapture: (e: DragEvent) => {
             e.dataTransfer.setData('text/x-agentos-pin', row.key)
             e.dataTransfer.effectAllowed = 'move'
           },
@@ -724,7 +761,7 @@ function SessionItem(props: ItemProps) {
   const tile = (
     <span
       className={cn(
-        'session-tile relative grid size-7 shrink-0 place-items-center rounded-[9px]',
+        'session-tile relative grid size-7 shrink-0 place-items-center',
         current && 'session-tile-current',
       )}
     >
@@ -733,7 +770,7 @@ function SessionItem(props: ItemProps) {
         <span
           role="img"
           aria-label={t('webShell.sessionRunning')}
-          className="absolute -top-0.5 -right-0.5 flex rounded-full bg-surface-1 p-[2px]"
+          className="absolute top-0 right-0 flex"
         >
           <StatusGlyph state="working" size={8} data-live data-status-icon />
         </span>
@@ -741,15 +778,12 @@ function SessionItem(props: ItemProps) {
     </span>
   )
   return (
-    <li data-session-key={row.key} {...dragProps}>
+    <Row data-session-key={row.key} {...dragProps}>
       <ContextMenu>
         <ContextMenuTrigger asChild>
           <div
             data-current={current || undefined}
-            className={cn(
-              'session-row group relative flex items-center rounded-[10px] transition-colors duration-[var(--duration-fast)]',
-              current ? 'bg-surface-3 shadow-highlight' : 'hover:bg-surface-2',
-            )}
+            className="session-row group relative flex items-center transition-colors duration-[var(--duration-fast)]"
             style={depth ? { paddingLeft: depth * 20 } : undefined}
             onKeyDown={onRowKeyDown}
           >
@@ -770,7 +804,7 @@ function SessionItem(props: ItemProps) {
                   aria-label={
                     expanded ? t('webShell.sessionCollapse') : t('webShell.sessionExpand')
                   }
-                  className="target inline-flex items-center justify-center rounded text-text-muted hover:text-text"
+                  className="target inline-flex items-center justify-center rounded-full text-text-muted hover:text-text"
                 >
                   <ChevronRight
                     className={cn(
@@ -814,17 +848,17 @@ function SessionItem(props: ItemProps) {
             ) : (
               <Link
                 to={href}
-                viewTransition
+                replace={props.phone}
                 onClick={(e) => {
                   if (e.metaKey || e.ctrlKey || e.shiftKey || e.button !== 0) return
                   // Protect this row while React loads the destination. An
                   // outstanding history check can finish before it renders.
                   useShell.setState({ openSession: row.key })
-                  onNavigate?.()
+                  props.onChoose(e, href)
                 }}
                 aria-current={current ? 'page' : undefined}
                 title={label ?? undefined}
-                className="target flex min-w-0 flex-1 items-center gap-2.5 rounded-[10px] py-[7px] pr-2.5 pl-1 text-ui"
+                className="target flex min-w-0 flex-1 items-center gap-2.5 py-[7px] pr-2.5 pl-1 text-ui"
               >
                 {subagent ? (
                   <Suspense fallback={tile}>
@@ -834,7 +868,7 @@ function SessionItem(props: ItemProps) {
                   tile
                 )}
                 <span className="flex min-w-0 flex-1 flex-col gap-px">
-                  <span className="flex min-w-0 items-baseline gap-2">
+                  <span className="session-line flex min-w-0 items-baseline gap-2">
                     {needsYou ? (
                       <StatusGlyph
                         state="needs_you"
@@ -853,14 +887,11 @@ function SessionItem(props: ItemProps) {
                     >
                       {headline.title ?? t('webShell.sessionUntitled')}
                     </span>
-                    <span className="shrink-0 text-small text-text-muted tabular-nums group-focus-within:invisible group-hover:invisible">
-                      {relTimeLabel(row.updated_at ?? row.updatedAt ?? '')}
-                    </span>
                   </span>
                   <span className="flex min-w-0 items-center gap-1.5 text-small leading-4 text-text-muted">
                     <span className="min-w-0 truncate">
                       {headline.title === null ? (
-                        <span className="font-mono text-[11.5px] tracking-tight">
+                        <span className="font-mono text-[0.71875rem] tracking-tight">
                           {headline.id}
                           <span aria-hidden>{' · '}</span>
                         </span>
@@ -883,9 +914,7 @@ function SessionItem(props: ItemProps) {
                     ) : null}
                     {!expanded && node.childCount > 0 ? (
                       <span
-                        // Hidden with the time while the row's "…" button shows:
-                        // the button would only half cover it.
-                        className="ml-auto inline-flex shrink-0 items-center gap-1 rounded-full bg-surface-3 px-1.5 leading-4 tabular-nums group-focus-within:invisible group-hover:invisible"
+                        className="session-children inline-flex shrink-0 items-center gap-1 rounded-full bg-surface-3 px-1.5 leading-4 tabular-nums"
                         title={tPlural('webShell.sessionChildren', node.childCount)}
                       >
                         <span className="sr-only">
@@ -898,6 +927,9 @@ function SessionItem(props: ItemProps) {
                         ) : null}
                       </span>
                     ) : null}
+                    <span className="ml-auto shrink-0 pl-1 tabular-nums">
+                      {relTimeLabel(row.updated_at ?? row.updatedAt ?? '')}
+                    </span>
                   </span>
                 </span>
               </Link>
@@ -911,7 +943,7 @@ function SessionItem(props: ItemProps) {
                     variant="ghost"
                     aria-label={t('webShell.rowActions', { title })}
                     disabled={busy}
-                    className="absolute top-1/2 right-1 -translate-y-1/2 opacity-0 group-focus-within:opacity-100 group-hover:opacity-100 hover:bg-surface-overlay focus-visible:opacity-100 data-[state=open]:bg-surface-overlay data-[state=open]:opacity-100 touch:static touch:translate-y-0 touch:opacity-100"
+                    className="absolute top-[3px] right-1 h-6 opacity-0 group-focus-within:opacity-100 group-hover:opacity-100 focus-visible:opacity-100 data-[state=open]:opacity-100 touch:static touch:h-11 touch:opacity-100"
                   >
                     <MoreHorizontal />
                   </Button>
@@ -944,15 +976,17 @@ function SessionItem(props: ItemProps) {
       ) : null}
       {expanded && node.children.length > 0 ? (
         <ul role="list">
-          {node.children.map((child) => (
-            <SessionItem
-              key={child.row.key}
-              {...props}
-              node={child}
-              depth={depth + 1}
-              pinnedIndex={-1}
-            />
-          ))}
+          <Rows quiet={reveal}>
+            {node.children.map((child) => (
+              <SessionItem
+                key={child.row.key}
+                {...props}
+                node={child}
+                depth={depth + 1}
+                pinnedIndex={-1}
+              />
+            ))}
+          </Rows>
         </ul>
       ) : null}
       <ResetSessionDialog
@@ -997,6 +1031,6 @@ function SessionItem(props: ItemProps) {
           </AlertDialogFooter>
         </AlertDialogContent>
       </AlertDialog>
-    </li>
+    </Row>
   )
 }

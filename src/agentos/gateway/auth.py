@@ -67,6 +67,9 @@ class AccessContext:
     # WebSocket handshake and the HTTP routes always decide it. Read by the
     # RPCs that carry a vault password or a private key.
     private_transport: bool | None = None
+    # The agent ids an API key is limited to (``gateway.api_keys``). ``None``
+    # for a key without a limit and for any other credential.
+    api_key_agents: frozenset[str] | None = None
 
 
 #: The two ends of a connection's socket: the transport peer (never an
@@ -280,11 +283,29 @@ def resolve_http_auth(config: GatewayConfig, request: Request) -> AccessContext 
 
     Routes that do their own admission call this instead of re-implementing a
     mode-specific check, so every auth mode (token, trusted-proxy, none) is
-    enforced the same way it is for RPC and the WebSocket handshake.
+    enforced the same way it is for RPC and the WebSocket handshake. An API key
+    (``gateway.api_keys``) is admitted here, on its own two paths, and nowhere
+    else: ``resolve_auth``, which the WebSocket uses, does not know about them.
     """
+
+    from agentos.gateway.api_keys import admitted_api_key
 
     token = extract_http_token(request)
     server = request.scope.get("server")
+    key = admitted_api_key(config, request, token)
+    if key is not None:
+        # Not ``credential_verified``: that says the gateway token was proved.
+        return AccessContext(
+            surface=ConnectionSurface.CONTROL,
+            admitted=True,
+            credential_verified=False,
+            private_transport=transport_is_private(
+                config,
+                peer_ip=request.client.host if request.client else None,
+                server_host=str(server[0]) if server else None,
+            ),
+            api_key_agents=None if key.agents is None else frozenset(key.agents),
+        )
     return resolve_auth(
         config,
         auth_params={"token": token} if token else {},

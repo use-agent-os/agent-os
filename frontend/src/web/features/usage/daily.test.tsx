@@ -9,6 +9,7 @@ import {
   dailyCoverage,
   dailyModelGrid,
   dailyParams,
+  dayIncomplete,
   dayUnrecorded,
   localIsoDate,
   type DailyDay,
@@ -95,9 +96,20 @@ describe('usage.daily helpers', () => {
   it('marks only the days before the first record as not recorded', () => {
     const since = new Date(2026, 11, 2, 15, 0).getTime()
     const coverage = { kind: 'partial', since } as const
-    expect(dayUnrecorded('2026-12-01', coverage)).toBe(true)
-    expect(dayUnrecorded('2026-12-02', coverage)).toBe(false)
-    expect(dayUnrecorded('2026-12-01', { kind: 'full' })).toBe(false)
+    const quiet = (date: string) => ({ date, modelCalls: 0 })
+    expect(dayUnrecorded(quiet('2026-12-01'), coverage)).toBe(true)
+    expect(dayUnrecorded(quiet('2026-12-02'), coverage)).toBe(false)
+    expect(dayUnrecorded(quiet('2026-12-01'), { kind: 'full' })).toBe(false)
+  })
+
+  it('marks a day whose calls were all missed, not one with some recorded or none made', () => {
+    const day = { date: '2026-12-01', modelCalls: 0, missedCalls: true }
+    expect(dayUnrecorded(day, { kind: 'full' })).toBe(true)
+    expect(dayUnrecorded({ ...day, modelCalls: 2 }, { kind: 'full' })).toBe(false)
+    expect(dayUnrecorded({ ...day, missedCalls: false }, { kind: 'full' })).toBe(false)
+    expect(dayIncomplete(day)).toBe(false)
+    expect(dayIncomplete({ ...day, modelCalls: 2 })).toBe(true)
+    expect(dayIncomplete({ modelCalls: 2 })).toBe(false)
   })
 
   it('builds the by-model grid from the per-model sums', () => {
@@ -115,7 +127,12 @@ describe('usage.daily helpers', () => {
   it('gives Home a today figure only where there are records', () => {
     expect(homeTodayFigures(null)).toBeNull()
     expect(homeTodayFigures(daily(1, [2], { recordedSince: null }))).toBeNull()
-    expect(homeTodayFigures(daily(1, [2]))).toEqual({ tokens: 200, cost: 2, since: null })
+    expect(homeTodayFigures(daily(1, [2]))).toEqual({
+      tokens: 200,
+      cost: 2,
+      since: null,
+      missed: false,
+    })
     const since = startOfLocalDay(NOW) + 60_000
     expect(homeTodayFigures(daily(1, [2], { recordedSince: since }))?.since).toBe(since)
   })
@@ -143,6 +160,17 @@ describe('Home today', () => {
     renderShell('/home', rpc)
     const usage = await screen.findByRole('region', { name: 'Usage today' })
     expect(await within(usage).findByText(/^Recorded since /)).toBeInTheDocument()
+  })
+
+  it('says that the figures are too low when calls made today were lost', async () => {
+    const answer = daily(1, [1])
+    answer.days[0]!.missedCalls = true
+    const rpc = shellRpc()
+      .handle('usage.status', { sessions })
+      .handle('usage.daily', () => answer)
+    renderShell('/home', rpc)
+    const usage = await screen.findByRole('region', { name: 'Usage today' })
+    expect(await within(usage).findByText(/^Too low: some calls today/)).toBeInTheDocument()
   })
 
   it('keeps the all-time figures, and says so, before the first record', async () => {
@@ -188,6 +216,8 @@ describe('Usage dated ranges', () => {
     expect(bars).toHaveLength(7)
     expect(bars[4]).toHaveAccessibleName(/\$2\.0000, 200 tokens$/)
     expect(chart.queryByText('Not recorded')).toBeNull()
+    expect(chart.queryByText('Incomplete')).toBeNull()
+    expect(screen.queryByText(/could not be recorded/)).toBeNull()
 
     const models = within(screen.getByRole('heading', { name: 'By model' }).closest('section')!)
     expect(models.getByRole('listitem', { name: 'openai/gpt' })).toHaveTextContent('$3.5000')
@@ -209,6 +239,51 @@ describe('Usage dated ranges', () => {
     expect(bars[0]).toHaveAccessibleName(/: not recorded$/)
     expect(bars[5]).not.toHaveAttribute('data-unrecorded')
     expect(chart.getByText('Not recorded')).toBeInTheDocument()
+  })
+
+  it('shows a later day whose calls could not be recorded as not recorded, not as $0', async () => {
+    const answer = daily(7, [1, 0, 0, 2, 0, 0, 1])
+    answer.days[2]!.missedCalls = true
+    const rpc = shellRpc()
+      .handle('usage.status', { sessions })
+      .handle('usage.daily', () => answer)
+    renderShell('/usage', rpc)
+
+    const chart = within(await screen.findByRole('region', { name: 'Spend by day' }))
+    const bars = chart.getAllByRole('listitem')
+    expect(bars.map((b) => b.hasAttribute('data-unrecorded'))).toEqual([
+      false,
+      false,
+      true,
+      false,
+      false,
+      false,
+      false,
+    ])
+    expect(bars[2]).toHaveAccessibleName(/: not recorded$/)
+    expect(bars[1]).toHaveAccessibleName(/\$0\.00/)
+    expect(chart.getByText('Not recorded')).toBeInTheDocument()
+  })
+
+  it('marks a day with only some calls recorded, and the totals over it, as too low', async () => {
+    const answer = daily(7, [1, 0, 0, 2, 0, 0, 1])
+    answer.days[3]!.missedCalls = true
+    const rpc = shellRpc()
+      .handle('usage.status', { sessions })
+      .handle('usage.daily', () => answer)
+    renderShell('/usage', rpc)
+
+    const chart = within(await screen.findByRole('region', { name: 'Spend by day' }))
+    const bars = chart.getAllByRole('listitem')
+    expect(bars.flatMap((b, i) => (b.hasAttribute('data-incomplete') ? [i] : []))).toEqual([3])
+    expect(bars[3]).toHaveAccessibleName(
+      /: at least \$2\.0000, 200 tokens\. Some calls were not recorded\.$/,
+    )
+    expect(bars[3]).not.toHaveAttribute('data-unrecorded')
+    expect(chart.getByText('Incomplete')).toBeInTheDocument()
+    expect(
+      screen.getByText(/^On 1 day of this range .* spend and tokens are too low\.$/),
+    ).toBeInTheDocument()
   })
 
   it('keeps lifetime totals for All time and does not ask for daily figures', async () => {

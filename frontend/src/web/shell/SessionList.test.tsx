@@ -23,7 +23,7 @@ const B = 'agent:main:webchat:b'
 const C = 'agent:main:webchat:c'
 
 function list() {
-  return screen.getByRole('region', { name: 'Sessions and pages' })
+  return screen.getByRole('region', { name: 'Session list' })
 }
 
 async function openRowMenu(user: ReturnType<typeof userEvent.setup>, title: string) {

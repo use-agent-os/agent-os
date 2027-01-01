@@ -2,6 +2,7 @@ import { defineConfig } from 'electron-vite'
 import react from '@vitejs/plugin-react'
 import tailwindcss from '@tailwindcss/vite'
 import path from 'node:path'
+import { licenseBundle } from './scripts/license-bundle.mjs'
 
 const shared = path.resolve(__dirname, 'src/shared')
 const rendererSrc = path.resolve(__dirname, 'src/renderer/src')
@@ -34,6 +35,9 @@ const dedupe = [
   'tailwind-merge',
 ]
 
+/** Writes out/LICENSES.txt: one instance, so it sees what all three targets ship. */
+const licenses = licenseBundle(__dirname)
+
 /**
  * react-router's export map points every condition at its development build,
  * so a production bundle would ship its dev-only checks and warnings. Built
@@ -54,12 +58,14 @@ const reactRouterProduction = {
 // app.asar; reproduce a stack with `npm run dev` instead.
 export default defineConfig(({ command }) => ({
   main: {
+    plugins: [licenses],
     resolve: { alias: { '@shared': shared } },
     // Main loads its `dependencies` from app.asar at runtime, so they stay
     // external (scripts/check-bundle.mjs checks the two lists agree).
     build: { minify: true, externalizeDeps: true },
   },
   preload: {
+    plugins: [licenses],
     resolve: { alias: { '@shared': shared } },
     // The window runs with `sandbox: true`, and sandboxed preload scripts must
     // be CommonJS: Electron will not load an ESM preload into a sandboxed
@@ -74,7 +80,7 @@ export default defineConfig(({ command }) => ({
     },
   },
   renderer: {
-    plugins: [react(), tailwindcss()],
+    plugins: [react(), tailwindcss(), licenses],
     resolve: {
       alias: [
         ...(command === 'build' ? [reactRouterProduction] : []),

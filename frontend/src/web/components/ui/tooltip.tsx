@@ -37,16 +37,20 @@ export function TooltipContent({
 export function SimpleTooltip({
   label,
   side,
+  className,
   children,
 }: {
   label: React.ReactNode
+  className?: string
   side?: React.ComponentProps<typeof TooltipPrimitive.Content>['side']
   children: React.ReactElement
 }) {
   return (
     <Tooltip>
       <TooltipTrigger asChild>{children}</TooltipTrigger>
-      <TooltipContent side={side}>{label}</TooltipContent>
+      <TooltipContent side={side} className={className}>
+        {label}
+      </TooltipContent>
     </Tooltip>
   )
 }

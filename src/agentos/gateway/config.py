@@ -3082,7 +3082,11 @@ class SchedulerConfig(BaseModel):
 
 
 class UsageConfig(BaseModel):
-    """Subscription quota windows (``[usage]``).
+    """Usage history and subscription quota windows (``[usage]``).
+
+    ``retention_days``: how long the per-call usage history (``usage.db``) is
+    kept. ``0``, the default, keeps it for good. Budgets have their own ledger
+    and are not affected. Read once, at start.
 
     ``quota_defer_pct``: a scheduled run that would use a Claude Code or Codex
     subscription (an agent on ``claude_cli`` / ``codex_cli``, or a job whose
@@ -3094,10 +3098,61 @@ class UsageConfig(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     quota_defer_pct: int = Field(default=90, ge=0, le=100)
+    retention_days: int = Field(default=0, ge=0, le=36_500)
 
 
 GatewayBindMode = Literal["loopback", "lan", "tailnet", "custom"]
 GATEWAY_BIND_MODES: tuple[str, ...] = ("loopback", "lan", "tailnet", "custom")
+
+
+class GatewayApiKeyConfig(BaseModel):
+    """One API key (``[[gateway.http.api_keys]]``): a name to know it by, and its hash.
+
+    ``agentos gateway api-key <name>`` makes a key and prints the entry.
+    ``agents`` limits the key to those agent ids; unset allows every agent. An
+    id no enabled agent has opens nothing. ``rate_limit_per_minute`` caps the
+    completion requests made with the key; unset, only the limits every client
+    has apply. ``own_sessions`` keeps the key to the sessions it created itself.
+    """
+
+    model_config = ConfigDict(extra="forbid")
+
+    name: str = Field(pattern=r"^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$")
+    key_hash: str
+    agents: list[str] | None = None
+    rate_limit_per_minute: int | None = Field(default=None, ge=1)
+    # ``None``, not ``False``: an unset field is left out of a written config, so
+    # the release before it still loads the file.
+    own_sessions: bool | None = None
+
+    @field_validator("agents")
+    @classmethod
+    def _validate_agents(cls, value: list[str] | None) -> list[str] | None:
+        from agentos.gateway.api_keys import AGENT_ID_RE
+
+        if value is None:
+            return None
+        if not value:
+            raise ValueError("must name at least one agent; leave it out to allow every agent")
+        if not all(AGENT_ID_RE.fullmatch(agent) for agent in value):
+            raise ValueError(
+                "must be agent ids: 1 to 64 lowercase letters, digits, '-' and '_' "
+                "(helper, not agentos/helper)"
+            )
+        # ``default`` is another name for ``main``, as in a request's ``model``.
+        return list(dict.fromkeys("main" if agent == "default" else agent for agent in value))
+
+    @field_validator("key_hash")
+    @classmethod
+    def _validate_key_hash(cls, value: str) -> str:
+        from agentos.gateway.api_keys import KEY_HASH_RE
+
+        if not KEY_HASH_RE.fullmatch(value):
+            raise ValueError(
+                "must be the key's hash, sha256:<64 hex digits>, never the key itself "
+                "(agentos gateway api-key <name> prints it)"
+            )
+        return value
 
 
 class GatewayHttpConfig(BaseModel):
@@ -3105,7 +3160,9 @@ class GatewayHttpConfig(BaseModel):
 
     ``chat_completions`` registers ``GET /v1/models`` and ``POST
     /v1/chat/completions`` at startup (off by default; ``gateway.openai_compat``).
-    The gateway token then drives every agent through them. ``max_body_bytes``
+    The gateway token then drives every agent through them, and so does each of
+    ``api_keys``, which is good for nothing else, unless the key's ``agents``
+    names the ones it may use. ``max_body_bytes``
     caps a request body, declared or chunked; ``read_timeout_s`` is how long
     the body may take to arrive (not how long the turn may run);
     ``max_concurrent_completions`` is how many completion requests may be in
@@ -3118,9 +3175,26 @@ class GatewayHttpConfig(BaseModel):
     chat_completions: bool = False
     # Unset allows any provider-listed id. An explicit [] disables header overrides.
     model_override_allowlist: list[str] | None = None
-    max_body_bytes: int = Field(default=20 * 1024 * 1024, ge=1024, le=100 * 1024 * 1024)
+    max_body_bytes: int = Field(default=4 * 1024 * 1024, ge=1024, le=100 * 1024 * 1024)
     read_timeout_s: float = Field(default=60.0, gt=0, le=600)
     max_concurrent_completions: int = Field(default=8, ge=1, le=256)
+    api_keys: list[GatewayApiKeyConfig] = Field(default_factory=list, max_length=64)
+
+    @field_validator("api_keys", mode="before")
+    @classmethod
+    def _hide_misplaced_keys(cls, value: Any) -> Any:
+        from agentos.gateway.api_keys import hide_misplaced_keys
+
+        return hide_misplaced_keys(value)
+
+    @field_validator("api_keys")
+    @classmethod
+    def _validate_api_keys(cls, value: list[GatewayApiKeyConfig]) -> list[GatewayApiKeyConfig]:
+        if len({entry.name for entry in value}) != len(value):
+            raise ValueError("two api_keys have the same name")
+        if len({entry.key_hash for entry in value}) != len(value):
+            raise ValueError("two api_keys have the same key_hash")
+        return value
 
 
 class GatewayServeConfig(BaseModel):
@@ -4233,6 +4307,7 @@ _PUBLIC_SECRET_EXACT_KEYS = frozenset(
         "signing_secret",
         "app_secret",
         "verification_token",
+        "key_hash",
     }
 )
 _PUBLIC_SECRET_SUFFIXES = ("_token", "_secret", "_password", "_api_key")
@@ -4298,6 +4373,11 @@ def _drop_default_sections(data: dict[str, Any], config: GatewayConfig) -> None:
     gateway = data.get("gateway")
     if isinstance(gateway, dict) and config.gateway.http == GatewayHttpConfig():
         gateway.pop("http", None)
+    elif isinstance(gateway, dict) and not config.gateway.http.api_keys:
+        # An empty list would keep the release before the field from loading the file.
+        http = gateway.get("http")
+        if isinstance(http, dict):
+            http.pop("api_keys", None)
     work = data.get("work")
     if isinstance(work, dict) and config.work.change == WorkChangeConfig():
         work.pop("change", None)

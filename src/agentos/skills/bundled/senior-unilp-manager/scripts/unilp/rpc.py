@@ -32,7 +32,7 @@ import zlib
 from typing import Any
 
 from .abi_codec import decode, encode, encode_function_data
-from .chains import resolve_rpc_url
+from .chains import resolve_rpc_url, scrub_rpc_url
 
 _AGG3_IN = [{"type": "tuple[]", "components": [
     {"name": "target", "type": "address"},
@@ -175,7 +175,42 @@ class RpcClient:
 
     # -- transport ---------------------------------------------------------
 
+    def _without_key(self, value: Any) -> Any:
+        """A node's error with the URL's key out of every text in it."""
+        if isinstance(value, str):
+            return scrub_rpc_url(value, self.url)
+        if isinstance(value, dict):
+            return {key: self._without_key(item) for key, item in value.items()}
+        if isinstance(value, list):
+            return [self._without_key(item) for item in value]
+        return value
+
     def _post(self, payload: Any, label: str, retries: int = 3) -> Any:
+        """Send *payload*. No error it raises or returns repeats the URL's key.
+
+        Provider keys live in the URL, a refusal may repeat them, and an error
+        ends up in the agent's transcript, a cron job's log and the ratchet's
+        journal. Every response and failure enters here.
+        """
+        try:
+            body = self._send(payload, label, retries)
+        except RpcError as exc:
+            raise RpcError(label, self._without_key(exc.raw)) from None
+        except Exception as exc:
+            text = str(exc)
+            clean = scrub_rpc_url(text, self.url)
+            if clean == text:
+                raise
+            # A RuntimeError is a failed call, which a multicall may pass over.
+            # Anything else, such as a URL that cannot be used, stays apart.
+            kind = RuntimeError if isinstance(exc, RuntimeError) else ValueError
+            raise kind(clean) from None
+        for entry in body if isinstance(body, list) else [body]:
+            if isinstance(entry, dict) and entry.get("error"):
+                entry["error"] = self._without_key(entry["error"])
+        return body
+
+    def _send(self, payload: Any, label: str, retries: int) -> Any:
         body = json.dumps(payload).encode("utf-8")
         attempt = 0
         while True:

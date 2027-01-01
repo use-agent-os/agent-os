@@ -1562,8 +1562,10 @@ class TradingService:
         }
 
     async def search_tokens(self, chain: ChainSpec, query: str) -> list[dict[str, Any]]:
-        rows = await self._fill_from_chain(chain, await self.prices.search(chain, query))
+        rows, unread = await self._fill_from_chain(chain, await self.prices.search(chain, query))
         for row in rows:
+            if not row.get("native") and normalize_address(str(row["address"])) in unread:
+                continue  # its decimals are a guess: a stored row would be trusted later
             self.ledger.upsert_token(
                 chain.chain_id,
                 str(row["address"]),
@@ -1578,9 +1580,9 @@ class TradingService:
 
     async def _fill_from_chain(
         self, chain: ChainSpec, rows: list[dict[str, Any]]
-    ) -> list[dict[str, Any]]:
+    ) -> tuple[list[dict[str, Any]], set[str]]:
         """Ask the chain about what the indexes did not know, and drop what is
-        not there.
+        not there. The second value names the rows whose decimals nobody read.
 
         A bare address that no list carries and no pool quotes used to come back
         as a row with an empty symbol, an empty name and a *guessed* 18 decimals.
@@ -1594,10 +1596,13 @@ class TradingService:
           code at it here, so it is not offered. An empty result is the honest
           answer; a row you cannot trade is not.
 
-        Only rows the indexes left blank pay for the calls, and a node that will
-        not answer leaves the row exactly as it was rather than discarding it.
+        Only rows the indexes left blank are read, all of them together, and a
+        node that will not answer leaves a named row exactly as it was rather
+        than discarding it.
         """
         out: list[dict[str, Any]] = []
+        unread: set[str] = set()
+        unknown: list[dict[str, Any]] = []
         for row in rows:
             if row.get("native"):
                 out.append(row)
@@ -1615,30 +1620,43 @@ class TradingService:
                     row["decimals"] = int(known["decimals"])
                 out.append(row)
                 continue
-            evm = self.evm(chain)
-            try:
-                symbol, name, decimals = await evm.erc20_metadata(address)
-            except Exception:  # a search must not fail because a node did
-                if has_symbol:
-                    out.append(row)
+            unknown.append(row)
+            out.append(row)
+        if not unknown:
+            return out, unread
+        evm = self.evm(chain)
+        try:
+            found = await evm.erc20_metadata_many(str(row["address"]) for row in unknown)
+        except Exception:  # a search must not fail because a node did
+            found = {}
+        absent: set[int] = set()
+        for row in unknown:
+            address = str(row["address"])
+            meta = found.get(address.lower())
+            if meta is None:
+                if str(row.get("symbol") or "").strip():
+                    unread.add(normalize_address(address))
+                else:
+                    absent.add(id(row))
                 continue
-            if symbol:
-                row["symbol"] = symbol
-            if name:
-                row["name"] = name
-            row["decimals"] = decimals
-            if symbol:
-                out.append(row)
+            if meta.symbol:
+                row["symbol"] = meta.symbol
+            if meta.name:
+                row["name"] = meta.name
+            if meta.answered:
+                row["decimals"] = meta.decimals
+            else:
+                unread.add(normalize_address(address))
+            if str(row.get("symbol") or "").strip():
                 continue
             try:
                 code = await evm.get_code(address)
             except Exception:
-                out.append(row)
                 continue
             # A contract that simply does not implement symbol() is still real.
-            if code and code not in ("0x", "0x0"):
-                out.append(row)
-        return out
+            if not code or code in ("0x", "0x0"):
+                absent.add(id(row))
+        return [row for row in out if id(row) not in absent], unread
 
     def _token_dict(self, chain_id: int, address: str | None) -> dict[str, Any] | None:
         if address is None:

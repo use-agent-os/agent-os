@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import logging
 import mimetypes
 import re
@@ -15,8 +16,6 @@ from agentos.artifacts import (
     ArtifactBudgetError,
     ArtifactStore,
     artifact_payload,
-    ensure_file_within_budget,
-    sha256_file,
 )
 from agentos.tools.types import ToolContext
 
@@ -111,6 +110,8 @@ def auto_publish_omitted_workspace_artifacts(
     if not records or not final_text.strip():
         return OmittedArtifactPublishResult()
 
+    from agentos.tools.builtin.artifacts import _read_artifact_file
+
     workspace = Path(ctx.workspace_dir).resolve()
     store = ArtifactStore(ctx.artifact_media_root)
     published: list[dict[str, Any]] = []
@@ -143,10 +144,8 @@ def auto_publish_omitted_workspace_artifacts(
             else DEFAULT_ARTIFACT_MAX_BYTES
         )
         try:
-            # Size first, from stat(); hashing and publishing only read files
-            # that already fit the budget.
-            ensure_file_within_budget(target, max_bytes)
-            target_sha256 = sha256_file(target)
+            content = _read_artifact_file(target, max_bytes)
+            target_sha256 = hashlib.sha256(content).hexdigest()
             artifact_key = (target_sha256, target.name)
             if artifact_key in known_artifact_keys:
                 continue
@@ -159,8 +158,8 @@ def auto_publish_omitted_workspace_artifacts(
                 mime=artifact_mime,
             )
             if existing is None:
-                ref = store.publish_file(
-                    target,
+                ref = store.publish_bytes(
+                    content,
                     session_id=ctx.artifact_session_id,
                     session_key=ctx.session_key,
                     name=target.name,

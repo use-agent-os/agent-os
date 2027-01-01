@@ -1,3 +1,4 @@
+import { readFileSync } from 'node:fs'
 import '@/test/web'
 import { act, fireEvent, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
@@ -201,7 +202,9 @@ describe('keyboard (A3)', () => {
     await screen.findByRole('combobox', { name: 'Switch agent' })
     // The tooltip owns data-state on this button, so the styling keys on aria-expanded.
     expect(button).toHaveAttribute('aria-expanded', 'true')
-    expect(button).toHaveClass('aria-expanded:bg-surface-2', 'aria-expanded:border-border-strong')
+    const css = readFileSync('src/web/styles/base.css', 'utf8')
+    const open = /([^{}]*)\{\s*background-color: var\(--btn-soft-hover\)/.exec(css)![1]!
+    expect(button.matches(open.replace(/\/\*[^]*?\*\//g, '').trim())).toBe(true)
     expect(button.querySelector('svg')).toHaveClass('group-aria-expanded/trigger:rotate-180')
   })
 
@@ -285,13 +288,13 @@ describe('choosing an agent in a session (A5)', () => {
     expect(router.state.location.pathname).toBe(CHAT_PATH)
   })
 
-  it('does not touch the rail filter, which is now called "Filter by agent"', async () => {
+  it('does not touch the filter of the Sessions list, "Filter by agent"', async () => {
     const user = userEvent.setup()
     await openChat(rpcWith())
     await openSwitcher(user)
     await user.click(screen.getByRole('option', { name: /^Research/ }))
-    await user.click(await screen.findByRole('button', { name: /^Agent: main$/ }))
-    expect(await screen.findByText('Filter by agent')).toBeInTheDocument()
+    await user.click(await screen.findByRole('button', { name: 'Filter by agent' }))
+    expect(await screen.findByRole('menuitemradio', { name: 'All agents' })).toBeChecked()
     expect(screen.queryByText('Switch agent')).toBeNull()
   })
 })
@@ -567,7 +570,7 @@ describe('New agent… (A6)', () => {
     await openSwitcher(user)
     const button = screen.getByRole('button', { name: 'New agent…' })
     expect(button).toHaveAttribute('aria-disabled', 'true')
-    expect(button).toHaveAccessibleDescription(/Unlock approvals to edit agents/)
+    expect(button).toHaveAccessibleDescription(/Unlock this browser to edit agents/)
     await user.click(button)
     expect(rpc.callsTo('agents.create')).toEqual([])
     expect(router.state.location.pathname).toBe(CHAT_PATH)
@@ -691,6 +694,23 @@ describe('phone sheet', () => {
 })
 
 describe('phone sheet lookup (follow-up A4)', () => {
+  /**
+   * jsdom has no exit animation: give the closing sheet one, so it stays mounted
+   * (Radix Presence waits for animationend) until the test ends.
+   */
+  function stubSheetExit(): MockInstance {
+    const real = window.getComputedStyle.bind(window)
+    return vi.spyOn(window, 'getComputedStyle').mockImplementation((el, pseudo) => {
+      const css = real(el, pseudo)
+      // Radix keeps the style object: read the state when it asks, not when it got it.
+      const closed = () => el instanceof HTMLElement && el.dataset.state === 'closed'
+      return new Proxy(css, {
+        get: (target, prop) =>
+          prop === 'animationName' ? (closed() ? 'slide-out' : 'none') : Reflect.get(target, prop),
+      })
+    })
+  }
+
   it('does not navigate when the sheet is dismissed and the answer comes while it slides out', async () => {
     stubMatchMedia((q) => q.includes('max-width: 767px'))
     let style: MockInstance | undefined
@@ -711,22 +731,7 @@ describe('phone sheet lookup (follow-up A4)', () => {
             })
           : loaded(params),
       )
-      // jsdom has no exit animation: give the closing sheet one, so it stays mounted
-      // (Radix Presence waits for animationend) while the answer comes in.
-      const real = window.getComputedStyle.bind(window)
-      style = vi.spyOn(window, 'getComputedStyle').mockImplementation((el, pseudo) => {
-        const css = real(el, pseudo)
-        // Radix keeps the style object: read the state when it asks, not when it got it.
-        const closed = () => el instanceof HTMLElement && el.dataset.state === 'closed'
-        return new Proxy(css, {
-          get: (target, prop) =>
-            prop === 'animationName'
-              ? closed()
-                ? 'slide-out'
-                : 'none'
-              : Reflect.get(target, prop),
-        })
-      })
+      style = stubSheetExit()
       const { router } = await openChat(rpc)
       await openSwitcher(user)
       await user.click(screen.getByRole('option', { name: /^Writer/ }))
@@ -739,6 +744,80 @@ describe('phone sheet lookup (follow-up A4)', () => {
         await new Promise((r) => setTimeout(r, 20))
       })
       expect(router.state.location.pathname).toBe(CHAT_PATH)
+    } finally {
+      style?.mockRestore()
+      stubMatchMedia(() => false)
+    }
+  })
+
+  it('starts clean when reopened mid-close, and an older answer leaves the newer lookup alone', async () => {
+    stubMatchMedia((q) => q.includes('max-width: 767px'))
+    let style: MockInstance | undefined
+    try {
+      const user = userEvent.setup()
+      const release: Record<string, () => void> = {}
+      const base = rpcWith([
+        ...AGENTS,
+        { id: 'editor', name: 'Editor' },
+        { id: 'critic', name: 'Critic' },
+      ])
+      const loaded = base.handlers.get('sessions.list')!
+      const rpc = base.handle('sessions.list', (params: Record<string, unknown>) => {
+        const id = params.agentId as string | undefined
+        if (!id) return loaded(params)
+        return new Promise((resolve) => {
+          release[id] = () =>
+            resolve({
+              sessions: [sessionRow(`agent:${id}:webchat:s1`, { agent_id: id, updated_at: NOW })],
+            })
+        })
+      })
+      const asked = () =>
+        rpc
+          .callsTo('sessions.list')
+          .map((p) => p.agentId)
+          .filter(Boolean)
+      const settle = (id: string) =>
+        act(async () => {
+          release[id]!()
+          await new Promise((r) => setTimeout(r, 20))
+        })
+      const option = (name: RegExp) => screen.getByRole('option', { name })
+      style = stubSheetExit()
+      const { router } = await openChat(rpc)
+
+      const chip = await trigger()
+      await user.click(chip)
+      await screen.findByRole('combobox', { name: 'Switch agent' })
+      await user.click(option(/^Writer/))
+      await waitFor(() => expect(asked()).toEqual(['writer']))
+      const sheet = screen.getByRole('dialog')
+      await user.keyboard('{Escape}')
+      expect(sheet).toHaveAttribute('data-state', 'closed')
+
+      // Reopened while it slides out: the same panel, with nothing pending.
+      await user.click(chip)
+      await waitFor(() => expect(sheet).toHaveAttribute('data-state', 'open'))
+      expect(screen.getByRole('dialog')).toBe(sheet)
+      expect(option(/^Writer/)).not.toHaveAttribute('data-pending')
+      expect(within(sheet).getByRole('status')).toBeEmptyDOMElement()
+
+      // The first lookup is still out: it does not hold up a second one.
+      await user.click(option(/^Editor/))
+      await waitFor(() => expect(asked()).toEqual(['writer', 'editor']))
+      expect(option(/^Editor/)).toHaveAttribute('data-pending', 'true')
+
+      // The first answer changes nothing: no move, and the second still blocks a third.
+      await settle('writer')
+      expect(router.state.location.pathname).toBe(CHAT_PATH)
+      expect(sheet).toHaveAttribute('data-state', 'open')
+      expect(option(/^Editor/)).toHaveAttribute('data-pending', 'true')
+      await user.click(option(/^Critic/))
+      expect(asked()).toEqual(['writer', 'editor'])
+      expect(option(/^Critic/)).not.toHaveAttribute('data-pending')
+
+      await settle('editor')
+      await waitFor(() => expect(router.state.location.pathname).toBe('/chat/editor/webchat/s1'))
     } finally {
       style?.mockRestore()
       stubMatchMedia(() => false)

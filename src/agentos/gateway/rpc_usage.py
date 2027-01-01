@@ -740,6 +740,11 @@ async def _handle_usage_cost(params: dict | None, ctx: RpcContext) -> dict[str, 
     ``truncated`` says whether more rows matched. ``totalCostUsd`` always
     covers every matching row, truncated or not, so existing readers of the
     total see the same figure as before the cap.
+
+    ``missedCalls`` is true when a call made in the date range could not be
+    recorded: the figures are then too low. Whose call it was is not known, so
+    the other filters do not narrow it. Lifetime totals do not lose calls this
+    way, so with ``session_totals`` it is false.
     """
     from agentos.gateway.agent_surface import recognized_agent
 
@@ -798,6 +803,7 @@ async def _handle_usage_cost(params: dict | None, ctx: RpcContext) -> dict[str, 
     truncated = False
     total_cost: float | None = None
     recorded_since: int | None = None
+    missed_calls = False
     tracker = ctx.usage_tracker
     if tracker is not None:
         # A persisted tracker reads SQLite: keep that off the event loop.
@@ -813,6 +819,12 @@ async def _handle_usage_cost(params: dict | None, ctx: RpcContext) -> dict[str, 
         if hasattr(tracker, "recorded_since"):
             try:
                 recorded_since = await asyncio.to_thread(tracker.recorded_since)
+                if recorded_since is not None and hasattr(tracker, "missed_calls"):
+                    missed_calls = await asyncio.to_thread(
+                        tracker.missed_calls,
+                        start_date=query_params["start_date"],
+                        end_date=query_params["end_date"],
+                    )
             except Exception as exc:
                 # Not "no history": lifetime totals would pass for a filtered answer.
                 raise RpcHandlerError(
@@ -989,6 +1001,7 @@ async def _handle_usage_cost(params: dict | None, ctx: RpcContext) -> dict[str, 
             "totalCostUsd": round(total_cost, 6),
             "source": source,
             "recordedSince": recorded_since,
+            "missedCalls": missed_calls,
             "truncated": truncated,
             "limit": limit,
         }
@@ -998,6 +1011,7 @@ async def _handle_usage_cost(params: dict | None, ctx: RpcContext) -> dict[str, 
         "totalCostUsd": 0.0,
         "source": source,
         "recordedSince": recorded_since,
+        "missedCalls": missed_calls,
         "truncated": False,
         "limit": limit,
     }
@@ -1112,6 +1126,7 @@ async def _handle_usage_daily(params: dict | None, ctx: RpcContext) -> dict[str,
     cost sums, ``modelCalls``, ``sessions``), costliest first; usage recorded
     with no agent id is grouped under ``agentId`` ``""``. Coding-agent
     harness turns are not recorded per call yet, so they are in none of these.
+    A day whose ``missedCalls`` is true had calls that could not be recorded.
     """
     from agentos.gateway.agent_surface import recognized_agent
 

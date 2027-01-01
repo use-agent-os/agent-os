@@ -116,7 +116,7 @@ export class GatewaySupervisor {
       /** Diagnoses an exit-78 child before the one retry. */
       runDoctor?: DoctorRunner
       locate?: (override: string | null) => string | null
-      /** Where the spawned gateway's stdout/stderr are appended (~/Library/Logs/AgentOS). */
+      /** Where the spawned gateway's stdout/stderr are appended (~/Library/Logs/agentos-desktop). */
       logPath?: string
       /** Where the one-shot operator secret file is written before a spawn. */
       secretDir?: string

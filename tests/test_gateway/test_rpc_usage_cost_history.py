@@ -67,6 +67,7 @@ async def test_a_date_range_with_no_rows_is_an_empty_answer(tmp_path: Path) -> N
         "totalCostUsd": 0.0,
         "source": "records",
         "recordedSince": YESTERDAY_MS,
+        "missedCalls": False,
         "truncated": False,
         "limit": 500,
     }
@@ -395,3 +396,70 @@ def test_agentos_cost_csv_warns_off_stdout_when_truncated(
     assert result.stdout.splitlines()[0].startswith("Session,Model,")
     assert len(result.stdout.strip().splitlines()) == 3
     assert "truncated" in result.stderr.lower()
+
+
+def _miss_a_call(tracker: UsageTracker, *, saved: bool) -> None:
+    """Lose the row of a call made yesterday; ``saved`` once the file knows of it."""
+    writer = tracker._records
+    assert writer is not None
+    with writer._lock:
+        writer._note_missed([(YESTERDAY_MS,)])
+    if saved:
+        writer._save_missed()
+        assert not writer.missed_slots()
+
+
+@pytest.mark.parametrize("saved", [False, True])
+async def test_usage_cost_says_when_calls_of_the_range_were_lost(
+    tmp_path: Path, saved: bool
+) -> None:
+    tracker = _tracker(tmp_path, ("agent:main:webchat:a", "main"))
+    ctx = _ctx(tracker)
+    assert (await _handle_usage_cost({}, ctx))["missedCalls"] is False
+    _miss_a_call(tracker, saved=saved)
+    yesterday = datetime.fromtimestamp(YESTERDAY_MS / 1000, UTC).date().isoformat()
+
+    async def missed(**params: str) -> bool:
+        return (await _handle_usage_cost(params, ctx))["missedCalls"]
+
+    assert await missed() is True
+    assert await missed(startDate=yesterday, endDate=yesterday) is True
+    # Whose call it was is not known, so a filter cannot rule it out.
+    assert await missed(agentId="main") is True
+    assert await missed(startDate=TODAY) is False
+    assert await missed(endDate="2020-01-01") is False
+
+
+async def test_lifetime_session_totals_miss_no_calls(tmp_path: Path) -> None:
+    tracker = _tracker(tmp_path)
+    _miss_a_call(tracker, saved=True)
+    result = await _handle_usage_cost({}, _ctx(tracker))
+    assert (result["source"], result["missedCalls"]) == ("session_totals", False)
+
+
+def test_agentos_cost_says_when_calls_were_lost(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    tracker = _tracker(tmp_path, ("agent:main:webchat:a", "main"))
+    _cli_against(tracker, monkeypatch)
+
+    def run(*args: str) -> Any:
+        result = CliRunner().invoke(app, ["cost", *args])
+        assert result.exit_code == 0, result.output
+        return result
+
+    note = "Incomplete: some calls in this range could not be recorded"
+    plain = " ".join(run().output.split())
+    csv_before = run("--csv").stdout
+    assert note not in plain and "total: $0.500000" in plain
+    _miss_a_call(tracker, saved=True)
+
+    plain = " ".join(run().output.split())
+    assert note in plain and "total: at least $0.500000" in plain
+    assert note in " ".join(run("--by-model").output.split())
+    assert json.loads(run("--json").stdout)["missedCalls"] is True
+    assert json.loads(run("--by-model", "--json").stdout)["missedCalls"] is True
+    as_csv = run("--csv")
+    assert as_csv.stdout == csv_before
+    assert note in as_csv.stderr
+    assert note in run("--export", str(tmp_path / "cost.csv")).stderr

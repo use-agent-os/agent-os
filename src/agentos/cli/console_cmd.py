@@ -202,8 +202,7 @@ def console_command(
         typer.secho(
             f"Single-use link, valid {ttl_s} seconds: copy it into your own browser, do not "
             "share it. It is dead once used or expired, so its history entry is harmless. "
-            "Or paste the owner secret in the "
-            "console's Unlock approvals instead.",
+            "Or paste the owner secret into the console's dialog 'Unlock this browser' instead.",
             fg=typer.colors.YELLOW,
             err=True,
         )

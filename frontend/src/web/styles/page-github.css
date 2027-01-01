@@ -356,7 +356,6 @@
     isolation: isolate;
     overflow: hidden;
     padding: 1rem 1rem 0.5rem;
-    animation: agentos-rise var(--duration-enter) var(--ease-enter) both;
   }
   .gh-needs::before {
     content: '';
@@ -396,6 +395,18 @@
     font-weight: 600;
     line-height: 1.75rem;
     letter-spacing: -0.025em;
+  }
+  .gh-held {
+    display: flex;
+    flex-direction: column;
+    align-items: flex-start;
+    gap: 0.25rem;
+    max-width: 46rem;
+    padding-bottom: 0.75rem;
+    text-wrap: pretty;
+  }
+  .gh-held + .gh-list {
+    border-top: 1px solid var(--border);
   }
   @container gh-page (min-width: 38rem) {
     .gh-needs {

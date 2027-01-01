@@ -67,7 +67,9 @@ Anything else — another token, another chain, the same chain twice — is
   added with `trading.aggregator_trusted_spenders`), on the origin
   chain, with exactly the order's value when native and none otherwise. Its
   calldata must be `bridge(BridgeParams)` and is decoded field by field: the
-  bridge named is the quote's, the token and gross amount are the order's,
+  bridge named is the quote's, by the id its deposit contract is registered
+  under on `AgentOSBridge` (`BRIDGE_REGISTERED_IDS`: `relay`, and `across-v5`
+  for Across), the token and gross amount are the order's,
   the net amount is the order less a fee of at most `BRIDGE_MAX_FEE_BPS`
   (1 %), the destination chain is the route's, the recipient is the wallet,
   the deadline is ahead and no more than an hour out (`bridge_transaction`,

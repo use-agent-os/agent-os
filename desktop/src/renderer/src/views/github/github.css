@@ -407,6 +407,27 @@
   padding-bottom: 2px;
 }
 
+.ghv-held {
+  display: flex;
+  max-width: 680px;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 6px;
+  padding: 4px 0 12px;
+  text-wrap: pretty;
+}
+.ghv-held__kicker {
+  font-size: 12px;
+  font-weight: 500;
+  color: var(--warn);
+}
+.ghv-held__word {
+  overflow-wrap: anywhere;
+}
+.ghv-held + .ghv-list {
+  border-top: 1px solid var(--hairline);
+}
+
 /* ── A ticket ─────────────────────────────────────────────────────────────── */
 
 .ghv-list > * + * {

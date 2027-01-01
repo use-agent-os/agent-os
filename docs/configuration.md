@@ -16,6 +16,13 @@ AgentOS reads configuration in this order:
 Use `--config ./agentos.toml` when you want to write or inspect a
 project-local config file.
 
+Saving settings in the Web UI or desktop app, or with `agentos config set`,
+keeps the keys your file already has and adds the ones you saved. Other
+settings you never wrote are not added while they are at their default, apart
+from a few AgentOS records itself (`version`, `config_path`, `state_dir`,
+`workspace_dir`). A new file, and the terminal setup commands, write every
+setting.
+
 ## Secret Handling
 
 Prefer environment-variable references for secrets:
@@ -1060,7 +1067,7 @@ connection cannot change `bindings`, nor a channel entry's `agent_id`. Read: [`a
 
 Use **Settings › MCP** in the Web UI for normal MCP setup. It supports
 live connect/disconnect controls, inline validation, OAuth authorization, and a
-featured Robinhood Trading preset.
+Robinhood Trading preset under **Add server**.
 
 For scripted deployments, configure servers in TOML:
 
@@ -1177,7 +1184,8 @@ OAuth access and refresh tokens are not written to `config.toml`. AgentOS keeps
 them in a server-scoped JSON file under the configured state directory with
 file mode `0600` inside a `0700` directory on POSIX systems. On Windows, the
 credential file inherits the current user's state-directory ACL. Removing the
-server from the MCP screen also clears that credential file.
+server, or giving it another name or URL, from the MCP screen also deletes that
+credential file, and so does `agentos mcp remove`.
 
 The file also records when the access token expires and the authorization
 server's metadata found at sign-in (its token endpoint may be on another host),
@@ -1959,7 +1967,7 @@ adds nothing, and CORS never answers `*`. Environment overrides:
 ```toml
 [gateway.http]
 chat_completions = false     # serve GET /v1/models and POST /v1/chat/completions
-max_body_bytes = 20971520    # 20 MiB per request body
+max_body_bytes = 4194304     # 4 MiB per request body
 read_timeout_s = 60          # seconds for the request body to arrive
 max_concurrent_completions = 8  # completion requests in flight at once
 ```
@@ -1967,9 +1975,10 @@ max_concurrent_completions = 8  # completion requests in flight at once
 | Key | Default | Meaning |
 | --- | --- | --- |
 | `gateway.http.chat_completions` | `false` | Serve the OpenAI-compatible endpoints ([HTTP API → OpenAI-compatible endpoints](http-api.md#openai-compatible-endpoints)). The gateway token then runs any agent's turns through them. The routes are added at startup: if it was off when the gateway started, turning it on needs a restart. Turning it off by reload answers `404` at once, and if it was on at startup, turning it back on by reload works again. |
-| `gateway.http.max_body_bytes` | `20971520` | Largest request body, by `Content-Length` and by the bytes that actually arrive (chunked bodies too); past it `413`. 1 KiB to 100 MiB. |
+| `gateway.http.max_body_bytes` | `4194304` | Largest request body, by `Content-Length` and by the bytes that actually arrive (chunked bodies too); past it `413`. Only text is accepted, so 4 MiB holds about a million tokens of history; raise it for a client that sends more. 1 KiB to 100 MiB. |
 | `gateway.http.read_timeout_s` | `60` | How long the body may take to arrive; past it `408`. It does not limit how long the agent's turn runs. |
 | `gateway.http.max_concurrent_completions` | `8` | How many `POST /v1/chat/completions` requests may be in flight at once, across the gateway; one more is `429` (`code: "rate_limit_exceeded"`). The same number also caps how many request bodies may be uploading at once. Each holds a connection for up to 15 minutes while its agent works. 1 to 256; applies on reload. |
+| `gateway.http.api_keys` | `[]` | Keys for these endpoints only, so a client never holds the gateway token. Up to 64 `[[gateway.http.api_keys]]` entries, each a unique `name` (letters, digits, `.`, `_`, `-`) and `key_hash` (`sha256:` and 64 hex digits, never the key itself); `agentos gateway api-key <name>` makes a key and prints its entry. An optional `agents` list of agent ids limits the key to those agents; unset allows every agent, and an empty list is a config error. An optional `rate_limit_per_minute` (at least 1) caps the completion requests made with the key. `own_sessions = true` keeps the key to the sessions it created itself; unset, it can continue any session these endpoints created. Token mode only. Applies on `agentos config reload`. See [HTTP API → OpenAI-compatible endpoints](http-api.md#openai-compatible-endpoints). |
 
 The gateway refuses to start (and a config write is refused) when
 `chat_completions = true` and `auth.mode = "none"`, unless the gateway is
@@ -2049,6 +2058,18 @@ on `claude_cli` / `codex_cli`, or when its harness grant names `claude` /
 Only you can change it: agents are refused, and so is an unbound connection.
 See
 [Usage and Cost](usage-and-cost.md#subscription-quota-windows).
+
+## Usage History Retention
+
+```toml
+[usage]
+retention_days = 0   # 0 = keep for good (default)
+```
+
+How many days of the per-call usage history (`usage.db`) the gateway keeps.
+Older rows are deleted for good, in the background. Restart the gateway after
+changing it; only you can. See
+[Usage and Cost](usage-and-cost.md#usage-per-day).
 
 ## Update Notifications
 
@@ -2244,25 +2265,34 @@ does not prove it is you cannot change it, and a file edit is held until
 nothing is read, run or posted until you restart the gateway. Setup steps, the reasons it may refuse to start, and what a reply can
 contain: [GitHub work](github-work.md).
 
-### Changes of the code: no effect yet
+### Changes of the code
 
-`[work.change]` is for a later release. This one reads the table and refuses
-values that make no sense, and nothing else: it changes no answer, starts
-nothing and publishes nothing, whatever is in it.
+```toml
+[work.change]
+enabled = true                    # false by default
+allowed_users = [{ id = 7654321, login = "alice" }]
+check_command = ["make", "test"]
+```
 
-| Key | Default | Meaning, once it has an effect |
+With `[work.change]` an allowed person can ask for a change of the code in an
+issue. You read it before anything is published. It needs a gateway on Linux with
+`git`, `bubblewrap` and a user session with systemd. Read
+[Changing code](github-work.md#changing-code) before you switch it on: it was tested with a
+simulated GitHub.
+
+| Key | Default | Meaning |
 | --- | --- | --- |
-| `work.change.enabled` | `false` | Allow requests for a change. Until then `work.status` answers `not_available` for `true`. |
+| `work.change.enabled` | `false` | Allow requests for a change. While it is `false`, such a comment is a question like any other. |
 | `work.change.allowed_users` | `[]` | Who may ask for one, as in `work.github.allowed_users`. Everybody here has to be in that list too. |
 | `work.change.check_command` | `[]` | The command that checks a finished change, as a list of arguments. Required. |
 | `work.change.check_read_paths` | `[]` | Folders the check may read besides the change, by absolute path. |
 | `work.change.check_timeout_minutes` | `10` | Longest check, 1 to 60. |
 | `work.change.run_timeout_minutes` | `20` | Longest turn that writes a change, 5 to 60. |
-| `work.change.max_runs_per_day` | `5` | Requests accepted in any 24 hours, 1 to 100, besides `work.max_runs_per_day`. |
+| `work.change.max_runs_per_day` | `5` | Requests accepted in any 24 hours, 1 to 100, besides `work.max_runs_per_day`. More are refused with `change_daily_limit`. |
 | `work.change.max_diff_kb` | `256` | Largest change, 16 to 512. |
 
 The table is left out of a config the gateway writes while it has these
-defaults: the release before this one refuses a file that has it.
+defaults: releases before 2026.12.30 refuse a file that has it.
 
 ## Raw Config Editing
 

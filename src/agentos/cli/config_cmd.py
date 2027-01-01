@@ -88,7 +88,7 @@ def config_set(
     # the key the operator just set on purpose.
     updated.inherit_runtime_secrets(cfg)
     updated.clear_runtime_secret(key)
-    persist = persist_config(updated, path=target, restart_required=True)
+    persist = persist_config(updated, path=target, restart_required=True, chosen_paths={key})
     label = "" if config_path is not None else f" ({_SOURCE_LABEL[source]})"
     console.print(f"[{ACCENT_MARKUP}]Config:[/] {persist.path}{label}", soft_wrap=True)
     if persist.backup_path:
@@ -160,6 +160,7 @@ def _approve_offline(config_path: Path | None, *, json_output: bool) -> bool:
     Returns ``False`` when a gateway is running: it applies the file itself
     (``config.reload``) and decides there whether the caller is the operator.
     """
+    from agentos.cli.config_errors import config_error_lines
     from agentos.cli.output import print_json
     from agentos.gateway.config import GatewayConfig
     from agentos.gateway.config_approval import (
@@ -177,7 +178,8 @@ def _approve_offline(config_path: Path | None, *, json_output: bool) -> bool:
         payload = read_file_payload(target)
         GatewayConfig.model_validate(payload)
     except (OSError, ValueError) as exc:
-        console.print(f"[red]Cannot approve {escape(str(target))}:[/red] {escape(str(exc))}")
+        reason = "\n".join(config_error_lines(exc) or [str(exc)])
+        console.print(f"[red]Cannot approve {escape(str(target))}:[/red] {escape(reason)}")
         raise typer.Exit(1) from exc
     if owning_gateway_pid(payload) is not None:
         return False

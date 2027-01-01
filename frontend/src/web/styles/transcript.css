@@ -153,7 +153,7 @@
   background: var(--surface-2);
   border-bottom: 1px solid var(--border-strong);
   color: var(--text-muted);
-  font-size: max(12px, 0.92em);
+  font-size: max(0.75rem, 0.92em);
   font-weight: 600;
   white-space: nowrap;
 }
@@ -205,7 +205,7 @@
   border-bottom: 1px solid var(--border);
   background: color-mix(in oklab, var(--code-bg), var(--text) 3%);
   font-family: var(--font-mono);
-  font-size: 12px;
+  font-size: 0.75rem;
   color: var(--text-muted);
 }
 .prose-chat .code-block pre {
@@ -221,10 +221,10 @@
   align-items: center;
   gap: 0.4em;
   min-height: 24px;
-  padding: 0 0.55em;
-  border-radius: 6px;
+  padding: 0 0.75em;
+  border-radius: 9999px;
   font-family: var(--font-sans);
-  font-size: 12px;
+  font-size: 0.75rem;
   font-weight: 500;
   color: var(--text-muted);
   transition:
@@ -241,7 +241,7 @@
   --copy-icon: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Crect width='14' height='14' x='8' y='8' rx='2' ry='2'/%3E%3Cpath d='M4 16c-1.1 0-2-.9-2-2V4c0-1.1.9-2 2-2h10c1.1 0 2 .9 2 2'/%3E%3C/svg%3E");
 }
 .prose-chat .copy-btn:hover {
-  background: var(--surface-3);
+  background: var(--btn-soft);
   color: var(--text);
 }
 .prose-chat .copy-btn:active {

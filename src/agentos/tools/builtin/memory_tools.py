@@ -22,6 +22,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import os
 import re
 from dataclasses import dataclass
 from datetime import datetime
@@ -46,12 +47,14 @@ from agentos.memory.source_paths import is_memory_source_path, is_searchable_sou
 from agentos.memory.types import (
     DEFAULT_MEMORY_SEARCH_MIN_SCORE,
     DEFAULT_MEMORY_SEARCH_RESULTS,
+    MemorySource,
     normalize_memory_search_min_score,
     normalize_memory_source_filter,
 )
 from agentos.safety.injection_guard import classify_injection
 from agentos.tools.registry import tool
-from agentos.tools.types import ToolError, current_tool_context
+from agentos.tools.types import SafeToolError, ToolError, current_tool_context
+from agentos.util.checked_open import PathChangedError, open_checked, remove_checked, write_checked
 
 if TYPE_CHECKING:
     from agentos.memory.retrieval import MemoryRetriever
@@ -273,6 +276,16 @@ def _is_memory_save_path(path: str) -> bool:
 
 _MEMORY_SEARCH_DEFAULT_RESULTS: Final[int] = DEFAULT_MEMORY_SEARCH_RESULTS
 _MEMORY_SEARCH_MAX_RESULTS: Final[int] = 20
+# A ``sessions``/``all`` search drops the transcript hits this caller may
+# not read after the retriever's cut, so stronger hidden hits can crowd
+# readable ones out of the requested count. Fetch a bounded multiple up
+# front, filter, then trim back to what was asked for. The cap is the
+# factor applied to the largest request, so the fetch stays bounded
+# however the request was clamped.
+_MEMORY_SEARCH_OVERFETCH_FACTOR: Final[int] = 4
+_MEMORY_SEARCH_OVERFETCH_MAX: Final[int] = (
+    _MEMORY_SEARCH_OVERFETCH_FACTOR * _MEMORY_SEARCH_MAX_RESULTS
+)
 _MEMORY_SEARCH_EVIDENCE_CHARS: Final[int] = 900
 _MEMORY_SOURCE_PATH_HINT: Final[str] = "Use MEMORY.md or memory/**/*.md."
 _MEMORY_SEARCH_STOP_WORDS: Final[frozenset[str]] = frozenset(
@@ -321,6 +334,20 @@ def _memory_search_limit(value: object) -> int:
         except (OverflowError, ValueError):
             parsed = _MEMORY_SEARCH_DEFAULT_RESULTS
     return max(1, min(_MEMORY_SEARCH_MAX_RESULTS, parsed))
+
+
+def _memory_search_fetch_limit(requested: int, source_filter: MemorySource | None) -> int:
+    """How many hits to ask the retriever for, before readability filtering.
+
+    Only a search that can return transcript hits over-fetches: ``sessions``
+    itself, or ``all`` (``None`` once normalized). Curated memory and the
+    knowledge base have no per-session gate to lose hits to, so they fetch
+    exactly the requested count. The caller trims the filtered hits back
+    to ``requested``; this only widens the pool the filter chooses from.
+    """
+    if source_filter is not None and source_filter is not MemorySource.sessions:
+        return requested
+    return min(requested * _MEMORY_SEARCH_OVERFETCH_FACTOR, _MEMORY_SEARCH_OVERFETCH_MAX)
 
 
 def _clean_memory_search_evidence(text: str) -> str:
@@ -519,8 +546,6 @@ async def _readable_session_hits(results: list[Any]) -> list[Any]:
     of the sessions it spawned, any other caller what the section leaves
     visible. Unchanged under the default section and for the operator.
     """
-    from agentos.memory.types import MemorySource
-
     session_paths = [str(r.path) for r in results if r.source == MemorySource.sessions]
     if not session_paths:
         return results
@@ -770,9 +795,10 @@ def create_memory_tools(
         return Path(r.workspace_dir)
 
     def _resolve_memory_path(workspace_dir: Path, path: str) -> Path:
-        mem_path = workspace_dir / path
+        # The resolved path is what is used: a link found on it later was not checked.
+        mem_path = (workspace_dir / path).resolve()
         try:
-            mem_path.resolve().relative_to(workspace_dir.resolve())
+            mem_path.relative_to(workspace_dir.resolve())
         except ValueError as exc:
             raise ToolError("path traversal not allowed.") from exc
         return mem_path
@@ -860,21 +886,37 @@ def create_memory_tools(
             seen.add(plan.path)
             abs_path = _resolve_memory_path(workspace_dir, plan.path)
             existed = abs_path.exists()
-            content = abs_path.read_text(encoding="utf-8") if existed else None
+            try:
+                content = _read_content(abs_path, plan.path) if existed else None
+            except UnicodeDecodeError as exc:
+                raise SafeToolError(
+                    f"Cannot save to {plan.path}: it is not valid UTF-8 text. Nothing was written."
+                ) from exc
             snapshots.append(
                 FileSnapshot(path=plan.path, abs_path=abs_path, existed=existed, content=content)
             )
         return snapshots
 
-    def _write_content(mem_path: Path, content: str, mode: str) -> None:
-        mem_path.parent.mkdir(parents=True, exist_ok=True)
-        if mode == "replace":
-            mem_path.write_text(content, encoding="utf-8")
-        elif mem_path.exists():
-            with open(mem_path, "a", encoding="utf-8") as handle:
-                handle.write("\n\n" + content)
-        else:
-            mem_path.write_text(content, encoding="utf-8")
+    def _read_content(mem_path: Path, path: str) -> str:
+        try:
+            with os.fdopen(open_checked(mem_path), encoding="utf-8") as handle:
+                return handle.read()
+        except PathChangedError as exc:
+            raise SafeToolError(f"{path} changed while it was being read. Retry.") from exc
+
+    def _write_content(mem_path: Path, content: str, mode: str, path: str) -> None:
+        append = mode != "replace" and mem_path.exists()
+        if append:
+            content = "\n\n" + content
+        # The line endings a file opened in text mode gets.
+        data = content.replace("\n", os.linesep).encode("utf-8")
+        try:
+            write_checked(mem_path, data, parents=True, append=append)
+        except PathChangedError as exc:
+            raise SafeToolError(
+                f"a directory or link on {path} changed while it was being written;"
+                " it was not written. Check the path, then retry."
+            ) from exc
 
     async def _rollback_snapshots(
         r: ResolvedAgent,
@@ -892,10 +934,11 @@ def create_memory_tools(
                 continue
             try:
                 if snapshot.existed:
-                    snapshot.abs_path.parent.mkdir(parents=True, exist_ok=True)
-                    snapshot.abs_path.write_text(snapshot.content or "", encoding="utf-8")
+                    _write_content(
+                        snapshot.abs_path, snapshot.content or "", "replace", snapshot.path
+                    )
                 elif snapshot.abs_path.exists():
-                    snapshot.abs_path.unlink()
+                    remove_checked(snapshot.abs_path)
             except Exception:
                 statuses.append("disk_failed")
                 continue
@@ -966,8 +1009,8 @@ def create_memory_tools(
                 content = _sanitize_memory_content(plan.content)
                 _ensure_clean_memory_content(content, plan.path)
                 await _enforce_size_limits(r, workspace_dir, mem_path, content, plan.mode)
-                _write_content(mem_path, content, plan.mode)
-                written_content = mem_path.read_text(encoding="utf-8")
+                _write_content(mem_path, content, plan.mode, plan.path)
+                written_content = _read_content(mem_path, plan.path)
                 blocks.append(
                     (
                         plan.path,
@@ -1048,8 +1091,9 @@ def create_memory_tools(
             source_filter = normalize_memory_source_filter(source or "memory")
         except ValueError as exc:
             raise ToolError(str(exc)) from exc
+        requested = _memory_search_limit(max_results)
         opts = MemorySearchOpts(
-            max_results=_memory_search_limit(max_results),
+            max_results=_memory_search_fetch_limit(requested, source_filter),
             min_score=normalize_memory_search_min_score(min_score),
             source=source_filter,
         )
@@ -1060,7 +1104,9 @@ def create_memory_tools(
             and is_searchable_source_path(result.source, str(result.path))
             and not _is_checkpoint_sidecar_path(str(result.path))
         ]
-        results = await _readable_session_hits(results)
+        # Filter first, trim second: trimming to ``requested`` before the
+        # readability gate is what let hidden hits crowd readable ones out.
+        results = (await _readable_session_hits(results))[:requested]
         if not results:
             return "No results found."
 
@@ -1449,9 +1495,9 @@ def create_memory_tools(
             return "Error: workspace directory not configured."
 
         workspace_dir = Path(r.workspace_dir)
-        file_path = workspace_dir / path
+        file_path = (workspace_dir / path).resolve()
         try:
-            file_path.resolve().relative_to(workspace_dir.resolve())
+            file_path.relative_to(workspace_dir.resolve())
         except ValueError:
             return "Error: path traversal not allowed."
 
@@ -1461,7 +1507,11 @@ def create_memory_tools(
         if not file_path.exists():
             return f"Error: {path} not found."
 
-        content = file_path.read_text(encoding="utf-8", errors="replace")
+        try:
+            with os.fdopen(open_checked(file_path), encoding="utf-8", errors="replace") as handle:
+                content = handle.read()
+        except PathChangedError:
+            return f"Error: {path} changed while it was being read; read it again."
         if from_line is not None or lines is not None:
             # ``split_lines_keepends`` rather than ``str.splitlines()``: the
             # latter also breaks on a form feed, a lone CR, NEL and U+2028
@@ -1505,22 +1555,30 @@ def create_memory_tools(
 
         workspace_dir = Path(r.workspace_dir)
         file_path = workspace_dir / path
+        # The name itself may be a link: then the link goes, not what it leads to.
+        # A link found later on the directories before it was not checked.
+        entry = file_path.parent.resolve() / file_path.name
+        root = workspace_dir.resolve()
         try:
-            file_path.resolve().relative_to(workspace_dir.resolve())
+            file_path.resolve().relative_to(root)
+            # Workspace-relative, as in the index
+            index_path = entry.relative_to(root).as_posix()
         except ValueError:
             return "Error: path traversal not allowed."
 
         if not _is_memory_source_path(path):
             return f"Error: path is not a memory source file. {_MEMORY_SOURCE_PATH_HINT}"
 
-        if not file_path.exists():
+        if not entry.exists():
             return f"Error: {path} not found."
 
         # Remove from disk
-        file_path.unlink()
+        try:
+            remove_checked(entry, link=entry.is_symlink())
+        except PathChangedError:
+            return f"Error: {path} changed while it was being deleted; it was not deleted."
 
-        # Remove from index (workspace-relative path)
-        index_path = file_path.resolve().relative_to(workspace_dir.resolve()).as_posix()
+        # Remove from index
         await r.store.remove_file(index_path)
 
         # Same contract as memory_save: the frozen per-session snapshot only

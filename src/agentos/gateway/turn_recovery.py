@@ -395,6 +395,8 @@ class _Recovery:
     runner: asyncio.Task[None] | None = None
     envelope: Any = None
     origin: Any = None
+    # For a wake turn: the chat message's turn that began the work it reports.
+    asked_by: Any = None
     # Its settling of the session's held subagent wakes raised: they are left
     # to the boot sweep (``has_recovery``).
     held_wakes_failed: bool = False
@@ -662,6 +664,7 @@ class TurnRecovery:
         )
         self._recoveries[origin.task_id] = recovery
         self._by_session[session_key] = recovery
+        recovery.asked_by = await self._asked_by(origin)
         # Before anything is decided: even a turn that is not resumed must
         # not lose a message the user sent into it.
         if await self._restore_untaken_messages(session_key):
@@ -828,6 +831,17 @@ class TurnRecovery:
         origin = await get_task(origin_id) if callable(get_task) else None
         return origin if origin is not None else record
 
+    async def _asked_by(self, origin: Any) -> Any:
+        """For a wake turn, the chat message's turn whose chat its answer is for.
+
+        The wake ran on the session's last route, which another chat may have left.
+        """
+        from agentos.gateway.subagent_announce import chat_turn_behind_wakes, is_wake_provenance
+
+        if not is_wake_provenance(_details(origin).get("input_provenance")):
+            return None
+        return await chat_turn_behind_wakes(origin.task_id, session_manager=self._session_manager)
+
     async def _eligible(self, origin: Any) -> bool:
         if str(origin.source_kind) not in _USER_FACING_SOURCES:
             return False
@@ -904,6 +918,9 @@ class TurnRecovery:
                 return None, "pairing_revoked"
             envelope.runtime_state.channel_admission = admission
             envelope.runtime_state.channel_admission_validator = validator
+        asked_by = _as_dict(_details(recovery.asked_by).get("route")).get("channel_admission")
+        if isinstance(asked_by, dict) and self._revalidate_admission(asked_by)[0] is None:
+            return None, "pairing_revoked"  # nor answer the chat that began a wake's work
         return envelope, ""
 
     def revalidate_admission(self, grant: dict[str, Any]) -> tuple[Any, Any]:
@@ -983,6 +1000,7 @@ class TurnRecovery:
                     text,
                     mode="followup",
                     run_kind=str(recovery.origin.run_kind or "default"),
+                    no_memory_capture=(_details(recovery.origin).get("no_memory_capture") is True),
                     update_envelope_cache=False,
                     idempotency_key=f"{RECOVERY_KEY}:{recovery.origin_task_id}",
                     persisted_user_message_id=continuation_id,
@@ -1261,6 +1279,8 @@ class TurnRecovery:
     async def _deliver_reply(self, recovery: _Recovery, watermark: int) -> None:
         """Send the resumed turn's reply to the chat the turn came from.
 
+        For a wake turn that is the chat whose message began the work.
+
         Web and CLI clients get the reply as they get any turn: the run's
         stream events on the session and the transcript. A channel turn's
         reply is normally sent by the dispatch that admitted it, which died
@@ -1296,7 +1316,9 @@ class TurnRecovery:
 
     def _channel_target(self, recovery: _Recovery) -> dict[str, str] | None:
         envelope = recovery.envelope
-        if envelope is None:
+        if recovery.asked_by is not None:
+            envelope = envelope_from_task(recovery.asked_by, input_provenance={}, metadata={})
+        elif envelope is None:
             if not isinstance(_details(recovery.origin).get("route"), dict):
                 return None
             envelope = envelope_from_task(recovery.origin, input_provenance={}, metadata={})

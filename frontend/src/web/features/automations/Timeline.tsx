@@ -1,4 +1,3 @@
-import type { CSSProperties } from 'react'
 import { t, tPlural } from '@/i18n'
 import '@/i18n/en/webPagesWork'
 
@@ -67,15 +66,12 @@ export function Timeline({
   lanes,
   from,
   span,
-  animate,
   ghost = false,
   label,
 }: {
   lanes: Lane[]
   from: number
   span: 'day' | 'week'
-  /** Draw the ticks in (first arrival only). */
-  animate: boolean
   /** A decorative preview: no names for assistive tech, no hover detail. */
   ghost?: boolean
   label?: string
@@ -87,16 +83,14 @@ export function Timeline({
     <div
       className="am-timeline"
       data-span={span}
-      data-animate={animate || undefined}
       data-ghost={ghost || undefined}
       aria-hidden={ghost || undefined}
     >
       <ul role="list" aria-label={label} className="am-lanes">
-        {lanes.map((lane, i) => (
+        {lanes.map((lane) => (
           <li
             key={lane.id}
             className="am-lane"
-            style={{ '--lane-i': Math.min(i, 8) } as CSSProperties}
             aria-label={
               ghost
                 ? undefined

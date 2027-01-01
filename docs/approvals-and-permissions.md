@@ -72,8 +72,14 @@ drops a program's directory (`/bin/rm`), decodes `$'…'`, expands `{a,b}` and
 `{1..3}` (up to 64 words from one word), and looks past what comes before the
 program: `VAR=x`, `env` (its `-S` text split by GNU `env`'s own rules),
 `command`, `exec`, `nohup`, `time`, `nice`, `ionice`, `timeout`, `setsid`,
-`stdbuf`, `chrt`, `taskset`, `xargs`, `busybox`, `sudo` and `doas` (the last
-two still count as running as root), `function NAME` and `coproc`. It reads
+`stdbuf`, `chrt`, `taskset`, `flock` (its `-c` text too), `strace`, `watch`
+(whose words are text for `sh -c`, unless `-x`), `setarch`, `prlimit`,
+`unshare`, `systemd-run`, `xargs`, `busybox`, `sudo` and `doas` (the last
+two still count as running as root), `function NAME` and `coproc`. It also
+looks past `caffeinate`, macOS's `arch -arm64` and `toybox`, unless a variable or
+a shell stands after them (`caffeinate -i $PY x.py` runs unasked). GNU tools under
+their `g` names (`grm`, `gfind`, `gxargs`, `gtimeout`, `gdd`, …) are read as the
+tool they are. It reads
 the commands inside `$(…)`, backticks and `<(…)`, after a `case` pattern's
 `)` (the patterns themselves are matched, never run, so
 `case "$r" in ""|*queued*) sleep 15;; *) break;; esac` is not taken for a
@@ -87,7 +93,10 @@ that reads its program from stdin (`bash <<EOF`, `sh -s`, `python3 -`,
 `/dev/stdin` as the script, an interpreter given only options), and the
 code a variable hands to a program (`PS4`, `PROMPT_COMMAND`, `EDITOR`,
 `PAGER`, `GIT_EXTERNAL_DIFF`, `GIT_SSH_COMMAND`, `LESSOPEN` and the like are
-read as commands; `BASH_ENV` and `ENV` as the script a shell sources). The
+read as commands; `BASH_ENV` and `ENV` as the script a shell sources), and the
+helper an option of a text program names (`sort --compress-program`, `man -P`
+or `--pager`, `rg --pre` or `--hostname-bin`, `ag`/`ack --pager`; `man -P cat ls`
+runs unasked, `man -P "$P" ls` asks). The
 program `find -exec`, `-execdir`, `-ok` or `-okdir` runs (the words up to `;`
 or `{} +`, for every such action in the `find`, also `gfind` and `bfs`) and
 the one `fd -x`/`--exec` or `-X`/`--exec-batch` runs (up to `;` or the end,
@@ -103,8 +112,9 @@ the command line:
 - **Deleting files:** `rm` with `-r`, `-f`, `--recursive` or `--force`;
   `rm`, `unlink` or `srm` as a command of its own (at the start, or after
   `;`, `&&`, `|`, `(`, a newline, `then`, `do` or one of the wrappers above);
-  `find -delete`, `xargs rm`, `-exec rm`, a deleting program `find -exec` or
-  `fd -x` runs (`find … -exec unlink {} \;`, `fd -x rm`), `shred`,
+  `find -delete`, `xargs rm`, `-exec rm`, a deleting program `find -exec`,
+  `fd -x` or `xargs` runs (`find … -exec unlink {} \;`, `fd -x rm`,
+  `xargs unlink`), `shred`,
   `rsync --delete`. One exception: an `rm` whose every target is a
   literal path naming an entry directly in `/tmp` (`/tmp/out.json`,
   `/tmp/build-123`, `/tmp/out_*.json`; not `/tmp` itself, not `/tmp/sub/x` or
@@ -123,9 +133,11 @@ the command line:
   (`shutil.rmtree`, `os.remove`, `Path.unlink`, `fs.rmSync`, `fs.rm`,
   `FileUtils.rm_rf`, `File.delete`, `unlink`, `rmdir`, or `"rm"` handed to a
   subprocess). `python -c 'print(1)'` runs unasked.
-- **Throwing away work in git:** `git reset --hard`, `git clean -f`,
-  `git checkout -- …` / `git restore`, `git stash drop|clear`, `git branch -D`,
-  `git push --force`, deleting a remote branch. The flag must be in that
+- **Throwing away work in git:** `git reset --hard`, `git clean -f` or
+  `--force`, `git checkout -- …` / `git restore`, `git stash drop|clear`,
+  `git branch -D` (also `-d -f`, `--delete --force`), `git update-ref -d`,
+  `git worktree remove --force`, `git reflog expire --expire=now`,
+  `git push --force` or `--mirror`, deleting a remote branch. The flag must be in that
   `git` command itself: in `git push origin main && git branch -d x` the
   `-d` is `git branch`'s, and the line runs unasked.
 - **Running as root, or running a download:** `sudo`, `curl … | sh`,
@@ -192,7 +204,9 @@ the command line:
     braces, quoted special characters, `$`), even beside `-l`, and a
     `compgen`/`complete -W` word
     list holding `$`, a backtick, `<(` or `>(`; options to
-    these that cannot be read in full (`mapfile $OPTS a`) ask too;
+    these that cannot be read in full (`mapfile $OPTS a`) ask too. In a zsh
+    program, and in input to a shell that may expand history, so do `r`, which
+    runs a history line again, and `print -s` or `-S`, which stores one;
   - a shell, `source` or interpreter reads its program from stdin that is not
     its own heredoc: a pipe (`… | sh`, also behind a wrapper the reading does
     not know), a `<`, `<&` or `<>` redirect (`bash < x.sh`), another
@@ -205,7 +219,9 @@ the command line:
     it: a command left open across lines (a quote, a heredoc, `$(`, a
     backslash continuation) is decided whole once its input closes it, and in
     a shell that may expand history (`-i`, or after `set -H` / `set -o
-    history`) input with a history designator (`!…`, a leading `^`) asks, and
+    history`) input with a history designator (`!…`, a leading `^`) asks,
+    input with a control character asks (but for a tab, a newline, a `\r\n`
+    line end and a Ctrl-C written alone), and
     in a zsh that may read its input interactively, input with a comment in it
     asks (see [Remote Access](remote-access.md));
   - a shell with a language of its own (`csh`, `tcsh`, `fish`, `nu`,
@@ -224,6 +240,22 @@ the command line:
     argument instead: `-exec sh -c 'wc -l "$1"' _ {} \;`); a `find` action has
     no `;` after it (or `{} +`, for `-exec` and `-execdir`); `fd --exec=…` or
     a program joined to `-x`; or a line holds more than 16 such clauses;
+  - a word filled in at run time may itself be an action of `find` or `fd`
+    (`-delete`, `-exec`, `-x`): any in `find`'s expression that is not the value
+    of a test (`find . -type f $X`; `-name "$PAT"` is a value), a path after
+    the first that is outside quotes and has no `/` of its own (`find . $X`; for
+    `fd`, after the pattern and first path; `find "$A" "$B"` runs), `fd -$X`, and
+    `"$@"` or `"${a[@]}"` anywhere among them;
+  - a variable stands where the program does in the text of `watch` or `flock
+    -c` (`watch "$CMD"`, `watch "$DIR/run.sh"`), or that text holds a command's
+    output or mixes quotes with a variable. `watch "ls $DIR"` and `flock f -c
+    "cd $D && make"` run;
+  - the program `xargs` runs is its input (`xargs -I {} {}`);
+  - a shell's first operand is filled in at run time, so it may be an option,
+    and a later `-c` has no text the line spells (`bash $X -c "$Y"`). Any later
+    text that could be a command line, or a heredoc, is read as its program
+    (`sh "$X" 'rm notes.txt'` asks as `rm` does). `bash "$SCRIPT" arg` and
+    `bash "$DIR/run.sh" 'any text'` run;
   - an interactive zsh (`zsh -i`, `-o …`, a long option) is handed a program
     with a comment in it, or an alias value with one is defined or used where
     the line itself is read so: interactive zsh may read a `#` at the start of
@@ -234,10 +266,19 @@ the command line:
     line from a word starting with it, so in any zsh program a line left
     open at its end (a quote or `$'…'` across lines, a backslash before the
     newline, a heredoc), whether `#` is read as a comment or as text, cannot
-    be read;
+    be read. The program of a bash given `-i` (`bash -ic` text, a heredoc),
+    where `interactive_comments` may be off, is read both ways too: it asks if
+    either reading does, or if a comment with an open quote in it (`# don't`)
+    is followed by a line with another `#`;
   - `env` sets a name the shell cannot (an exported function,
     `BASH_FUNC_name%%`), an `alias` value ends in a blank, or a variable is
     set to text holding `$(` or a backtick that a later expansion may run;
+  - a name or expression the shell evaluates holds a `$(` or backtick as text,
+    which an array subscript there runs (`read 'a[$(…)]'`): the name `read`,
+    `printf -v` or `test -v` (`[ -v`, `[[ -v`) takes, `unset`, `let`, an operand
+    of `-eq` and its kind, `a['$(…)']=x`, and any word inside `((…))` or
+    `$((…))`. One only filled in at run time (`read "$V"`, `printf -v "$name" …`,
+    `[[ -v map[$key] ]]`) runs;
   - a command named by an alias the same line defines is given an argument
     filled in at run time (a variable, `$(…)`, a glob, a `~`): the alias
     text with it may run a program the line does not spell;
@@ -303,11 +344,18 @@ no pattern for or does not read into:
 - a script file: `sh x.sh` and `python3 x.py` run what is in the file, which
   is not read, even when the same line has just written it;
 - a program that runs another and is not one of the wrappers above: `make`,
-  `npx`, `parallel`, `systemd-run`, `watch '…'`, `flock -c`, `script -c`,
-  `su -c`, `ssh host '…'`, `git -c alias.x='!…'`, `git rebase -x`;
-- a word filled in at run time among `find`'s or `fd`'s own arguments, or a
-  clause's arguments, which the shell may split into an action of its own
-  (`find . $X`, or `"$X"` holding `-delete`);
+  `npx`, `parallel`, `script -c`, `su -c`, `ssh host '…'`,
+  `git -c alias.x='!…'`, `git rebase -x`, or an option of one that names a
+  second program (`strace -o '|…'`, `systemd-run -p ExecStopPost=…`);
+- a dangerous value already in a variable, where the variable stands as an
+  argument. In the text of `watch` or `flock -c` the value is put in before `sh`
+  reads the text, so `watch "ls $DIR"` runs a second command if `DIR` holds
+  `; …`. In `find "$A" "$B"` a value `-delete` is an action. The same goes for
+  `find`'s first path (`find $X`), `fd`'s pattern or first path, the value of a
+  test, or an argument of an `-exec` clause, where an unquoted one may be split
+  into an action of its own;
+- `find -fprint`, `-fprintf` and `-fls`, which overwrite their file as `>` does
+  (under workspace lockdown both are held to the workspace);
 - a deleting tool under another name (a copy or link of `rm`);
 - an alias defined by an earlier command or an earlier write to a running
   shell: only aliases the same command or write defines are read;
@@ -321,11 +369,14 @@ no pattern for or does not read into:
 - bash arithmetic run again on a value: `$((x))`, `((x))`, `let`, `[[ x -eq
   … ]]`, `declare -i` and an array subscript evaluate a variable's value, and
   a `a[$(…)]` in it runs. Only a value set with a literal `$(` or backtick on
-  the same line asks; one built when the command runs (`y='$'`, `read`,
-  `printf -v`, `for`/`select`) or a subscript in a quoted operand
-  (`test -v 'a[$(…)]'`, `printf -v 'a[$(…)]'`, `read 'a[$(…)]'`) is not read;
+  the same line asks, or one written in the expression itself (above); one
+  built when the command runs (`y='$'`, `read`, `printf -v`, `for`/`select`)
+  is not read. The same goes for a dangerous value already in a variable that
+  names what to set or test: `read "$V"`, `printf -v "$V"` and `test -v "$V"`
+  run the command if `V` holds `a[$(…)]`;
 - deletions with no pattern: `rmdir`, `truncate`, `tar --remove-files`,
   `sed -i`, `mv` or `cp` over an existing file, `git checkout -f`,
+  `git switch -f` or `--discard-changes`,
   abbreviated long options (`git reset --ha`), and a redirect that
   overwrites a file (`> file`). A plain `git push` is not on it either.
 
@@ -385,6 +436,29 @@ Details worth knowing:
 - `read_file` asks before reading a secret file under `ask` and `auto`. The
   listing and search tools have no prompt of their own, so they refuse a secret
   path there instead; under `bypass` they run.
+- For the file tools, `apply_patch`, media tools and the files attached to a
+  coding harness, a hard link to a protected file counts as that file, whatever
+  the link is called. This covers files in the fixed places (AgentOS's own
+  files, `~/.ssh`, cloud credential folders), not a link to a `.env` elsewhere,
+  a system file or the gateway's own git repositories. Up to 2,000 files are
+  looked at in each folder. `exec_command` reads the text of a command only, so
+  it does not notice a hard link.
+- `read_file`, `read_spreadsheet`, `memory_get`, `publish_artifact`, the media
+  tools, a file attached because the reply names it, the images a flow loads from
+  the workspace and the images attached to a
+  coding harness are read from the path that was checked: when a directory on it
+  is replaced by a link after the check, the read is refused. The same holds for
+  what `write_file`, `edit_file` and `apply_patch` read, write and delete, and
+  for the files `http_request`, `image_generate` and the audio tools save, the
+  notes of `memory_save`, the skills of `skill_create` and `skill_edit`, and the
+  screenshots of `browser`. `memory_delete`, `skill_delete`, the removal of
+  expired notes and a forget that leaves nothing of a note delete what was
+  checked in the same way; a link is deleted itself, never what it leads to.
+  A link that is there before the
+  check works as always, and what is checked is where it leads. On Windows the
+  file is compared after it is opened, so a directory swapped more than once in
+  that moment is not caught. A delete there compares the path right before, so a
+  directory swapped after that is not caught.
 - An upload that carries a secret in its body or URL is refused in `ask` and
   `auto`, and runs in `bypass`.
 - `ask` means a person answers: with the sandbox off, the approval queue's
@@ -485,6 +559,9 @@ mode = "auto"   # "ask" | "auto" | "bypass"
 agentos config set permissions.mode ask
 agentos gateway restart
 ```
+
+Settings › Approvals in the web console and in the desktop app holds the same
+setting.
 
 For one run, or one session:
 
@@ -966,8 +1043,9 @@ row, never the one in the tool result, and asks only about a prompt raised in
 its own session or one under it; when it cannot read that row, or the row is
 another session's, it asks nothing and says to answer the prompt in the web
 console. A row that names no session is asked only when the call to its own
-tool in this turn is the one waiting on it; otherwise the terminal says it
-cannot be answered there. An `env_set` approval names the session that asked
+tool in this turn is the one waiting on it and that tool's own gate raised the
+row (`warningSource: "gate"`); otherwise the terminal says it cannot be
+answered there. An `env_set` approval names the session that asked
 for it, and only that session can use it.
 
 The approval queue's database is not a way around this: a decision counts only
@@ -1023,16 +1101,15 @@ prompts and plugin installs are not permission prompts and are yours alone.
 ### Skill Signing Prompts
 
 The bundled skills that sign with a hot-wallet key of their own —
-`senior-unilp-manager` (`UNIV4_LP_PRIVATE_KEY`), `poolsdotfun-token-launcher`
-(`POOLSFUN_PRIVATE_KEY`) and the GMGN skills (`GMGN_PRIVATE_KEY`) — never get
-that key in a process the agent drives: not its shell, `execute_code`, a cron
-script, an MCP server, a coding harness or a lifecycle hook, and an agent's
-connection cannot `env.reveal` it. AgentOS hands it out only for a *direct*
-command running that skill's own entry point (one command; no pipe, redirect,
+`senior-unilp-manager` (`UNIV4_LP_PRIVATE_KEY`) and the GMGN skills
+(`GMGN_PRIVATE_KEY`) — never get that key in a process the agent drives: not
+its shell, `execute_code`, a cron script, an MCP server, a coding harness or a
+lifecycle hook, and an agent's connection cannot `env.reveal` it. AgentOS hands
+it out only for a *direct* command running that skill's own entry point (one command; no pipe, redirect,
 substitution or `VAR=` prefix), and runs its own packaged copy of the script —
 or the pinned `gmgn-cli@1.7.1` — without a shell.
 
-When that command moves funds — `lp_write.py`/`pools_write.py --broadcast`,
+When that command moves funds — `lp_write.py --broadcast`,
 `ratchet.py arm --confirm` or `clear-attention`, `gmgn-cli swap`,
 `multi-swap`, `order strategy create|cancel`, `cooking create` — it waits for
 you on an ordinary exec prompt that names the key and, where there is one, the
@@ -1042,6 +1119,11 @@ it, and an unattended run (cron) is refused instead of asked. Approve each one
 yourself. The unattended `ratchet.py tick --broadcast` is the exception: it
 needs no prompt, but fires only the mandates whose `arm` you approved, with
 the bounds you approved.
+
+AgentOS no longer ships the pools.fun launcher. A `POOLSFUN_PRIVATE_KEY` you
+still have set stays held back in the same way. If you keep a copy of that skill,
+it runs without the key, and its `pools_write.py --broadcast` is refused: run it
+in your own terminal instead.
 
 ### Cached Intents
 

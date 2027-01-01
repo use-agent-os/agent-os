@@ -225,6 +225,17 @@ def test_a_snapshot_is_private_and_read_back_from_its_session(tmp_path: Path) ->
     assert note == {"type": "text", "text": "[attachment unavailable: a.png]"}
 
 
+def test_the_owner_of_a_snapshot_is_the_state_dir_on_one_host(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    mine = acp_att.snapshot_owner(tmp_path / "a" / "state")
+    assert mine == acp_att.snapshot_owner(tmp_path / "a" / "x" / ".." / "state")
+    assert mine != acp_att.snapshot_owner(tmp_path / "b" / "state")
+    # Two containers can have the same path.
+    monkeypatch.setattr(acp_att.socket, "gethostname", lambda: "another-host")
+    assert mine != acp_att.snapshot_owner(tmp_path / "a" / "state")
+
+
 @pytest.mark.parametrize(
     "ref",
     ["../../../outside.png", "/etc/passwd", "linked"],

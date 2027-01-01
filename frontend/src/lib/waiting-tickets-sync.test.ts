@@ -2,7 +2,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { refreshAttention, useAttentionReads } from '@/lib/attention-reads'
 import { NO_TICKETS, useWaitingTickets } from '@/lib/waiting-tickets'
 import { FakeRpc } from '@/test/fake-rpc'
-import { ticket } from '@/test/github-work'
+import { status, ticket } from '@/test/github-work'
 import { bindWaitingTickets, loadWaitingTickets } from './waiting-tickets-sync'
 
 const one = ticket(1, { stage: 'needs_you', stageReason: 'run_failed' })
@@ -13,7 +13,7 @@ let rpc: FakeRpc
 beforeEach(() => {
   useAttentionReads.setState({}, true)
   useWaitingTickets.setState(NO_TICKETS)
-  rpc = new FakeRpc()
+  rpc = new FakeRpc().handle('work.status', status())
 })
 
 describe('waiting tickets', () => {
@@ -130,5 +130,75 @@ describe('waiting tickets', () => {
     rpc.emit('work.changed', { reasons: ['tickets'] })
     refreshAttention()
     expect(reads()).toBe(2)
+  })
+})
+
+describe('a hold of changes that waits for the owner', () => {
+  const queued = ticket(3, { stage: 'queued', stageReason: 'change_held' })
+  const holds = (reason: string) => status({ change: { state: 'blocked', reason } })
+  const held = () => useWaitingTickets.getState().held
+  beforeEach(() => {
+    rpc.handle('work.status', holds('git_not_found'))
+    rpc.handle('work.tickets', ({ stage }: { stage: string }) => ({
+      tickets: stage === 'queued' ? [queued] : stage === 'needs_you' ? [one] : [],
+    }))
+  })
+
+  it('is in the store with what waits for it, beside the tickets', async () => {
+    await loadWaitingTickets(rpc)
+    expect(held()).toEqual({ reason: 'git_not_found', tickets: [{ ticketId: 't3', attempt: 1 }] })
+    expect(ids()).toEqual(['t1'])
+    expect(useAttentionReads.getState().held?.failed).toBe(false)
+  })
+
+  it.each([
+    [{ code: 'UNAVAILABLE' }, true],
+    [{}, true],
+    [{ code: 'METHOD_NOT_FOUND' }, false],
+    [{ code: 'work.operator_required' }, false],
+  ])('after %j its read has failed: %s, and the tickets are listed', async (error, failed) => {
+    await loadWaitingTickets(rpc)
+    useWaitingTickets.setState({ tickets: [] })
+    rpc.handle('work.status', () => {
+      throw Object.assign(new Error('no'), error)
+    })
+    await loadWaitingTickets(rpc)
+    const { github, held: read } = useAttentionReads.getState()
+    expect([github?.failed, read?.failed]).toEqual([false, failed])
+    expect(held()?.reason).toBe(failed ? 'git_not_found' : undefined)
+    expect(ids()).toEqual(['t1'])
+  })
+
+  it('is read again when the gateway names tickets, changes or the source, and by a refresh', async () => {
+    const off = bindWaitingTickets(rpc)
+    const reads = () => rpc.callsTo('work.status').length
+    for (const [reason, more] of [
+      ['source', 1],
+      ['tickets', 1],
+      ['changes', 1],
+      ['events', 0],
+    ] as const) {
+      const before = reads()
+      rpc.emit('work.changed', { reasons: [reason] })
+      await vi.waitFor(() => expect(held()).not.toBeNull())
+      await new Promise((done) => setTimeout(done, 5))
+      expect(reads() - before, reason).toBe(more)
+    }
+    rpc.handle('work.status', status())
+    refreshAttention()
+    await vi.waitFor(() => expect(held()).toBeNull())
+    off()
+  })
+
+  it('goes with the gateway it is from', async () => {
+    rpc.currentUrl = 'ws://one/ws'
+    const off = bindWaitingTickets(rpc)
+    rpc.emit('_hello', {})
+    await vi.waitFor(() => expect(held()).not.toBeNull())
+    rpc.currentUrl = 'ws://two/ws'
+    rpc.handle('work.status', () => new Promise(() => {}))
+    rpc.emit('_hello', {})
+    expect(held()).toBeNull()
+    off()
   })
 })

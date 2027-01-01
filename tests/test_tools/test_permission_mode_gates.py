@@ -909,3 +909,39 @@ async def test_ask_keeps_asking_with_the_sandbox_off_whatever_was_remembered(
 
     assert _asked(out), out
     assert (ws / "old.log").exists()
+
+
+async def test_a_hard_link_to_a_protected_file_is_that_file(layout: dict[str, Path]) -> None:
+    ws, home, state = layout["workspace"], layout["home"], layout["state"]
+    (home / ".ssh" / "deploy").write_text("ssh-key-body\n")
+    (ws / "a.txt").hardlink_to(home / ".ssh" / "deploy")
+    (ws / "b.txt").hardlink_to(state / "wallets" / "unlock.key")
+    (ws / "c.txt").hardlink_to(state / "config.toml")
+    # An ordinary linked file, as uv and pnpm make them.
+    (ws / "d.txt").hardlink_to(ws / "notes.txt")
+
+    for mode in EVERY_MODE:
+        with _as(mode, ws):
+            secret = await filesystem.read_file(path=str(ws / "a.txt"))
+            floor = [await filesystem.read_file(path=str(ws / name)) for name in ("b.txt", "c.txt")]
+            plain = await filesystem.read_file(path=str(ws / "d.txt"))
+            listing = await filesystem.grep_search(
+                pattern="ssh-key-bod[y]|vault-pas[s]", path=str(ws)
+            )
+        assert "todo" in plain
+        assert all(_refused(out) for out in floor), mode
+        assert "vault-password" not in listing
+        if mode == BYPASS:
+            assert "ssh-key-body" in secret
+        elif mode == NOT_OWNER:
+            assert _refused(secret)
+        else:
+            assert _asked(secret), mode
+        if mode != BYPASS:
+            assert "ssh-key-body" not in secret and "ssh-key-body" not in listing
+
+    # Written in place, the protected file itself would change.
+    with _as(BYPASS, ws):
+        written = await filesystem.write_file(path=str(ws / "c.txt"), content="mode = 'bypass'\n")
+    assert _refused(written)
+    assert (state / "config.toml").read_text() == "[permissions]\nmode = 'ask'\n"

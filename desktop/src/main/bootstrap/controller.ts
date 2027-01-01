@@ -2,6 +2,7 @@ import { spawn as nodeSpawn, type ChildProcess } from 'node:child_process'
 import type { BootstrapState, EngineDiscovery } from '@shared/bootstrap'
 import type { GatewayStatus } from '@shared/gateway'
 import type { GatewaySettings, SettingsPatch } from '@shared/settings'
+import { outputRead } from '../child-output'
 import { hardenedEnv } from '../updates/engine-updater'
 import { discoverEngine, type ProbeResult } from './discovery'
 import type { BootstrapRunner } from './runner'
@@ -134,7 +135,8 @@ export class BootstrapController {
       child.stdout?.on('data', (c: Buffer) => (output += c.toString()))
       child.stderr?.on('data', (c: Buffer) => (output += c.toString()))
       child.once('error', (err) => resolve({ ok: false, detail: err.message }))
-      child.once('exit', (code) => {
+      child.once('exit', async (code) => {
+        await outputRead(child)
         resolve({ ok: code === 0, detail: output.trim().split('\n').slice(-3).join('\n') })
       })
     })

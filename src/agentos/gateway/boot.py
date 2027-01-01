@@ -745,20 +745,23 @@ def _task_runtime_max_concurrency(config: GatewayConfig) -> int:
     return int(config.task_runtime.max_concurrency)
 
 
-async def _recover_subagent_wakes(svc: Any, *, listener: Any, task_runtime: Any) -> None:
+async def _recover_subagent_wakes(
+    svc: Any, *, listener: Any, task_runtime: Any, channel_manager: Any = None
+) -> None:
     """Boot-time subagent wake recovery, in order; never raises.
 
     After the turn-recovery scan, so a parent whose interrupted turn is being
     resumed is not woken a second time; then the restart announce of
     abandoned children; then the report of subagents the previous process
     left running with no run; then the reconcile of closed groups whose wake
-    was never written.
+    was never written; then the completion notices that process still held.
     """
 
     from agentos.gateway.subagent_announce import (
         announce_restart_abandoned_children,
         reconcile_awaiting_wakes,
         report_sessions_left_running,
+        resume_held_notices,
     )
     from agentos.gateway.turn_recovery import MAX_AGE_MS as _RECOVERY_MAX_AGE_MS
 
@@ -794,6 +797,17 @@ async def _recover_subagent_wakes(svc: Any, *, listener: Any, task_runtime: Any)
         )
     except Exception:  # noqa: BLE001 - boot carries on without it
         log.warning("gateway.subagent_wake_reconcile_failed", exc_info=True)
+    try:
+        await resume_held_notices(
+            session_manager=svc.session_manager,
+            task_runtime=task_runtime,
+            channel_manager=channel_manager,
+            turn_recovery=recovery,
+            started_ms=started_ms,
+            max_age_ms=_RECOVERY_MAX_AGE_MS,
+        )
+    except Exception:  # noqa: BLE001 - boot carries on without it
+        log.warning("gateway.subagent_held_notices_failed", exc_info=True)
 
 
 def _task_runtime_max_nested_concurrency(config: GatewayConfig) -> int:
@@ -1769,6 +1783,8 @@ UVICORN_PEER_KWARGS: dict[str, Any] = {"proxy_headers": False, "forwarded_allow_
 #: How long close() waits for uvicorn to finish (its graceful wait included)
 #: before cancelling it.
 UVICORN_STOP_TIMEOUT_S = 10.0
+#: How often the boot looks whether uvicorn listens yet.
+LISTEN_POLL_S = 0.02
 
 
 def uvicorn_config_kwargs(app: Any, config: GatewayConfig) -> dict[str, Any]:
@@ -1938,6 +1954,57 @@ class GatewayServer:
             self._force_event.set()
         if self._server is not None:
             self._server.should_exit = True
+
+    async def listen(self, hosts: Sequence[str], port: int) -> None:
+        """Serve on ``hosts`` and return once uvicorn accepts connections.
+
+        When it cannot (the port is taken), everything built so far is closed
+        and the error raised, :class:`GatewayListenError` for the address:
+        the database threads of services left open keep the process alive.
+        """
+        try:
+            # One app, several listeners: uvicorn serves pre-bound sockets.
+            sockets = bind_listen_sockets(hosts, port) if len(hosts) > 1 else None
+            task = create_background_task(_serve_uvicorn(self._server, hosts, port, sockets))
+            self._task = task
+            # uvicorn has no event for this, only the flag.
+            while not getattr(self._server, "started", True) and not task.done():
+                await asyncio.sleep(LISTEN_POLL_S)
+            if (
+                task.done()
+                and not getattr(self._server, "started", True)
+                and self._shutdown_task is None
+            ):
+                task.result()
+                raise GatewayListenError(
+                    f"the web server on {_listen_label(hosts, port)} ended before it was ready"
+                )
+        except BaseException as exc:
+            if self._task is not None and self._task.done():
+                # Its outcome is the error raised here; close() must not trip on it.
+                self._task = None
+            await self.abort_startup(exc)
+            raise
+
+    async def abort_startup(self, exc: BaseException) -> None:
+        """Close what a boot that failed with ``exc`` had built. Only logs its own errors.
+
+        The database threads of services left open keep the process alive.
+        """
+        if self._shutdown_task is not None:
+            # A signal stopped the boot; its close() is the one that runs.
+            await asyncio.wait({self._shutdown_task})
+            return
+        if self._boot_tracker is not None:
+            # Before close(), which records a boot nobody ended yet as clean.
+            self._boot_tracker.mark_startup_failed(f"{type(exc).__name__}: {exc}")
+        try:
+            await self.close("startup_failed", drain_timeout=SIGNAL_DRAIN_TIMEOUT_S)
+        except Exception:  # noqa: BLE001 - the startup error is the one to report
+            log.warning("gateway.startup_cleanup_failed", exc_info=True)
+            # It stopped before it reached the services.
+            if self._services is not None:
+                await self._services.close()
 
     async def _drain(self, work: Any) -> bool:
         """Await ``work`` unless a forced shutdown arrives first.
@@ -2264,16 +2331,62 @@ def _unwire_approval_delivery(wiring: Any) -> None:
     set_session_index(None)
 
 
+class GatewayListenError(ValueError):
+    """The gateway cannot listen on its address (the port is taken)."""
+
+
+def _listen_label(hosts: Sequence[str], port: int) -> str:
+    return " and ".join(f"[{host}]:{port}" if ":" in host else f"{host}:{port}" for host in hosts)
+
+
+async def _serve_uvicorn(
+    server: Any, hosts: Sequence[str], port: int, sockets: list[socket.socket] | None
+) -> None:
+    """``server.serve()``, with a failed bind raised as :class:`GatewayListenError`.
+
+    uvicorn logs the bind error and calls ``sys.exit``. In a task that stops
+    the whole event loop at once, before the services could be closed.
+    """
+    try:
+        if sockets is None:
+            await server.serve()
+        else:
+            await server.serve(sockets=sockets)
+    except (SystemExit, OSError) as exc:
+        if getattr(server, "started", False):
+            raise
+        cause = exc.__context__ if isinstance(exc, SystemExit) else exc
+        reason = f": {cause}" if cause is not None else ""
+        raise GatewayListenError(f"cannot listen on {_listen_label(hosts, port)}{reason}") from exc
+
+
+def bind_listen_sockets(hosts: Sequence[str], port: int) -> list[socket.socket]:
+    """One bound listener per host, or none: a failure closes the earlier ones."""
+    sockets: list[socket.socket] = []
+    try:
+        for host in hosts:
+            sockets.append(bind_listen_socket(host, port))
+    except BaseException:
+        for sock in sockets:
+            sock.close()
+        raise
+    return sockets
+
+
 def bind_listen_socket(host: str, port: int) -> socket.socket:
     """Bind one TCP listener the way uvicorn does for its own ``host``/``port``."""
     family = socket.AF_INET6 if ":" in host else socket.AF_INET
     sock = socket.socket(family, socket.SOCK_STREAM)
     try:
-        sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+        if os.name == "posix":
+            # On Windows this option takes over a port another program listens on.
+            sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
         sock.bind((host.strip("[]"), port))
     except OSError as exc:
         sock.close()
-        raise ValueError(f"cannot listen on {host}:{port}: {exc}") from exc
+        raise GatewayListenError(
+            f"cannot listen on {_listen_label([host.strip('[]')], port)}: {exc}"
+        ) from exc
     sock.set_inheritable(True)
     return sock
 
@@ -2539,7 +2652,7 @@ async def _discover_configured_mcp_servers(
 
     from agentos.mcp import discovery
     from agentos.mcp.streamable_http import FileOAuthStorage, MCPAuthorizationRequiredError
-    from agentos.mcp.supervisor import INITIAL_BACKOFF_SECONDS, install_supervisor
+    from agentos.mcp.supervisor import INITIAL_BACKOFF_SECONDS, install_supervisor, shown_error
     from agentos.mcp.types import MCPServerConfig
 
     supervisor = install_supervisor(
@@ -2634,7 +2747,7 @@ async def _discover_configured_mcp_servers(
             log.warning(
                 "build_services.mcp_server_failed",
                 server=mcp_cfg.name,
-                error=str(outcome),
+                error=shown_error(mcp_cfg, str(outcome)),
                 retry_in_seconds=INITIAL_BACKOFF_SECONDS,
             )
             supervisor.schedule_retry(mcp_cfg, error=str(outcome), reason="boot")
@@ -2866,6 +2979,11 @@ async def build_services(
     _set_sessions_gateway_config(config)
 
     session_storage = get_session_storage(session_manager)
+
+    # A session's stored attachments and harness copies go when it does.
+    from agentos.gateway.acp_wiring import remove_copies_with_sessions
+
+    remove_copies_with_sessions(config, session_storage)
 
     # A retry claimed by the previous process, cut off before its spawn's
     # outcome, left the previous attempt marked superseded with no
@@ -3277,6 +3395,7 @@ async def build_services(
             default_provider_id=config.llm.provider,
             db_path=records_db_path,
             ledger_db_path=ledger_db_path,
+            retention_days=config.usage.retention_days,
         )
 
     # ── Subscription quota windows (``usage.quota``) ──────────────────
@@ -3581,8 +3700,6 @@ async def start_gateway_server(
     ledger and an embedded boot records nothing.
     """
     from agentos.gateway.readiness import (
-        SIDECAR_CHANNELS,
-        SIDECAR_ROUTER,
         GatewayReadiness,
         set_gateway_readiness,
     )
@@ -3694,7 +3811,7 @@ async def start_gateway_server(
     # Must run before build_services so the lock is held before any DB work.
     from agentos.gateway.pidlock import GatewayPidLock
 
-    _pid_lock = GatewayPidLock(_state_path(config, ""))
+    _pid_lock = GatewayPidLock(_state_path(config, ""), port=config.port)
     _pid_lock.acquire()
 
     # Now that this process owns the state dir, write our own operator secret
@@ -3744,9 +3861,51 @@ async def start_gateway_server(
         start_scheduler=False,
     )
 
+    # Filled in as the boot goes on, so a failure at any step closes what is there.
+    server_handle = GatewayServer(app=Starlette(), config=config)
+    server_handle._services = svc
+    server_handle._pid_lock = _pid_lock
+    server_handle.readiness = readiness
+    server_handle._boot_tracker = boot_tracker
+    try:
+        await _start_built_gateway(
+            server_handle,
+            svc,
+            config,
+            subscription_manager=subscription_manager,
+            channel_manager=channel_manager,
+            run=run,
+            readiness=readiness,
+            boot_tracker=boot_tracker,
+            safe_mode=safe_mode,
+            held_back=held_back,
+            extra_listen_hosts=extra_listen_hosts,
+        )
+    except BaseException as exc:
+        await server_handle.abort_startup(exc)
+        raise
+    return server_handle
+
+
+async def _start_built_gateway(
+    server_handle: GatewayServer,
+    svc: ServiceContainer,
+    config: GatewayConfig,
+    *,
+    subscription_manager: Any,
+    channel_manager: Any,
+    run: bool,
+    readiness: Any,
+    boot_tracker: Any,
+    safe_mode: Any,
+    held_back: dict[str, bool],
+    extra_listen_hosts: Sequence[str],
+) -> None:
+    """The part of :func:`start_gateway_server` after the services are built."""
     # The ``node`` tool exists only here, where a gateway holds the node
     # registry: never in a run that only built the services (``agentos agent``).
     from agentos.gateway.node_tool import AgentNodes
+    from agentos.gateway.readiness import SIDECAR_CHANNELS, SIDECAR_ROUTER
     from agentos.tools.builtin.node_tool import set_node_service
 
     set_node_service(AgentNodes(), config)
@@ -3860,6 +4019,7 @@ async def start_gateway_server(
     if _wake_storage is not None and hasattr(_wake_storage, "put_turn_delivery"):
         _wake_outbox = SubagentWakeOutbox(_wake_storage)
         set_wake_outbox(_wake_outbox)
+        server_handle._wake_outbox_installed = True
 
         async def _deliver_pending_wake(row: dict[str, Any], report: Any) -> None:
             await deliver_pending_wake(
@@ -3874,6 +4034,7 @@ async def start_gateway_server(
         channel_manager_ref=lambda: _cm_holder[0],
     )
     set_background_completion_manager(background_completion_manager)
+    server_handle._background_completion_manager = background_completion_manager
     if _wake_outbox is not None:
 
         async def _wake_given_up(
@@ -4289,6 +4450,7 @@ async def start_gateway_server(
     if channel_manager is None and (config.channels.channels or adapters):
         from agentos.channels.manager import ChannelManager
         from agentos.gateway.event_bridge import EventBridge
+        from agentos.gateway.rpc_channels import broadcast_channel_status
 
         event_bridge = EventBridge(
             subscription_manager=subscription_manager,
@@ -4313,6 +4475,7 @@ async def start_gateway_server(
             task_runtime=task_runtime,
             rpc_dispatcher=get_dispatcher(),
             channel_rpc_context_factory=channel_rpc_context_factory,
+            on_state_change=broadcast_channel_status,
         )
         webhook_routes = channel_manager.collect_webhook_routes()
         # Populate lazy ref so cron handler can deliver to channels
@@ -4326,6 +4489,7 @@ async def start_gateway_server(
     # Ensure lazy ref covers pre-injected channel_manager too
     if channel_manager is not None:
         _cm_holder[0] = channel_manager
+        server_handle._channel_manager = channel_manager
         install_setup_channel_approvals(config, channel_manager)
 
     # ── ASGI app ─────────────────────────────────────────────────────
@@ -4357,17 +4521,10 @@ async def start_gateway_server(
     if svc.turn_recovery is not None:
         readiness.attach_turn_recovery(svc.turn_recovery.snapshot)
 
-    server_handle = GatewayServer(app=app, config=config)
-    server_handle._channel_manager = channel_manager
-    server_handle._services = svc
-    server_handle._background_completion_manager = background_completion_manager
+    server_handle.app = app
     server_handle._subagent_wake_worker = subagent_wake_worker
     server_handle._peer_reply_worker = peer_replies.worker if peer_replies is not None else None
     server_handle._peer_replies = peer_replies
-    server_handle._wake_outbox_installed = _wake_outbox is not None
-    server_handle._pid_lock = _pid_lock
-    server_handle.readiness = readiness
-    server_handle._boot_tracker = boot_tracker
     # Registered before uvicorn listens, so a handshake that lands while the
     # channels are still connecting is told to retry (STARTUP_SIDECARS).
     readiness.begin_sidecar(SIDECAR_CHANNELS)
@@ -4378,7 +4535,7 @@ async def start_gateway_server(
         # embedded boot has no ``run_gateway`` to perform the exec.
         from agentos.gateway.restart import GatewayRestarter, set_restarter
 
-        restarter = GatewayRestarter(server_handle, config, pid_lock=_pid_lock)
+        restarter = GatewayRestarter(server_handle, config, pid_lock=server_handle._pid_lock)
         server_handle._restarter = restarter
         set_restarter(restarter)
 
@@ -4394,13 +4551,7 @@ async def start_gateway_server(
         listen_hosts = list(dict.fromkeys([config.host, *extra_listen_hosts]))
         # Agent HTTP tools refuse this listener (tools.ssrf); publish where it is.
         set_gateway_listener(listen_hosts, config.port)
-        if len(listen_hosts) > 1:
-            # One app, several listeners: uvicorn serves pre-bound sockets.
-            sockets = [bind_listen_socket(host, config.port) for host in listen_hosts]
-            task = create_background_task(server.serve(sockets=sockets))
-        else:
-            task = create_background_task(server.serve())
-        server_handle._task = task
+        await server_handle.listen(listen_hosts, config.port)
 
         # Warn loudly before the normal started line so operators
         # see the network-exposure notice even on info-level log streams.
@@ -4511,6 +4662,7 @@ async def start_gateway_server(
                 svc,
                 listener=_subagent_completion_listener,
                 task_runtime=task_runtime,
+                channel_manager=_cm_holder[0],
             )
         )
         # Parent wakes a failure or a previous process left pending are
@@ -4592,4 +4744,3 @@ async def start_gateway_server(
 
     app.state.gateway_ready = True
     readiness.mark_serving()
-    return server_handle

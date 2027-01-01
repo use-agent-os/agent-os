@@ -13,7 +13,7 @@ import { fieldVariants, Input } from '@/web/components/ui/input'
 import { EmptyState, ErrorState, LoadingRegion, Skeleton } from '@/web/components/ui/states'
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/web/components/ui/tabs'
 import { afterConfigWrite, useConfigEditor, type ConfigEditor } from '../config-editor'
-import { isRevisionConflict } from '../config-errors'
+import { isRevisionConflict } from '@/views/config/errors'
 import { ConfigField, useRegisterFields } from '../fields'
 import { SaveBar, WriteBlockedNotice } from '../SaveBar'
 import { Notice, SectionActions } from '../ui'
@@ -260,12 +260,13 @@ export function AdvancedSection() {
           ) : null}
           <div className="flex flex-col gap-4">
             {groupByRoot(shown).map(([root, group]) => (
-              <section
+              <div
                 key={root}
+                role="group"
                 aria-label={root || t('webSetConfig.advancedGroupTop')}
                 className="set-card py-1"
               >
-                <h3 className="set-row-label flex items-baseline gap-2 border-b border-border py-2.5">
+                <h2 className="set-row-label flex items-baseline gap-2 border-b border-border py-2.5">
                   <span className="set-card-title">
                     {root ? humanizeKey(root) : t('webSetConfig.advancedGroupTop')}
                   </span>
@@ -277,7 +278,7 @@ export function AdvancedSection() {
                       </span>
                     </>
                   ) : null}
-                </h3>
+                </h2>
                 {group.map((field) => (
                   <ConfigField
                     key={field.path}
@@ -291,7 +292,7 @@ export function AdvancedSection() {
                     disabled={editor.writeBlocked || yamlDirty}
                   />
                 ))}
-              </section>
+              </div>
             ))}
           </div>
         </TabsContent>

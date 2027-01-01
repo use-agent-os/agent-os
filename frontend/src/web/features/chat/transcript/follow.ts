@@ -13,7 +13,10 @@ import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } fr
 // on the scroller). Latest is shown whenever the view is away from the end
 // and not following, derived from the measured distance, not from a flag.
 // Older history inserted above keeps the visible content in place by
-// compensating scrollTop for the height added on top.
+// compensating scrollTop for the height added on top. Any other change above a
+// paused reader (a history reload that drops or rebuilds the turns there, as
+// after an auto-compaction) is compensated the same way, by the turn they are
+// reading: where it was in the content before the render, and where it is after.
 //
 // Settled turns render with `content-visibility: auto`, so a turn's real
 // height is only known once it is near the viewport: the height can change
@@ -35,6 +38,37 @@ function distanceFromEnd(el: Box) {
 
 export function isNearEnd(el: Box) {
   return distanceFromEnd(el) <= NEAR_END_PX
+}
+
+/** Turns kept to find the reading position by: the one at the top of the view and the next. */
+const ANCHOR_TURNS = 5
+
+interface Anchor {
+  el: Element
+  /** Where the turn starts in the content, whatever the scroll position is. */
+  top: number
+}
+
+/** Where *turn* starts in the content of *el*. */
+function contentTop(el: HTMLElement, turn: Element): number {
+  return turn.getBoundingClientRect().top - el.getBoundingClientRect().top + el.scrollTop
+}
+
+/** The turns from the top of the view down. */
+function readAnchors(el: HTMLElement): Anchor[] {
+  const turns = Array.from(el.querySelectorAll('article'))
+  const viewTop = el.getBoundingClientRect().top
+  // They are in order: the first one that ends below the top edge.
+  let low = 0
+  let high = turns.length
+  while (low < high) {
+    const mid = (low + high) >> 1
+    if ((turns[mid]?.getBoundingClientRect().bottom ?? 0) > viewTop) high = mid
+    else low = mid + 1
+  }
+  return turns
+    .slice(low, low + ANCHOR_TURNS)
+    .map((turn) => ({ el: turn, top: contentTop(el, turn) }))
 }
 
 const UP_KEYS = new Set(['PageUp', 'Home', 'ArrowUp'])
@@ -74,9 +108,14 @@ export function useFollowScroll(contentVersion: unknown): FollowScroll {
   const dragging = useRef(false)
   const touchY = useRef<number | null>(null)
 
+  // The turns a paused reader has in view, as last laid out.
+  const anchors = useRef<Anchor[]>([])
+
   const measure = useCallback(() => {
     const el = elRef.current
-    if (el) setAway(distanceFromEnd(el) > AT_END_PX)
+    if (!el) return
+    setAway(distanceFromEnd(el) > AT_END_PX)
+    anchors.current = followingRef.current ? [] : readAnchors(el)
   }, [])
 
   const scrollToEnd = useCallback(
@@ -222,6 +261,23 @@ export function useFollowScroll(contentVersion: unknown): FollowScroll {
     },
     [detach, listeners, observeContent, scrollToEnd],
   )
+
+  // After every render, before the paint: when what is above a paused reader
+  // changed height, move the view with the turn they are reading. A render that
+  // changed nothing above it moves nothing. No turn of theirs left: stay put.
+  useLayoutEffect(() => {
+    const el = elRef.current
+    if (!el || followingRef.current) return
+    const kept = anchors.current.find((anchor) => el.contains(anchor.el))
+    if (!kept) return
+    const moved = contentTop(el, kept.el) - kept.top
+    if (Math.abs(moved) <= AT_END_PX) return
+    // Content that got shorter may have clamped scrollTop already.
+    const clamped = el.scrollTop < lastTop.current && distanceFromEnd(el) <= AT_END_PX
+    el.scrollTop = (clamped ? lastTop.current : el.scrollTop) + moved
+    lastTop.current = el.scrollTop
+    measure()
+  })
 
   // New content: follow (and check again once it has rendered), or leave the
   // reader where they are.

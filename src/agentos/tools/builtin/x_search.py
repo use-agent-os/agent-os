@@ -57,7 +57,10 @@ import structlog
 from agentos.env import trust_env as _trust_env
 from agentos.sandbox.integration import sandboxed
 from agentos.tools.registry import tool
-from agentos.tools.ssrf import assert_not_metadata_endpoint
+from agentos.tools.ssrf import (
+    assert_not_metadata_endpoint,
+    assert_url_names_no_metadata_endpoint,
+)
 from agentos.tools.ssrf_client import ssrf_guarded_client, validate_metadata_only_address
 
 log = structlog.get_logger(__name__)
@@ -105,15 +108,19 @@ def _normalize_base_url(raw: str) -> str:
     not an SSRF boundary in the ``web_fetch`` sense. It is still worth refusing
     the instance-credential endpoint and plain HTTP: a bearer token is attached
     to every request this URL receives.
+
+    No DNS here: this runs on the event loop at every gateway boot, whether the
+    tool is enabled or not. What the host resolves to is checked per call, in
+    :func:`_post_with_retries`.
     """
     candidate = (raw or "").strip().rstrip("/")
     if not candidate:
         return DEFAULT_X_SEARCH_BASE_URL
     if not candidate.startswith("https://"):
-        log.warning("x_search.base_url_rejected", reason="not_https", base_url=candidate)
+        log.warning("x_search.base_url_rejected", reason="not_https")
         return DEFAULT_X_SEARCH_BASE_URL
     try:
-        assert_not_metadata_endpoint(candidate)
+        assert_url_names_no_metadata_endpoint(candidate)
     except Exception:  # noqa: BLE001 - configuration must not take the gateway down
         log.warning("x_search.base_url_rejected", reason="metadata_endpoint")
         return DEFAULT_X_SEARCH_BASE_URL
@@ -393,9 +400,11 @@ async def _post_with_retries(
     """POST to xAI, retrying transient failures inside the total budget."""
     attempt = 0
     last_exc: Exception | None = None
-    # Same floor the configured base URL was checked against, re-applied to the
-    # address the socket dials: a bearer token rides on every request here, so a
-    # rebinding host must not be able to redirect it to the metadata endpoint.
+    # Configuring checked the URL without DNS. The host is resolved here, before
+    # the bearer token goes out: with a proxy the client below never does it.
+    await asyncio.to_thread(assert_not_metadata_endpoint, base_url)
+    # Same floor, re-applied to the address the socket dials: a rebinding host
+    # must not be able to redirect the token to the metadata endpoint.
     async with ssrf_guarded_client(
         trust_env=_trust_env(), validator=validate_metadata_only_address
     ) as client:

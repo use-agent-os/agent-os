@@ -325,14 +325,22 @@ describe('parseCron', () => {
     expect(p).not.toBeNull()
     expect(p!.dow.set!.has(0)).toBe(true)
   })
-  it('mirrors the legacy out-of-range guard: a bare 7 (>max 6) yields an empty dow set', () => {
-    // returns early when the token exceeds max, so `7` is never
-    // added — the 7→0 fold is legacy dead code we keep for
-    // 1:1 fidelity but which never fires for a plain `7`.
-    const p = parseCron('0 9 * * 7')
-    expect(p).not.toBeNull()
-    expect(p!.dow.all).toBe(false)
-    expect(p!.dow.set!.size).toBe(0)
+  const days = (dow: string) => [...parseCron(`0 9 * * ${dow}`)!.dow.set!].sort((a, b) => a - b)
+  it('reads Sunday written as 7, alone and in a range, as the scheduler does', () => {
+    expect(days('7')).toEqual([0])
+    expect(days('5-7')).toEqual([0, 5, 6])
+    expect(days('1-7')).toEqual([0, 1, 2, 3, 4, 5, 6])
+    expect(days('sat-sun')).toEqual([0, 6])
+    expect(days('sun-wed')).toEqual([0, 1, 2, 3])
+    expect(days('*/2')).toEqual([0, 2, 4, 6])
+  })
+  it('steps from a single value to the end of the field', () => {
+    expect([...parseCron('5/15 * * * *')!.minute.set!]).toEqual([5, 20, 35, 50])
+    expect([...parseCron('0 8/6 * * *')!.hour.set!]).toEqual([8, 14, 20])
+    expect(days('1/2')).toEqual([1, 3, 5])
+    // The seven days are 0-6: a step from the last one covers the whole week.
+    expect(days('6/2')).toEqual([0, 2, 4, 6])
+    expect(days('7/3')).toEqual([0, 3, 6])
   })
 })
 
@@ -347,6 +355,14 @@ describe('nextRuns', () => {
       expect(runs[i]!.getTime()).toBeGreaterThan(runs[i - 1]!.getTime())
     }
     expect(runs[0]!.getTime()).toBeGreaterThan(NOW)
+  })
+  it('fires on Sunday for a schedule that names it 7', () => {
+    const from = Date.UTC(2026, 8, 10, 12, 0) // Thursday
+    const runs = nextRuns(parseCron('0 9 * * 7'), 2, from, '')
+    expect(runs.map((d) => d.toISOString())).toEqual([
+      '2026-09-13T09:00:00.000Z',
+      '2026-09-20T09:00:00.000Z',
+    ])
   })
   it('returns [] for an unparseable expression', () => {
     expect(nextRuns(parseCron('nope'), 3, NOW)).toEqual([])
@@ -797,6 +813,45 @@ describe('buildSavePayload', () => {
     )
     expect(nh.ok && nh.payload.wakeMode).toBe('next-heartbeat')
   })
+  it('edit: going back to wake "now" is sent, since an omission keeps the old mode', () => {
+    const job = { id: 'job-9', wakeMode: 'next-heartbeat', expression: '* * * * *', name: 'X' }
+    const res = buildSavePayload({ ...seedForm(job, null, ''), wakeMode: 'now' }, job, '')
+    expect(res.ok && res.payload.wakeMode).toBe('now')
+  })
+  it('edit: a reminder stays with the chat it was made in', () => {
+    const save = (job: RawJob) =>
+      buildSavePayload(
+        { ...seedForm(job, null, 'agent:main:webchat:open'), payloadKind: 'reminder' },
+        job,
+        'agent:main:webchat:open',
+      )
+    const base = { id: 'job-9', name: 'X', expression: '* * * * *' }
+    const kept = save({
+      ...base,
+      payloadKind: 'reminder',
+      originSessionKey: 'agent:main:webchat:a',
+    })
+    expect(kept.ok && kept.payload).not.toHaveProperty('originSessionKey')
+    // One made without a chat (from the CLI) does not get one by being renamed.
+    const none = save({ ...base, payloadKind: 'reminder', originSessionKey: '' })
+    expect(none.ok && none.payload).not.toHaveProperty('originSessionKey')
+    // A system event has no chat of its own: turned into a reminder it takes this one.
+    const turned = save({ ...base, payloadKind: 'system_event', sessionTarget: 'main' })
+    expect(turned.ok && turned.payload.originSessionKey).toBe('agent:main:webchat:open')
+  })
+  it('edit: a job in a named session stays there, not in the chat that made it', () => {
+    const job: RawJob = {
+      id: 'job-9',
+      name: 'X',
+      expression: '* * * * *',
+      payloadKind: 'agent_turn',
+      sessionTarget: 'session',
+      targetSessionKey: 'agent:main:webchat:reports',
+      originSessionKey: 'agent:main:webchat:a',
+    }
+    const res = buildSavePayload(seedForm(job, null, ''), job, '')
+    expect(res.ok && res.payload.targetSessionKey).toBe('agent:main:webchat:reports')
+  })
   it('agent_turn current: binds the session key three ways; errors without one', () => {
     const missing = buildSavePayload(
       form({ name: 'X', cron: '* * * * *', payloadKind: 'agent_turn', sessionTarget: 'current' }),
@@ -845,6 +900,23 @@ describe('buildSavePayload', () => {
       '',
     )
     expect(res.ok && res.payload.sessionTarget).toBe('main')
+  })
+  it('edit: switching the failure alert off is sent when the delivery is the default', () => {
+    const job: RawJob = {
+      id: 'job-9',
+      name: 'X',
+      expression: '* * * * *',
+      delivery: {
+        mode: 'origin',
+        failureDestination: { mode: 'webhook', webhookUrl: 'https://h' },
+      },
+    }
+    const off = buildSavePayload({ ...seedForm(job, null, ''), fdMode: '' }, job, '')
+    expect(off.ok && off.payload.delivery).toEqual({ failureDestination: null })
+    // A job without an alert still sends no delivery block.
+    const plain = { ...job, delivery: { mode: 'origin' } }
+    const none = buildSavePayload(seedForm(plain, null, ''), plain, '')
+    expect(none.ok && none.payload).not.toHaveProperty('delivery')
   })
   it('propagates a delivery validation error before saving', () => {
     expect(
@@ -941,6 +1013,13 @@ describe('script jobs', () => {
     expect(joinScriptArgs(['--name', 'my feed', '--limit', '5'])).toBe('--name "my feed" --limit 5')
     expect(joinScriptArgs(undefined)).toBe('')
     expect(joinScriptArgs('--already text')).toBe('--already text')
+  })
+
+  it('quotes backslashes, quotes and empty args, which the split would eat', () => {
+    expect(joinScriptArgs(['--match', String.raw`^\d+$`])).toBe(String.raw`--match "^\\d+$"`)
+    expect(joinScriptArgs([String.raw`C:\feeds\a b`])).toBe(String.raw`"C:\\feeds\\a b"`)
+    expect(joinScriptArgs(['say "hi"', "it's"])).toBe(String.raw`"say \"hi\"" "it's"`)
+    expect(joinScriptArgs(['--prefix', ''])).toBe('--prefix ""')
   })
 
   it('sends script args as the typed line', () => {

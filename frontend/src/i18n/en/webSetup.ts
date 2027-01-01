@@ -81,7 +81,7 @@ export const webSetup = defineNamespace('webSetup', {
   errHash: 'This request changed after you opened it. The card was reloaded: review it again.',
   errExpired: 'This request expired.',
   errAlreadyDecided: 'This request was already decided.',
-  errOperator: 'This connection cannot decide. Unlock approvals first.',
+  errOperator: 'This connection cannot decide. Unlock this browser first.',
   errConsole:
     'This request can only be decided in the console: it widens session access, changes the requesting agent itself, or rewrites an existing agent’s persona files.',
   errNoApprovers: 'That channel has no setup approver that takes a code.',
@@ -116,25 +116,28 @@ export const webSetup = defineNamespace('webSetup', {
   reproposeFailed: "Couldn't send: {message}",
 
   // Proof that this browser is you, the gateway owner
-  lockedTitle: 'Approvals are locked in this browser',
+  lockedTitle: 'This browser is locked',
   lockedBody:
-    'You can read the request, but only you, the gateway owner, can decide it. Unlock approvals with the gateway’s owner secret.',
-  unlock: 'Unlock approvals',
-  unlockTitle: 'Unlock approvals',
+    'You can read this setup request, but not decide it until the gateway knows that you are its owner.',
+  unlock: 'Unlock',
+  unlockTitle: 'Unlock this browser',
   unlockBody:
-    'Run agentos console --unlock in your terminal and open the single-use link it prints, or paste the gateway’s owner secret. You unlock once: this browser is remembered, and the secret is sent only over the WebSocket.',
-  unlockWhere:
-    'The secret is the file wallets/operator.secret in the AgentOS state folder. A link works once and for two minutes.',
-  unlockLink: 'Unlock approvals to decide this',
-  unlockHere: 'Unlock approvals above',
+    'Show the gateway that you are its owner. You do it once: this browser is remembered.',
+  unlockLinkStep: 'With a link',
+  unlockLinkBody:
+    'Run this in your terminal and open the link it prints. It works once and for two minutes.',
+  unlockCopy: 'Copy the command',
+  unlockCopied: 'Command copied',
+  unlockCopyFailed: 'Couldn’t copy the command',
   unlockLinkInvalidTitle: 'That unlock link was already used or has expired',
   unlockLinkInvalidBody: 'Run agentos console --unlock again for a new one.',
   unlockLinkUnusableTitle: 'That unlock link can’t be used here',
   unlockLinkUnusableBody:
     'This console is connected to a remote gateway, and an unlock link only works for the gateway that serves the page. Open the link on the gateway’s own machine, or paste the owner secret.',
   unlockField: 'Owner secret',
+  unlockWhere: 'Or paste it here. It is in this file of the AgentOS state folder:',
+  unlockFile: 'wallets/operator.secret',
   unlockSubmit: 'Unlock',
-  unlockWorking: 'Unlocking…',
   unlockRejectedTitle: 'That secret was not accepted',
   unlockRejectedBody:
     'The secret changes every time the gateway restarts. Copy the current one, or run agentos console --unlock again.',
@@ -142,11 +145,6 @@ export const webSetup = defineNamespace('webSetup', {
   unlockBusyBody:
     'While an agent runs a command the gateway will not trust this browser as you, the gateway owner. Try again when it finishes.',
   unlockRetry: 'Try again',
-  unlockedTitle: 'Approvals are unlocked',
-  lock: 'Lock again',
-  rememberedTitle: 'This browser is remembered',
-  rememberedBody:
-    'It stays unlocked across gateway restarts, until you forget it or leave it unused for the remembered period (Settings › Approvals). Anything running as your user on this computer can read this browser’s storage.',
   forget: 'Forget',
   forgetting: 'Forgetting…',
   forgetFailed: "Couldn't forget it: {message}",
@@ -157,12 +155,11 @@ export const webSetup = defineNamespace('webSetup', {
   rememberedThis: 'This browser',
   rememberedLastUsed: 'Last used {time}',
   rememberedExpires: 'Remembered until {date}',
-  rememberedUnavailable:
-    'Unlock approvals in this browser to see and forget the remembered browsers.',
+  rememberedUnavailable: 'Unlock this browser to see and forget the remembered browsers.',
   rememberedLoadFailed: "Couldn't load the remembered browsers: {message}",
   editLocked: 'Unlock to edit',
   editLockedAgents:
-    'Unlock approvals to edit agents: this browser has not proved it is you, the gateway owner.',
+    'Unlock this browser to edit agents: it has not proved that you are the gateway owner.',
 
   // Settings: [setup]
   autoApplyTitle: 'Setup requests from chat',
@@ -192,7 +189,7 @@ export const webSetup = defineNamespace('webSetup', {
   appliedUndoHint: 'Undo puts the previous settings back, as long as nothing else changed them.',
   undo: 'Undo',
   undoing: 'Undoing…',
-  undoLocked: 'Unlock approvals to undo',
+  undoLocked: 'Unlock this browser to undo',
   undoneTitle: 'Undone',
   undoneBody: 'The previous settings are back.',
   undoneByRequest: 'Undid {id}.',

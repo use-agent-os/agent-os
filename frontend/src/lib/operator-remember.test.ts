@@ -62,22 +62,34 @@ describe('remembering a browser unlocked with the pasted secret', () => {
     expect(rpc.calls[0]?.[0]).toBe('operator.session.remember')
   })
 
-  it('does nothing without a pasted secret, or when a proof is already held', async () => {
-    const rpc = rpcWith({ 'operator.session.remember': { proof: 'p-1' } })
-    expect(await rememberThisBrowser(rpc as never)).toBe(false)
-    storeOperatorSecret('s3cret')
+  it('does nothing without a pasted secret', async () => {
     storeOperatorProof('held')
+    const rpc = rpcWith({ 'operator.session.remember': { proof: 'p-1' } })
     expect(await rememberThisBrowser(rpc as never)).toBe(false)
     expect(rpc.calls).toEqual([])
     expect(readOperatorProof()).toBe('held')
   })
 
-  it('keeps the secret for this tab when the gateway refuses', async () => {
+  it('replaces a proof that is already held, and has the gateway forget that one', async () => {
     storeOperatorSecret('s3cret')
+    storeOperatorProof('held')
+    const rpc = rpcWith({
+      'operator.session.remember': { proof: 'p-1' },
+      'operator.session.revoke': new Error('unknown proof'),
+    })
+    expect(await rememberThisBrowser(rpc as never)).toBe(true)
+    expect(readOperatorProof()).toBe('p-1')
+    expect(readOperatorSecret()).toBeNull()
+    expect(rpc.calls.at(-1)).toEqual(['operator.session.revoke', { proof: 'held' }])
+  })
+
+  it('keeps the secret for this tab, and the older proof, when the gateway refuses', async () => {
+    storeOperatorSecret('s3cret')
+    storeOperatorProof('held')
     const rpc = rpcWith({ 'operator.session.remember': new Error('no') })
     expect(await rememberThisBrowser(rpc as never)).toBe(false)
     expect(readOperatorSecret()).toBe('s3cret')
-    expect(readOperatorProof()).toBeNull()
+    expect(readOperatorProof()).toBe('held')
   })
 })
 
@@ -100,11 +112,15 @@ describe('the list and forgetting', () => {
 
   it('forgetting this browser drops its stored proof; another one leaves it', async () => {
     storeOperatorProof('mine')
+    // From a trade that failed: it would unlock the browser again.
+    storeOperatorSecret('s3cret')
     const rpc = rpcWith({ 'operator.session.forget': { forgotten: true } })
     await forgetRemembered(rpc as never, { ...mine, id: 'op_2', current: false })
     expect(readOperatorProof()).toBe('mine')
+    expect(readOperatorSecret()).toBe('s3cret')
     await forgetRemembered(rpc as never, mine)
     expect(readOperatorProof()).toBeNull()
+    expect(readOperatorSecret()).toBeNull()
     expect(rpc.calls.map((c) => c[1])).toEqual([{ id: 'op_2' }, { id: 'op_1' }])
   })
 })

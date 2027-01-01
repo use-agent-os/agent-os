@@ -28,7 +28,7 @@ three.
    before you save, and the last step tries it for real. **Skip for now**
    leaves a "Choose a provider" card on Home until one is configured.
 
-The managed gateway's output goes to `~/Library/Logs/AgentOS/gateway.log`
+The managed gateway's output goes to `~/Library/Logs/agentos-desktop/gateway.log`
 (Settings › Advanced › App logs). Settings › Advanced also has **Reinstall
 engine** and **Remove engine**; removing the engine keeps `~/.agentos`.
 
@@ -282,7 +282,8 @@ while the gateway has it, switched on or off; an older gateway has neither.
 
 - **The source**: whether GitHub is being read. When it is not, the page gives
   the reason, what to do about it, the setting and the commands to copy.
-- **Needs you**: the tickets that wait for you, with why and the next step.
+- **Needs you**: the tickets that wait for you, with why and the next step. First, once
+  for all of them, that requested changes wait for your setup, with why and what to do.
 - **Tickets**: all others, working, answered and stopped, with a filter. Open one
   to see its comments, what was decided on each and why. Its links lead to the
   thread and the reply on GitHub, and to the session of the latest run.
@@ -332,9 +333,11 @@ finish, then press **Reconnect**.
 
 A ticket that waits for you is also in **Needs you** in the toolbar, with why, and in
 the count on its icon. A click opens it here, or its change when one is ready for
-review. The app reads this list on every connection and again when the gateway says that
+review. While changes are held for a reason that you have to end, and a ticket waits for
+that, one row says so for all of them and leads to the page (see
+[When no change is made](github-work.md#when-no-change-is-made)). The app reads this list on every connection and again when the gateway says that
 something changed, never on a timer. "Nothing needs you" is said only once the gateway
-has answered for the tickets on the connection there is now. If they could not be read,
+has answered for both on the connection there is now. If they could not be read,
 the list says so and offers **Try again**. The gateway lists at most 100 tickets at a
 time, the ones opened last. If it has more, the counts say "at least", and the GitHub
 page has the rest.
@@ -344,6 +347,11 @@ The app notifies you once for each ticket and reason:
 - Only for a ticket that is new since the app knows the list. Neither a start of the app
   nor a new connection announces what waited before. What the same gateway has new after
   a reconnect is still told. Several new ones at once are one notification.
+- Requested changes that wait for your setup are one notification for each reason, however
+  many there are and whatever joins them, also when the gateway restarts and finds the
+  same. A ticket that waits for the same reason after none of the others does is told
+  again, and so is the same ticket after a run. If the app connects before a gateway that
+  just started has looked at its machine, it can tell you of one that waited before.
 - **The agent needs approval** in Settings › Notifications switches it on and off, and Do
   not disturb and the choice for a window in front apply as for the others.
 - It says what it is first, then the repository, the number and why. The title comes
@@ -367,10 +375,10 @@ announced; the GitHub page has it.
 
 ### Reviewing a change
 
-**Not available yet:** this release makes no change of the code (see
-[GitHub work](github-work.md#changing-code-not-available-yet)), so no ticket has one
-and nothing leads to this page. A gateway on a Mac will not write any later either, as
-the check of a change needs Linux. It answers questions.
+An allowed person can ask for a change of the code in an issue once you have switched
+that on: see [Changing code](github-work.md#changing-code). Only a gateway on Linux
+writes one, as its check needs Linux. One on a Mac answers questions, and a ticket with
+such a request says why it waits. This page is for the app on a gateway elsewhere.
 
 A ticket with a change has **Review change**. It opens the change in place of the
 page, in this order:
@@ -634,7 +642,9 @@ command waiting in several sessions is grouped ("Seen in N sessions") and
 each occurrence links to its session. Runtime issues come from the doctor
 and the connection: open the fix steps in place, jump to the right
 Settings section, dismiss for this session, or **Restart gateway**, which
-asks before restarting. Questions are collected from the sessions this
+asks before restarting. An order, DCA plan, price trigger or list of paired
+devices that failed the gateway's integrity check is one of them too, and stays
+as it does in the [Web UI's Inbox](web-ui.md#attention-inbox). Questions are collected from the sessions this
 window has open; the gateway does not list unanswered questions.
 
 ### Setup requests
@@ -707,7 +717,7 @@ switched on that cannot work, such as a missing key.
 | Group | Sections |
 | --- | --- |
 | (top) | Overview |
-| Agent | Providers, Pilot Router, Memory, Capabilities, Skills, Agents, Channels, Environment, Trading |
+| Agent | Providers, Pilot Router, Memory, Capabilities, Skills, MCP, Agents, Approvals, Channels, Environment, Trading |
 | App | Gateway, Appearance, Notifications, Security, Behaviour, Shortcuts |
 | More | Advanced, About |
 
@@ -757,11 +767,44 @@ when Settings closes.
 - **Skills** opens on a summary strip (installed, ready, needs setup, offered
   to the agent); **Needs setup** opens the Skills panel on those skills, and a card lists
   where skills come from.
+- **MCP** shows the [MCP servers](mcp.md) the gateway connects to: transport,
+  state, sign-in, the tools each one registered (with the server's own name
+  for each) and, for a server that is down, the last error and the next
+  attempt. **Use MCP servers**, each server's switch and **Remove** wait for
+  **Save**; nothing is connected or disconnected before that. A disabled
+  server keeps its settings and is never connected. **Disconnect** is for now
+  only: the server stays enabled, and the gateway connects it again when it
+  next starts. **Sign in** opens the provider's page in your browser, which
+  returns to the gateway's web console; that page finishes the sign-in and the
+  app shows the new state, or why it failed. If the console asks for the gateway's token on the
+  way back, enter it there. **Cancel sign-in** ends one you do not want to
+  finish, and one that is not finished ends after 10 minutes. Where the app
+  does not find the gateway's console, it says so: sign in from the web
+  console then. **Sign out** deletes the saved sign-in from the gateway and
+  disconnects the server. If the configuration changed while you were editing, the page
+  says so and saves only after you confirm. **Add server** and **Edit** open a
+  form for a local program, SSE or Streamable HTTP, with the same presets as
+  the Web UI. **Apply** puts the change on the page, and it too waits for
+  **Save**. Saving a local program runs its command on the gateway's computer,
+  which the form says. For a local program the form also has the working
+  directory and the environment, shown as dots until you ask; leave a saved
+  secret at `[redacted]` to keep it. For every server it has the timeouts,
+  [deferred loading](mcp.md#deferred-tools) and the
+  [tool filter](mcp.md#tool-filters): **Allowed tools** and **Blocked tools**,
+  one pattern per line on the server's own tool names. An empty **Allowed
+  tools** allows all, and a blocked tool stays blocked even if it is allowed
+  too. Editing keeps what the form does not show, and a changed server
+  that is enabled is connected again. Rename a server and remove another one in
+  two saves. Removing a server, renaming it or giving it another URL also
+  deletes its saved sign-in.
 - **Agents** is the Web UI's Agents screen inside the app: every agent the
   gateway runs under a summary strip (agents, custom, switched off), each
   with its ID, model, tools and skills. **New agent** opens a sheet for the
-  ID, display name, description, tools and whether it is enabled, with the
-  workspace and agent directory under **Advanced**; **Edit** reopens it for
+  ID, display name, description, tools, **Subagents at once** (how many
+  children one of its sessions runs at the same time; blank follows the
+  [gateway default](configuration.md#subagent-lanes)) and whether it is
+  enabled, with the workspace and agent directory under **Advanced**;
+  **Edit** reopens it for
   an agent of yours with the ID locked and saves only the fields you changed,
   and closing a sheet with unsaved edits asks first. **Delete** asks first and
   keeps the agent's sessions. The built-in `main` agent cannot be edited:
@@ -770,6 +813,15 @@ when Settings closes.
   with that agent and closes Settings. Agents are yours to change: connected
   to a gateway the app did not start, the page is read-only and says how to
   change that. A search field appears once there are six agents or more.
+- **Approvals** sets the default [permission mode](approvals-and-permissions.md#permission-modes)
+  of the connected gateway (`permissions.mode`): Ask, Auto or Bypass
+  permissions, the same setting as in the Web UI. Nothing is written before
+  **Save**, and making Bypass permissions the default asks once more. Chats set
+  to Default follow it; a chat or scheduled job with its own mode keeps it. The
+  gateway needs a restart to apply it, and the page says so until then. If the
+  configuration changed while you were choosing, nothing is written until you
+  confirm. Requests that wait for your answer are not on this page: they stay
+  in their chat and in **Needs you**.
 - **Trading** carries its on/off switch in the page head and opens on a
   summary strip: the wallets, the amount above which the agent asks you, and
   the daily cap. Below: the swap route (the AgentOS DEX, with **Test
@@ -805,8 +857,9 @@ when Settings closes.
 - **Security** holds **Confirm with Touch ID**: Off, high-risk approvals, or
   every approval (and every click that trades or may spend). With it on, the
   desk asks for a fingerprint before it approves, trades or fires anything,
-  and cancelling the prompt sends nothing. It shows whether this Mac's sensor
-  is ready and has **Try the prompt**.
+  and cancelling the prompt sends nothing. Approving
+  [a change for GitHub](#reviewing-a-change) counts as high-risk. It shows whether
+  this Mac's sensor is ready and has **Try the prompt**.
 - **Behaviour** holds open at login, what to open at launch (Home or the last
   session), stopping the gateway on quit, Show in menu bar, Quick Ask (its
   global shortcut on or off, and which keys), Return vs ⌘Return to send, and

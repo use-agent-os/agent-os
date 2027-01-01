@@ -81,6 +81,14 @@ export type RequestSigner = (
   call: <T = unknown>(method: string, params?: Record<string, unknown>) => Promise<T>,
 ) => Promise<Record<string, unknown> | null>
 
+/**
+ * Static `auth` fields for `connect()`, or a function that is asked for them at each
+ * handshake with the address it goes to: what it may present can change while the
+ * client reconnects by itself.
+ */
+export type ExtraAuth =
+  Record<string, string> | null | ((url: string) => Record<string, string> | null)
+
 export class WsRpcClient {
   private requestSigner: RequestSigner | null = null
   private ws: WebSocket | null = null
@@ -90,7 +98,7 @@ export class WsRpcClient {
   private stateValue: RpcState = 'disconnected'
   private url = ''
   private token: string | null = null
-  private extraAuth: Record<string, string> | null = null
+  private extraAuth: ExtraAuth = null
   private handshakeAuth: HandshakeAuthProvider | null = null
   private reconnectTimer: ReturnType<typeof setTimeout> | null = null
   private reconnectDelay = 800
@@ -133,16 +141,18 @@ export class WsRpcClient {
   /**
    * `extraAuth` rides along in the handshake's `auth` object: the desktop
    * presents its operator secret there so the gateway never mistakes the
-   * app's own connection for an agent's (see gateway/agent_surface.py).
+   * app's own connection for an agent's (see gateway/agent_surface.py). The web
+   * console gives a function (`operatorAuthFor`).
    *
    * Any socket already open (or a pending backoff retry) is dropped first, so
    * switching gateway or credentials never leaves the old connection feeding
    * events into the same listeners.
    */
-  connect(url: string, token?: string | null, extraAuth?: Record<string, string> | null): void {
+  connect(url: string, token?: string | null, extraAuth?: ExtraAuth): void {
     this.url = url
     this.token = token ?? null
-    this.extraAuth = extraAuth && Object.keys(extraAuth).length ? { ...extraAuth } : null
+    this.extraAuth =
+      typeof extraAuth === 'function' ? extraAuth : extraAuth ? { ...extraAuth } : null
     this.autoReconnect = true
     this.clearReconnectTimer()
     this.reconnectDelay = 800
@@ -459,7 +469,8 @@ export class WsRpcClient {
     computed: Record<string, unknown> | null,
     gatewayId: string | null = null,
   ): void {
-    const auth: Record<string, unknown> = { ...(computed ?? {}), ...(this.extraAuth ?? {}) }
+    const extra = typeof this.extraAuth === 'function' ? this.extraAuth(this.url) : this.extraAuth
+    const auth: Record<string, unknown> = { ...(computed ?? {}), ...(extra ?? {}) }
     // A challenge-bound device credential takes precedence over bootstrap auth.
     if (this.token && !auth.token && !this.token.startsWith('dt1_')) auth.token = this.token
     const authParams = Object.keys(auth).length ? { auth } : {}

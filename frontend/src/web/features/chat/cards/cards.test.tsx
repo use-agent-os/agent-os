@@ -243,17 +243,17 @@ describe('trading cards', () => {
 })
 
 describe('mobile chat layout', () => {
-  it('leaves navigation to the shell top bar, has a title that renames in place, and Panels', async () => {
+  it('leaves navigation to the shell’s bar, has a title that renames in place, and Panels', async () => {
     stubMatchMedia(
       (q) =>
-        q.includes('max-width: 768px') ||
+        q.includes('max-width: 767.98px') ||
         q.includes('pointer: coarse') ||
         q.includes('reduced-motion'),
     )
     const { composer } = await openChat()
     const header = screen.getAllByRole('banner').find((b) => b.querySelector('h1'))!
-    // One ☰ on phones: the shell's top bar owns it, not the session header.
-    expect(within(header).queryByRole('button', { name: 'Open navigation' })).toBeNull()
+    // One menu on phones: the shell's bar at the bottom, not the session header.
+    expect(within(header).queryByRole('button', { name: 'More' })).toBeNull()
     expect(within(header).getByRole('button', { name: 'Show workspace panel' })).toBeInTheDocument()
     // The route picker gives way on a narrow composer; Send was pushed past its edge at 360 px.
     expect((await screen.findByRole('button', { name: /^Model route: / })).className).toMatch(
@@ -263,7 +263,10 @@ describe('mobile chat layout', () => {
     expect(await within(header).findByRole('textbox')).toBeInTheDocument()
     // Inputs are at least 16px on touch so the browser does not zoom.
     expect(composer.className).toContain('touch:text-base')
-    expect(composer.closest('[class*="safe-area-inset-bottom"]')).not.toBeNull()
+    expect(composer.closest('.chat-foot')).not.toBeNull()
+    const css = readFileSync('src/web/styles/chat-stage.css', 'utf8')
+    for (const [, body] of css.matchAll(/\.chat-foot \{([^}]*)\}/g))
+      expect(body).toMatch(/padding-bottom: max\([^;]*env\(safe-area-inset-bottom\)/)
     void KEY
   })
 })

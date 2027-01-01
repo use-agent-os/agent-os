@@ -47,10 +47,7 @@ class GitHubWorkConfig(BaseModel):
 
 
 class WorkChangeConfig(BaseModel):
-    """``[work.change]``: changing code on request.
-
-    Without effect as long as ``agentos.work.change.CHANGES_AVAILABLE`` is false.
-    """
+    """``[work.change]``: changing code on request. Off until the owner sets it up."""
 
     model_config = ConfigDict(extra="forbid")
 

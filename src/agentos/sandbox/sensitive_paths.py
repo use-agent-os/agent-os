@@ -16,11 +16,14 @@ from __future__ import annotations
 import contextlib
 import contextvars
 import fnmatch
+import itertools
 import os
 import posixpath
 import re
 import shlex
+import stat
 import sys
+import time
 from collections.abc import Callable, Iterable, Iterator, Mapping
 from dataclasses import dataclass
 from pathlib import Path, PurePosixPath
@@ -789,6 +792,75 @@ def sensitive_path_marker(
         leaf_marker = _sensitive_leaf_marker(text)
         return leaf_marker
     return marker
+
+
+#: Files looked at under each protected directory for :func:`hard_link_marker`,
+#: and how long what was found is used again.
+_LINK_SCAN_FILES = 2_000
+_LINK_SCAN_TTL_S = 1.0
+_link_scans: dict[tuple[str, ...], tuple[float, dict[tuple[int, int], str]]] = {}
+
+
+def hard_link_marker(path: str | Path) -> str | None:
+    """The protected place holding a file that *path* is a hard link to, or None.
+
+    A hard link has a harmless name of its own and resolves to itself, so only
+    the identity of the file (device and inode) gives it away. Looked for in
+    the protected files and directories of the active tier, by their fixed
+    places: not the system directories, not the gateway's git repositories
+    (a local clone shares their object files on purpose), and not a file that
+    is protected by its name alone (a ``.env`` somewhere else). At most
+    ``_LINK_SCAN_FILES`` files per directory are looked at.
+
+    A file with one name costs one ``stat``. The scan is kept for a second:
+    a package tree (uv, pnpm) can hold thousands of linked files.
+    """
+    if _DISABLED:
+        return None
+    try:
+        info = os.stat(path)
+    except (OSError, ValueError):
+        return None
+    if info.st_nlink < 2 or not stat.S_ISREG(info.st_mode):
+        return None
+    prefixes = tuple(
+        prefix
+        for prefix in _all_sensitive_prefixes()
+        if prefix not in _SYSTEM_SENSITIVE_PREFIXES
+        and not prefix.replace("\\", "/").endswith("/state/work/repos")
+    )
+    # ``~`` is part of what a prefix means.
+    key = (str(_home()), *prefixes)
+    now = time.monotonic()
+    kept = _link_scans.get(key)
+    if kept is None or now - kept[0] >= _LINK_SCAN_TTL_S:
+        found: dict[tuple[int, int], str] = {}
+        for prefix in prefixes:
+            for identity in _linked_files(_expanduser(prefix)):
+                found.setdefault(identity, prefix)
+        for old in [k for k, (at, _) in list(_link_scans.items()) if now - at >= _LINK_SCAN_TTL_S]:
+            _link_scans.pop(old, None)
+        kept = (now, found)
+        _link_scans[key] = kept
+    return kept[1].get((info.st_dev, info.st_ino))
+
+
+def _linked_files(place: Path) -> Iterator[tuple[int, int]]:
+    """``(device, inode)`` of the files at or under *place* that have another name."""
+
+    def names() -> Iterator[str]:
+        yield str(place)
+        for folder, _folders, files in os.walk(place):
+            for name in files:
+                yield os.path.join(folder, name)
+
+    for name in itertools.islice(names(), _LINK_SCAN_FILES):
+        try:
+            info = os.stat(name)
+        except OSError:
+            continue
+        if info.st_nlink > 1 and stat.S_ISREG(info.st_mode):
+            yield info.st_dev, info.st_ino
 
 
 #: A ``$NAME`` / ``${NAME}`` reference (closing quote allowed) ending where a

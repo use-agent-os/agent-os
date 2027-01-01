@@ -4,11 +4,13 @@
 from __future__ import annotations
 
 import hashlib
+import io
 from pathlib import Path
 
 import pytest
 
 from agentos.engine.artifact_delivery import auto_publish_omitted_workspace_artifacts
+from agentos.tools.builtin import artifacts as artifacts_module
 from agentos.tools.types import CallerKind, ToolContext, current_tool_context
 from agentos.tools.write_tracking import record_workspace_file_write
 
@@ -49,6 +51,12 @@ def test_backstop_rejects_oversize_file_on_stat_alone(
     ctx, _target = _ctx_with_written_file(tmp_path, content=b"<h1>big</h1>" * 8, max_bytes=16)
     _forbid_whole_file_reads(monkeypatch)
 
+    class _Unreadable(io.FileIO):
+        def read(self, *_: object) -> bytes:
+            raise AssertionError("an oversize file must not be read")
+
+    monkeypatch.setattr(artifacts_module.os, "fdopen", _Unreadable)
+
     result = auto_publish_omitted_workspace_artifacts(ctx, final_text="See report.html")
 
     assert result.artifacts == []
@@ -62,14 +70,15 @@ def test_backstop_reads_the_file_once_after_the_budget_check(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     ctx, _target = _ctx_with_written_file(tmp_path, content=b"<h1>ok</h1>", max_bytes=None)
+    _forbid_whole_file_reads(monkeypatch)
     reads: list[str] = []
-    real_read_bytes = Path.read_bytes
+    real_open_checked = artifacts_module.open_checked
 
-    def _counting_read_bytes(self: Path) -> bytes:
-        reads.append(self.name)
-        return real_read_bytes(self)
+    def _counting_open(path: Path) -> int:
+        reads.append(path.name)
+        return real_open_checked(path)
 
-    monkeypatch.setattr(Path, "read_bytes", _counting_read_bytes)
+    monkeypatch.setattr(artifacts_module, "open_checked", _counting_open)
 
     result = auto_publish_omitted_workspace_artifacts(ctx, final_text="See report.html")
 

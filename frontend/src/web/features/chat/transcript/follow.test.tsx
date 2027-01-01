@@ -94,6 +94,24 @@ function captureResizeObserver() {
   }
 }
 
+/** Turns of the given heights in the scroller, laid out from its top. */
+function layTurns(s: ReturnType<typeof fakeScroller>, turns: Record<string, number>) {
+  const known = new Map(Array.from(s.el.children, (el) => [el.id, el]))
+  const rect = (top: number, height: number) => ({ top, bottom: top + height }) as DOMRect
+  s.el.getBoundingClientRect = () => rect(0, 0)
+  let at = 0
+  const next = Object.entries(turns).map(([id, height]) => {
+    const el = known.get(id) ?? document.createElement('article')
+    el.id = id
+    const start = at
+    el.getBoundingClientRect = () => rect(start - s.top, height)
+    at += height
+    return el
+  })
+  s.el.replaceChildren(...next)
+  s.setHeight(at)
+}
+
 async function frame() {
   await act(() => new Promise((r) => requestAnimationFrame(() => r(null))))
 }
@@ -148,6 +166,60 @@ describe('useFollowScroll', () => {
     s.grow(800)
     done()
     expect(s.top).toBe(800)
+  })
+
+  describe('when a history reload rebuilds the turns above a paused reader', () => {
+    async function reading(turns: Record<string, number>, top: number) {
+      const s = fakeScroller()
+      layTurns(s, turns)
+      let api!: FollowScroll
+      const onApi = (a: FollowScroll) => (api = a)
+      const { rerender } = render(<Harness el={s.el} version={0} onApi={onApi} />)
+      await frame()
+      act(() => s.userScroll(top))
+      expect(api.following).toBe(false)
+      return {
+        s,
+        reload(next: Record<string, number>) {
+          layTurns(s, next)
+          rerender(<Harness el={s.el} version={0} onApi={onApi} />)
+        },
+      }
+    }
+
+    it('keeps the turn being read in place when earlier ones are gone', async () => {
+      const { s, reload } = await reading({ a: 900, b: 700, c: 600, d: 2000 }, 1700)
+      // 100 px into c.
+      reload({ summary: 200, c: 600, d: 2000 })
+      expect(s.top).toBe(300)
+    })
+
+    it('also when the shorter content clamps the scroll position first', async () => {
+      const { s, reload } = await reading({ a: 3000, b: 600, c: 600 }, 3100)
+      reload({ b: 600, c: 600 })
+      expect(s.top).toBe(100)
+    })
+
+    it('goes by the next turn when the one being read was rebuilt', async () => {
+      const { s, reload } = await reading({ a: 900, b: 700, c: 2000 }, 1000)
+      reload({ a: 900, 'b-again': 400, c: 2000 })
+      expect(s.top).toBe(700)
+    })
+
+    it('moves nothing when the change is below, or no turn of the view is left', async () => {
+      const { s, reload } = await reading({ a: 900, b: 700, c: 600 }, 1000)
+      reload({ a: 900, b: 700, c: 600, d: 5000 })
+      expect(s.top).toBe(1000)
+      reload({ x: 900, y: 5000 })
+      expect(s.top).toBe(1000)
+    })
+
+    it('does not take back a scroll whose event has not come yet', async () => {
+      const { s, reload } = await reading({ a: 900, b: 700, c: 2000 }, 1000)
+      s.el.scrollTop = 950
+      reload({ a: 600, b: 700, c: 2000 })
+      expect(s.top).toBe(650)
+    })
   })
 
   it('offers Latest whenever a paused reader is away from the end', async () => {

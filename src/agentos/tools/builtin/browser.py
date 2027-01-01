@@ -25,7 +25,6 @@ import contextvars
 import hashlib
 import json
 import re
-import shutil
 import time
 import uuid
 from collections.abc import Mapping
@@ -55,6 +54,7 @@ from agentos.tools.browser_supervisor import (
 from agentos.tools.registry import tool
 from agentos.tools.ssrf import validate_http_url_for_fetch
 from agentos.tools.types import SSRFBlockedError, ToolError, current_tool_context
+from agentos.util.checked_open import write_checked
 
 log = structlog.get_logger(__name__)
 
@@ -1469,16 +1469,18 @@ def _screenshot_target(suffix: str = ".png", stem: str = "") -> Path | None:
     if not stem:
         stamp = time.strftime("%Y%m%d-%H%M%S", time.gmtime())
         stem = f"browser-{stamp}-{uuid.uuid4().hex[:6]}"
-    target = root / _SCREENSHOT_DIR / f"{stem}{suffix}"
+    # Resolved before the check: a link found on it later was not checked.
+    target = (root / _SCREENSHOT_DIR / f"{stem}{suffix}").resolve()
     gate_confined_write("browser", target, f"{_SCREENSHOT_DIR}/{target.name}")
     return target
 
 
 def _keep_screenshot(source: Path, target: Path) -> int:
     """Move the engine's image to *target*; its size in bytes."""
-    target.parent.mkdir(parents=True, exist_ok=True)
-    shutil.move(str(source), str(target))
-    return target.stat().st_size
+    image = source.read_bytes()
+    write_checked(target, image, parents=True)
+    source.unlink()
+    return len(image)
 
 
 async def _do_screenshot(session_key: str) -> dict[str, Any]:

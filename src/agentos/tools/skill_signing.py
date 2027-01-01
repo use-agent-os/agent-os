@@ -1,9 +1,8 @@
 """Bundled skills' hot-wallet keys: held back from the agent, released per command.
 
-``senior-unilp-manager``, ``poolsdotfun-token-launcher`` and the ``gmgn-*``
-skills sign with a key the operator puts in the environment
-(:data:`agentos.env_policy.SKILL_SIGNING_KEY_ENV`), outside the trading
-engine's vault, guardrails and parked-order approvals. Their only gate used to
+``senior-unilp-manager`` and the ``gmgn-*`` skills sign with a key the operator
+puts in the environment (:data:`agentos.env_policy.SKILL_SIGNING_KEY_ENV`),
+outside the trading engine's vault, guardrails and parked-order approvals. Their only gate used to
 be a ``PLAN_HASH`` the same script prints on its dry run -- an agent satisfies
 it by running the command twice (WAL-10) -- and for GMGN a confirmation prompt
 the installed ``gmgn-cli`` no longer has (WAL-04). With the key in every child
@@ -33,6 +32,10 @@ of its bounds in a store on the sensitive-path floor, and the tick refuses any
 mandate not listed there with the same bounds. A tick always pays the signer
 itself, never a third address.
 
+``poolsdotfun-token-launcher`` is no longer packaged. Its key stays held back,
+and with no packaged copy to run, a user's own copy never gets the key and its
+``--broadcast`` is refused.
+
 Not covered, and said so in the skills' docs: a key the operator keeps in a
 file the CLI reads itself (``~/.config/gmgn/.env``) is outside this custody,
 and a same-user agent with the OS sandbox off that rewrites AgentOS's own
@@ -56,6 +59,7 @@ from pathlib import Path
 from types import ModuleType
 from typing import Any
 
+from agentos.display_text import HIDDEN_CATEGORIES, quoted
 from agentos.env_policy import SKILL_SIGNING_KEY_ENV
 from agentos.tools.env_passthrough import SIGNING_KEYS_HELD_ENV, build_subprocess_env
 
@@ -102,15 +106,17 @@ GATED_ENV = "AGENTOS_SKILL_SIGNING_GATED"
 _BUNDLED = Path(__file__).resolve().parents[1] / "skills" / "bundled"
 
 _UNILP = "senior-unilp-manager"
-_POOLS = "poolsdotfun-token-launcher"
 
 #: (skill directory, script) -> (key it signs with, its package of helpers).
 _SCRIPTS: dict[tuple[str, str], tuple[str, str]] = {
     (_UNILP, "lp_write.py"): ("UNIV4_LP_PRIVATE_KEY", "unilp"),
     (_UNILP, "lp_read.py"): ("UNIV4_LP_PRIVATE_KEY", "unilp"),
     (_UNILP, "ratchet.py"): ("UNIV4_LP_PRIVATE_KEY", "unilp"),
-    (_POOLS, "pools_write.py"): ("POOLSFUN_PRIVATE_KEY", "poolsfun"),
-    (_POOLS, "pools_read.py"): ("POOLSFUN_PRIVATE_KEY", "poolsfun"),
+}
+
+#: Signing scripts AgentOS no longer packages -> the key they sign with.
+_RETIRED_SCRIPTS: dict[tuple[str, str], str] = {
+    ("poolsdotfun-token-launcher", "pools_write.py"): "POOLSFUN_PRIVATE_KEY",
 }
 
 #: The flags an unattended tick may carry and still skip the prompt. Anything
@@ -177,7 +183,7 @@ def _lex(command: str) -> list[list[list[tuple[str, str]]]] | None:
     for ch in command:
         if ch in " \t\n":
             continue
-        if unicodedata.category(ch) in ("Cc", "Cf", "Zl", "Zp", "Co", "Cs", "Cn"):
+        if unicodedata.category(ch) in HIDDEN_CATEGORIES:
             # Control, format (BIDI overrides, zero-width) and unassigned
             # characters can make the approval card read differently from
             # what runs.
@@ -387,9 +393,11 @@ def classify_command(command: str, cwd: str | None) -> SigningInvocation | None:
     Returns ``None`` for anything else -- including a signing script run in a
     shape this module does not accept, which then runs as an ordinary command
     without the key and fails closed. Raises :class:`SigningRefusedError` for a
-    recognised invocation AgentOS will not run (an unreviewed ``gmgn-cli``).
+    recognised invocation AgentOS will not run (an unreviewed ``gmgn-cli``, or a
+    broadcast from a skill it no longer packages).
     """
-    if "gmgn-cli" not in command and not any(name in command for _, name in _SCRIPTS):
+    known = (*_SCRIPTS, *_RETIRED_SCRIPTS)
+    if "gmgn-cli" not in command and not any(name in command for _, name in known):
         return None
     words = _invocation_words(command)
     if not words:
@@ -403,7 +411,17 @@ def classify_command(command: str, cwd: str | None) -> SigningInvocation | None:
     if not script.is_absolute():
         script = Path(cwd or os.getcwd()) / script
     entry = (script.parent.parent.name.lower(), script.name.lower())
-    if script.parent.name.lower() != "scripts" or entry not in _SCRIPTS:
+    if script.parent.name.lower() != "scripts":
+        return None
+    if entry in _RETIRED_SCRIPTS:
+        if any(arg.split("=", 1)[0] == "--broadcast" for arg in words[2:]):
+            raise SigningRefusedError(
+                f"AgentOS no longer ships {entry[0]}, so it does not hand "
+                f"{_RETIRED_SCRIPTS[entry]} to a copy of it or broadcast with one. "
+                "The user can run this command in their own terminal."
+            )
+        return None  # runs as an ordinary command, without the key
+    if entry not in _SCRIPTS:
         return None
     key_env, package = _SCRIPTS[entry]
     packaged = _BUNDLED / entry[0] / "scripts" / entry[1]
@@ -428,13 +446,16 @@ def _classify_script(
     # nothing next to the command can be imported in place of the skill's code.
     argv = (sys.executable, "-I", "-X", "utf8", str(packaged), *args)
     base: dict[str, Any] = {"skill": skill, "entry": script, "argv": argv, "key_env": key_env}
-    if script in ("lp_write.py", "pools_write.py") and parsed.get("broadcast"):
-        recipient = parsed.get("recipient") or parsed.get("fee-recipient")
-        to = f" Payout recipient: {recipient}." if isinstance(recipient, str) else ""
+    if script == "lp_write.py" and parsed.get("broadcast"):
+        recipient = parsed.get("recipient")
+        to = f" Payout recipient: {quoted(recipient)}." if isinstance(recipient, str) else ""
         return SigningInvocation(
             **base,
             needs_approval=True,
-            action=f"{label}: signs with {key_env} and broadcasts a transaction.{to}",
+            action=(
+                f"{skill} {script}: signs with {key_env} and broadcasts a transaction. "
+                f"Command: {quoted(sub)}.{to}"
+            ),
         )
     if script == "ratchet.py":
         if sub == "arm" and parsed.get("confirm"):
@@ -443,8 +464,8 @@ def _classify_script(
                 **base,
                 needs_approval=True,
                 action=(
-                    f"{label}: arms ratchet mandate {confirm}, which lets the unattended "
-                    f"tick withdraw and redeploy that position with {key_env}."
+                    f"{label}: lets the unattended tick withdraw and redeploy a position "
+                    f"with {key_env}. Ratchet mandate it arms: {quoted(confirm)}."
                 ),
                 mandate_to_record=confirm if _MANDATE_ID_RE.match(confirm) else None,
             )
@@ -480,10 +501,13 @@ def _classify_gmgn(command: str, args: list[str]) -> SigningInvocation | None:
             break
         path.append(arg)
     words = tuple(path)
-    moves = any(words[: len(p)] == p for p in _GMGN_MOVES_FUNDS)
-    reads = any(words[: len(p)] == p for p in _GMGN_READS)
-    if not moves and not reads:
+    known = next(
+        (p for p in (*_GMGN_MOVES_FUNDS, *_GMGN_READS) if words[: len(p)] == p),
+        None,
+    )
+    if known is None:
         return None  # needs no key; runs as an ordinary command
+    moves = known in _GMGN_MOVES_FUNDS
     node, index_js = _resolve_gmgn()
     return SigningInvocation(
         skill="gmgn",
@@ -492,7 +516,7 @@ def _classify_gmgn(command: str, args: list[str]) -> SigningInvocation | None:
         key_env="GMGN_PRIVATE_KEY",
         needs_approval=moves,
         action=(
-            f"gmgn-cli {' '.join(words)}: signs with GMGN_PRIVATE_KEY and "
+            f"gmgn-cli {' '.join(known)}: signs with GMGN_PRIVATE_KEY and "
             + ("submits a real trade or order." if moves else "reads order state.")
         ),
     )

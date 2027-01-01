@@ -11,6 +11,7 @@ import {
   type ComponentProps,
   type DragEvent,
   type KeyboardEvent,
+  type ReactNode,
 } from 'react'
 import { useNavigate } from 'react-router'
 import { useRpc } from '@/app/providers'
@@ -43,6 +44,7 @@ import {
   DropdownMenuSeparator,
   DropdownMenuTrigger,
 } from '@/web/components/ui/dropdown-menu'
+import { trackScrollEdges } from '@/web/shell/RequestCard'
 import { useMediaQuery } from '@/web/shell/use-media-query'
 import type { SendInput } from '../useChatSession'
 import { usePermissionMode, usePilotRouter, useSessionUsage } from './capabilities'
@@ -68,6 +70,8 @@ export const DRAIN_DELAY_MS = 50
 
 export interface ComposerProps {
   sessionKey: string
+  /** What waits for an answer in this chat: the upper part of the panel. */
+  requests?: ReactNode
   running: boolean
   /** The transcript has loaded, so `running` can be trusted. */
   ready?: boolean
@@ -110,13 +114,27 @@ function slashLine(text: string): string | null {
   return trimmed.startsWith('/') && !trimmed.startsWith('//') ? trimmed : null
 }
 
+/** Keeps the option the arrow keys chose in sight of a menu that scrolls. */
+function showOption(el: HTMLElement | null) {
+  el?.scrollIntoView?.({ block: 'nearest' })
+}
+
 /** `//text` sends `/text` as a plain message. */
 export function unescapeSlash(text: string): string {
   return text.trimStart().startsWith('//') ? text.replace('//', '/') : text
 }
 
 export function Composer(props: ComposerProps) {
-  const { sessionKey, running, blockedReason, onSend, onAbort, onCompact, onQueueChange } = props
+  const {
+    sessionKey,
+    requests,
+    running,
+    blockedReason,
+    onSend,
+    onAbort,
+    onCompact,
+    onQueueChange,
+  } = props
   const { ready = true, stopping = false, compacting = false, lastStatus, onNote } = props
   const { forcing = false } = props
   const rpc = useRpc()
@@ -438,7 +456,7 @@ export function Composer(props: ComposerProps) {
         if (!e.currentTarget.contains(e.relatedTarget as Node | null)) setDragging(false)
       }}
       onDrop={onDrop}
-      className="chat-column pb-[max(env(safe-area-inset-bottom),16px)]"
+      className="chat-column chat-foot"
     >
       {queue.length > 0 ? (
         <section aria-label={t('webChat.queued')} className="chat-queue anim-enter">
@@ -453,7 +471,6 @@ export function Composer(props: ComposerProps) {
                   size="icon-sm"
                   variant="ghost"
                   aria-label={t('webChat.queuedEdit', { index: i + 1 })}
-                  className="rounded-full"
                   onClick={() => {
                     removeQueued(i)
                     setText(item.text)
@@ -466,7 +483,6 @@ export function Composer(props: ComposerProps) {
                   size="icon-sm"
                   variant="ghost"
                   aria-label={t('webChat.queuedRemove', { index: i + 1 })}
-                  className="rounded-full"
                   onClick={() => removeQueued(i)}
                 >
                   <Trash2 />
@@ -477,33 +493,8 @@ export function Composer(props: ComposerProps) {
         </section>
       ) : null}
 
-      {slashOpen ? (
-        <ul
-          role="listbox"
-          aria-label={t('webChat.slashMenu')}
-          className="chat-menu anim-scale-in mb-2 max-h-64 origin-bottom overflow-y-auto rounded-overlay border border-border bg-surface-overlay p-1 shadow-overlay"
-        >
-          {matches.map((cmd, i) => (
-            <li
-              key={cmd.cmd}
-              role="option"
-              aria-selected={i === activeSlash}
-              onMouseDown={(e) => {
-                e.preventDefault()
-                void runSlash(cmd)
-              }}
-              // The active option: a soft fill and a slim accent edge (chat.css).
-              className="chat-menu-item relative flex cursor-default gap-3 rounded-control px-2.5 py-1.5"
-            >
-              <span className="font-mono text-accent">{cmd.cmd}</span>
-              <span className="truncate text-text-muted">{cmd.desc}</span>
-            </li>
-          ))}
-        </ul>
-      ) : null}
-
-      {/* Focus: the accent boundary with a 1px ring and a soft glow
-          (chat-stage.css). The border colour change alone is ~1.6:1 in light. */}
+      {/* One panel: what waits for an answer in this chat, then the field
+          (chat-stage.css). The ring marks the focus of the field. */}
       <div
         className="chat-composer"
         data-dragging={dragging || undefined}
@@ -514,6 +505,35 @@ export function Composer(props: ComposerProps) {
             <Paperclip className="size-4" />
             {t('webChat.stageDrop')}
           </div>
+        ) : null}
+        <div ref={trackScrollEdges} className="req-dock scroll-contained">
+          {requests}
+        </div>
+        <div className="req-rule" aria-hidden />
+        {slashOpen ? (
+          <ul
+            role="listbox"
+            aria-label={t('webChat.slashMenu')}
+            className="chat-slash chat-menu anim-scale-in origin-bottom overflow-y-auto border bg-surface-overlay shadow-overlay"
+          >
+            {matches.map((cmd, i) => (
+              <li
+                key={cmd.cmd}
+                role="option"
+                aria-selected={i === activeSlash}
+                ref={i === activeSlash ? showOption : undefined}
+                onMouseDown={(e) => {
+                  e.preventDefault()
+                  void runSlash(cmd)
+                }}
+                // The active option: a soft fill and a slim accent edge (chat.css).
+                className="chat-menu-item relative flex cursor-default gap-3 rounded-control px-2.5 py-1.5"
+              >
+                <span className="font-mono text-accent">{cmd.cmd}</span>
+                <span className="truncate text-text-muted">{cmd.desc}</span>
+              </li>
+            ))}
+          </ul>
         ) : null}
         <AttachmentTray
           attachments={attachments.attachments}
@@ -588,7 +608,7 @@ export function Composer(props: ComposerProps) {
               aria-label={t('webChat.queue')}
               onClick={() => void submit()}
               disabled={Boolean(sendReason)}
-              className="anim-scale-in h-8 origin-right rounded-full px-3.5"
+              className="chat-queue-send anim-scale-in h-8 origin-right"
             >
               {t('webChat.queue')}
             </Button>
@@ -660,7 +680,7 @@ function CapabilityMenu({
         <button
           type="button"
           aria-label={t('webChat.capabilities')}
-          className="chat-tool-icon target"
+          className="btn-soft chat-tool-icon target"
         >
           <Settings2 aria-hidden />
         </button>

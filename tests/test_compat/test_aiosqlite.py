@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import importlib
+from pathlib import Path
 
 import pytest
 
@@ -84,3 +85,13 @@ async def test_sqlite3_fallback_execute_fetchall_matches_native(
         await conn.close()
         monkeypatch.delenv("AGENTOS_FORCE_SQLITE3_BACKEND", raising=False)
         importlib.reload(aiosqlite)
+
+
+async def test_a_file_that_cannot_be_opened_does_not_change_the_backend(tmp_path: Path) -> None:
+    if aiosqlite._native_aiosqlite is None:
+        pytest.skip("needs the native backend")
+    with pytest.raises(aiosqlite.OperationalError, match="unable to open"):
+        await aiosqlite.connect(str(tmp_path / "missing" / "x.db"))
+
+    async with aiosqlite.connect(":memory:") as conn:
+        assert not isinstance(conn, aiosqlite._AsyncConnection)

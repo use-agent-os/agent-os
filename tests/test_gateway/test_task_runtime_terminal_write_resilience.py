@@ -120,3 +120,28 @@ async def test_a_failed_turn_with_a_flaky_terminal_write_still_finalizes_as_fail
 
     assert record.status == AgentTaskStatus.FAILED
     assert task_db[handle.task_id].status == AgentTaskStatus.FAILED
+
+
+async def test_a_key_error_while_the_row_is_still_there_is_a_failed_write() -> None:
+    """Only a row that is gone (its session was removed) needs no second write."""
+    storage, task_db = _make_flaky_storage(fail_terminal_writes=0)
+    write = storage.update_agent_task
+    failed: list[str] = []
+
+    async def fails_once(task_id: str, **kwargs: Any) -> None:
+        if "finished_at" in kwargs and not failed:
+            failed.append(task_id)
+            raise KeyError("details")
+        await write(task_id, **kwargs)
+
+    storage.update_agent_task = fails_once
+
+    async def handler(_run: Any) -> str:
+        return "done"
+
+    runtime = TaskRuntime(storage=storage, turn_handler=handler)
+    handle = await runtime.enqueue(_make_envelope(), "hello")
+    await runtime.wait(handle.task_id, timeout=60)
+
+    assert failed == [handle.task_id]
+    assert task_db[handle.task_id].status == AgentTaskStatus.SUCCEEDED

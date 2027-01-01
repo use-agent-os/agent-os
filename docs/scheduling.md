@@ -152,8 +152,9 @@ containing spaces or `;` stays one argument and cannot start a second command.
 The Web UI takes them as one line and splits it the way a shell would.
 
 The bundled **cron-watchers** skill ships ready-made scripts for the common
-sources (RSS/Atom, a JSON endpoint, a GitHub repo) that already follow this
-contract — ask the agent for it, or see
+sources (RSS/Atom, a JSON endpoint, a GitHub repo) and one that says when a
+number in a JSON response drops below a threshold and when it recovers. They
+already follow this contract — ask the agent for it, or see
 `agentos skills view cron-watchers`.
 
 What the job does with the result:

@@ -741,6 +741,7 @@ def commit_config(
     *,
     source_config: Any | None = None,
     explicit_paths: set[str] | None = None,
+    chosen_paths: set[str] | None = None,
     changed_paths: set[str] | None = None,
     expected: str | None = None,
     restart_reasons: Iterable[str] = (),
@@ -810,7 +811,7 @@ def commit_config(
 
     # The atomic writer is deliberately first. No running object or singleton
     # adapter has been touched if this raises.
-    path = persist_config(new_config, explicit_paths=explicit_paths)
+    path = persist_config(new_config, explicit_paths=explicit_paths, chosen_paths=chosen_paths)
     if not getattr(new_config, "config_path", None):
         new_config.config_path = str(path)
 

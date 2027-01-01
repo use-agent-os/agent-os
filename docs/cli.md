@@ -36,7 +36,7 @@ available without `uv tool list` or `pip show`.
 | `agentos sessions` | List, inspect, rename, pin, resume, abort, delete, or export sessions. |
 | `agentos acp` | Drive external coding harnesses (Claude Code, Codex, Gemini CLI, ...) over ACP: `list`, `doctor`, `run`, `sessions`, `cancel`, `close`. |
 | `agentos wallet` | Create, import, export and unlock wallets in the engine's vault; show balances. |
-| `agentos trade` | Quote and swap tokens on Base / Robinhood Chain through the AgentOS DEX (default) or Uniswap; orders, approvals, history, PnL; Uniswap V4 liquidity; DCA mandates; price triggers (stop-loss, take-profit, trailing stop, buy-the-dip, alerts); brackets (take-profit + stop-loss on one position, one cancels the other). |
+| `agentos trade` | Quote and swap tokens on Base / Robinhood Chain through the AgentOS DEX; orders, approvals, history, PnL; Uniswap V4 liquidity; DCA mandates; price triggers (stop-loss, take-profit, trailing stop, buy-the-dip, alerts); brackets (take-profit + stop-loss on one position, one cancels the other). |
 | `agentos skills` | List, search, view, install, update, publish, inspect, and tap skills. |
 | `agentos memory` | Inspect and maintain memory. |
 | `agentos channels` | Configure and inspect messaging channels. |
@@ -74,6 +74,15 @@ delete`, `agents team create`, `checkpoints restore`, `env
 get --reveal`, `env unset`, `wallet remove`, `cron run|remove`, `channels
 start|restart|logout`, `trade approve`, `trade dca|trigger|bracket approve`.
 
+### A config file that does not load
+
+When `config.toml` is not valid TOML, or a setting in it or in an
+`AGENTOS_GATEWAY_*` variable has a value that is not allowed, a command that
+needs the config prints the reason and exits 2. It names the line, or each
+setting, and not the value. With `--json` the error is
+`{"error": {"code": "CONFIG_ERROR", ...}}`; the `gateway` commands and `config
+reload` print text. `gateway run` exits 78, `config reload` and `acp run` exit 1.
+
 ## Run Surfaces
 
 Web UI and gateway:
@@ -87,6 +96,7 @@ agentos gateway restart
 agentos gateway stop
 agentos gateway install --port 18791
 agentos gateway uninstall
+agentos gateway api-key laptop
 ```
 
 `gateway run` and `gateway start` take `--port`, `--bind` / `--listen HOST`
@@ -95,15 +105,36 @@ which overrides `[gateway] bind`. `tailnet` listens on the `tailscale ip -4`
 address and on `127.0.0.1`, and fails to start rather than fall back to
 `0.0.0.0` when Tailscale is unavailable; `lan` and `tailnet` need token auth.
 `status`, `stop` and `restart` follow the bind mode `start` recorded (or take
-`--bind-mode`). A Control UI on a specific public address needs `[gateway]
+`--bind-mode`). Without `--port` they look at the port the running gateway
+listens on, and at the config's port only when none runs. The same goes for the
+host of a gateway started with `--listen`. An explicit `--port` or host wins. To
+move a gateway to another port or host, stop it and start it there: `restart`
+keeps both, also when the config has changed since. When a gateway runs but does
+not answer where `restart` looks, `restart` exits 3 with `GATEWAY_RUNNING_ELSEWHERE` instead of starting a second
+one. A Control UI on a specific public address needs `[gateway]
 public_origin = "https://<the address you open>"` (or
 `control_ui.allowed_origins`); without it the gateway refuses to start and says
 so.
 See [Gateway → Host and Port](gateway.md#host-and-port).
 
+`gateway start` waits up to `--timeout` seconds (default 60) for the gateway to
+become ready. When the gateway ends before that, for example because the port is
+taken, the command stops waiting and exits 1 with `GATEWAY_EXITED`, the reason
+and the path of the log. With `--json`, `details` has `exitCode` and `reason`.
+`restart` starts the gateway the same way.
+
 For the [OpenAI-compatible API](http-api.md), set `model_override_allowlist`
 in `[gateway.http]` to restrict `X-AgentOS-Model` to exact provider model IDs.
 Omit it to allow all listed models or use `[]` to disable header overrides.
+
+`agentos gateway api-key <name> [--agent <id>] [--rate-limit <n>]
+[--own-sessions] [--json]` makes an API key for those
+endpoints: it prints the key once and the `[[gateway.http.api_keys]]` entry
+(name and hash) to add to the gateway's config, and writes nothing itself.
+`--agent` (repeatable) limits the key to those agents; without it the key reaches
+every agent. `--rate-limit` caps the completion requests per minute made with it.
+`--own-sessions` keeps the key to the sessions it created itself.
+Apply the entry with `agentos config reload`.
 
 `agentos gateway status` (and `--json`) reports **both** the installed CLI
 version (`cliVersion`) and the running gateway's version (`gatewayVersion`);
@@ -391,7 +422,17 @@ installed, installs the **published PyPI release** of
 `use-agent-os[recommended]`, and — by default — restarts the managed gateway and
 **verifies** the running gateway reports the new version before declaring
 success (a "successful" upgrade that leaves the daemon on old code is the
-common upgrade regret).
+common upgrade regret). Like `agentos gateway restart`, it looks at the port the
+running gateway listens on, and keeps that port and the host it was started on.
+A gateway that `agentos gateway start` started and that no longer answers is restarted too.
+When another gateway runs but does not answer there, the upgrade is installed and the command exits 1 instead of
+saying that there is nothing to restart.
+
+A running gateway that was started with another `--config` than the one the
+upgrade targets is never stopped or restarted. The command names that config,
+prints the `agentos gateway restart --config ...` to run and exits 1. On
+Windows, where a running gateway keeps the installed files locked, it says so
+and exits 1 before it installs anything.
 
 The restart, version check and data check run in a fresh interpreter on the
 newly installed code: the `agentos upgrade` process itself still holds the old
@@ -424,7 +465,7 @@ agentos upgrade --restore-snapshot latest   # put the last snapshot back
 | `--no-restart` | Upgrade the package but do not restart the gateway. Prints an unmissable warning that it still runs the old version; run `agentos gateway restart` yourself. The data check is skipped too — only a restarted gateway has migrated anything. Without the flag, a gateway the CLI does not manage (desktop app, launchd, systemd, a terminal) is restarted in place over `gateway.restart` rather than skipped. |
 | `--timeout` | Upgrade-subprocess timeout in seconds (default 600). On timeout the tool's process group is killed with recovery guidance — never a half-state. |
 | `--verify-data` | Run `PRAGMA quick_check` on every SQLite file under `~/.agentos/state/` and exit; nothing else happens. Exit 1 on a problem, naming the last snapshot. |
-| `--restore-snapshot DIR\|latest` | Copy a pre-upgrade snapshot back file for file. Refuses while a gateway answers on the configured endpoint (a live database would replay its journal over the restored file). |
+| `--restore-snapshot DIR\|latest` | Copy a pre-upgrade snapshot back file for file. Refuses while a gateway answers on the port the running gateway listens on (a live database would replay its journal over the restored file). |
 | `--config` | Target a specific config file for the gateway restart. |
 | `--json` | Machine-readable output. |
 
@@ -848,6 +889,22 @@ For security, interactive approvals are:
   sender, or a child spawned before a gateway restart) only
   `setup_approvers` may decide; with none configured the prompt carries no buttons and says to
   approve in the console.
+- **What it shows (exec approvals)**: the tool's name and the command, both as code that they cannot
+  close, so nothing an agent writes there reads as AgentOS's own words, a link or a mention. These are
+  written as codes: control, format, unassigned and private characters (`\r` for a carriage return,
+  `\u202e` for a direction mark), every space but the ordinary one (`\xa0` for a no-break space), and
+  the characters that Unicode defines as blank or that are known to be drawn as nothing. That includes
+  the joiners that Persian and Hindi use between letters, the signs that stack Khmer and Burmese
+  letters, and the selectors and joiners inside an emoji: `❤️` is shown as `❤\ufe0f`. How any other
+  character looks depends on the font of the chat app. On Telegram, and in email, backticks are shown
+  as they are; on Slack, Discord and Teams three or more in a row are written as `\x60` each, because
+  they would end the code block. A message with such a code says so.
+- **Long commands (exec approvals)**: a command that does not fit in one message comes in up to eight
+  parts, with the buttons under the last. Each part names the approval by a short id and its number,
+  and says so when it continues the same line. Two prompts in one chat never mix their parts. A
+  longer command is not shown whole: the chat gets the first part and a message with **Deny** only.
+  Read and approve it in the web console or the desktop app. If the approval is answered or expires
+  while its parts are being sent, the rest is not sent.
 - **Setup proposals are DM-only**: the card for an agent's setup proposal goes only to the direct
   message of each `setup_approvers` entry, and a press from anywhere else is refused. See
   [`channels.md`](channels.md#approve-setup-proposals-from-chat).
@@ -1511,8 +1568,7 @@ exactly one *verified* token or the command exits 2 (`TOKEN_AMBIGUOUS`,
 `TOKEN_UNVERIFIED`, `TOKEN_NOT_FOUND`). Amounts are human units; `--pct`
 accepts fractions, and `--pct 100` on ETH keeps about 0.001 ETH back for
 gas. A quote does not check balance or gas — the swap does
-(`trading.insufficient_balance`) — and carries `expiresAt` (about 20 s for
-the aggregator, 30 s for Uniswap).
+(`trading.insufficient_balance`) — and carries `expiresAt` (about 20 s).
 
 Guardrails apply to **agent-initiated** swaps, and the **gateway** decides
 who is an agent: a shell spawned by an agent turn carries an agent token
@@ -1545,7 +1601,7 @@ feed price is unpriced and waits, whatever the token it buys is worth —
 orders in flight included; 0 switches agent swaps off) is
 rejected, `expectedOutRaw` or not; `--slippage` above `trading.agent_max_slippage_pct` (default 5) is
 refused with `trading.slippage_too_high`. `agentos trade approve` /
-`reject`, `hide` / `unhide`, `probe --api-key`, `sync --full` and every
+`reject`, `hide` / `unhide`, `sync --full` and every
 vault command except `status`, `list` and `balances` fail from an agent's
 connection with `trading.operator_required`; `config set` on any `trading.`
 key is refused from an agent too (the gateway rejects the write as an
@@ -1858,8 +1914,7 @@ state errors (`INVALID_ARGUMENT`, `trading.bracket.invalid`,
 every error is `{"error": …}` on stderr and writes no card.
 
 `[trading]` config keys (each also an environment variable with the
-`AGENTOS_TRADING_` prefix): `enabled`, `provider` (`aggregator` |
-`uniswap`), `aggregator_base_url` (default
+`AGENTOS_TRADING_` prefix): `enabled`, `aggregator_base_url` (default
 `https://agg.useagentos.dev`), `aggregator_trusted_spenders` (list of 0x
 addresses, default empty: contracts an aggregator quote may name as the
 approval spender and swap or bridge target on top of the built-in AgentOS
@@ -2112,9 +2167,9 @@ unbound until the gateway accepts it as you:
   within the ~2-minute window could race it, and `agentos console --lock-all`
   revokes every session proof.
 - **The gateway's owner secret.** Pasting `<state>/wallets/operator.secret` (mode 0600,
-  new at every gateway boot) into **Unlock approvals** puts it in the WebSocket
-  `connect` as `auth.operatorSecret`. The secret is never in a URL; the console trades
-  it for a remembered proof (`operator.session.remember`) and drops it.
+  new at every gateway boot) into the console's **Unlock this browser** dialog puts it in
+  the WebSocket `connect` as `auth.operatorSecret`. The secret is never in a URL; the
+  console trades it for a remembered proof (`operator.session.remember`) and drops it.
 
 The console sends either only to the gateway it is served from: a loopback or
 `wss` URL with the page's own host and port, never a user-configured remote or
@@ -2143,7 +2198,7 @@ any agent binding for another agent's files, an unbound console included; an age
 may still write its own. A console that proved it is you,
 the desktop app and the CLI are not refused. Behaviour change: an unproved
 loopback console could write these before; it now reads them and shows
-"Unlock approvals to edit agents". Other settings (providers, channels' other
+"Unlock this browser to edit agents". Other settings (providers, channels' other
 fields, budgets) are unchanged for it.
 
 Refusals carry `details.reason`: `setup.hash_mismatch`, `setup.already_decided`,
@@ -2185,7 +2240,7 @@ Events: `setup.proposal.created` and `setup.proposal.decided`, each `{proposal}`
 with the same shape as `get`. They go only to your own (owner) connections: Control
 connections with no agent binding. A Control connection that proves no owner
 secret (`unbound`) does not receive them, because it cannot decide a proposal
-either; a console that has not unlocked approvals lists proposals by polling
+either; a console that is not unlocked lists proposals by polling
 `setup.proposals.list` instead. The console and the desktop app show each proposal
 as a card (`docs/web-ui.md#setup-requests`, `docs/desktop-app.md#setup-requests`).
 
@@ -2219,7 +2274,8 @@ child process. A script job runs under the agent's rules: the scheduler hands
 it an agent token, so an `agentos trade` command inside it is an agent order
 (threshold, daily cap, approval) and the owner-only commands fail in it.
 The bundled `cron-watchers` skill ships scripts for RSS, JSON
-endpoints, and GitHub repos that already follow this contract.
+endpoints, GitHub repos, and a number crossing a threshold that already follow
+this contract.
 
 #### Seeing what the script did
 
@@ -2541,7 +2597,10 @@ totals"; `--json` carries the same as `source` (`records` or
 breakdown rows come back, most recent first; `--limit <n>` (1–5000) changes
 the cap. When more rows match, `--json` carries `truncated: true`, the table
 says so underneath, and CSV/export warn on stderr; the total still covers
-every matching row. If `usage.db`
+every matching row. When a call in the date range could not be recorded, the
+total reads "at least $…", a line under the table (on stderr for CSV) says that
+the figures may be too low, and `--json` carries `missedCalls: true`, whichever
+other filter is set. If `usage.db`
 cannot be read the command fails (`usage.history_unavailable`) rather than
 show lifetime totals; a corrupt `usage.db` is instead renamed to
 `usage.db.corrupt-<UTC time>` and a new one started (see
@@ -2589,10 +2648,17 @@ Usage page shows. They differ from the other views:
   and the total is complete. They take no agent, channel, tool or skill filter
   and no `--limit`; combining them is an error, as is using more than one of
   `--by-model`, `--daily` and `--by-agent`.
-- A day before the first recorded call is shown as "not recorded", not as $0.
+- A day before the first recorded call, or on which calls were made but none
+  could be recorded, is shown as "not recorded", not as $0.
   In `--json` that day has `recorded: false` and `null` figures (empty cells in
   CSV), and `totals` is `null` when nothing in the range was recorded. A day
-  after the first record on which nothing was written shows $0.
+  after the first record without calls shows $0.
+- A day with only some of its calls recorded is incomplete: its cost reads "at
+  least $…", and so does the total of a range with lost calls, with a line that
+  says why. In `--json`, `missedCalls: true` marks such a day, and at the top
+  level the range; in the CSV of `--daily` the last column, `MissedCalls`, does.
+  Which agent made the lost calls is not known, so `--by-agent --csv` prints
+  that line on stderr instead.
 - Usage with no agent id is listed as "Unattributed" (`agentId: ""`).
 - Usage across all agents is yours: from an agent's shell they are refused
   (`usage.operator_required`), even with the agent's token.
@@ -2762,7 +2828,8 @@ agentos mcp remove fs
 |---|---|
 | `list` / `status` | Config-only view; `status` adds counts. `--json` rows carry `envKeys`/`headerKeys` (names only, never values). |
 | `add <name>` | Exactly one of `--command` (stdio; with `--arg` repeatable, `--cwd`, `--env K=V` repeatable) or `--url` (`--transport sse\|streamable_http`, default `streamable_http`; `--header K=V`, `--oauth`). `--include`/`--exclude` take globs, repeatable or comma-separated. Also `--tool-timeout`, `--connect-timeout`, `--disabled`, `--replace` (overwrite in place). The first server added switches `mcp.enabled` on; an explicit `mcp.enabled = false` next to existing servers is kept. |
-| `remove` / `enable` / `disable <name>` | Edit one entry; a disabled server is kept but never connected. |
+| `remove <name>` | Delete the entry and its saved OAuth sign-in. |
+| `enable` / `disable <name>` | Edit one entry; a disabled server is kept but never connected. |
 | `probe <name>` | Connect, list tools, mark which the tool filter registers, close. Exit 1 when unreachable. |
 | `doctor <name> [--probe]` | Validate the definition (command on PATH, `cwd` exists, URL shape, misplaced fields), then optionally probe and flag filter patterns that match no tool. Exit 1 on any error. |
 
@@ -2941,6 +3008,10 @@ names are reserved. Plugin channels cannot mount webhooks. A plugin may
 register up to 64 channels. Declare a `policy` of type `ChannelAccessPolicy`
 or a synchronous `evaluate_access` function on each adapter. Restrict direct
 messages to the intended senders. A default policy allows direct messages.
+An adapter with an `on_connection_change` attribute (initially `None`) gets a
+function there before `start()`. Call it on the gateway's event loop, without
+arguments, when the connection drops or returns by itself, so that
+`channel.status` is sent at once.
 
 **Failures never stop the gateway.** A plugin that is not installed, has an
 `invalid` or `duplicate` manifest, raises while it is imported or while it

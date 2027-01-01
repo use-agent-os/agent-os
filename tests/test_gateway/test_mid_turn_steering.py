@@ -8,15 +8,18 @@ agent loop does at a checkpoint.
 from __future__ import annotations
 
 import asyncio
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Awaitable, Callable
 from pathlib import Path
 from typing import Any
 
+import pytest
 from gateway_turn_rig import ScriptedRunner, turn_rig, wait_for
 
+from agentos import run_kinds
 from agentos.engine.steering import steering_for, take_steering
 from agentos.engine.types import DoneEvent, TextDeltaEvent
 from agentos.gateway.protocol import CAPABILITIES
+from agentos.gateway.routing import build_subagent_route_envelope
 from agentos.gateway.rpc import get_dispatcher
 from agentos.provider import Message
 from agentos.session.models import AgentTaskStatus
@@ -34,6 +37,7 @@ class SteerableRunner:
         self.steered: list[str] = []
         self.no_capture: list[bool] = []
         self.steered_ids: list[str] = []
+        self.after_take: Callable[[], Awaitable[None]] | None = None
 
     async def run(self, message: str, session_key: str, **kwargs: Any) -> AsyncIterator[Any]:
         self.calls.append((message, kwargs))
@@ -48,6 +52,8 @@ class SteerableRunner:
                 self.steered.append(event.text)
                 self.no_capture.append(event.no_memory_capture)
                 yield event
+                if self.after_take is not None:
+                    await self.after_take()
         yield DoneEvent(text="done")
 
 
@@ -279,6 +285,66 @@ async def test_no_memory_capture_steer_still_joins_the_running_turn(tmp_path: Pa
     assert runner.no_capture == [True]
     assert steered.terminal_reason == "steered"
     assert first_record.status == AgentTaskStatus.SUCCEEDED
+
+
+@pytest.mark.parametrize("skips", [True, False])
+async def test_a_no_memory_capture_steer_reaches_what_the_turn_then_spawns(
+    tmp_path: Path, skips: bool
+) -> None:
+    runner = SteerableRunner()
+    async with turn_rig(tmp_path, runner) as rig:
+        children: list[bool] = []
+
+        async def spawn(suffix: str) -> None:
+            child = build_subagent_route_envelope(
+                session_key=f"agent:main:subagent:{suffix}",
+                parent_session_key=rig.key,
+                agent_id="main",
+                parent_task_id=first["task_id"],
+            )
+            handle = await rig.runtime.enqueue(child, "look it up", run_kind=run_kinds.SUBAGENT)
+            record = await rig.runtime.status(handle.task_id)
+            children.append(record.details["no_memory_capture"])
+
+        first = await _send(rig, "first")
+        await asyncio.wait_for(runner.started.wait(), timeout=3)
+        await _send(rig, "off the record", queueMode="steer", noMemoryCapture=skips)
+        await spawn("before")
+        runner.after_take = lambda: spawn("after")
+        runner.release.set()
+        await rig.runtime.wait(first["task_id"], timeout=15)
+        # A wake after the turn, or after a restart, reads the flag on its row.
+        row = await _terminal_record(rig, first["task_id"])
+
+    assert runner.steered == ["off the record"]
+    # A child spawned before the message was taken is not affected by it.
+    assert children == [False, skips]
+    assert row.details["no_memory_capture"] is skips
+
+
+async def test_a_failed_row_update_does_not_lose_the_steered_flag(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    runner = SteerableRunner()
+    async with turn_rig(tmp_path, runner) as rig:
+        first = await _send(rig, "first")
+        await asyncio.wait_for(runner.started.wait(), timeout=3)
+        running = rig.runtime._running_by_session[rig.key]
+        await _send(rig, "off the record", queueMode="steer", noMemoryCapture=True)
+        storage = rig.runtime._storage
+        update = storage.update_agent_task
+
+        async def failing(task_id: str, **fields: Any) -> Any:
+            if task_id == first["task_id"] and set(fields) == {"details"}:
+                raise OSError("disk full")
+            return await update(task_id, **fields)
+
+        monkeypatch.setattr(storage, "update_agent_task", failing)
+        runner.release.set()
+        await rig.runtime.wait(first["task_id"], timeout=15)
+
+    assert runner.steered == ["off the record"]
+    assert running.no_memory_capture is True
 
 
 async def test_a_steer_from_another_sender_queues_behind_the_operators_turn(

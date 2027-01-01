@@ -85,7 +85,8 @@ class Desk:
         self.reasons: list[str] = []
         self.how: dict[str, Any] = {}
 
-    async def open(self) -> Desk:
+    async def open(self, *, looks: bool = True) -> Desk:
+        """*looks*: at this machine, before anything else, as the run loop does."""
         OPEN.append(self)
         self.storage = SessionStorage(str(self.base / "sessions.db"))
         await self.storage.connect()
@@ -103,7 +104,6 @@ class Desk:
             runner=self.hub.run,
             clock=self.hub.now_ms,
             which=lambda name: f"/usr/bin/{name}",
-            changes_available=True,
             repository=self.repository,
             new_checks=lambda: CheckRunner(["make", "test"], timeout_s=5, backend=self.stand),
         )
@@ -120,6 +120,8 @@ class Desk:
             task.cancel()  # the tests take the turns of the loops
         service._tasks = []
         work_wiring.set_work_service(service)
+        if looks:
+            await service._changes_ready()
         return self
 
     async def close(self) -> None:

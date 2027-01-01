@@ -309,6 +309,43 @@ async def test_a_stranger_turn_can_still_name_workspace_files(tmp_path) -> None:
         assert out["attachments"] == 1
 
 
+async def test_a_directory_replaced_by_a_link_after_the_check_is_refused(
+    tmp_path, monkeypatch
+) -> None:
+    """Between the checks and the read the image's directory becomes a link (#4427)."""
+    from agentos.tools.builtin import acp_spawn
+
+    async with acp_rig(tmp_path) as rig:
+        elsewhere = tmp_path / "elsewhere"
+        elsewhere.mkdir()
+        (elsewhere / "pic.png").write_bytes(b"not for the harness")
+        shots = rig.workspace / "shots"
+        shots.mkdir()
+        (shots / "pic.png").write_bytes(PNG)
+        snapshot = acp_spawn._snapshot_image
+
+        def _swap_then_read(path, raw):
+            shots.rename(rig.workspace / "moved")
+            shots.symlink_to(elsewhere, target_is_directory=True)
+            return snapshot(path, raw)
+
+        monkeypatch.setattr(acp_spawn, "_snapshot_image", _swap_then_read)
+        with pytest.raises(ToolError, match="changed while it was read"):
+            await _spawn(task="look", acp_agent="claude", attachments=["shots/pic.png"])
+        assert rig.runtime.calls == []
+
+
+async def test_an_image_in_a_linked_directory_is_attached(tmp_path) -> None:
+    async with acp_rig(tmp_path) as rig:
+        (rig.workspace / "real").mkdir()
+        (rig.workspace / "real" / "pic.png").write_bytes(PNG)
+        (rig.workspace / "shots").symlink_to(rig.workspace / "real", target_is_directory=True)
+        out = await _spawn(task="look", acp_agent="claude", attachments=["shots/pic.png"])
+        await rig.task_runtime.wait(out["task_id"], timeout=5)
+        [[image]] = rig.runtime.turn_attachments
+        assert base64.b64decode(image["data"]) == PNG
+
+
 # ── Checking a file never stalls the gateway ─────────────────────────────────
 
 
@@ -324,7 +361,8 @@ async def test_a_fifo_swapped_in_is_refused_while_the_gateway_keeps_running(
         swapped: list[bool] = []
 
         def _open(path, flags, *args, **kwargs):
-            if str(path) == target and not swapped:
+            # By its path, or by its name from the directory it is in.
+            if str(path) in (target, pic.name) and not swapped:
                 swapped.append(True)
                 # The file changes between the checks and the read, and the
                 # disk is slow: neither may hold up the event loop.
@@ -472,6 +510,43 @@ async def test_a_spawn_cancelled_before_its_turn_leaves_no_snapshot(tmp_path, mo
         assert list(_spawn_dir(rig, child.session_id).iterdir()) == []
 
 
+async def test_a_second_gateway_on_the_media_root_leaves_queued_snapshots_alone(
+    tmp_path, monkeypatch
+) -> None:
+    from agentos.gateway.acp_wiring import _sweep_spawn_snapshots
+
+    async with acp_rig(tmp_path) as rig:
+        (rig.workspace / "diagram.png").write_bytes(PNG)
+        gate = _hold_turns_before_reading(monkeypatch)
+        out = await _spawn(task="look", acp_agent="claude", attachments=["diagram.png"])
+        media_root = media_root_from_config(rig.config)
+        other = rig.config.model_copy(deep=True)
+        other.state_dir = str(tmp_path / "other" / "state")
+        other.attachments.media_root = str(media_root)
+
+        await _sweep_spawn_snapshots(other)
+        gate.set()
+        await rig.task_runtime.wait(out["task_id"], timeout=5)
+        [[image]] = rig.runtime.turn_attachments
+        assert image["type"] == "image" and base64.b64decode(image["data"]) == PNG
+
+
+async def test_a_gateway_deletes_the_snapshots_it_left_itself(tmp_path, monkeypatch) -> None:
+    from agentos.gateway.acp_wiring import _sweep_spawn_snapshots
+
+    async with acp_rig(tmp_path) as rig:
+        (rig.workspace / "diagram.png").write_bytes(PNG)
+        gate = _hold_turns_before_reading(monkeypatch)
+        out = await _spawn(task="look", acp_agent="claude", attachments=["diagram.png"])
+        child = await rig.sessions.get_session(out["session_key"])
+        assert len(list(_spawn_dir(rig, child.session_id).iterdir())) == 1
+
+        await _sweep_spawn_snapshots(rig.config)  # as after a crash
+        assert not _spawn_dir(rig, child.session_id).exists()
+        gate.set()
+        await rig.task_runtime.wait(out["task_id"], timeout=5)
+
+
 async def test_spawns_past_the_snapshot_cap_are_refused_without_writing(
     tmp_path, monkeypatch
 ) -> None:
@@ -518,10 +593,10 @@ async def test_slow_attachment_io_does_not_hold_up_the_gateway(tmp_path, monkeyp
         time.sleep(0.6)
         return real_write(*args, **kwargs)
 
-    def _slow_read(path, limit):
+    def _slow_read(path, limit, **kwargs):
         if Path(path).parent.name == "spawn":
             time.sleep(0.6)
-        return real_read(path, limit)
+        return real_read(path, limit, **kwargs)
 
     if slow == "staging":
         monkeypatch.setattr(acp_att, "write_snapshot", _slow_write)
@@ -604,12 +679,17 @@ async def test_a_spawn_that_loses_the_race_for_the_last_room_starts_without_the_
 
     from agentos.acp import attachments as acp_att
 
-    both_checked = threading.Barrier(2, timeout=5)
+    both_checked = threading.Barrier(2, timeout=60)
+    both_asked = threading.Barrier(2, timeout=60)
     real_write = acp_att.write_snapshot
 
     def _write_together(*args, **kwargs):
         both_checked.wait()  # both spawns passed the pre-check
-        return real_write(*args, **kwargs)
+        try:
+            return real_write(*args, **kwargs)
+        finally:
+            # Else the first turn may read its image, and so make room, before the other asks.
+            both_asked.wait()
 
     monkeypatch.setattr(acp_att, "write_snapshot", _write_together)
     async with acp_rig(tmp_path) as rig:
@@ -620,7 +700,7 @@ async def test_a_spawn_that_loses_the_race_for_the_last_room_starts_without_the_
             *(_spawn(task="look", acp_agent="claude", attachments=["diagram.png"]) for _ in "ab")
         )
         for out in outs:
-            await rig.task_runtime.wait(out["task_id"], timeout=5)
+            await rig.task_runtime.wait(out["task_id"], timeout=60)
 
         turns = sorted(rig.runtime.turn_attachments, key=lambda items: items[0]["type"])
         [[image], [note]] = turns

@@ -32,6 +32,12 @@ from agentos.tools.types import (
     current_tool_context,
 )
 from agentos.tools.write_tracking import record_workspace_file_write
+from agentos.util.checked_open import (
+    PathChangedError,
+    open_checked,
+    remove_checked,
+    write_checked,
+)
 
 log = structlog.get_logger(__name__)
 
@@ -1042,6 +1048,13 @@ def _op_label(op: PatchOp) -> str:
     return f"Delete File: {op.path}"
 
 
+def _path_changed_error(label: str) -> SafeToolError:
+    return SafeToolError(
+        f"{label} changed while it was being read; nothing was written."
+        " Read it again with read_file, then retry the patch."
+    )
+
+
 def _plan_ops(
     ops: list[PatchOp], root: Path | None = None
 ) -> tuple[list[_StagedOp], tuple[int, int, int]]:
@@ -1084,7 +1097,7 @@ def _plan_ops(
                     # CRLF file arrives with its \r intact; read_text() would
                     # fold every ending to \n and the write below would then
                     # re-emit os.linesep on every line of the file.
-                    with resolved.open("r", encoding="utf-8", newline="") as handle:
+                    with os.fdopen(open_checked(resolved), encoding="utf-8", newline="") as handle:
                         current = handle.read()
                 content = _updated_text(current, op.hunks)
                 modified += 1
@@ -1093,6 +1106,10 @@ def _plan_ops(
                     raise FileNotFoundError(f"File not found for deletion: {op.path}")
                 content = None
                 deleted += 1
+        except UnicodeDecodeError as exc:
+            raise PatchError(
+                f"{label}: Cannot patch the file: it is not valid UTF-8 text. Nothing was written."
+            ) from exc
         except PatchError as exc:
             # Say which op failed, and mask the message the way every file-read
             # surface is masked: a context mismatch quotes the line the file
@@ -1100,6 +1117,8 @@ def _plan_ops(
             raise PatchError(f"{label}: {redact_file_output(str(exc), path=op.path)}") from exc
         except ToolError:
             raise
+        except PathChangedError as exc:
+            raise _path_changed_error(label) from exc
         except (OSError, ValueError) as exc:
             # Keep the exception type — callers and tests distinguish
             # FileNotFoundError from ValueError — but say which op failed.
@@ -1121,6 +1140,13 @@ def _missing_ancestors(path: Path) -> list[Path]:
     return created
 
 
+def _read_backup(path: Path) -> bytes | None:
+    if not path.is_file():
+        return None
+    with os.fdopen(open_checked(path), "rb") as handle:
+        return handle.read()
+
+
 def _commit_staged(staged: list[_StagedOp]) -> None:
     """Write every staged op, restoring the originals if any write fails.
 
@@ -1135,20 +1161,20 @@ def _commit_staged(staged: list[_StagedOp]) -> None:
         for item in staged:
             current = item
             if item.path not in backups:
-                backups[item.path] = item.path.read_bytes() if item.path.is_file() else None
+                backups[item.path] = _read_backup(item.path)
             if item.content is None:
-                item.path.unlink()
+                remove_checked(item.path)
                 continue
             new_dirs.extend(reversed(_missing_ancestors(item.path)))
-            item.path.parent.mkdir(parents=True, exist_ok=True)
-            # newline="" so the staged text is the sole authority on line
+            # Bytes, so the staged text is the sole authority on line
             # endings: an update keeps the file's own convention and an add
             # keeps the patch's, instead of both being rewritten to os.linesep.
-            with item.path.open("w", encoding="utf-8", newline="") as handle:
-                handle.write(item.content)
+            write_checked(item.path, item.content.encode("utf-8"), parents=True)
     except OSError as exc:
         _restore(backups, new_dirs)
         label = current.label if current is not None else "patch"
+        if isinstance(exc, PathChangedError):
+            raise _path_changed_error(label) from exc
         raise type(exc)(f"{label}: {exc}") from exc
 
 
@@ -1158,15 +1184,14 @@ def _restore(backups: dict[Path, bytes | None], new_dirs: list[Path]) -> None:
         try:
             if original is None:
                 if path.is_file():
-                    path.unlink()
+                    remove_checked(path)
             else:
-                path.parent.mkdir(parents=True, exist_ok=True)
-                path.write_bytes(original)
+                write_checked(path, original, parents=True)
         except OSError:  # pragma: no cover - rollback is best effort
             log.warning("patch.rollback_failed", path=str(path))
     for directory in reversed(new_dirs):
         try:
-            directory.rmdir()
+            remove_checked(directory, directory=True)
         except OSError:  # non-empty or already gone — leave it
             break
 

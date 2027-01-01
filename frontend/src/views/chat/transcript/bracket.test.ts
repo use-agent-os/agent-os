@@ -994,9 +994,31 @@ describe('bracket control → RPC → payload swap', () => {
     fire.click()
     fire.click()
     await flush()
-    expect(call).toHaveBeenCalledWith('trading.bracket.fire', { bracketId: idOf('bracket-armed') })
+    // The leg the card shows as the nearest, by name: a signed request needs it.
+    expect(call).toHaveBeenCalledWith('trading.bracket.fire', {
+      bracketId: idOf('bracket-armed'),
+      leg: 'sl',
+    })
     expect(onOrder).toHaveBeenCalledWith('ord_brk')
     expect(texts(host, '.trigger-actions [data-trigger-op]')).toEqual(['Stop'])
+    mounter.destroyAll()
+  })
+
+  it('names no leg when the card cannot tell which is nearest', async () => {
+    vi.useFakeTimers()
+    const call = vi.fn(() => Promise.resolve(inStatus('bracket-armed', 'triggered')))
+    const market = { priceUsd: null, upsidePct: null, downsidePct: null, nearest: null }
+    const body = inStatus('bracket-armed', 'armed', { market })
+    // Without a market price the card falls back to the token's own.
+    const bracket = body.bracket as Json
+    bracket.token = { ...(bracket.token as Json), priceUsd: null }
+    const { host, mounter } = mountWith(body, call)
+    await flush()
+    const fire = button(host, 'fire')
+    fire.click()
+    fire.click()
+    await flush()
+    expect(call).toHaveBeenCalledWith('trading.bracket.fire', { bracketId: idOf('bracket-armed') })
     mounter.destroyAll()
   })
 

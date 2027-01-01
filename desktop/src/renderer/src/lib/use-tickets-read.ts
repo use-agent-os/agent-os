@@ -11,8 +11,11 @@ import { useGitHubOffered } from '~/views/github/use-github-sync'
 export function useTicketsRead(): ReadState {
   const offered = useGitHubOffered()
   const connected = useConnection((s) => s.state === 'connected')
-  const read = useAttentionReads((s) => s.github)
+  const { github, held } = useAttentionReads()
   const connectedAt = useRuntimeSignals((s) => s.connectedAt)
   if (!offered) return 'answered'
-  return connected ? readState(read, connectedAt) : 'pending'
+  if (!connected) return 'pending'
+  // The tickets that need the owner, and whether others wait for the owner's setup.
+  const states = [github, held].map((read) => readState(read, connectedAt))
+  return states.find((s) => s === 'failed') ?? states.find((s) => s === 'pending') ?? 'answered'
 }

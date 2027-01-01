@@ -83,7 +83,6 @@ notify = false
 
 [x_search]
 enabled = false
-base_url = "https://127.0.0.1/v1"
 """
 
 

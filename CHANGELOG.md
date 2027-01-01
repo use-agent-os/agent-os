@@ -6,6 +6,259 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
 ## [Unreleased]
 
+### Changed
+- **Web console: the pages are in the menu, and phones have a bar at the bottom.**
+  The rail at the left edge is now a rounded menu with an item for each page, with
+  Search, Settings and the status menu at its foot, and marks the page you are on. The
+  AgentOS mark is still at its top, and on a phone beside the title of **More**. The
+  filter by agent, which was an initial at the top of that rail, is a button beside
+  **Filter sessions** now: it names an agent only while it filters by one, and ending
+  the filter also takes that agent from **New session**. The
+  **Pages** pane is gone; **View all** at the head of the Sessions list opens the
+  Sessions page. In that list a title has the whole first line, with the time below
+  it. Below 768 px a flat bar at the bottom (Sessions, Home, New session, Inbox,
+  More) replaces the bar at the top and its menu button, and steps aside while the
+  on-screen keyboard is open. At exactly 768 px the console now has the wide layout.
+  Routes and keyboard shortcuts are the same. The macOS app does not change. See
+  [`docs/web-ui.md`](docs/web-ui.md#layout-and-routes).
+- **Web console: one flat button style, and requests on the composer's panel.**
+  Buttons on every page are pills, or circles for a lone icon, without gradient,
+  shadow or outline. A request that waits for you is now the upper part of the
+  composer's panel and begins with a sentence that says who wants what, such as
+  "builder wants to run a command". The approval tray, the Inbox and trades show it
+  the same way. On a phone and in the tray the answers stand two by two, with **Deny**
+  first. Below the command stand the folder it runs in and its variables, one in a
+  line; a value that looks like a secret shows its length, and **Show** beside it.
+  **Open session** is offered only for a request of another session. What each answer
+  does has not changed; for half a second after an answer has moved, or after any
+  other press, it takes no press, so a double click cannot approve what slid under it,
+  and does not leave the focus there for the next Enter. While an agent has nothing to
+  show yet, the chat says **Working on it** beside eight dots with a light that runs
+  round them.
+  The macOS app does not change. See
+  [`docs/web-ui.md`](docs/web-ui.md#approvals).
+
+- **Web console: it shows where things come from and where they go.** The mark of the
+  current page glides from item to item of the menu, and the phone's bar has such a mark
+  now too. Tabs, switches with several choices, the menu of Settings and the command
+  palette have the same mark; in the palette it keeps up with an arrow key that is held
+  down. In the Sessions list a session that goes closes its gap, a new one makes its
+  room, and when one moves up the others make room before it fades in. A page and a
+  conversation fade in, and so do the pages that **Sessions** and **More** open on a phone.
+  A request, and what holds it, only fades: its answers never move by an animation.
+  Dialogs and menus open without a bounce. With the system's "reduce motion" everything
+  is there at once. The macOS app does not change.
+- **Web console: the other lists show what goes and what comes, too.** Scheduled jobs, the
+  Task Manager and the lists of Settings (agents, channels, MCP servers, skills, memory,
+  environment, learned habits, devices) close the gap of what is removed and make room for
+  what is new. On the Sessions page a row fades before its gap closes. A filter and a sort
+  show their result at once. When a page opens, its parts come in together with it instead
+  of one after the other. A dialog that asks about something names it until it is gone.
+  The macOS app does not change.
+
+### Fixed
+- **Approval prompts: an agent's text can no longer pass for AgentOS's own.** In a chat, a
+  command with a backtick could end the code it was shown in, and on Telegram a second line
+  was enough: the rest could read as an approval, a link or, on Slack, a mention. The command
+  and the tool's name now stay in their code marks on Telegram, Slack, Discord and Teams, and
+  control and format characters, odd spaces and characters that are blank by definition are
+  written as codes. A command too long for one message
+  comes in up to eight numbered parts with the buttons under the last one: before, Telegram
+  had them under the first, and on Slack the block with the buttons was over the length Slack
+  takes. A longer one can only be denied in the chat; approve it in the console or the
+  desktop app. In every client, the warnings on a signing command, on input to a background
+  process and on a repository's setup command now state what happens, or the commit, first;
+  the recipient, mandate, process command, base ref and directory follow in quotes. What an
+  approval covers has not changed. See
+  [`docs/cli.md`](docs/cli.md#platform-native-interactive-approvals).
+- **Web console: a very long warning no longer keeps the page still.** A patch names
+  its files in the warning of its approval, and one file name of 100,000 Arabic letters
+  stopped every page for many seconds before the request could be denied. The whole
+  warning is still there, and it is drawn in less than a second.
+- **Image Flows: an approval starts with the real price.** When an agent's run needs your
+  approval, the prompt showed the flow's name and the values the agent changed before the
+  price, so an agent could write a lower price there and you read that one first. The
+  price and the limit, and your earlier "no" if there was one, now come before the name
+  and the values, which are quoted and shortened. The line `flow_run` in the prompt has
+  the price and the limit too, so a prompt in a chat channel, which showed only the name,
+  now says what the run costs. `flow_run` also refuses an override that is longer than 100
+  characters or has a line break or a hidden character in it. What an approval covers and
+  the amount the run is capped at have not changed. See [`docs/flows.md`](docs/flows.md#agent-tools).
+- **Web console: "Unlock approvals" is now "Unlock this browser", and no longer lies
+  across the page.** The form was a bar above every page, over the Settings menu too,
+  whenever a page or a setup request needed it. It is now one dialog that opens from
+  where you need it: **Unlock** in Settings › Agents and Settings › Approvals, on a setup
+  request and beside **Undo**, **Unlock this browser** in GitHub. The old name was
+  misleading: your answer to an agent's command approval needs no unlock. The dialog
+  closes by itself once the browser is unlocked. An unlock link that was used or has
+  expired opens it on the page the link leads to. See
+  [`docs/web-ui.md`](docs/web-ui.md#setup-requests).
+- **Web console: pasting the owner secret unlocks a browser once, as documented.** The
+  console kept the secret for the tab and never traded it, so the next tab was locked
+  again. It now trades it for the remembered proof that an unlock link gives, and drops it.
+- **Web console: an open tab stays unlocked when the gateway restarts.** It connected
+  again with what it had when it was loaded, so a tab that was unlocked since then, by a
+  link or a secret, was locked. It now presents what the browser holds at that moment.
+- **Trading: bridges through Across work again.** Across replaced the contract that
+  takes its deposits, and the AgentOS DEX now names it by a new id. The engine still
+  expected the old one, so a bridge that Across served was refused before anything was
+  signed. No funds moved. Bridges through Relay were not affected.
+- **macOS app: a good engine no longer reads as one that does not start.** The app
+  judged a command it had run as soon as the command ended, now and then before it
+  had read what the command printed. It could then offer to install a working
+  engine again, or call a finished step of the installer or a finished engine
+  update failed. It now reads the output to its end first, and waits at most half
+  a second longer when a process left in the background keeps the output open.
+- **Local model servers work without an API key.** With vLLM, LM Studio or OVMS and no
+  key set, AgentOS sent an empty `Authorization` header that its own HTTP client
+  refuses. No request reached the server, and the chat retried for about a minute
+  before failing with `Illegal header value`. The header is now left out when there
+  is no key.
+
+## [2026.12.31] - 2026-12-31
+
+### Added
+- **Ask for a change of the code on GitHub.** Somebody on a list of yours writes
+  `@your-agent change: …` in an issue. The agent writes the change in a copy of the
+  repository, your own check runs on it, closed off from the machine and the network,
+  and you read the lines, the result of the check and every text in the web console
+  or the macOS app. Only what you approve is pushed, to the agent's own fork, as a
+  draft pull request. Ask for changes, or discard it. It is off by default and
+  switched on in `[work.change]`. Only a gateway on Linux writes and checks changes.
+  When your setup keeps requests waiting, such as a missing `check_command`, the
+  GitHub page, Home, the Inbox and the app's **Needs you** say so once, with why, and
+  the app sends one notification. It was tested with a simulated GitHub: begin with a
+  repository of your own that you can afford to lose. A table with `enabled = true`
+  that is in your config already, where it had no effect in 2026.12.30, takes effect
+  now. See [`docs/github-work.md`](docs/github-work.md#changing-code).
+- **`cron-watchers`: be told when a number gets too low.** The new
+  `watch_threshold.py` reads one number from a JSON response and reports once
+  when it drops below a threshold and once when it is back, with an optional
+  scale for integer base units and an optional maximum age. A missing, stale or
+  invalid number fails the run and keeps the last good state. `agentos skills
+  view cron-watchers` has the arguments.
+- **The gateway says when a messaging channel changes state.** A new
+  `channel.status` event (`{name, state}`) goes to Control connections when a
+  channel starts, stops, fails, retries or recovers, so Settings › Channels in
+  the web console and the desktop app updates without waiting for its next
+  poll. Both already listened for the event; nothing sent it. See
+  [`docs/http-api.md`](docs/http-api.md).
+- **A failed integrity check shows among the things that need you.** The gateway
+  refuses an order, a DCA plan, a price trigger or a list of paired devices that
+  was changed outside it, but neither app said so. The web console's Inbox and Home
+  and the desktop app's **Needs you** now list it with what to do. An order, plan or
+  trigger stays there until you dismiss it, the paired devices until their list is
+  verified again. An alert sent while no app is connected is still missed, except
+  for the paired devices. See [`docs/web-ui.md`](docs/web-ui.md#attention-inbox).
+- **Choose how long the usage history is kept.** `[usage] retention_days` deletes
+  the records of single calls that are older, for good. The default `0` keeps all
+  of them, as before. Budgets and the totals of a session do not change. Only you
+  can set it, and it needs a restart. See
+  [`docs/usage-and-cost.md`](docs/usage-and-cost.md#usage-per-day).
+
+### Changed
+- **The OpenAI-compatible API takes 4 MiB per request by default, not 20.** A
+  larger one is a `413` that names the setting, `[gateway.http] max_body_bytes`.
+  Raise it if a client of yours sends more. A value in your config stays as it is.
+- **Session names on the OpenAI-compatible API are plain.** The `<name>` in
+  `X-AgentOS-Session-Key: agent:<agent_id>:openai-<name>` may hold only ASCII
+  letters, digits, `.`, `_` and `-`. Another one, such as `a:b`, is now a `400`, and
+  the client has to pick a new name; the old session stays in the console. The key
+  the API makes for a `user` can still be sent back. See
+  [`docs/http-api.md`](docs/http-api.md).
+- **Trading: a signed request to fire a bracket names its leg.** Without one the
+  gateway took the leg nearest to the price at that moment, which was not in what
+  you signed. It now refuses that. The chat card sends the leg it shows; when it
+  knows no price, fire the bracket from the Trading page of a paired browser. A
+  signed deposit into a position that exists may leave out the wallet, as the
+  position's owner pays. See [`docs/remote-access.md`](docs/remote-access.md).
+
+### Security
+- **A hard link to a protected file counts as that file.** Under another name it
+  got past the check of the path. The file tools, `apply_patch`, the media tools and
+  the files attached to a coding harness now refuse a link to AgentOS's own files in
+  every mode, and treat one to `~/.ssh` or a cloud credential folder like the file
+  itself. A link to a `.env` somewhere else is not noticed, and `exec_command` does
+  not look for links. See
+  [`docs/approvals-and-permissions.md`](docs/approvals-and-permissions.md).
+- **Auto asks about more commands that do not show what they run.** Some that ran
+  unasked now ask. See
+  [`docs/approvals-and-permissions.md`](docs/approvals-and-permissions.md).
+  - Input to a running process with a control character in it, such as Ctrl-U or a
+    carriage return within a line. A Ctrl-C alone does not ask by itself.
+  - Input to an interactive bash is read with `#` as a comment and as text, and asks
+    if one of them would.
+  - zsh's `r`, `print -s` and `print -S`, which run or store a line of the history.
+    A program of your own named `r` asks there too, `./r` does not.
+  - The program behind `flock`, `strace`, `watch`, `setarch`, `prlimit`, `unshare`,
+    `systemd-run` and `xargs` is read. `find` and `fd` ask where a word filled in at
+    run time may be an action (`find . $X`).
+  - A command written in an array subscript, and the helper program that an option
+    of `sort`, `man`, `rg`, `ag` or `ack` names, are read too.
+- **The terminal asks only about approvals a tool raised itself.** This is about an
+  approval that names no session. One that came from another client of the gateway
+  is no longer asked in the terminal; answer it in the web console.
+
+### Fixed
+- **Git in a confined turn: limits on the index and on memory.** `git_status`,
+  `git_diff` and `git_commit` now limit how large the index of a repository may be,
+  how much its names and their folders may come to, and how many files and folders
+  a commit may have. On Linux each git of such a turn may take 2 GB of memory at
+  most, and the answer says so when that was not enough. When git fails after a
+  commit was made, or cannot tell, the answer says so. `git_diff` with a `base`
+  that has no commit in common with `HEAD` says that.
+- **`senior-unilp-manager`: an RPC provider's key stays out of error messages.**
+  When a provider's refusal repeated the RPC URL or its key, `lp_read.py`,
+  `lp_write.py` and `ratchet.py` printed it as it came, into the transcript and
+  a cron job's log. The URL is now named by its host and the key shown as `…`.
+- **GitHub work: small gaps after a change of the repository.** A saved answer
+  is posted as soon as its repository is configured again, not up to 30 minutes
+  later. A newly configured repository is no longer shown as read already, and
+  a ticket of another one keeps saying why it waits. An answer is cleaned again
+  after folder names were taken out of it, and a turn is also cancelled when its
+  ticket cannot be looked up. See
+  [`docs/github-work.md`](docs/github-work.md#see-it-and-stop-it).
+- **Web console: the approvals panel no longer covers the page on a wide
+  window.** From 1440 px the expanded panel stands beside the page, which makes
+  room for it. In a smaller window it floats as before. See
+  [`docs/web-ui.md`](docs/web-ui.md).
+- **GitHub page: small gaps, in the web console and the desktop app.**
+  - A ticket that changes its list while the command palette or another dialog
+    is open keeps the keyboard: it is back at the ticket when that closes.
+  - The page no longer says "No tickets yet", or that the opened ticket is not
+    in the lists shown, while the tickets that need you could not be read.
+  - With `work.github.poll_seconds` between 601 and 1199 the source line changed
+    between "Reading" and "Waiting to read" twice per interval. It now goes by
+    the length of the interval: over about 10 minutes it says "Waiting to read".
+- **Web console: long confirmations can be scrolled in a low window.** This
+  held only for those of the GitHub page.
+- **Web console: the text follows the font size of your browser.** Sizes were
+  fixed, so a larger default did not enlarge them.
+- **Web console: a chat you scrolled up in stays where you read.** When its history
+  was loaded again, as after an automatic compaction, the text jumped.
+- **A cancelled write no longer disturbs the next one.** A turn or task that was
+  stopped while it wrote to the session database could leave the write half open.
+  The next one then failed, or saved what was left of it. A stop now waits until
+  the write is undone, up to 5 seconds when the database is busy.
+- **Files copied for a coding harness go with their session.** They were deleted
+  only when you deleted the session yourself, and stayed on the disk when AgentOS
+  removed an old one. Copies of a session that was reset before this update can
+  still stay. See [`docs/acp-agents.md`](docs/acp-agents.md).
+- **Trading: a token search reads unknown tokens together.** It asked the chain
+  about them one after the other. When the node does not give a token's decimals,
+  the guess is no longer saved for later searches.
+- **`agentos gateway restart` finds a gateway on another port.** Without
+  `--port` it looked at the config's port only, started a second gateway that
+  could not run and waited a minute for it. `restart`, `stop` and `status` now
+  use the port of the running gateway; `--port` still wins. After changing the
+  port in the config, use `stop` and `start` to move the gateway. A gateway from
+  `gateway start --config PATH` also keeps that config over a `restart`
+  without `--config`. If a gateway runs but does not answer where `restart`
+  looks, it says so at once.
+- **A gateway started on a taken port ends.** `agentos gateway run` logged the
+  error and stayed alive without serving anything. It now closes what it had
+  opened, says which address it could not listen on and exits with code 1.
+
 ## [2026.12.30.post1] - 2026-12-30
 
 ### Added
@@ -132,7 +385,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
   config takes a `[work.change]` table that has no effect in this release, and
   `work.status` says `not_available` when it is switched on. Mentions are
   answered as before. See
-  [`docs/github-work.md`](docs/github-work.md#changing-code-not-available-yet).
+  [`docs/github-work.md`](docs/github-work.md#changing-code).
 - **Browser tool: see where links go.** A link in the page view was a name and
   a ref, so the agent had to click it, or run `eval`, to learn its address.
   `snapshot` with `urls: true` now adds the address to each link's line. It is

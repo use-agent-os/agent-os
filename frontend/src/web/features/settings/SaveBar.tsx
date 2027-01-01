@@ -19,6 +19,7 @@ import { StatusDot } from '@/web/components/ui/badge'
 import { Button } from '@/web/components/ui/button'
 import { Dialog, DialogContent, DialogTitle } from '@/web/components/ui/dialog'
 import type { ConfigEditor } from './config-editor'
+import { focusMain, usePhonePage } from '@/web/shell/phone-page'
 import { Docked } from './tray-clearance'
 import { Notice } from './ui'
 
@@ -93,6 +94,7 @@ export function SaveBar({
     ({ currentLocation, nextLocation }) =>
       (dirty || Boolean(other)) && currentLocation.pathname !== nextLocation.pathname,
   )
+  const phonePage = usePhonePage()
   const saving = editor.state.kind === 'saving'
   const saved = useSavedFlash(saving, dirty)
   const kind = editor.state.kind
@@ -216,7 +218,13 @@ export function SaveBar({
             <AlertDialogDescription>{t('webSettings.leaveBody')}</AlertDialogDescription>
           </AlertDialogHeader>
           <AlertDialogFooter>
-            <AlertDialogCancel onClick={() => blocker.reset?.()}>
+            <AlertDialogCancel
+              onClick={() => {
+                blocker.reset?.()
+                // Left from the phone's More: back to the edit, not to More.
+                if (phonePage.page) phonePage.close(focusMain)
+              }}
+            >
               {t('webSettings.leaveKeep')}
             </AlertDialogCancel>
             <Button

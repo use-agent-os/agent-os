@@ -1,12 +1,13 @@
 // Motion baseline (design-system spec "Motion", "Forced colors"): interface
 // transitions capped at 300 ms and entrance choreography (duration plus capped
 // stagger) at 450 ms, exits never slower than entrances, reduced motion makes
-// dialogs, the drawer and entrances instant, and forced-colors keeps controls,
+// dialogs, sheets and entrances instant, and forced-colors keeps controls,
 // focus and status visible.
 import '@/test/web'
 import { render, screen } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
-import { readFileSync } from 'node:fs'
+import { readdirSync, readFileSync } from 'node:fs'
+import { join } from 'node:path'
 import { describe, expect, it } from 'vitest'
 import { Dialog, DialogContent, DialogTitle, DialogTrigger } from '@/web/components/ui/dialog'
 import { Sheet, SheetContent, SheetTitle, SheetTrigger } from '@/web/components/ui/sheet'
@@ -64,7 +65,6 @@ describe('motion', () => {
     for (const name of [
       'anim-overlay-in',
       'anim-dialog-in',
-      'anim-drawer-in',
       'anim-sheet-right',
       'anim-sheet-bottom',
       'anim-pop',
@@ -83,12 +83,22 @@ describe('motion', () => {
     expect(block).toContain('animation-duration: 0s !important')
     expect(block).toContain('transition-duration: 0s !important')
     expect(block).toContain('scroll-behavior: auto !important')
-    // Nothing waits invisibly on a stagger delay, and page transitions stop.
+    // Nothing waits invisibly on a stagger delay.
     expect(block).toContain('animation-delay: 0s !important')
-    expect(block).toMatch(/::view-transition-new\(\*\)\s*\{\s*animation: none !important/)
   })
 
-  it('animates the dialog and drawer only through classes reduced motion neutralises', async () => {
+  it('has no view transition, which the rule above would not reach', () => {
+    const files = readdirSync('src/web', { recursive: true, encoding: 'utf8' }).filter(
+      (file) => /\.(css|tsx?)$/.test(file) && !file.endsWith('motion.test.tsx'),
+    )
+    expect(files).toContain(join('styles', 'base.css'))
+    for (const file of files) {
+      const text = readFileSync(join('src/web', file), 'utf8')
+      expect(text, file).not.toMatch(/view-?transition/i)
+    }
+  })
+
+  it('animates the dialog and the sheet only through classes reduced motion neutralises', async () => {
     const user = userEvent.setup()
     render(
       <>
@@ -99,9 +109,9 @@ describe('motion', () => {
           </DialogContent>
         </Dialog>
         <Sheet>
-          <SheetTrigger>Open drawer</SheetTrigger>
+          <SheetTrigger>Open sheet</SheetTrigger>
           <SheetContent>
-            <SheetTitle>Drawer</SheetTitle>
+            <SheetTitle>Sheet</SheetTitle>
           </SheetContent>
         </Sheet>
       </>,
@@ -113,11 +123,11 @@ describe('motion', () => {
       ...animationClasses(document.querySelector('[data-slot="dialog-overlay"]')!),
     ]
     await user.keyboard('{Escape}')
-    await user.click(screen.getByText('Open drawer'))
-    const drawer = await screen.findByRole('dialog', { name: 'Drawer' })
-    classes.push(...animationClasses(drawer))
+    await user.click(screen.getByText('Open sheet'))
+    const sheet = await screen.findByRole('dialog', { name: 'Sheet' })
+    classes.push(...animationClasses(sheet))
     expect(classes).toContain('anim-dialog-in')
-    expect(classes).toContain('anim-drawer-in')
+    expect(classes).toContain('anim-sheet-right')
     for (const c of classes) {
       // Only CSS animations (covered by the `*` reduced-motion rule) — no
       // JS-driven motion that the media query could not stop.
