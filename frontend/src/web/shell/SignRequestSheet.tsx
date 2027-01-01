@@ -48,11 +48,12 @@ function Signed({ className, ...props }: ComponentProps<'div'>) {
  */
 const WAIT_MS = 2000
 
-/** Ends what the last `giveBack` still does. Each sheet does that as it opens. */
+/** Ends what the last `giveBack` still does. The next one and each sheet that opens do that. */
 let stop = () => {}
 
 /** Gives the focus back. A button that is disabled while its write ends gets it after that. */
 function giveBack(el: HTMLElement) {
+  stop()
   if (!el.matches(':disabled')) return focusForNextPress(el)
   const wait = new MutationObserver(() => {
     if (el.matches(':disabled')) return

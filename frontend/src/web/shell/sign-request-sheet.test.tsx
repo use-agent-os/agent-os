@@ -262,17 +262,20 @@ describe('the focus and the keys of the sheet', () => {
       expect(save).toHaveFocus()
     })
 
-    it('gives it back to what had it before a dialog that is gone', async () => {
-      button('Older')
-      const remove = button('Remove')
-      const dialog = document.body.appendChild(document.createElement('div'))
-      dialog.setAttribute('role', 'alertdialog')
-      button('Yes, remove it', dialog)
-      await opens()
-      dialog.remove()
-      await closes()
-      expect(remove).toHaveFocus()
-    })
+    it.each(['dialog', 'alertdialog', 'menu'])(
+      'gives it back past a %s that is gone',
+      async (role) => {
+        button('Older')
+        const remove = button('Remove')
+        const dialog = document.body.appendChild(document.createElement('div'))
+        dialog.setAttribute('role', role)
+        button('Yes, remove it', dialog)
+        await opens()
+        dialog.remove()
+        await closes()
+        expect(remove).toHaveFocus()
+      },
+    )
 
     describe('after a click that gives the button no focus, as in Safari', () => {
       /** The field had the focus, and the click leaves it on the page. */
@@ -323,6 +326,21 @@ describe('the focus and the keys of the sheet', () => {
         await closes()
         expect(remove).toHaveFocus()
       })
+    })
+
+    it('hears nothing any more when the page is gone', () => {
+      cleanup()
+      const heard = new Set<unknown>()
+      vi.spyOn(document, 'addEventListener').mockImplementation((_, listener) =>
+        heard.add(listener),
+      )
+      vi.spyOn(document, 'removeEventListener').mockImplementation(
+        (_, listener) => void heard.delete(listener),
+      )
+      renderShell()
+      expect(heard.size).toBeGreaterThan(0)
+      cleanup()
+      expect(heard.size).toBe(0)
     })
 
     it('gives it to nothing when the button that wrote is gone', async () => {
@@ -465,6 +483,17 @@ describe('the focus and the keys of the sheet', () => {
         act(() => confirm().focus())
         key(50)
         expect(prompt.confirm).toHaveBeenCalledOnce()
+      })
+
+      it('one that closes before the other has given back leaves nothing that looks', async () => {
+        writer()
+        await opens()
+        act(() => useSignPrompt.setState({ prompt: null }))
+        act(() => void ask())
+        await closes()
+        expect(key(60)).toBe(false)
+        expect(key(500)).toBe(true)
+        expect(key(30, 'Enter', held)).toBe(true)
       })
 
       it('also one that opens as the other closes', async () => {
