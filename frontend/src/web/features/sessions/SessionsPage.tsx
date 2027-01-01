@@ -1016,7 +1016,6 @@ function SessionTableRow({
                 <Link
                   key={renamedAt}
                   to={sessionKeyToPath(row.key)}
-                  viewTransition
                   className={cn('sx-title', renamedAt ? 'anim-flash' : null)}
                 >
                   <span className="truncate">{title}</span>
@@ -1105,7 +1104,7 @@ function SessionTableRow({
             </DropdownMenuTrigger>
             <DropdownMenuContent align="end" className="min-w-48">
               <DropdownMenuItem asChild>
-                <Link to={sessionKeyToPath(row.key)} viewTransition>
+                <Link to={sessionKeyToPath(row.key)}>
                   <MessageSquare aria-hidden />
                   {t('webPagesWork.openChat')}
                 </Link>

@@ -2,7 +2,9 @@ import { lazy, Suspense, type ReactNode } from 'react'
 import { Navigate, useLocation, type RouteObject } from 'react-router'
 import type { MessageKey } from '@/i18n'
 import '@/i18n/en/webShell'
+import { useEntrance } from '@/web/motion/motion-state'
 import { LEGACY_PAGE_PATHS, LEGACY_SETTINGS_PATHS, legacyRedirect } from './legacy-redirect'
+import { useRouteHandle } from '@/web/shell/use-destination'
 import { NotFound, RoutePending } from './fallbacks'
 import { RouteErrorBoundary } from './RouteErrorBoundary'
 
@@ -85,8 +87,21 @@ const ChatIndex = lazy(async () => ({
   default: (await import('@/web/features/chat/ChatPage')).ChatIndex,
 }))
 
+/** Beside the page inside its Suspense: there when the page is, not while it loads. */
+function PageEntrance() {
+  useEntrance('page', 'main-content')
+  return null
+}
+
 function Lazy({ children }: { children: ReactNode }) {
-  return <Suspense fallback={<RoutePending />}>{children}</Suspense>
+  const page = useRouteHandle()?.destination
+  return (
+    <Suspense fallback={<RoutePending />}>
+      {children}
+      {/* React keeps what stands at the same place in two routes: another page, another one. */}
+      <PageEntrance key={page} />
+    </Suspense>
+  )
 }
 
 function destination(

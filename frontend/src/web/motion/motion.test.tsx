@@ -1,0 +1,188 @@
+// What moves, and what must not wait for it: before the library has loaded, and with
+// "reduce motion", everything is there at once and gone at once.
+import '@/test/web'
+import { act, render, screen, waitFor } from '@testing-library/react'
+import { MotionGlobalConfig } from 'motion/react'
+import { use, useRef, type ReactNode } from 'react'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { stubMatchMedia } from '@/test/web'
+import { Mark } from './Mark'
+import { MotionProvider } from './MotionProvider'
+import { MotionContext, useEntrance } from './motion-state'
+import { ENTRANCES } from './presets'
+import { compare, Row, Rows, withLeaving } from './Rows'
+
+/** What an entrance plays on an element; jsdom has no animations of its own. */
+const played = vi.fn(() => ({ onfinish: null, cancel() {} }))
+Object.defineProperty(HTMLElement.prototype, 'animate', { value: played, configurable: true })
+
+const reduceMotion = (on: boolean) =>
+  stubMatchMedia((query) => on && query.includes('prefers-reduced-motion'))
+
+/** In the page once the library is there. */
+const Ready = () => (use(MotionContext).loaded ? <i data-testid="ready" /> : null)
+
+function List({ rows, quiet }: { rows: string[]; quiet?: string }) {
+  return (
+    <ul>
+      <Rows quiet={quiet}>
+        {rows.map((row) => (
+          <Row key={row}>{row}</Row>
+        ))}
+      </Rows>
+    </ul>
+  )
+}
+
+function Page() {
+  const main = useRef<HTMLElement>(null)
+  useEntrance('page', main)
+  return <main ref={main}>page</main>
+}
+
+function Everything({ rows = ['a', 'b', 'c'], open = false }: { rows?: string[]; open?: boolean }) {
+  return (
+    <>
+      <Ready />
+      <List rows={rows} />
+      <Mark of="menu" className="mark" />
+      {open ? <Page /> : null}
+    </>
+  )
+}
+
+const items = () => screen.queryAllByRole('listitem', { hidden: true }).map((li) => li.textContent)
+
+/** Nothing on the way to an element hides it or holds it back. */
+function there(el: HTMLElement) {
+  for (let at: HTMLElement | null = el; at; at = at.parentElement) {
+    expect(['', '1'], at.outerHTML.slice(0, 120)).toContain(at.style.opacity)
+    expect(at.style.height).not.toBe('0px')
+    expect(at.style.visibility).not.toBe('hidden')
+    expect(at.style.transform || 'none').toBe('none')
+  }
+}
+
+const wrap = (children: ReactNode) => <MotionProvider>{children}</MotionProvider>
+
+beforeEach(() => {
+  played.mockClear()
+  reduceMotion(false)
+})
+
+/** What must hold while nothing moves, for either reason. */
+async function everythingAtOnce(loaded: boolean) {
+  const { rerender } = render(wrap(<Everything />))
+  if (loaded) await screen.findByTestId('ready')
+  else await act(async () => {})
+  rerender(wrap(<Everything rows={['new', 'a', 'c']} open />))
+  there(screen.getByText('new'))
+  there(screen.getByText('page'))
+  await waitFor(() => expect(items()).toEqual(['new', 'a', 'c']), { timeout: 100 })
+
+  expect(played).not.toHaveBeenCalled()
+  return { rerender }
+}
+
+describe('before the library has loaded', () => {
+  // It never does: the same state as while it is on its way.
+  beforeEach(() => {
+    vi.doMock('./features', () => {
+      throw new Error('offline')
+    })
+  })
+  afterEach(() => {
+    vi.doUnmock('./features')
+  })
+
+  it('shows what comes and drops what goes, at once', async () => {
+    const { rerender } = await everythingAtOnce(false)
+    expect(screen.queryByTestId('ready')).toBeNull()
+    expect(document.querySelector('.mark')).toBeInTheDocument()
+    rerender(wrap(<Everything rows={[]} />))
+    expect(items()).toEqual([])
+  })
+})
+
+describe('with "reduce motion"', () => {
+  it('is instant, fades too', async () => {
+    reduceMotion(true)
+    await everythingAtOnce(true)
+    expect(MotionGlobalConfig.skipAnimations).toBe(true)
+  })
+})
+
+describe('once it has loaded', () => {
+  async function start(ui: ReactNode) {
+    const view = render(wrap(ui))
+    await screen.findByTestId('ready')
+    return view
+  }
+
+  it('lets a row leave: out of reach first, then gone', async () => {
+    const ui = (rows: string[], quiet?: string) => (
+      <>
+        <Ready />
+        <List rows={rows} quiet={quiet} />
+      </>
+    )
+    const { rerender } = await start(ui(['a', 'b', 'c']))
+    // The first rows are simply there.
+    there(screen.getByText('a'))
+    rerender(wrap(ui(['a', 'c'])))
+    expect(items()).toEqual(['a', 'b', 'c'])
+    expect(screen.getByText('b')).toHaveAttribute('inert')
+    await waitFor(() => expect(items()).toEqual(['a', 'c']))
+    // A new one starts from nothing.
+    rerender(wrap(ui(['new', 'a', 'c'])))
+    expect(screen.getByText('new').style.opacity).toBe('0')
+    await waitFor(() => there(screen.getByText('new')))
+    // A filter shows its result, not the way there.
+    rerender(wrap(ui(['c', 'd'], 'typed')))
+    there(screen.getByText('d'))
+    await waitFor(() => expect(items()).toEqual(['c', 'd']), { timeout: 100 })
+  })
+
+  it('plays the entrance of a page once', async () => {
+    const { rerender } = await start(<Ready />)
+    rerender(wrap([<Ready key="r" />, <Page key="p" />]))
+    rerender(wrap([<Ready key="r" />, <Page key="p" />]))
+    // Its opacity, and nothing that moves it.
+    expect(played.mock.calls).toEqual([[ENTRANCES.page.keyframes, expect.anything()]])
+  })
+})
+
+describe('compare', () => {
+  it('tells a changed order from rows that come and go', () => {
+    expect(compare(['a', 'b', 'c'], ['a', 'c'])).toEqual({ moved: false, count: 1 })
+    expect(compare(['a', 'b'], ['n', 'a', 'b'])).toEqual({ moved: false, count: 1 })
+    expect(compare(['a', 'b', 'c'], ['c', 'a', 'b'])).toEqual({ moved: true, count: 0 })
+    expect(compare(['a', 'b', 'c'], ['c', 'n', 'a'])).toEqual({ moved: true, count: 2 })
+  })
+})
+
+describe('a list while a row leaves', () => {
+  const list = (keys: string, leaving = '') =>
+    [...keys].map((key) => ({ key, child: <i />, leaving: leaving.includes(key) }))
+  const names = (rows: { key: string; leaving: boolean }[]) =>
+    rows.map((row) => (row.leaving ? `(${row.key})` : row.key)).join('')
+
+  it('keeps the row beside the neighbour it had', () => {
+    expect(names(withLeaving(list('abc'), list('ac')))).toBe('a(b)c')
+    // By its number it would be put back above "a", and slide across it.
+    expect(names(withLeaving(list('abc'), list('nac')))).toBe('na(b)c')
+    expect(names(withLeaving(list('abc'), list('nbc')))).toBe('n(a)bc')
+    expect(names(withLeaving(list('abc', 'b'), list('a')))).toBe('a(b)(c)')
+    expect(names(withLeaving(list('ab'), list('')))).toBe('(a)(b)')
+  })
+
+  it('shows neither when one goes while others change places', async () => {
+    const ui = (rows: string[]) => wrap([<Ready key="r" />, <List key="l" rows={rows} />])
+    const { rerender } = render(ui(['a', 'b', 'c', 'd']))
+    await screen.findByTestId('ready')
+    rerender(ui(['a', 'c', 'd']))
+    expect(items()).toEqual(['a', 'b', 'c', 'd'])
+    rerender(ui(['d', 'a', 'c']))
+    expect(items()).toEqual(['d', 'a', 'c'])
+  })
+})

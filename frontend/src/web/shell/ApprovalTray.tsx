@@ -453,7 +453,7 @@ export function ApprovalTray() {
       aria-label={t('webShell.trayLabel')}
       data-collapsed={collapsed || undefined}
       className={cn(
-        'approval-tray fixed z-[calc(var(--z-drawer)-1)] flex flex-col overflow-hidden [view-transition-name:agentos-tray]',
+        'approval-tray fixed z-[calc(var(--z-drawer)-1)] flex flex-col overflow-hidden',
         collapsed
           ? 'w-auto max-w-[calc(100vw-1rem)] rounded-full'
           : 'w-[min(calc(100vw-1rem),var(--tray-width))] rounded-[var(--panel-radius)] max-sm:w-auto',

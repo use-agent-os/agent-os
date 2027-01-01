@@ -7,10 +7,19 @@ import { Button } from '@/web/components/ui/button'
 import { InboxLink } from './InboxLink'
 import { atPath, atSessions, MENU_PAGES } from './pages'
 import { phonePageButton, useNewSession, usePhonePage, type PhonePage } from './phone-page'
-import { RailLink } from './RailLink'
+import { RailLink, RailMark } from './RailLink'
 
-function BarButton({ label, ...props }: { label: string } & ComponentProps<typeof Button>) {
-  return <Button variant="ghost" size="icon" aria-label={label} className="rail-item" {...props} />
+function BarButton({
+  label,
+  children,
+  ...props
+}: { label: string } & ComponentProps<typeof Button>) {
+  return (
+    <Button variant="ghost" size="icon" aria-label={label} className="rail-item" {...props}>
+      {props['aria-current'] ? <RailMark /> : null}
+      {children}
+    </Button>
+  )
 }
 
 /** The bar's item for a route: its own, or the page it is reached from. None for an unknown one. */

@@ -68,6 +68,7 @@ import {
 } from '@/web/components/ui/dropdown-menu'
 import { Input } from '@/web/components/ui/input'
 import { EmptyState, ErrorState, LoadingRegion, Skeleton } from '@/web/components/ui/states'
+import { Row, Rows } from '@/web/motion/Rows'
 import { ChannelIcon } from './channel-icon'
 import { exportSessionMarkdown } from './session-actions'
 import { SESSIONS_QUERY_KEY, useSessionsList, type SessionsListData } from './session-data'
@@ -279,7 +280,9 @@ export function SessionList({ phone = false }: { phone?: boolean }) {
   // What a parent closed by hand under a filter is closed for: that filter.
   const reveal = active ? JSON.stringify(filters) : null
 
-  const stagger = useFirstLoadStagger(!sessions.isPending && sections.length > 0)
+  const firstLoad = useFirstLoadStagger(!sessions.isPending && sections.length > 0)
+  // The phone's page comes in as a whole (PhonePages.tsx): not its rows once more.
+  const stagger = firstLoad && !phone
 
   return (
     <div className="session-list">
@@ -297,7 +300,6 @@ export function SessionList({ phone = false }: { phone?: boolean }) {
           <Link
             to="/sessions"
             replace={phone}
-            viewTransition
             onClick={(e) => onChoose(e, '/sessions')}
             aria-label={t('webShell.sessionsAllLabel')}
             aria-current={pathname === '/sessions' ? 'page' : undefined}
@@ -321,7 +323,7 @@ export function SessionList({ phone = false }: { phone?: boolean }) {
         {active ? <ActiveFilters filters={filters} onClear={clearFilters} /> : null}
       </div>
 
-      <div className="scroll-contained min-h-0 flex-1 px-2 pb-3">
+      <div className="scroll-contained min-h-0 flex-1 px-2 pt-1">
         {sessions.isPending ? (
           <LoadingRegion className="pt-2">
             {Array.from({ length: 7 }, (_, i) => (
@@ -356,35 +358,35 @@ export function SessionList({ phone = false }: { phone?: boolean }) {
             />
           )
         ) : (
-          sections.map((section) => (
-            <section
-              key={section.id}
-              aria-label={sectionTitle(section)}
-              className="mt-4 first:mt-1"
-            >
-              <h3 className="pane-group-label">{sectionTitle(section)}</h3>
-              <ul
-                role="list"
-                className={stagger ? 'anim-stagger flex flex-col gap-px' : 'flex flex-col gap-px'}
-              >
-                {section.nodes.map((node, index) => (
-                  <SessionItem
-                    key={node.row.key}
-                    node={node}
-                    depth={0}
-                    currentKey={currentKey}
-                    openTo={openTo}
-                    reveal={reveal}
-                    pins={pins}
-                    setPins={setPins}
-                    pinnedIndex={section.id === 'pinned' ? index : -1}
-                    phone={phone}
-                    onChoose={onChoose}
-                  />
-                ))}
-              </ul>
-            </section>
-          ))
+          <Rows quiet={reveal}>
+            {sections.map((section) => (
+              <Row as="section" key={section.id} aria-label={sectionTitle(section)}>
+                <h3 className="pane-group-label">{sectionTitle(section)}</h3>
+                <ul
+                  role="list"
+                  className={stagger ? 'session-group anim-stagger' : 'session-group'}
+                >
+                  <Rows quiet={reveal}>
+                    {section.nodes.map((node, index) => (
+                      <SessionItem
+                        key={node.row.key}
+                        node={node}
+                        depth={0}
+                        currentKey={currentKey}
+                        openTo={openTo}
+                        reveal={reveal}
+                        pins={pins}
+                        setPins={setPins}
+                        pinnedIndex={section.id === 'pinned' ? index : -1}
+                        phone={phone}
+                        onChoose={onChoose}
+                      />
+                    ))}
+                  </Rows>
+                </ul>
+              </Row>
+            ))}
+          </Rows>
         )}
       </div>
     </div>
@@ -757,10 +759,11 @@ function SessionItem(props: ItemProps) {
     </span>
   )
   return (
-    <li data-session-key={row.key} {...dragProps}>
+    <Row data-session-key={row.key}>
       <ContextMenu>
         <ContextMenuTrigger asChild>
           <div
+            {...dragProps}
             data-current={current || undefined}
             className="session-row group relative flex items-center transition-colors duration-[var(--duration-fast)]"
             style={depth ? { paddingLeft: depth * 20 } : undefined}
@@ -828,7 +831,6 @@ function SessionItem(props: ItemProps) {
               <Link
                 to={href}
                 replace={props.phone}
-                viewTransition
                 onClick={(e) => {
                   if (e.metaKey || e.ctrlKey || e.shiftKey || e.button !== 0) return
                   // Protect this row while React loads the destination. An
@@ -956,15 +958,17 @@ function SessionItem(props: ItemProps) {
       ) : null}
       {expanded && node.children.length > 0 ? (
         <ul role="list">
-          {node.children.map((child) => (
-            <SessionItem
-              key={child.row.key}
-              {...props}
-              node={child}
-              depth={depth + 1}
-              pinnedIndex={-1}
-            />
-          ))}
+          <Rows quiet={reveal}>
+            {node.children.map((child) => (
+              <SessionItem
+                key={child.row.key}
+                {...props}
+                node={child}
+                depth={depth + 1}
+                pinnedIndex={-1}
+              />
+            ))}
+          </Rows>
         </ul>
       ) : null}
       <ResetSessionDialog
@@ -1009,6 +1013,6 @@ function SessionItem(props: ItemProps) {
           </AlertDialogFooter>
         </AlertDialogContent>
       </AlertDialog>
-    </li>
+    </Row>
   )
 }

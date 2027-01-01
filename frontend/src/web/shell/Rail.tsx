@@ -6,7 +6,7 @@ import '@/i18n/en/webShell'
 import { Button } from '@/web/components/ui/button'
 import { InboxLink } from './InboxLink'
 import { atSessions, MENU_PAGES } from './pages'
-import { RailLink, RailTip } from './RailLink'
+import { RailLink, RailMark, RailTip } from './RailLink'
 import { useNewSession } from './phone-page'
 import { useShell } from './shell-store'
 
@@ -81,6 +81,7 @@ export function Rail() {
             onClick={togglePane}
             className="rail-item"
           >
+            {atSessions(pathname) ? <RailMark /> : null}
             <MessagesSquare />
           </Button>
         </RailTip>

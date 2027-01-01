@@ -548,7 +548,7 @@ input[type='search']::-webkit-search-decoration {
     animation: agentos-fade-out var(--duration-exit) var(--ease-in) both;
   }
   .anim-dialog-in[data-state='open'] {
-    animation: agentos-dialog-in var(--duration-spring) var(--ease-spring);
+    animation: agentos-dialog-in var(--duration-slow) var(--ease-enter);
   }
   .anim-dialog-in[data-state='closed'] {
     animation: agentos-dialog-out var(--duration-exit) var(--ease-in) both;
@@ -567,8 +567,7 @@ input[type='search']::-webkit-search-decoration {
   }
 
   /* Menus, popovers and tooltips grow out of their trigger: the origin comes
-     from Radix's per-component transform-origin variable, and the content
-     drifts in from the side it opened on. */
+     from Radix's per-component transform-origin variable. */
   .anim-pop {
     transform-origin: var(
       --radix-dropdown-menu-content-transform-origin,
@@ -580,18 +579,6 @@ input[type='search']::-webkit-search-decoration {
         )
       )
     );
-  }
-  .anim-pop[data-side='bottom'] {
-    --pop-y: -4px;
-  }
-  .anim-pop[data-side='top'] {
-    --pop-y: 4px;
-  }
-  .anim-pop[data-side='right'] {
-    --pop-x: -4px;
-  }
-  .anim-pop[data-side='left'] {
-    --pop-x: 4px;
   }
   .anim-pop:is([data-state='open'], [data-state='delayed-open'], [data-state='instant-open']) {
     animation: agentos-pop-in var(--duration-slow) var(--ease-enter);
@@ -719,7 +706,7 @@ input[type='search']::-webkit-search-decoration {
 @keyframes agentos-dialog-in {
   from {
     opacity: 0;
-    transform: translateY(8px) scale(0.96);
+    transform: scale(0.98);
   }
 }
 @keyframes agentos-dialog-out {
@@ -731,7 +718,7 @@ input[type='search']::-webkit-search-decoration {
 @keyframes agentos-pop-in {
   from {
     opacity: 0;
-    transform: translate(var(--pop-x, 0), var(--pop-y, 0)) scale(0.96);
+    transform: scale(0.97);
   }
 }
 @keyframes agentos-pop-out {
@@ -794,61 +781,9 @@ input[type='search']::-webkit-search-decoration {
     opacity: 0;
   }
 }
-@keyframes agentos-vt-out {
-  to {
-    opacity: 0;
-  }
-}
-@keyframes agentos-vt-in {
-  from {
-    opacity: 0;
-    transform: translateY(8px);
-  }
-}
 
-/* Page transitions (View Transitions API, opted into per link with
-   react-router's `viewTransition`). Only the main content area moves: the
-   menu, list pane and everything else are captured in the root snapshot,
-   which swaps without animation. */
-#main-content {
-  view-transition-name: agentos-main;
-}
-/* Floating layers that overlap the main area need their own name, or the
-   main area's snapshot paints over them while it animates: the toaster here,
-   the approval tray through its `[view-transition-name:agentos-tray]` class. */
-[data-sonner-toaster] {
-  view-transition-name: agentos-toasts;
-}
-/* On a phone the page that Sessions or More opened covers the main area, and the
-   bar is below it: without a name of their own the main area would flash over them. */
-.phone-page {
-  view-transition-name: agentos-phone-page;
-}
-.phone-bar {
-  view-transition-name: agentos-phone-bar;
-}
-::view-transition-group(agentos-phone-page),
-::view-transition-group(agentos-phone-bar),
-::view-transition-old(agentos-phone-bar),
-::view-transition-new(agentos-phone-bar) {
-  animation: none;
-}
-::view-transition-old(agentos-phone-page) {
-  animation: agentos-vt-out var(--duration-exit) var(--ease-in) both;
-}
-::view-transition-old(root),
-::view-transition-new(root) {
-  animation: none;
-}
-::view-transition-old(agentos-main) {
-  animation: agentos-vt-out var(--duration-exit) var(--ease-in) both;
-}
-::view-transition-new(agentos-main) {
-  animation: agentos-vt-in var(--duration-enter) var(--ease-enter) both;
-}
-
-/* Reduced motion: dialogs, sheets, panels, entrances, page transitions,
-   smooth scrolling and message entry become instant, and nothing waits on a
+/* Reduced motion: dialogs, sheets, panels, entrances, smooth scrolling and
+   message entry become instant, and nothing waits on a
    delay. A running indicator is status, not decoration, so it keeps a (slow,
    opacity-only) pulse via .motion-status. */
 @media (prefers-reduced-motion: reduce) {
@@ -861,11 +796,6 @@ input[type='search']::-webkit-search-decoration {
     transition-duration: 0s !important;
     transition-delay: 0s !important;
     scroll-behavior: auto !important;
-  }
-  ::view-transition-group(*),
-  ::view-transition-old(*),
-  ::view-transition-new(*) {
-    animation: none !important;
   }
   .motion-status {
     animation-duration: 2s !important;

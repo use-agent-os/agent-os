@@ -6,7 +6,8 @@
 import '@/test/web'
 import { render, screen } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
-import { readFileSync } from 'node:fs'
+import { readdirSync, readFileSync } from 'node:fs'
+import { join } from 'node:path'
 import { describe, expect, it } from 'vitest'
 import { Dialog, DialogContent, DialogTitle, DialogTrigger } from '@/web/components/ui/dialog'
 import { Sheet, SheetContent, SheetTitle, SheetTrigger } from '@/web/components/ui/sheet'
@@ -82,9 +83,19 @@ describe('motion', () => {
     expect(block).toContain('animation-duration: 0s !important')
     expect(block).toContain('transition-duration: 0s !important')
     expect(block).toContain('scroll-behavior: auto !important')
-    // Nothing waits invisibly on a stagger delay, and page transitions stop.
+    // Nothing waits invisibly on a stagger delay.
     expect(block).toContain('animation-delay: 0s !important')
-    expect(block).toMatch(/::view-transition-new\(\*\)\s*\{\s*animation: none !important/)
+  })
+
+  it('has no view transition, which the rule above would not reach', () => {
+    const files = readdirSync('src/web', { recursive: true, encoding: 'utf8' }).filter(
+      (file) => /\.(css|tsx?)$/.test(file) && !file.endsWith('motion.test.tsx'),
+    )
+    expect(files).toContain(join('styles', 'base.css'))
+    for (const file of files) {
+      const text = readFileSync(join('src/web', file), 'utf8')
+      expect(text, file).not.toMatch(/view-?transition/i)
+    }
   })
 
   it('animates the dialog and the sheet only through classes reduced motion neutralises', async () => {

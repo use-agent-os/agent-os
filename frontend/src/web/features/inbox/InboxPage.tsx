@@ -350,7 +350,7 @@ function HeldItem({ item, held }: { item: AttentionItem; held: HeldChanges }) {
       data-ov-tone="warn"
       className="ib-row"
     >
-      <Link to="/github" viewTransition className={ROW_HEAD}>
+      <Link to="/github" className={ROW_HEAD}>
         <RowHead
           item={item}
           title={title}
@@ -378,7 +378,7 @@ function TicketItem({ item, ticket }: { item: AttentionItem; ticket: WorkTicket 
       data-ov-tone={tone}
       className="ib-row"
     >
-      <Link to={ticketPath(ticket)} state={TO_TICKET} viewTransition className={ROW_HEAD}>
+      <Link to={ticketPath(ticket)} state={TO_TICKET} className={ROW_HEAD}>
         <RowHead
           item={item}
           title={<TicketName ticket={ticket} />}

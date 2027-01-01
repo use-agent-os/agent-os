@@ -3,6 +3,7 @@ import { Link, useLocation } from 'react-router'
 import { cn } from '@/lib/utils'
 import { buttonVariants } from '@/web/components/ui/button'
 import { SimpleTooltip } from '@/web/components/ui/tooltip'
+import { Mark } from '@/web/motion/Mark'
 import { atPath } from './pages'
 
 /** The name of an item of the rail, beside it on hover and on keyboard focus. */
@@ -14,29 +15,30 @@ export function RailTip({ label, children }: { label: string; children: ReactEle
   )
 }
 
+/** Where the user is, in the rail or the phone's bar: only one of the two is drawn. */
+export const RailMark = () => <Mark of="menu" className="rail-mark" />
+
 /**
  * An icon link of the rail or the phone's bar, marked while its page is open
  * (`current` overrides that). A plain-string className (not NavLink's function
  * form) so it survives Radix `Slot` merging when wrapped in a tooltip trigger.
- * Navigating cross-fades the main area (base.css page transitions).
  */
 export const RailLink = forwardRef<
   HTMLAnchorElement,
   ComponentProps<typeof Link> & { to: string; current?: boolean }
->(function RailLink({ to, current, className, ...props }, ref) {
+>(function RailLink({ to, current, className, children, ...props }, ref) {
   const { pathname } = useLocation()
+  const here = current ?? atPath(pathname, to)
   return (
     <Link
       ref={ref}
       to={to}
-      viewTransition
-      aria-current={(current ?? atPath(pathname, to)) ? 'page' : undefined}
-      className={cn(
-        buttonVariants({ variant: 'ghost', size: 'icon' }),
-        'rail-item relative',
-        className,
-      )}
+      aria-current={here ? 'page' : undefined}
+      className={cn(buttonVariants({ variant: 'ghost', size: 'icon' }), 'rail-item', className)}
       {...props}
-    />
+    >
+      {here ? <RailMark /> : null}
+      {children}
+    </Link>
   )
 })

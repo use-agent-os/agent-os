@@ -103,7 +103,6 @@ export function ConnectionNotices({
             {t('webConnection.updateNotice', { version: latest })}{' '}
             <Link
               to="/settings/updates"
-              viewTransition
               className="font-medium text-accent underline-offset-2 hover:underline max-sm:hidden"
             >
               {t('webConnection.updateNoticeLink')}

@@ -116,9 +116,7 @@ export function CommandPalette({
     sessionRunning: currentRow ? sessionIsRunning(currentRow) : false,
     newSession: () => {
       const agent = useShell.getState().activeAgent
-      navigate(agent ? `/new?agent=${encodeURIComponent(agent)}` : '/new', {
-        viewTransition: true,
-      })
+      navigate(agent ? `/new?agent=${encodeURIComponent(agent)}` : '/new')
     },
     canSwitchAgent: pathname.startsWith('/chat/') || pathname === '/new',
     // After the palette has closed and handed focus back, so the switcher keeps it.
@@ -130,7 +128,7 @@ export function CommandPalette({
     setTheme: setPreference,
     openShortcuts: overview.open,
     retryConnection: () => rpc.reconnect({ force: true }),
-    openInbox: () => navigate('/inbox', { viewTransition: true }),
+    openInbox: () => navigate('/inbox'),
     compact: (key) => {
       toast.info(t('webPalette.compactStarted'))
       rpc
@@ -201,9 +199,7 @@ export function CommandPalette({
                       key={row.key}
                       value={`session ${row.key}`}
                       keywords={[sessionTitle(row), row.key]}
-                      onSelect={() =>
-                        run(() => navigate(sessionKeyToPath(row.key), { viewTransition: true }))
-                      }
+                      onSelect={() => run(() => navigate(sessionKeyToPath(row.key)))}
                       className={itemClass}
                     >
                       <span aria-hidden className={tileClass}>
@@ -227,7 +223,7 @@ export function CommandPalette({
                     key={page.id}
                     value={`page ${page.id}`}
                     keywords={[t(page.titleKey), t(page.descriptionKey)]}
-                    onSelect={() => run(() => navigate(page.path, { viewTransition: true }))}
+                    onSelect={() => run(() => navigate(page.path))}
                     className={itemClass}
                   >
                     <span aria-hidden className={tileClass}>
@@ -248,9 +244,7 @@ export function CommandPalette({
                     key={section.id}
                     value={`settings ${section.id}`}
                     keywords={[t(section.titleKey), t(section.descriptionKey), ...section.keywords]}
-                    onSelect={() =>
-                      run(() => navigate(`/settings/${section.id}`, { viewTransition: true }))
-                    }
+                    onSelect={() => run(() => navigate(`/settings/${section.id}`))}
                     className={itemClass}
                   >
                     <span aria-hidden className={tileClass}>

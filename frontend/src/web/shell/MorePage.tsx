@@ -81,7 +81,6 @@ function MoreLink({
       <Link
         to={to}
         replace
-        viewTransition
         onClick={(event) => onChoose(event, to)}
         aria-current={atPath(pathname, to) ? 'page' : undefined}
         aria-description={description}
