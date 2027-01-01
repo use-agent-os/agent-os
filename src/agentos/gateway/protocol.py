@@ -165,6 +165,7 @@ LEGACY_ERROR_CATEGORIES: Mapping[str, ErrorCode] = {
     "ACP_ERROR": ErrorCode.INTERNAL_ERROR,
     "INVALID_PARAMS": ErrorCode.INVALID_REQUEST,
     "flush_unavailable": ErrorCode.UNAVAILABLE,
+    "session_removed": ErrorCode.NOT_FOUND,
 }
 
 #: Upper-case code families a subsystem owns (``ACP_SESSION_CLOSED``,
