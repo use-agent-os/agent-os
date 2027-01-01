@@ -7,14 +7,26 @@
 /* ---- Brand mark --------------------------------------------------------- */
 
 /* The AgentOS node mark, painted in the accent through a mask so it follows
-   the theme (lime on dark, olive on light) without an image request. */
+   the theme (lime on dark, olive on light) without an image request. In the menu
+   it is ink: New session stays the one bright thing there. */
 .shell-brand-mark {
   display: block;
   width: 18px;
   height: 18px;
-  background: var(--accent);
+  background: var(--mark-ink, var(--accent));
   mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24'%3E%3Cpath d='M12 13.5V5M12 13.5 4 19M12 13.5 20 19' stroke='black' stroke-width='1.7' stroke-linecap='round'/%3E%3Ccircle cx='12' cy='13.5' r='3.7'/%3E%3Ccircle cx='12' cy='4.4' r='2.2'/%3E%3Ccircle cx='3.8' cy='19.4' r='2.2'/%3E%3Ccircle cx='20.2' cy='19.4' r='2.2'/%3E%3C/svg%3E")
     center / contain no-repeat;
+}
+:is(.rail, .more-title) > .shell-brand-mark {
+  flex-shrink: 0;
+  width: 20px;
+  height: 20px;
+  --mark-ink: var(--text);
+}
+.rail > .shell-brand-mark {
+  width: 22px;
+  height: 22px;
+  margin-bottom: 10px;
 }
 
 /* ---- The menu ----------------------------------------------------------- */
@@ -113,12 +125,17 @@
   font-weight: 600;
 }
 /* Too low for every item: first tighter (with a mouse, a finger needs its 44 px),
-   then the pages scroll between the head and the foot. */
+   then without the mark, then the pages scroll between the head and the foot. */
 @media (max-height: 760px) and (not (pointer: coarse)) {
   .rail {
     gap: 0;
     padding-block: 8px;
     --rail-item: 38px;
+  }
+}
+@media (max-height: 630px), (max-height: 760px) and (pointer: coarse) {
+  .rail > .shell-brand-mark {
+    display: none;
   }
 }
 @media (max-height: 600px), (max-height: 720px) and (pointer: coarse) {
@@ -190,6 +207,12 @@
   background: var(--surface-0);
 }
 
+/* The mark and the name stand over the rows' icons and names. */
+.more-title {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+}
 .more-list {
   display: flex;
   flex: 1;
