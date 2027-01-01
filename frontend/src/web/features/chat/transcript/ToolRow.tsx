@@ -80,7 +80,7 @@ function ToolDetails({ item, id, label }: { item: ToolItem; id: string; label: s
       {item.args !== undefined ? (
         <div>
           <p className="chat-details-label">{t('webChat.toolArguments')}</p>
-          <pre tabIndex={0} className="chat-well scroll-contained max-h-48">
+          <pre tabIndex={0} className="well chat-well scroll-contained max-h-48">
             {pretty(item.args)}
           </pre>
         </div>
@@ -92,8 +92,8 @@ function ToolDetails({ item, id, label }: { item: ToolItem; id: string; label: s
             data-testid="tool-result"
             tabIndex={0}
             className={cn(
-              'chat-well scroll-contained max-h-64',
-              item.state === 'failed' && 'border-danger/30',
+              'well chat-well scroll-contained max-h-64',
+              item.state === 'failed' && 'bg-danger/10',
             )}
           >
             {long ? `${result.slice(0, INLINE_RESULT_LIMIT)}…` : result}
@@ -188,7 +188,9 @@ export function ToolRow({ item, live = false }: { item: ToolItem; live?: boolean
         <span className="chat-node" aria-hidden>
           <Icon />
         </span>
-        <span className={cn('shrink-0 font-medium', running && 'chat-shimmer')}>{label}</span>
+        <span className={cn('min-w-0 font-medium break-words', running && 'chat-shimmer')}>
+          {label}
+        </span>
         {detail ? <span className="chat-step-detail">{detail}</span> : <span className="flex-1" />}
         {running ? (
           <span className="chat-step-status text-text-muted">

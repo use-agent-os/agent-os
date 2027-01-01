@@ -168,7 +168,7 @@ function FlowRunView({ initial, name }: { initial: FlowRunCard; name: string }) 
                   key={img.sha256}
                   src={thumbs[img.sha256]}
                   alt={img.name ?? ''}
-                  className="anim-fade-in size-24 rounded-lg border border-border object-cover"
+                  className="anim-fade-in size-24 rounded-lg object-cover"
                 />
               ) : (
                 <div
@@ -223,7 +223,7 @@ export function DataCard({ category, artifact }: { category: string; artifact: A
       <Shell icon={<LayoutGrid />} title={payload.title || name}>
         <ul role="list" className="grid gap-2 sm:grid-cols-2">
           {payload.cards.map((card, i) => (
-            <li key={i} className="chat-subcard">
+            <li key={i} className="well chat-subcard">
               <div className="flex items-start justify-between gap-2">
                 <p className="min-w-0 font-medium">{card.title}</p>
                 {card.badge ? (

@@ -44,6 +44,7 @@ import {
   DropdownMenuSeparator,
   DropdownMenuTrigger,
 } from '@/web/components/ui/dropdown-menu'
+import { Kbd } from '@/web/components/ui/kbd'
 import { Fold } from '@/web/motion/Fold'
 import { Row, Rows } from '@/web/motion/Rows'
 import { trackScrollEdges } from '@/web/shell/RequestCard'
@@ -615,12 +616,12 @@ export function Composer(props: ComposerProps) {
           <span className="min-w-0 flex-1" />
           <UsageReadout sessionKey={sessionKey} />
           {suggestion && !touch ? (
-            <kbd
+            <Kbd
               title={t('webChat.nextSuggestionKeyTitle')}
-              className="mr-1 hidden rounded-md border border-border bg-surface-2 px-1.5 text-small text-text-muted shadow-highlight sm:inline"
+              className="mr-1 hidden px-1.5 sm:inline-flex"
             >
               {t('webChat.nextSuggestionKey')}
-            </kbd>
+            </Kbd>
           ) : null}
           <VoiceControls voice={voice} />
           <Fold axis="x" open={running && hasDraft}>

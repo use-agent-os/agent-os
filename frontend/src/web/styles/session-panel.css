@@ -381,8 +381,13 @@
     white-space: nowrap;
   }
   .ws-change-file[aria-current='true'] {
-    background: var(--accent-tint);
-    box-shadow: inset 2px 0 0 var(--ring);
+    background: var(--row-current);
+  }
+  @media (forced-colors: active) {
+    .ws-change-file[aria-current='true'] {
+      outline: 2px solid Highlight;
+      outline-offset: -2px;
+    }
   }
   .ws-change-status {
     display: grid;
@@ -460,13 +465,11 @@
   .ws-diff .hljs-addition {
     display: inline-block;
     min-width: 100%;
-    background: color-mix(in oklab, var(--ok), transparent 88%);
     color: var(--ok);
   }
   .ws-diff .hljs-deletion {
     display: inline-block;
     min-width: 100%;
-    background: color-mix(in oklab, var(--danger), transparent 88%);
     color: var(--danger);
     font-style: normal;
   }
@@ -474,4 +477,39 @@
     color: var(--info);
     font-style: normal;
   }
+}
+
+/* The notes on a diff (views/diff-notes, which the desktop app draws in its own way) as
+ * wells and a field. Unlayered and with two classes: their own stylesheet is unlayered. */
+.ws-changes :is(.nd-note, .nd-composer, .nd-review, .nd-message) {
+  border-color: transparent;
+  border-radius: var(--radius-well);
+  background: var(--well);
+}
+.ws-changes .nd-note[data-outdated] {
+  border-color: var(--border-control);
+}
+.ws-changes .nd-composer textarea {
+  border-color: transparent;
+  border-radius: 12px;
+  background: var(--field);
+}
+@media (prefers-contrast: more) {
+  .ws-changes .nd-composer textarea {
+    border-color: var(--border-control);
+  }
+}
+.ws-changes .nd-gutter {
+  color: var(--text-muted);
+  opacity: 1;
+}
+.ws-changes :is(.nd-gutter, .nd-diff):focus-visible {
+  outline: 2px solid var(--ring);
+  outline-offset: -2px;
+}
+.ws-changes .nd-line[data-kind='meta'] {
+  opacity: 1;
+}
+.ws-changes .nd-hint {
+  padding: 0 14px 10px;
 }

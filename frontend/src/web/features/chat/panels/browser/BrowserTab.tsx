@@ -124,7 +124,7 @@ export function BrowserTab({ sessionKey, active }: ToolTabProps) {
           <>
             {t('webPanel.browserNotInstalledBody')}
             {view.installCommand !== null ? (
-              <code className="ws-code-hint">{view.installCommand}</code>
+              <code className="well ws-code-hint">{view.installCommand}</code>
             ) : null}
           </>
         }
@@ -360,7 +360,7 @@ export function BrowserTab({ sessionKey, active }: ToolTabProps) {
         role="region"
         aria-label={t('webPanel.toolBrowser')}
         tabIndex={showsFrame ? 0 : undefined}
-        className="ws-browser-stage"
+        className="well ws-browser-stage"
         data-hug={(showsFrame && zoom === 'fit') || undefined}
       >
         {stage}
