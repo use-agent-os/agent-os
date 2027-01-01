@@ -18,6 +18,10 @@ _HEADERS = {
     ),
 }
 
+# The page that asks a suspected bot to solve a challenge comes with this status.
+# It is a success for ``raise_for_status`` and has no results to parse.
+_CHALLENGE_STATUS = 202
+
 
 def _redirect_target(href: str) -> str:
     """Return the page a DuckDuckGo ``/l/?uddg=`` redirect points at, else ``href``.
@@ -112,6 +116,20 @@ class DuckDuckGoProvider:
                 message=str(exc) or "DuckDuckGo search network request failed.",
                 retryable=True,
             ) from exc
+
+        if response.status_code == _CHALLENGE_STATUS:
+            if not self._diagnostics:
+                return []
+            raise SearchProviderError(
+                provider=self.name,
+                kind="rate_limit",
+                message=(
+                    "DuckDuckGo answered with a bot challenge (HTTP 202) instead of results. "
+                    "Try again later or use another search provider."
+                ),
+                retryable=True,
+                status_code=response.status_code,
+            )
 
         soup = BeautifulSoup(response.text, "html.parser")
         results: list[SearchResult] = []
