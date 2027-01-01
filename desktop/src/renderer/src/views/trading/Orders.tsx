@@ -1,3 +1,4 @@
+import { answerRow } from '@/lib/answer-press'
 import { ChainBadge } from './ChainMark'
 import {
   ArrowRight,
@@ -397,7 +398,7 @@ function OrderRow({
   const failed =
     order.status === 'failed' || order.status === 'rejected' || order.status === 'expired'
   // ⌘↵ while focus is in a waiting row presses its Approve.
-  useCmdEnter(() => rowRef.current)
+  useCmdEnter(() => rowRef.current, undefined, approve)
   return (
     <div
       className="trd-order"
@@ -533,7 +534,7 @@ function OrderRow({
               {t('trading.approvals.expiresIn')} {formatClock(left)}
             </span>
           ) : null}
-          <div className="trd-order__actions">
+          <div ref={answerRow} className="trd-order__actions">
             <Button
               disabled={deciding}
               onClick={() => onDecide(order, false)}

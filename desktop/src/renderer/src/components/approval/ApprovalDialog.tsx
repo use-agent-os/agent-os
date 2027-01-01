@@ -20,6 +20,7 @@ import {
   initialHarnessAnswers,
   type HarnessAnswers,
 } from '@/services/harness-question'
+import { answerRow } from '@/lib/answer-press'
 import { Button } from '~/components/ui/button'
 import { t } from '~/i18n'
 import { HarnessQuestionFields } from './HarnessQuestionFields'
@@ -129,9 +130,11 @@ export function ApprovalDialog() {
         </div>
         {/* Laid out reversed like the approval's row: the answer on the right. */}
         <div className="approval-dialog__buttons">
-          <Button variant="primary" disabled={busy || !ready} onClick={() => void answer(true)}>
-            {ask.kind === 'url' ? t('approval.question.continue') : t('approval.question.send')}
-          </Button>
+          <div ref={answerRow} className="contents">
+            <Button variant="primary" disabled={busy || !ready} onClick={() => void answer(true)}>
+              {ask.kind === 'url' ? t('approval.question.continue') : t('approval.question.send')}
+            </Button>
+          </div>
           <Button
             disabled={busy}
             title={t('approval.question.decline.title')}
@@ -227,34 +230,38 @@ export function ApprovalDialog() {
         >
           {t('approval.deny')}
         </Button>
-        <Button
-          disabled={busy}
-          title={t('approval.once.title')}
-          onClick={() => void resolve('once')}
-        >
-          {t('approval.once')}
-        </Button>
-        {canAlwaysAllow(item) ? (
+        {/* The next request comes to the same place (lib/answer-press.ts). Deny has the
+            focus by itself, for a Return at once, so it stands outside. */}
+        <div ref={answerRow} className="contents">
           <Button
             disabled={busy}
-            title={t('approval.always.title')}
-            onClick={() => void resolve('always')}
+            title={t('approval.once.title')}
+            onClick={() => void resolve('once')}
           >
-            {t('approval.always')}
+            {t('approval.once')}
           </Button>
-        ) : null}
-        {/* An agent's spend (an Image Flow run) is approved once or denied:
+          {canAlwaysAllow(item) ? (
+            <Button
+              disabled={busy}
+              title={t('approval.always.title')}
+              onClick={() => void resolve('always')}
+            >
+              {t('approval.always')}
+            </Button>
+          ) : null}
+          {/* An agent's spend (an Image Flow run) is approved once or denied:
             no "Always Allow", no "Switch to Auto". */}
-        {canBypass(item) ? (
-          <Button
-            variant="ghost"
-            disabled={busy}
-            title={t('approval.bypass.title')}
-            onClick={() => void resolve('bypass')}
-          >
-            {t('approval.bypass')}
-          </Button>
-        ) : null}
+          {canBypass(item) ? (
+            <Button
+              variant="ghost"
+              disabled={busy}
+              title={t('approval.bypass.title')}
+              onClick={() => void resolve('bypass')}
+            >
+              {t('approval.bypass')}
+            </Button>
+          ) : null}
+        </div>
         {item.namespace !== 'plugin' && !reasonOpen ? (
           <Button
             variant="ghost"

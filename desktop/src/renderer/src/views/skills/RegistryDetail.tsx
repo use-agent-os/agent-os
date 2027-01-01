@@ -7,6 +7,7 @@ import {
   type InstallActionKind,
   type RegistryItem,
 } from '@/views/skills/logic'
+import { answerRow } from '@/lib/answer-press'
 import { Button } from '~/components/ui/button'
 import { t } from '~/i18n'
 import { desktopApi } from '~/lib/desktop-api'
@@ -85,7 +86,8 @@ export function RegistryDetail({
             </div>
           </div>
         </div>
-        <div className="sk-pane__actions">
+        {/* Install turns into "Install anyway" in its place (lib/answer-press.ts). */}
+        <div ref={answerRow} className="sk-pane__actions">
           <InstallButton action={action} busy={busy} onInstall={onInstall} />
         </div>
       </header>
