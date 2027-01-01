@@ -1,5 +1,5 @@
 import { Flame, Sparkles, TriangleAlert } from 'lucide-react'
-import { useEffect, useMemo, useState } from 'react'
+import { useMemo, useState } from 'react'
 import { toast } from 'sonner'
 import { answerRow } from '@/lib/answer-press'
 import { Button } from '~/components/ui/button'
@@ -18,6 +18,7 @@ import {
 } from '../logic'
 import { Sheet } from '../parts'
 import { CHAINS, type Balance, type Wallet } from '../types'
+import { useArmed } from '../use-armed'
 import {
   BURN_ADDRESS,
   composeBurnPrompt,
@@ -27,7 +28,6 @@ import {
   type BurnHolding,
 } from './desk-logic'
 
-const ARM_RESET_MS = 4000
 /** Above this, the sheet stops calling it dust and says sell it instead. */
 const WORTH_SELLING_USD = 1
 
@@ -82,20 +82,15 @@ export function BurnSheet({
     note: '',
   })
   const [touched, setTouched] = useState(false)
-  const [armed, setArmed] = useState(false)
   const send = useSend()
-
-  useEffect(() => {
-    if (!armed) return
-    const id = window.setTimeout(() => setArmed(false), ARM_RESET_MS)
-    return () => window.clearTimeout(id)
-  }, [armed])
 
   const walletRow =
     wallets.find((w) => sameAddress(w.address, form.wallet)) ??
     wallets.find((w) => w.primary) ??
     wallets[0] ??
     null
+  // What is confirmed must be what was read.
+  const [armed, setArmed] = useArmed(JSON.stringify([walletRow?.address, form]))
 
   // The junk is the point: this is the one balance read in the desk that
   // asks for hidden rows too.

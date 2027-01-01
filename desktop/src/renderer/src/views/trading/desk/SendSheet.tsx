@@ -1,5 +1,5 @@
 import { ChevronDown, SendHorizontal, Sparkles, TriangleAlert } from 'lucide-react'
-import { useEffect, useMemo, useState } from 'react'
+import { useMemo, useState } from 'react'
 import { toast } from 'sonner'
 import { answerRow } from '@/lib/answer-press'
 import { Button } from '~/components/ui/button'
@@ -22,6 +22,7 @@ import {
 } from '../logic'
 import { Sheet } from '../parts'
 import { CHAINS, type Balance, type Wallet } from '../types'
+import { useArmed } from '../use-armed'
 import {
   composeSendPrompt,
   parseRecipientLines,
@@ -30,8 +31,6 @@ import {
   type SendForm,
   type SendRecipientForm,
 } from './desk-logic'
-
-const ARM_RESET_MS = 4000
 
 function linesOf(rows: readonly SendRecipientForm[]): string {
   return rows.map((r) => (r.amount ? `${r.address}=${r.amount}` : r.address)).join('\n')
@@ -99,14 +98,7 @@ export function SendSheet({
   const [text, setText] = useState('')
   const [touched, setTouched] = useState(false)
   const [showPrompt, setShowPrompt] = useState(false)
-  const [armed, setArmed] = useState(false)
   const send = useSend()
-
-  useEffect(() => {
-    if (!armed) return
-    const id = window.setTimeout(() => setArmed(false), ARM_RESET_MS)
-    return () => window.clearTimeout(id)
-  }, [armed])
 
   const patch = (p: Partial<SendForm>) => {
     setTouched(true)
@@ -130,6 +122,8 @@ export function SendSheet({
     wallets.find((w) => w.primary) ??
     wallets[0] ??
     null
+  // What is confirmed must be what was read.
+  const [armed, setArmed] = useArmed(JSON.stringify([walletRow?.address, form]))
 
   // What the paying wallet holds of the typed token, for a balance line and
   // an "insufficient" hint before the engine has to say so.
