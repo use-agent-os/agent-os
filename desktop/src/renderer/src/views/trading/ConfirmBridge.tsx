@@ -106,6 +106,9 @@ export function ConfirmBridge({
 
   function send() {
     if (!stood()) return
+    // The engine is held to the numbers the person read. They go back as they came, in its
+    // own units: worked out from the text on screen they could be a unit too high.
+    const { minOutRaw, expectedOutRaw } = quote
     bridge.mutate(
       {
         chainId: quote.originChainId,
@@ -113,6 +116,8 @@ export function ConfirmBridge({
         token: tokenIn.address,
         amount,
         wallet: wallet.address,
+        ...(minOutRaw ? { minOutRaw } : {}),
+        ...(expectedOutRaw ? { expectedOutRaw } : {}),
         // Names the bridge in the Touch ID sheet (Settings › Security); never sent.
         touchId: {
           what: `${amount} ${tokenIn.symbol} → ${tokenOut.symbol}`,

@@ -75,6 +75,8 @@ describe.each(['swap', 'bridge'])('Confirm %s', (kind) => {
             originChainId: 8453,
             destinationChainId: 4663,
             expectedOut: out,
+            expectedOutRaw: `${out}000000`,
+            minOutRaw: `${out}000000`,
             timeEstimateSeconds: 20,
           } as unknown as BridgeQuote
         }
@@ -244,6 +246,18 @@ describe.each(['swap', 'bridge'])('Confirm %s', (kind) => {
     await refused()
     lands('199')
     expect(confirm()).toBe(button)
+  })
+
+  it('sends the figures that were read, not those of a price that came since', async () => {
+    const hand = open()
+    lands('240')
+    hand.pause()
+    fireEvent.click(confirm())
+    await act(async () => {})
+    expect(rpcCall.mock.calls.at(-1)?.[1]).toMatchObject({
+      expectedOutRaw: '250000000',
+      minOutRaw: '250000000',
+    })
   })
 
   it('leaves a way on when no new price comes', () => {

@@ -93,6 +93,11 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
   it is there. The word you type for a large amount has to be typed again when the new
   price is worse. The sheet also closes when the primary wallet is changed elsewhere,
   and no longer goes on for the new one.
+- **macOS app: a bridge is held to the price you confirmed.** The app did not tell the
+  gateway which amount was on screen, so a bridge could go out at a worse price than the
+  one in the sheet. Now it sends the expected and the least amount along, as the web
+  console does and as a swap does. When the bridge can no longer keep to them, nothing is
+  sent, and the sheet shows the new price.
 - **macOS app: a double click on Buy now of a recurring buy buys once.** The button was
   enabled again as soon as the first answer was there, so when that came quickly the second
   click bought once more. This was so at the trading desk, above the composer and under
