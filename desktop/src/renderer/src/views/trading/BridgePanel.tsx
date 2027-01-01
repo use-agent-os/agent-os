@@ -159,6 +159,7 @@ export function BridgePanel({
   }
 
   const selectedWalletObj = wallets.find((w) => sameAddress(w.address, wallet)) ?? null
+  // The ledger may spell an address in another way than the table of routes.
   const about = JSON.stringify(params).toLowerCase()
   const gone = !fresh || confirm?.about !== about
   function review() {

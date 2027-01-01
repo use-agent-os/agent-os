@@ -270,7 +270,7 @@ export function SwapPanel({
   }
 
   const selectedWalletObj = wallets.find((w) => sameAddress(w.address, wallet)) ?? null
-  const about = JSON.stringify(params).toLowerCase()
+  const about = JSON.stringify(params)
   const gone = !fresh || confirm?.about !== about
   function review() {
     if (!fresh || !selectedWalletObj || !tokenIn || !tokenOut || !parsed) return

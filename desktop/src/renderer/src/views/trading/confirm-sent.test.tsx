@@ -78,12 +78,12 @@ describe.each(['swap', 'bridge'])('a %s on its way', (kind) => {
       )
     }
     const hand = pressClock()
-    const { rerender } = renderDesk(ticket(WALLET.address))
+    const { rerender, client } = renderDesk(ticket(WALLET.address))
     fireEvent.change(screen.getByLabelText('Amount'), { target: { value: '0.1' } })
     await waitFor(() => expect(review()).toBeEnabled())
     fireEvent.click(review())
     hand.pause()
-    return { hand, pays: (w = [WALLET, SECOND]) => rerender(ticket(SECOND.address, w)) }
+    return { hand, client, pays: (w = [WALLET, SECOND]) => rerender(ticket(SECOND.address, w)) }
   }
   const order = { orderId: 'o9', status: 'submitted' }
   const filled = () =>
@@ -183,6 +183,21 @@ describe.each(['swap', 'bridge'])('a %s on its way', (kind) => {
     hand.pause()
     expectStays()
     expect(screen.queryByTestId('confirm-refresh')).toBeNull()
+  })
+
+  it('stays when the ledger spells an address in another way', async () => {
+    const { client } = await open()
+    const usual = rpcCall.getMockImplementation()!
+    const token = { ...ETH, address: ETH.address.replace('x', 'X') }
+    rpcCall.mockImplementation((method, params) =>
+      method === 'wallet.balances'
+        ? Promise.resolve({ balances: [{ chainId: 8453, token, raw: '1', amount: '1' }] })
+        : usual(method, params),
+    )
+    await act(() => client.invalidateQueries({ queryKey: ['trading', 'balances'] }))
+    // The ticket has it: Max is there now.
+    await screen.findByRole('button', { name: 'Max', hidden: true })
+    expect(sheet()).toHaveTextContent('250.12')
   })
 
   it('closes at once when nothing was sent, and does not come back', async () => {
