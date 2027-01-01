@@ -88,7 +88,7 @@ import { Input } from '@/web/components/ui/input'
 import { SectionHeader } from '@/web/components/ui/section-header'
 import { EmptyState, ErrorState, LoadingRegion, Skeleton } from '@/web/components/ui/states'
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/web/components/ui/tabs'
-import { useGlide } from '@/web/components/ui/use-glide'
+import { Mark, Marks } from '@/web/motion/Mark'
 import { useDisplayedConnection } from '@/web/shell/use-displayed-connection'
 import { SecretInput, useRegisterFields, useReveal } from '../fields'
 import { Notice, SectionActions, SettingsCard } from '../ui'
@@ -182,25 +182,44 @@ function AvailabilityChip({ skill }: { skill: RawSkill }) {
   )
 }
 
-/** A row of filter chips (aria-pressed buttons) with one gliding pill on the chosen one. */
+/** A row of filter chips with one mark that glides to the chosen one. */
 function FilterChips({ label, children }: { label: string; children: React.ReactNode }) {
-  const track = useGlide<HTMLDivElement>()
   return (
-    <div
-      ref={track}
-      role="group"
-      aria-label={label}
-      className="glide-track flex flex-wrap gap-1 [--glide-bg:var(--surface-3)] [--glide-radius:8px]"
-    >
-      {children}
-    </div>
+    <Marks>
+      <div
+        role="group"
+        aria-label={label}
+        className="flex flex-wrap gap-1 [--mark:var(--surface-3)]"
+      >
+        {children}
+      </div>
+    </Marks>
   )
 }
 
-function chipClass(active: boolean) {
-  return cn(
-    'gap-1.5 text-text-muted hover:text-text aria-pressed:text-text',
-    active && 'font-medium',
+function FilterChip({
+  active,
+  onClick,
+  children,
+}: {
+  active: boolean
+  onClick: () => void
+  children: React.ReactNode
+}) {
+  return (
+    <Button
+      size="sm"
+      variant="ghost"
+      className={cn(
+        'relative gap-1.5 text-text-muted hover:text-text aria-pressed:text-text',
+        active && 'font-medium',
+      )}
+      aria-pressed={active}
+      onClick={onClick}
+    >
+      {active ? <Mark radius={8} /> : null}
+      {children}
+    </Button>
   )
 }
 
@@ -564,17 +583,10 @@ function InstalledPanel({
           {filters
             .filter((f) => f.key !== 'disabled' || f.count > 0 || status === 'disabled')
             .map((f) => (
-              <Button
-                key={f.key}
-                size="sm"
-                variant="ghost"
-                className={chipClass(status === f.key)}
-                aria-pressed={status === f.key}
-                onClick={() => setStatus(f.key)}
-              >
+              <FilterChip key={f.key} active={status === f.key} onClick={() => setStatus(f.key)}>
                 {f.label}
                 <Count n={f.count} />
-              </Button>
+              </FilterChip>
             ))}
         </FilterChips>
       </div>
@@ -1065,17 +1077,10 @@ function CatalogPanel({
       {chips.length ? (
         <FilterChips label={t('webSetCapabilities.skillsCategories')}>
           {chips.map((c) => (
-            <Button
-              key={c.cat}
-              size="sm"
-              variant="ghost"
-              className={chipClass(c.active)}
-              aria-pressed={c.active}
-              onClick={() => setCategory(c.cat)}
-            >
+            <FilterChip key={c.cat} active={c.active} onClick={() => setCategory(c.cat)}>
               {c.label}
               <Count n={c.count} />
-            </Button>
+            </FilterChip>
           ))}
         </FilterChips>
       ) : null}

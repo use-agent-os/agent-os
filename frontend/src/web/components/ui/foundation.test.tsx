@@ -64,13 +64,16 @@ describe('SegmentedControl', () => {
     const user = userEvent.setup()
     render(<Choice kind="radio" />)
     const group = screen.getByRole('radiogroup', { name: 'Range' })
-    expect(group).toHaveClass('glide-track')
+    expect(group.querySelectorAll('.menu-mark')).toHaveLength(1)
     expect(group).toHaveAttribute('data-segmented')
     await user.click(screen.getByRole('radio', { name: 'Week' }))
     expect(screen.getByRole('radio', { name: 'Week' })).toBeChecked()
     const label = screen.getByRole('radio', { name: 'Week' }).closest('label')!
     expect(label).toHaveAttribute('data-active', 'true')
     expect(label.className).toMatch(/forced-colors:bg-\[Highlight\]/)
+    expect([...group.querySelectorAll('.menu-mark')].map((mark) => mark.parentElement)).toEqual([
+      label,
+    ])
   })
 
   it('renders aria-pressed buttons as a toggle group', async () => {

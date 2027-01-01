@@ -170,16 +170,22 @@ describe('workspace panel', () => {
         .getAllByRole('tab')
         .map((t) => t.textContent)
     await waitFor(() => expect(within(tablist).getByRole('tab', { name: 'Browser' })).toHaveFocus())
+    /** The one mark is in the open tab. */
+    const marked = () =>
+      [...tablist.querySelectorAll('.menu-mark')].map((mark) => mark.parentElement?.textContent)
+    expect(marked()).toEqual(['Browser'])
     await user.keyboard('{ArrowLeft}')
     expect(within(tablist).getByRole('tab', { name: 'Files' })).toHaveAttribute(
       'aria-selected',
       'true',
     )
+    expect(marked()).toEqual(['Files'])
     await user.keyboard('{Control>}{Shift>}{ArrowRight}{/Shift}{/Control}')
     expect(tabNames()).toEqual(['Browser', 'Files'])
     expect(within(panel()).getByRole('status')).toHaveTextContent('Files moved to position 2 of 2')
     await user.keyboard('{Delete}')
     expect(tabNames()).toEqual(['Browser'])
+    expect(marked()).toEqual(['Browser'])
   })
 
   it('remembers the session layout across a reload, and a new session starts closed', async () => {

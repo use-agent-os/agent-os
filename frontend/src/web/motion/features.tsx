@@ -3,11 +3,12 @@
 // imports may import this library: its smallest part is larger than what the entry
 // has left.
 import { animate } from 'motion/mini'
-import { domMax, MotionGlobalConfig, type FeatureBundle } from 'motion/react'
+import { domMax, MotionConfig, MotionGlobalConfig, type FeatureBundle } from 'motion/react'
 import * as m from 'motion/react-m'
+import { memo, useCallback, useRef } from 'react'
 import { Motion } from './Motion'
-import type { MarkProps } from './Mark'
-import { ENTRANCES, GLIDE } from './presets'
+import type { Pace } from './Mark'
+import { ENTRANCES, GLIDE, LED } from './presets'
 
 export const features: FeatureBundle = domMax
 
@@ -31,11 +32,40 @@ export function play(el: HTMLElement, what: keyof typeof ENTRANCES): void {
   })
 }
 
-/** The mark that glides (Mark.tsx). */
-export function MovingMark({ of, className }: MarkProps) {
+/**
+ * The mark that glides (Mark.tsx). Drawn once and never again while its item is the
+ * current one: the library measures what is drawn again, and the mark would glide after
+ * a label that grew instead of standing on it.
+ */
+export const MovingMark = memo(function MovingMark(props: {
+  id: string
+  className: string
+  radius?: number
+  pace: Exclude<Pace, 'still'>
+}) {
+  const menu = useRef<Element | null>(null)
+  // Where a point is in the menu, not on the screen. The library measures the last mark
+  // as it goes and the new one when it is there, and a page can scroll in between: one
+  // that is shorter with the other tab does. The menu outlives the mark, so it is kept.
+  const inMenu = useCallback(({ x, y }: { x: number; y: number }) => {
+    const box = menu.current?.getBoundingClientRect()
+    if (!menu.current || !box) return { x, y }
+    return { x: x - box.left + menu.current.scrollLeft, y: y - box.top + menu.current.scrollTop }
+  }, [])
   return (
     <Motion>
-      <m.span aria-hidden className={className} layoutId={of} transition={{ layout: GLIDE }} />
+      <MotionConfig transformPagePoint={inMenu}>
+        <m.span
+          ref={(el) => {
+            if (el) menu.current = el.closest('[data-marks]')
+          }}
+          aria-hidden
+          className={props.className}
+          style={{ borderRadius: props.radius }}
+          layoutId={props.id}
+          transition={{ layout: props.pace === 'quick' ? LED : GLIDE }}
+        />
+      </MotionConfig>
     </Motion>
   )
-}
+})

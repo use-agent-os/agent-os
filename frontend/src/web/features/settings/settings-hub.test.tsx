@@ -93,9 +93,17 @@ describe('settings hub', () => {
       'aria-current',
       'page',
     )
+    // One mark, in that link, whichever group it is in.
+    const marked = () =>
+      [...nav.querySelectorAll('.menu-mark')].map((mark) => mark.closest('a')?.textContent)
+    expect(marked()).toEqual(['Environment & secrets'])
     expect(
       await screen.findByRole('heading', { level: 1, name: 'Environment & secrets' }),
     ).toBeInTheDocument()
+    await userEvent.setup().click(within(nav).getByRole('link', { name: 'Skills' }))
+    expect(marked()).toEqual(['Skills'])
+    await userEvent.setup().click(screen.getByRole('link', { name: 'All settings' }))
+    expect(marked()).toEqual([])
   })
 
   it('on phones shows one section at a time with a way back (the list squeezed it to 0 px)', async () => {
