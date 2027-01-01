@@ -49,6 +49,9 @@ SCHEMA_VERSION = "v2"
 META_KEY = "memory_index_meta_v1"
 VECTOR_NORMALIZATION_META_KEY = "memory_vector_normalization_v1"
 VECTOR_NORMALIZATION_META_VALUE = "l2"
+#: How the keyword index splits CJK text. A new value splits stored rows again once.
+FTS_SEGMENTATION_META_KEY = "memory_fts_segmentation_v1"
+FTS_SEGMENTATION_META_VALUE = "every_word"
 
 # schema_version carried on every memory table so future shape changes
 # route through a yoyo migration rather than an in-product ALTER TABLE.
@@ -231,6 +234,7 @@ class LongTermMemoryStore:
         await self._probe_vec_extension()
         self._fts_available = True  # FTS5 is always available in standard SQLite
         await self._check_meta_and_reindex()
+        await self._ensure_fts_segmentation()
 
     def consume_embedding_usage(self) -> dict[str, Any]:
         """Return and reset embedding audit counters since the previous call."""
@@ -409,6 +413,47 @@ class LongTermMemoryStore:
             (VECTOR_NORMALIZATION_META_KEY, VECTOR_NORMALIZATION_META_VALUE),
         )
         await self._db.commit()
+
+    async def _ensure_fts_segmentation(self) -> None:
+        """Split the stored CJK rows of the keyword index again, once.
+
+        From the text in ``chunks``: no file is read and nothing is embedded.
+        """
+        assert self._db is not None
+
+        async with self._db.execute(
+            "SELECT value FROM meta WHERE key = ?", (FTS_SEGMENTATION_META_KEY,)
+        ) as cur:
+            row = await cur.fetchone()
+        if row and row[0] == FTS_SEGMENTATION_META_VALUE:
+            return
+
+        async with self._db.execute(
+            "SELECT f.rowid, c.text FROM chunks_fts f JOIN chunks c ON c.id = f.id"
+        ) as cur:
+            rows = await cur.fetchall()
+
+        def _split() -> list[tuple[str, int]]:
+            return [
+                (_segment_for_fts(text, every_word=True), rowid)
+                for rowid, text in rows
+                if any(_is_cjk(ch) for ch in text)
+            ]
+
+        split = await asyncio.to_thread(_split)
+        try:
+            await self._db.executemany("UPDATE chunks_fts SET text = ? WHERE rowid = ?", split)
+            await self._db.execute(
+                "INSERT OR REPLACE INTO meta (key, value) VALUES (?, ?)",
+                (FTS_SEGMENTATION_META_KEY, FTS_SEGMENTATION_META_VALUE),
+            )
+            await self._db.commit()
+        except Exception as exc:  # noqa: BLE001 - search works as before; the next start retries
+            await self._db.rollback()
+            logger.warning("memory_fts_segmentation_failed", error=str(exc))
+            return
+        if split:
+            logger.info("memory_fts_segmentation_updated", chunks=len(split))
 
     async def _ensure_schema(self) -> None:
         assert self._db is not None
@@ -802,7 +847,7 @@ class LongTermMemoryStore:
                     "INSERT INTO chunks_fts"
                     "(text, id, path, source, model, start_line, end_line)"
                     " VALUES (?, ?, ?, ?, ?, ?, ?)",
-                    (_segment_for_fts(txt), cid, p, src, mdl, sl, el),
+                    (_segment_for_fts(txt, every_word=True), cid, p, src, mdl, sl, el),
                 )
                 # Vec insert
                 if self._vec_available and stored_emb:
@@ -1315,14 +1360,24 @@ def _fallback_segment_for_fts(text: str) -> str:
     return re.sub(r"\s+", " ", segmented).strip()
 
 
-def _segment_for_fts(text: str) -> str:
-    """Segment CJK text with jieba for FTS5 indexing. Non-CJK text passes through."""
+def _segment_for_fts(text: str, *, every_word: bool = False) -> str:
+    """Segment CJK text with jieba for FTS5. Non-CJK text passes through.
+
+    *every_word*, for the text that is indexed, adds the shorter words inside a
+    long one: jieba keeps ``北京大学`` whole, and FTS5 matches whole tokens, so a
+    search for ``北京`` did not find it. A query names the word it wants.
+    """
     if not any(_is_cjk(ch) for ch in text):
         return text
     jieba = _load_jieba()
     if jieba is None:
         return _fallback_segment_for_fts(text)
-    return " ".join(jieba.cut(text))
+    words: list[str] = []
+    for word in jieba.cut(text):
+        if every_word and len(word) > 2 and any(_is_cjk(ch) for ch in word):
+            words.extend(part for part in jieba.cut_for_search(word) if part != word)
+        words.append(word)
+    return " ".join(words)
 
 
 # Any Unicode letter or digit, minus ``_``. The FTS5 table is ``tokenize='unicode61'``,
