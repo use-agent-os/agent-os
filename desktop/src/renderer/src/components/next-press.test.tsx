@@ -470,7 +470,19 @@ describe('Buy now of a recurring buy, enabled again when the answer is there', (
     expect(granted).toEqual(['a buy', 'a buy'])
   })
 
-  it('leaves the next Tab where it would go', async () => {
+  it('buys once however often it is pressed without a pause', () => {
+    const hand = pressClock()
+    show(<Buy />)
+    hand.pause()
+    for (let i = 0; i < 5; i++) {
+      fireEvent.click(first('Buy now'))
+      act(() => arrive())
+      hand.pass(300)
+    }
+    expect(granted).toEqual(['a buy'])
+  })
+
+  it('leaves the next Tab where it would go', () => {
     const hand = pressClock()
     show(<Buy />)
     hand.pause()
