@@ -75,12 +75,10 @@ class TestGatewayConnectionsCarryTheToken:
         _assert_authenticated(connections)
 
     def test_sessions_cmd(self, connections: list[dict[str, Any]]) -> None:
-        import asyncio
-
         async def _action(client: Any) -> dict[str, Any]:
             return await client.call("sessions.list", {})
 
-        asyncio.run(sessions_cmd._with_client(_action))
+        sessions_cmd.run_gateway_sync(_action)
 
         _assert_authenticated(connections)
 

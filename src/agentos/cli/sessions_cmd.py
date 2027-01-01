@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import asyncio
 import json
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -12,20 +11,12 @@ import typer
 from rich.table import Table
 
 from agentos.cli.chat.session_state import messages_to_markdown
-from agentos.cli.gateway_rpc import (
-    confirm_or_exit,
-    default_gateway_token,
-    default_gateway_url,
-    run_gateway_sync,
-)
-from agentos.cli.output import print_json
-from agentos.cli.ui import ACCENT, ACCENT_HEADER, console, error_panel, markup_escape
+from agentos.cli.gateway_rpc import confirm_or_exit, run_gateway_sync
+from agentos.cli.output import emit_error, print_json
+from agentos.cli.ui import ACCENT, ACCENT_HEADER, console, markup_escape
 from agentos.session.manager import _safe_archive_part
 
 app = typer.Typer(help="Manage chat sessions.")
-
-_CLIENT_UNAVAILABLE = object()
-_ACTION_FAILED = object()
 
 # Rows pulled before any client-side filter runs.
 _FILTER_FETCH_LIMIT = 500
@@ -201,23 +192,6 @@ def _filter_sessions(
     return filtered
 
 
-async def _with_client(action):
-    from agentos.cli.gateway_client import GatewayClient, GatewayRPCError
-
-    client = GatewayClient()
-    try:
-        await client.connect(default_gateway_url(), token=default_gateway_token())
-        return await action(client)
-    except SystemExit as exc:
-        console.print(f"[dim]{exc}[/dim]")
-        return _CLIENT_UNAVAILABLE
-    except GatewayRPCError as exc:
-        console.print(error_panel(str(exc)))
-        return _ACTION_FAILED
-    finally:
-        await client.close()
-
-
 @app.command("list")
 def sessions_list(
     limit: int = typer.Option(50, "--limit", "-n", help="Maximum rows"),
@@ -333,12 +307,7 @@ def sessions_resume(session_id: str = typer.Argument(..., help="Session ID to re
     async def _run(client):
         return await client.resolve_session(session_id)
 
-    result = asyncio.run(_with_client(_run))
-    if result is _CLIENT_UNAVAILABLE:
-        console.print(f"[dim]Session {session_id!r} requires a running gateway.[/dim]")
-        return
-    if result is _ACTION_FAILED:
-        return
+    result = run_gateway_sync(_run)
     run_chat(session_id=_resolved_key(result, session_id))
 
 
@@ -456,13 +425,10 @@ def sessions_delete(
         key = _resolved_key(resolved, session_id)
         return await client.delete_sessions([key])
 
-    result = asyncio.run(_with_client(_run))
-    if result is _CLIENT_UNAVAILABLE:
-        console.print("[dim]Session deletion requires a running gateway.[/dim]")
-        return
-    if result is _ACTION_FAILED:
-        return
+    result = run_gateway_sync(_run)
     console.print_json(data=result)
+    if result.get("errors"):
+        raise typer.Exit(1)
 
 
 @app.command("export")
@@ -487,18 +453,10 @@ def sessions_export(
         history = await client.session_history(key, limit=1000)
         return {"resolved": resolved, "preview": preview, "history": history}
 
-    result: dict[str, Any] | None = asyncio.run(_with_client(_run))
-    if result is _CLIENT_UNAVAILABLE:
-        console.print("[dim]Session export requires a running gateway.[/dim]")
-        return
-    if result is _ACTION_FAILED:
-        return
-    if result is None:
-        console.print("[red]Session export returned no data.[/red]")
-        return
+    result: dict[str, Any] = run_gateway_sync(_run)
     target = output or Path(f"{_safe_archive_part(session_id)}.{format}")
     if format == "json":
-        target.write_text(json.dumps(result, ensure_ascii=False, indent=2), encoding="utf-8")
+        body = json.dumps(result, ensure_ascii=False, indent=2)
     else:
         resolved = result.get("resolved", {})
         key = _resolved_key(resolved, session_id)
@@ -515,5 +473,9 @@ def sessions_export(
             f"- Updated: {resolved.get('updated_at', '')}\n\n"
             f"{transcript}"
         )
+    try:
         target.write_text(body, encoding="utf-8")
+    except OSError as exc:
+        emit_error(f"Could not write {target}: {exc.strerror or exc}")
+        raise typer.Exit(1) from exc
     console.print(f"[green]Exported:[/green] {target}")
