@@ -588,6 +588,8 @@
     .gh-ticket-row {
       gap: 0.5rem;
     }
+  }
+  @container gh-page (max-width: 18rem) {
     .gh-needs {
       padding-inline: 0.75rem;
     }

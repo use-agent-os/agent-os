@@ -476,11 +476,6 @@
       display: none;
     }
   }
-  @media (max-width: 639px) {
-    .am-row {
-      padding-inline: 1rem;
-    }
-  }
 
   /* ---- Zero state -------------------------------------------------------- */
 
