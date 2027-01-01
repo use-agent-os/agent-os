@@ -16,6 +16,9 @@ gives up (``dead``). One 30 s tick in the gateway handles it:
   socket/polling transport), ``disconnected``, ``stuck`` and ``start_failed``
   channels are restarted, at most once per
   :attr:`~ChannelHealthPolicy.restart_cooldown_sweeps` sweeps each.
+  A ``disconnected`` channel whose adapter is still ``reconnecting`` by itself
+  (Telegram polling) is left to it until it is as quiet as a stale socket: a
+  restart needs the same network, and takes the channel down when it fails.
   ``terminal`` (bad credentials) and ``blocked`` channels are never restarted
   automatically.
 * **Failed restarts.** A restart whose start raises (the network is not back
@@ -169,17 +172,19 @@ def _outcome(raw: Any) -> str:
 def classify(status: dict[str, Any], *, now: float, policy: ChannelHealthPolicy) -> str:
     """The sweep's view of one channel: the manager's state, plus ``stale-socket``."""
     state = str(status.get("state") or "stopped")
-    if state != "connected":
-        return state
+    if state == "connected" and _is_stale(status, now=now, policy=policy):
+        return "stale-socket"
+    return state
+
+
+def _is_stale(status: dict[str, Any], *, now: float, policy: ChannelHealthPolicy) -> bool:
     if status.get("transport") in _PASSIVE_TRANSPORTS:
-        return state
+        return False
     last_activity = max(
         float(status.get("last_event_at") or 0.0),
         float(status.get("started_at") or 0.0),
     )
-    if last_activity and now - last_activity > policy.stale_after_s:
-        return "stale-socket"
-    return state
+    return bool(last_activity) and now - last_activity > policy.stale_after_s
 
 
 class GatewayMaintenance:
@@ -321,6 +326,13 @@ class GatewayMaintenance:
             state = classify(status, now=now, policy=self.policy)
             report.states[name] = state
             if state not in RESTARTABLE_STATES:
+                continue
+            if (
+                state == "disconnected"
+                and status.get("reconnecting")
+                and not _is_stale(status, now=now, policy=self.policy)
+            ):
+                report.skipped[name] = "reconnecting"
                 continue
             if safe_mode:
                 report.skipped[name] = "safe_mode"

@@ -19,7 +19,7 @@ import json
 import os
 import stat
 import uuid
-from collections.abc import Mapping, Sequence
+from collections.abc import Awaitable, Callable, Mapping, Sequence
 from pathlib import Path
 from typing import Any
 
@@ -37,10 +37,11 @@ from agentos.acp.policy import (
 )
 from agentos.acp.registry import get_harness, normalize_agent_id
 from agentos.acp.types import AcpAgentNotAllowedError, AcpError
+from agentos.display_text import quoted
 from agentos.gateway.acp_wiring import acp_config_of, acp_state_dir
 from agentos.gateway.approval_custody import note_child_requester
 from agentos.gateway.routing import PARENT_COLLECTS_METADATA_KEY
-from agentos.paths import media_root_from_config
+from agentos.paths import gateway_state_dir, media_root_from_config
 from agentos.permission_modes import Verdict, public_mode_name
 from agentos.session.attempts import ATTEMPT_ORIGIN_KEY
 from agentos.session.keys import build_acp_session_key, is_acp_key, parse_agent_id
@@ -667,9 +668,10 @@ async def _prepare_worktree(
                         "shared_dirs": ", ".join(config.shared_dirs) or "-",
                     },
                     warning=(
-                        f"This command comes from the repository, not from the agent: the "
-                        f"setup command in {main}/.agentos/worktree.toml, run in a "
-                        f"new worktree of {info.base_ref} ({base_commit[:12]})"
+                        "This command comes from the repository, not from the agent. It runs in "
+                        f"a new worktree at commit {base_commit[:12]}. It is the setup command in "
+                        f"{_quoted_path(main / '.agentos' / 'worktree.toml')}, and the worktree "
+                        f"was made from {quoted(info.base_ref)}"
                         + _setup_inputs_note(config, main)
                         + ". Approve it only if you trust this repository at that commit "
                         "and those files."
@@ -715,18 +717,28 @@ async def _prepare_worktree(
     return None
 
 
+#: The longest path Linux opens, so a real one stands on the setup card whole.
+_PATH_CHARS = 4096
+
+
+def _quoted_path(path: Path) -> str:
+    """*path* for the setup card: an agent can have chosen a directory's name in it."""
+    return quoted(path.as_posix(), _PATH_CHARS)
+
+
 def _setup_inputs_note(config: Any, main: Path) -> str:
     """What else the setup command reads from the main checkout, for its card."""
     parts = []
     if config.include:
         parts.append(
-            f"; it runs with these ignored files copied in from {main} (bound to this "
-            f"approval by content): {', '.join(config.include)}"
+            f"; it runs with these ignored files copied in from {_quoted_path(main)} "
+            "(bound to this approval by content): "
+            f"{', '.join(quoted(name, _PATH_CHARS) for name in config.include)}"
         )
     if config.shared_dirs:
         parts.append(
-            f"; these directories are linked to {main}'s own, as they are when it runs: "
-            f"{', '.join(config.shared_dirs)}"
+            f"; these directories are linked to those in {_quoted_path(main)}, as they are "
+            f"when it runs: {', '.join(quoted(name, _PATH_CHARS) for name in config.shared_dirs)}"
         )
     return "".join(parts)
 
@@ -746,7 +758,8 @@ def _snapshot_image(path: Path, raw: str) -> bytes | None:
     Read here, right after the checks, and carried to the harness turn as a
     snapshot file (:func:`stage_spawn_attachments`): the turn never opens the
     path again, so a file swapped in later is not what the harness gets. A
-    link, FIFO or device at *path* is refused, never followed or waited on; an
+    link, FIFO or device at *path* is refused, never followed or waited on, and
+    so is a link that replaced a directory on the way there; an
     image over the inline cap is not read at all and goes as a file link.
     """
     from agentos.acp.attachments import MAX_INLINE_IMAGE_BYTES, read_regular_file
@@ -759,7 +772,7 @@ def _snapshot_image(path: Path, raw: str) -> bytes | None:
         raise ToolError(f"attachments: {raw} is not a regular file and cannot be attached")
     if info.st_size > MAX_INLINE_IMAGE_BYTES:
         return None
-    payload = read_regular_file(path, MAX_INLINE_IMAGE_BYTES)
+    payload = read_regular_file(path, MAX_INLINE_IMAGE_BYTES, checked=True)
     if payload is None:
         raise ToolError(f"attachments: {raw} changed while it was read; attach it again")
     return payload
@@ -779,7 +792,7 @@ def _attachment_from_path(raw: str) -> dict[str, Any]:
 
     if not isinstance(raw, str) or not raw.strip():
         raise ToolError("attachments entries must be non-empty file paths")
-    path = filesystem._resolve_path(raw.strip())
+    path = filesystem._resolve_path(raw.strip()).resolve()
     marker, _action, verdict = filesystem._protected_path(path)
     if marker is not None and verdict is not Verdict.ALLOW:
         raise ToolError(f"attachments: {raw} is a protected path and cannot be attached")
@@ -860,7 +873,7 @@ def spawn_attachments(
 
 
 def stage_spawn_attachments(
-    items: list[dict[str, Any]], media_root: Path, session_id: str | None
+    items: list[dict[str, Any]], media_root: Path, session_id: str | None, state_dir: Path
 ) -> list[dict[str, Any]]:
     """*items* with every byte payload moved to a snapshot file.
 
@@ -873,8 +886,14 @@ def stage_spawn_attachments(
     import base64
     import binascii
 
-    from agentos.acp.attachments import SNAPSHOT_KEY, SnapshotsFullError, write_snapshot
+    from agentos.acp.attachments import (
+        SNAPSHOT_KEY,
+        SnapshotsFullError,
+        snapshot_owner,
+        write_snapshot,
+    )
 
+    owner = snapshot_owner(state_dir)
     out: list[dict[str, Any]] = []
     try:
         for att in items:
@@ -889,7 +908,7 @@ def stage_spawn_attachments(
                     if isinstance(data, (bytes, bytearray))
                     else base64.b64decode(data, validate=True)
                 )
-                snapshot = write_snapshot(media_root, session_id, payload)
+                snapshot = write_snapshot(media_root, session_id, payload, owner=owner)
             except SnapshotsFullError:
                 log.warning("acp.spawn.attachment_snapshots_full", name=name)
                 out.append({"type": "text", "text": f"[attachment not sent: {name}]"})
@@ -909,7 +928,12 @@ def stage_spawn_attachments(
 
 
 async def _stage_off_loop(
-    items: list[dict[str, Any]], media_root: Path, session_id: str | None
+    items: list[dict[str, Any]],
+    media_root: Path,
+    session_id: str | None,
+    state_dir: Path,
+    *,
+    session_exists: Callable[[], Awaitable[bool]],
 ) -> list[dict[str, Any]]:
     """:func:`stage_spawn_attachments` in a worker thread, cancel-safe.
 
@@ -918,13 +942,44 @@ async def _stage_off_loop(
     finishes, since no queued turn will ever read them.
     """
     staging = asyncio.ensure_future(
-        asyncio.to_thread(stage_spawn_attachments, items, media_root, session_id)
+        _stage(items, media_root, session_id, state_dir, session_exists)
     )
     try:
         return await asyncio.shield(staging)
     except asyncio.CancelledError:
         staging.add_done_callback(_discard_unqueued)
         raise
+
+
+async def _stage(
+    items: list[dict[str, Any]],
+    media_root: Path,
+    session_id: str | None,
+    state_dir: Path,
+    session_exists: Callable[[], Awaitable[bool]],
+) -> list[dict[str, Any]]:
+    """The staged items, unless the session was removed meanwhile: then nothing is left."""
+    from agentos.acp.attachments import remove_session_copies
+
+    staged = await asyncio.to_thread(
+        stage_spawn_attachments, items, media_root, session_id, state_dir
+    )
+    exists = False
+    try:
+        exists = await session_exists()
+        if not exists:
+            # Its removal came before the folder was made.
+            await asyncio.to_thread(remove_session_copies, media_root, session_id)
+    finally:
+        if not exists:
+            await asyncio.to_thread(discard_snapshots, staged)
+    if exists:
+        return staged
+    # Without the session's row the turn would go to the agent's own model, not
+    # to the harness.
+    raise ToolError(
+        "the new session was removed while its attachments were being copied; nothing was started"
+    )
 
 
 def _discard_unqueued(staging: asyncio.Future[list[dict[str, Any]]]) -> None:
@@ -1311,8 +1366,16 @@ async def spawn_acp_session(
         if child_session_id is None:
             child_row = await mgr.get_session(session_key)
             child_session_id = getattr(child_row, "session_id", None)
+
+        async def child_exists() -> bool:
+            return await mgr.get_session(session_key) is not None
+
         task_attachments = await _stage_off_loop(
-            task_attachments, media_root_from_config(gateway_config), child_session_id
+            task_attachments,
+            media_root_from_config(gateway_config),
+            child_session_id,
+            gateway_state_dir(gateway_config),
+            session_exists=child_exists,
         )
     message_id = getattr(entry, "message_id", None)
     # Never the session's cached route: a later turn must not inherit this sender.

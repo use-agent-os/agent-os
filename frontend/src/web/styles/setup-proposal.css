@@ -50,15 +50,17 @@
     flex-direction: column;
     gap: 0.5rem;
   }
+  /* The space between two is inside them, so that it closes with one (motion/Rows). */
   .sp-remembered-list {
-    margin: 0;
+    margin: 0 0 -0.5rem;
     padding: 0;
     list-style: none;
-    display: flex;
-    flex-direction: column;
-    gap: 0.5rem;
   }
   .sp-remembered-list > li {
+    display: flow-root;
+  }
+  .sp-remembered-one {
+    margin-bottom: 0.5rem;
     display: flex;
     align-items: center;
     gap: 0.75rem;
@@ -67,7 +69,7 @@
     border-radius: var(--radius-control);
     background: var(--surface-1);
   }
-  .sp-remembered-list > li[data-current] {
+  .sp-remembered-one[data-current] {
     border-color: color-mix(in oklab, var(--ok), transparent 55%);
   }
   .sp-this {
@@ -435,24 +437,39 @@
     align-items: center;
     border-color: color-mix(in oklab, var(--warn), transparent 55%);
   }
-  .sp-unlock {
+  .sp-unlock-step {
     display: flex;
     flex-direction: column;
     gap: 0.5rem;
-    padding: 0.625rem 0.75rem;
-    border: 1px solid var(--border);
-    border-radius: var(--radius-control);
-    background: var(--surface-inset);
   }
-  .sp-unlock-line {
-    display: flex;
-    align-items: center;
-    gap: 0.375rem;
+  .sp-unlock-step + .sp-unlock-step {
+    padding-top: 1.25rem;
+    border-top: 1px solid var(--border);
+  }
+  .sp-unlock-step > h3 {
     font-weight: 600;
   }
+  .sp-unlock-step > h3 + p {
+    margin-top: -0.25rem;
+    color: var(--text-muted);
+    font-size: var(--text-small);
+  }
+  .sp-unlock-command {
+    display: flex;
+    align-items: center;
+    gap: 0.5rem;
+    padding: 0.25rem 0.25rem 0.25rem 0.75rem;
+    border-radius: var(--radius-card);
+    background: var(--surface-2);
+  }
+  .sp-unlock-command > code {
+    min-width: 0;
+    flex: 1;
+    overflow-wrap: anywhere;
+  }
   .sp-unlock-error {
-    padding: 0.375rem 0.625rem;
-    border-radius: var(--radius-control);
+    padding: 0.625rem 0.75rem;
+    border-radius: var(--radius-card);
     background: color-mix(in oklab, var(--warn), transparent 88%);
     font-size: var(--text-small);
   }
@@ -492,15 +509,6 @@
 }
 
 @layer components {
-  .sp-unlock-bar {
-    border-bottom: 1px solid var(--color-border);
-    padding: 0.5rem 1rem;
-    background: var(--color-surface-1);
-  }
-  .sp-unlock-bar .sp-unlock {
-    max-width: 52rem;
-    margin-inline: auto;
-  }
   .sp-console-only {
     display: flex;
     gap: 0.5rem;

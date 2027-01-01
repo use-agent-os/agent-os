@@ -915,6 +915,33 @@ async def test_a_git_too_old_for_this_is_named(
     assert "needs git 2.26 or newer" in result.content
 
 
+@posix_programs
+@pytest.mark.parametrize("place", ["with git", "in the workspace", "another file"])
+async def test_the_settings_apples_git_brings_along(
+    ws: Path, place: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """It lists them under a scope of its own, ``unknown``, in every repository."""
+    _repo(ws / "repo")
+    tools = ws.parent / "bin"
+    tools.mkdir()
+    origin = {
+        "with git": ws.parent / "usr" / "share" / "git-core" / "gitconfig",
+        "in the workspace": ws / "usr" / "share" / "git-core" / "gitconfig",
+        "another file": ws.parent / "gitconfig",
+    }[place]
+    listed = rf"unknown\0file:{origin}\0init.defaultbranch\nmain\0"
+    (tools / "git").write_text(
+        f"#!/bin/sh\ncase \"$*\" in *--show-scope*) printf '{listed}';; esac\n"
+        f'exec {shutil.which("git")} "$@"\n'
+    )
+    (tools / "git").chmod(0o755)
+    monkeypatch.setenv("PATH", f"{tools}{os.pathsep}{os.environ['PATH']}")
+    result = await _caller(ws, confined=True)("git_status", workdir="repo")
+    refused = "settings cannot be understood" in result.content
+    assert refused == (place != "with git"), result.content
+    assert result.is_error == refused
+
+
 async def test_settings_git_cannot_read_are_named(ws: Path) -> None:
     repo = _repo(ws / "repo")
     (repo / ".git" / "config").write_text("[core\n", encoding="utf-8")
@@ -1014,7 +1041,9 @@ async def test_in_the_sandbox(ws: Path, monkeypatch: pytest.MonkeyPatch) -> None
     configure_runtime(SandboxSettings(sandbox=True, backend="noop"), workspace=ws)
 
     async def run(request: SandboxRequest, **_: object) -> SandboxResult:
-        assert request.argv[:3] == ("env", "GIT_NO_LAZY_FETCH=1", "git")
+        plain = request.argv[request.argv.index("env") :]
+        assert plain[:3] == ("env", "GIT_NO_LAZY_FETCH=1", "git")
+        assert request.argv == git_tools._with_limit(plain)
         done = subprocess.run(request.argv, cwd=request.cwd, capture_output=True)
         out = done.stdout.replace(os.fsencode(ws), b"/workspace")
         cap = request.output_cap or 500

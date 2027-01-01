@@ -7,7 +7,10 @@ endpoint") can then drive an AgentOS agent with the gateway token.
 
 * ``model`` names an **agent**, never a provider model: ``agentos`` is the
   default agent (``main``), ``agentos/<agent_id>`` any other. An unknown or
-  disabled agent is ``404 model_not_found``.
+  disabled agent is ``404 model_not_found``, and so is one the caller's API
+  key is not for (its ``agents`` list, :func:`reachable_agent_ids`).
+* An API key's ``rate_limit_per_minute`` caps the completion requests made
+  with it (``429`` with ``Retry-After``), on top of the limits below.
 * Session: the ``X-AgentOS-Session-Key`` header, which may name only a
   session this API keeps (``agent:<agent_id>:openai-...``, and if it exists,
   one this API created: :data:`API_SESSION_ORIGIN`), never the operator's
@@ -15,7 +18,10 @@ endpoint") can then drive an AgentOS agent with the gateway token.
   field, keyed into ``agent:<agent_id>:openai-user:<HMAC-SHA256 prefix>``
   with this gateway's own secret (:func:`user_hash_key`; the raw value is
   never part of a key, and a guess cannot be checked against it without the
-  secret); else a throwaway session deleted once the request ends.
+  secret); else a throwaway session deleted once the request ends. An API key
+  with ``own_sessions`` reaches only sessions marked as created with it, and
+  its ``user`` values are keyed apart from everyone else's
+  (:func:`may_continue_session`).
 * Provider model: the ``X-AgentOS-Model`` header names the provider model
   for this request's turn, ahead of the agent's own and the Pilot Router. It
   must be one the active provider (``llm.provider``) lists, the check
@@ -81,7 +87,15 @@ from starlette.responses import JSONResponse, Response
 from starlette.routing import Route
 from starlette.types import Receive, Scope, Send
 
-from agentos.gateway.config import GatewayConfig, chat_completions_auth_problem
+from agentos.gateway.api_keys import AGENT_ID_RE, admitted_api_key
+from agentos.gateway.auth import extract_http_token
+from agentos.gateway.auth_rate_limit import retry_after_seconds
+from agentos.gateway.config import (
+    GatewayApiKeyConfig,
+    GatewayConfig,
+    chat_completions_auth_problem,
+)
+from agentos.gateway.inbound_hooks import HookGuards
 from agentos.tools.authority import API_DENIED_TOOLS as API_DENIED_TOOLS
 from agentos.tools.types import CallerKind, ClientTools, ToolAuthority
 
@@ -136,16 +150,21 @@ STATELESS_TURN_AUTHORITY = replace(API_TURN_AUTHORITY, denied_tools=STATELESS_DE
 #: agent's namespace: ``agent:<agent_id>:openai-...``. A throwaway session is
 #: ``agent:<agent_id>:openai:<uuid>``, which a client never names.
 API_SESSION_PREFIX = "openai-"
+# What may follow it in the session header. No ``:``, so a name never reads as
+# another kind of session key; the one exception is the key this gateway made
+# for a ``user`` and echoed, which a client may send back.
+_SESSION_NAME = re.compile(r"[A-Za-z0-9._-]+|user:[0-9a-f]{32}")
 #: ``SessionNode.origin`` of a session this API created. The header may name
 #: an existing session only when it carries this mark, so a key that happens
 #: to match the prefix but was made elsewhere is still refused.
 API_SESSION_ORIGIN = {"kind": "openai"}
+#: Added to that mark: the name of the ``own_sessions`` key that created the session.
+SESSION_KEY_NAME = "api_key"
 
 #: The file under the gateway's state directory holding the ``user`` HMAC key.
 USER_KEY_FILE = "openai-user-key"
 _USER_KEY_BYTES = 32
 
-_AGENT_ID_RE = re.compile(r"^[a-z0-9_-]{1,64}$")
 _MAX_SESSION_KEY_CHARS = 256
 _MAX_MODEL_CHARS = 200
 _MAX_USER_CHARS = 512
@@ -166,6 +185,7 @@ class OpenAIError(Exception):
         type_: str = "invalid_request_error",
         openai_code: str | None = None,
         param: str | None = None,
+        retry_after_s: int | None = None,
     ) -> None:
         super().__init__(message)
         self.status = status
@@ -174,11 +194,15 @@ class OpenAIError(Exception):
         #: OpenAI's ``error.code`` (``model_not_found``...), not a gateway ``ErrorCode``.
         self.code = openai_code
         self.param = param
+        self.retry_after_s = retry_after_s
 
     def response(self) -> JSONResponse:
-        return openai_error_response(
+        response = openai_error_response(
             self.status, self.message, type_=self.type, openai_code=self.code, param=self.param
         )
+        if self.retry_after_s is not None:
+            response.headers["Retry-After"] = str(self.retry_after_s)
+        return response
 
 
 def public_error_text(text: str | None) -> str:
@@ -224,7 +248,7 @@ def agent_id_for_model(model: Any) -> str:
         return "main"
     prefix = f"{MODEL_PREFIX}/"
     agent_id = text[len(prefix) :] if text.startswith(prefix) else ""
-    if not _AGENT_ID_RE.match(agent_id):
+    if not AGENT_ID_RE.fullmatch(agent_id):
         raise _model_not_found(text)
     return "main" if agent_id == "default" else agent_id
 
@@ -257,8 +281,17 @@ async def enabled_agent_ids(agent_registry: Any, config: GatewayConfig) -> list[
     return ids
 
 
+async def reachable_agent_ids(ctx: Any, agent_registry: Any, config: GatewayConfig) -> list[str]:
+    """The enabled agents this caller may use: all, or those its API key names."""
+    ids = await enabled_agent_ids(getattr(ctx, "agent_registry", agent_registry), config)
+    allowed = ctx.access.api_key_agents
+    return ids if allowed is None else [agent_id for agent_id in ids if agent_id in allowed]
+
+
 def models_payload(agent_ids: list[str], created: int) -> dict[str, Any]:
-    names = [MODEL_PREFIX, *(f"{MODEL_PREFIX}/{agent_id}" for agent_id in agent_ids)]
+    # ``agentos`` is ``main``, so it is listed only with it.
+    default = [MODEL_PREFIX] if "main" in agent_ids else []
+    names = [*default, *(f"{MODEL_PREFIX}/{agent_id}" for agent_id in agent_ids)]
     return {
         "object": "list",
         "data": [
@@ -372,9 +405,8 @@ def session_key_for(
         own = f"{namespace}{API_SESSION_PREFIX}"
         if (
             not key.startswith(own)
-            or len(key) == len(own)
             or len(key) > _MAX_SESSION_KEY_CHARS
-            or any(ch.isspace() or not ch.isprintable() for ch in key)
+            or not _SESSION_NAME.fullmatch(key, len(own))
         ):
             raise _invalid_session_key(own)
         return key, False
@@ -390,10 +422,32 @@ def session_key_for(
     return f"{namespace}openai:{uuid.uuid4().hex}", True
 
 
+def session_owner_of(key: GatewayApiKeyConfig | None) -> str | None:
+    """The key name whose own sessions this caller is kept to; ``None`` for no limit."""
+    return key.name if key is not None and key.own_sessions else None
+
+
+def may_continue_session(origin: Any, owner: str | None) -> bool:
+    """Whether a session with this ``origin`` is one the caller may write to.
+
+    The API made it, whichever caller asked for it. For a key kept to its own
+    sessions (*owner*), that key made it: one made before the setting was on
+    carries no name, so it is refused.
+    """
+    if not isinstance(origin, dict):
+        return False
+    made_by = origin.get(SESSION_KEY_NAME)
+    if {k: v for k, v in origin.items() if k != SESSION_KEY_NAME} != API_SESSION_ORIGIN:
+        return False
+    return owner is None or made_by == owner
+
+
 def _invalid_session_key(own: str) -> OpenAIError:
     return OpenAIError(
         400,
-        f"X-AgentOS-Session-Key must name a session this API keeps for the agent ({own}...)",
+        f"X-AgentOS-Session-Key must name a session this API keeps for the agent: {own}<name>, "
+        "where <name> is letters, digits, '.', '_' and '-' only. A session made elsewhere is "
+        "refused, and one of another client when the API key is kept to its own",
         openai_code="invalid_session_key",
     )
 
@@ -781,7 +835,7 @@ async def read_bounded_body(request: Request, *, limit: int, timeout_s: float) -
 
     too_large = OpenAIError(
         413,
-        f"request body exceeds {limit} bytes",
+        f"request body exceeds {limit} bytes ([gateway.http] max_body_bytes)",
         openai_code="request_too_large",
     )
     declared = declared_content_length(request)
@@ -1059,10 +1113,18 @@ def register_openai_compat_routes(
     throwaways = _Throwaways(internal_ctx)
     user_keys: list[bytes] = []
 
-    def user_key() -> bytes:
+    def user_key(owner: str | None) -> bytes:
         if not user_keys:
             user_keys.append(user_hash_key(config))
-        return user_keys[0]
+        if owner is None:
+            return user_keys[0]
+        # A secret of its own, so the same ``user`` from another client is
+        # another session rather than one this key is refused.
+        return hmac.new(user_keys[0], f"api-key:{owner}".encode(), hashlib.sha256).digest()
+
+    #: Held from the look for a session to its creation: of two callers naming a
+    #: new session at once, the second must see whose it is.
+    creating = asyncio.Lock()
 
     app.state.openai_compat_boot_sweep = throwaways.boot_sweep
     #: ``(provider, model)`` pairs the provider's list has confirmed: one
@@ -1103,12 +1165,31 @@ def register_openai_compat_routes(
     async def models(request: Request) -> JSONResponse:
         try:
             ctx = admit(request)
-            ids = await enabled_agent_ids(getattr(ctx, "agent_registry", agent_registry), config)
+            ids = await reachable_agent_ids(ctx, agent_registry, config)
         except OpenAIError as exc:
             return exc.response()
         except Exception as exc:  # noqa: BLE001 - logged redacted, answered generically
             return _internal(exc).response()
         return JSONResponse(models_payload(ids, int(time.time())))
+
+    # The per-minute window inbound hooks are limited with, one per key name, so a
+    # new key under the same name does not start a fresh minute.
+    key_windows = HookGuards()
+
+    def check_key_rate(key: GatewayApiKeyConfig | None) -> None:
+        """Count this request against its key's own limit; ``OpenAIError`` past it."""
+        if key is None or key.rate_limit_per_minute is None:
+            return
+        wait_s = key_windows.throttled(key.name, key.rate_limit_per_minute)
+        if wait_s is not None:
+            raise OpenAIError(
+                429,
+                f"This API key is limited to {key.rate_limit_per_minute} requests per minute; "
+                "retry later",
+                type_="rate_limit_error",
+                openai_code="rate_limit_exceeded",
+                retry_after_s=retry_after_seconds(int(wait_s * 1000)),
+            )
 
     in_flight = 0
     reading = 0
@@ -1117,6 +1198,8 @@ def register_openai_compat_routes(
         nonlocal reading
         try:
             ctx = admit(request)
+            key = admitted_api_key(config, request, extract_http_token(request))
+            check_key_rate(key)
             http = config.gateway.http
             # The body first: a slot is held only by a request whose body has
             # arrived, so slow uploads cannot keep every slot without a turn.
@@ -1149,6 +1232,8 @@ def register_openai_compat_routes(
         except Exception as exc:  # noqa: BLE001 - logged redacted, answered generically
             return _internal(exc).response()
 
+        owner = session_owner_of(key)
+
         async def run(stream: _CompletionStream | None = None) -> JSONResponse:
             nonlocal in_flight
             # No ``await`` from this check to the increment below.
@@ -1162,7 +1247,7 @@ def register_openai_compat_routes(
                 )
             in_flight += 1
             try:
-                return await _complete(ctx, request, body, stream)
+                return await _complete(ctx, request, body, stream, owner)
             except OpenAIError as exc:
                 return exc.response()
             except Exception as exc:  # noqa: BLE001 - logged redacted, answered generically
@@ -1178,19 +1263,22 @@ def register_openai_compat_routes(
         return await run()
 
     async def _complete(
-        ctx: Any, request: Request, body: dict[str, Any], stream: _CompletionStream | None
+        ctx: Any,
+        request: Request,
+        body: dict[str, Any],
+        stream: _CompletionStream | None,
+        owner: str | None,
     ) -> JSONResponse:
         client_tools = check_supported_params(body)
         model = body.get("model")
         agent_id = agent_id_for_model(model)
-        registry = getattr(ctx, "agent_registry", agent_registry)
-        if agent_id not in await enabled_agent_ids(registry, config):
+        if agent_id not in await reachable_agent_ids(ctx, agent_registry, config):
             raise _model_not_found(str(model))
         session_key, stateless = session_key_for(
             agent_id,
             request.headers.get(SESSION_KEY_HEADER),
             body.get("user"),
-            user_key=user_key,
+            user_key=lambda: user_key(owner),
         )
         messages = body.get("messages")
         message = build_turn_message(messages, stateful=not stateless)
@@ -1248,6 +1336,7 @@ def register_openai_compat_routes(
                 message,
                 events,
                 stateless=stateless,
+                owner=owner,
                 turn_key=turn_key,
                 client_tools=client_tools,
                 model_override=model_override,
@@ -1326,6 +1415,7 @@ def register_openai_compat_routes(
         events: _TurnEvents,
         *,
         stateless: bool,
+        owner: str | None,
         turn_key: str,
         client_tools: ClientTools | None,
         model_override: str | None = None,
@@ -1336,12 +1426,19 @@ def register_openai_compat_routes(
         from agentos.gateway.rpc_sessions import _sessions_send_impl
 
         try:
-            session, _created = await turn_ctx.session_manager.get_or_create(
-                session_key=session_key, agent_id=agent_id, origin=dict(API_SESSION_ORIGIN)
-            )
-            if getattr(session, "origin", None) != API_SESSION_ORIGIN:
+            if stateless:
+                owner = None  # nobody can name it, and the sweep looks for the plain mark
+            origin = dict(API_SESSION_ORIGIN)
+            if owner is not None:
+                origin[SESSION_KEY_NAME] = owner
+            async with creating:
+                session, _created = await turn_ctx.session_manager.get_or_create(
+                    session_key=session_key, agent_id=agent_id, origin=origin
+                )
+            if not may_continue_session(getattr(session, "origin", None), owner):
                 # Made elsewhere (the console, a channel, an agent tool) under a
-                # key that matches the prefix: never this API's to write to.
+                # key that matches the prefix: never this API's to write to. Or
+                # with another credential, for a key kept to its own sessions.
                 raise _invalid_session_key(f"agent:{agent_id}:{API_SESSION_PREFIX}")
             params = sessions_send_params(
                 ChatSendRequest(
@@ -1629,7 +1726,9 @@ __all__ = [
     "build_turn_message",
     "check_model_override",
     "check_supported_params",
+    "may_continue_session",
     "enabled_agent_ids",
+    "reachable_agent_ids",
     "model_override_for",
     "public_error_text",
     "read_bounded_body",

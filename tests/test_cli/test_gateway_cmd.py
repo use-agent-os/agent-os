@@ -94,15 +94,15 @@ def test_gateway_run_turns_missing_onboarding_env_into_recovery_hint(
 ) -> None:
     target = tmp_path / "custom.toml"
     target.write_text(
-        '[llm]\n'
+        "[llm]\n"
         'provider = "openrouter"\n'
         'model = "deepseek/deepseek-v4-flash"\n'
         'api_key = "sk-or"\n'
-        '\n'
-        '[memory.embedding]\n'
+        "\n"
+        "[memory.embedding]\n"
         'provider = "openai"\n'
-        '\n'
-        '[memory.embedding.remote]\n'
+        "\n"
+        "[memory.embedding.remote]\n"
         'api_key_env = "OPENAI_EMBEDDINGS_API_KEY"\n',
         encoding="utf-8",
     )
@@ -111,8 +111,7 @@ def test_gateway_run_turns_missing_onboarding_env_into_recovery_hint(
 
     async def fail_start_gateway_server(**_kwargs):
         raise ValueError(
-            "memory.embedding.provider='openai' requires "
-            "memory.embedding.remote.api_key"
+            "memory.embedding.provider='openai' requires memory.embedding.remote.api_key"
         )
 
     monkeypatch.setattr(gateway_cmd, "start_gateway_server", fail_start_gateway_server)
@@ -123,17 +122,12 @@ def test_gateway_run_turns_missing_onboarding_env_into_recovery_hint(
     output = result.stdout + (result.stderr or "")
     compact = "".join(output.split())
     assert "Gateway could not start" in output
-    assert (
-        f"Set memory key: {_env_hint('OPENAI_EMBEDDINGS_API_KEY')}".replace(" ", "")
-        in compact
-    )
+    assert f"Set memory key: {_env_hint('OPENAI_EMBEDDINGS_API_KEY')}".replace(" ", "") in compact
     expected_config = str(target).replace("\\", "/")
     normalized = compact.replace("\\", "/")
     assert "agentosonboardstatus--config" in normalized
     assert expected_config in normalized
-    assert normalized.index("agentosonboardstatus--config") < normalized.index(
-        expected_config
-    )
+    assert normalized.index("agentosonboardstatus--config") < normalized.index(expected_config)
     assert "Traceback" not in output
 
 
@@ -144,9 +138,7 @@ def test_gateway_run_refuses_wildcard_bind_without_auth(tmp_path, monkeypatch) -
     monkeypatch.setenv("AGENTOS_STATE_DIR", str(tmp_path / "home"))
     monkeypatch.delenv("AGENTOS_AUTH_MODE", raising=False)
 
-    result = runner.invoke(
-        app, ["gateway", "run", "--config", str(target), "--listen", "0.0.0.0"]
-    )
+    result = runner.invoke(app, ["gateway", "run", "--config", str(target), "--listen", "0.0.0.0"])
 
     # A refused public bind is config-class: EX_CONFIG, not a crash.
     assert result.exit_code == 78
@@ -192,25 +184,21 @@ def test_gateway_run_warns_for_authenticated_non_loopback_bind(tmp_path, monkeyp
 
     monkeypatch.setattr(gateway_cmd, "start_gateway_server", fake_start_gateway_server)
 
-    result = runner.invoke(
-        app, ["gateway", "run", "--config", str(target), "--listen", "0.0.0.0"]
-    )
+    result = runner.invoke(app, ["gateway", "run", "--config", str(target), "--listen", "0.0.0.0"])
 
     output = result.stdout + (result.stderr or "")
     assert "wildcard address 0.0.0.0" in output
     assert "LAN-open" not in output
 
 
-def test_gateway_run_records_raw_toml_bind_originals_not_env_merged(
-    tmp_path, monkeypatch
-) -> None:
+def test_gateway_run_records_raw_toml_bind_originals_not_env_merged(tmp_path, monkeypatch) -> None:
     """[FIX 3] The runtime-override map must record the RAW on-disk host/port/
     debug, never the env-merged effective values. With AGENTOS_GATEWAY_HOST set,
     GatewayConfig.load reports host=0.0.0.0; recording THAT as the on-disk
     original would let a later config.patch freeze 0.0.0.0. The TOML here has an
     explicit host=127.0.0.1, so the recorded original must be 127.0.0.1."""
     target = tmp_path / "agentos.toml"
-    target.write_text("host = \"127.0.0.1\"\n", encoding="utf-8")
+    target.write_text('host = "127.0.0.1"\n', encoding="utf-8")
     monkeypatch.setenv("AGENTOS_STATE_DIR", str(tmp_path / "home"))
     monkeypatch.setenv("AGENTOS_GATEWAY_HOST", "0.0.0.0")
     monkeypatch.setenv("AGENTOS_AUTH_ALLOW_UNAUTHENTICATED_PUBLIC", "true")
@@ -237,9 +225,7 @@ def test_gateway_run_records_raw_toml_bind_originals_not_env_merged(
     assert overrides["debug"] is None  # absent in TOML -> None
 
 
-def test_gateway_run_records_none_when_host_absent_and_env_public(
-    tmp_path, monkeypatch
-) -> None:
+def test_gateway_run_records_none_when_host_absent_and_env_public(tmp_path, monkeypatch) -> None:
     """[FIX 3] host absent from TOML + AGENTOS_GATEWAY_HOST=0.0.0.0: the recorded
     original is None (drop on persist so the env/default re-applies at next
     boot), never the env-supplied 0.0.0.0."""
@@ -456,9 +442,7 @@ def test_gateway_start_uses_explicit_config_path(tmp_path, monkeypatch) -> None:
     assert record["configPath"] == str(custom_config)
 
 
-def test_gateway_start_uses_config_host_port_when_flags_are_omitted(
-    tmp_path, monkeypatch
-) -> None:
+def test_gateway_start_uses_config_host_port_when_flags_are_omitted(tmp_path, monkeypatch) -> None:
     monkeypatch.setenv("AGENTOS_STATE_DIR", str(tmp_path / "home"))
     custom_config = tmp_path / "custom.toml"
     custom_config.write_text('host = "127.0.0.2"\nport = 19999\n', encoding="utf-8")
@@ -485,9 +469,7 @@ def test_gateway_start_uses_config_host_port_when_flags_are_omitted(
     assert payload["url"] == "http://127.0.0.2:19999"
 
 
-def test_gateway_status_uses_config_host_port_when_flags_are_omitted(
-    tmp_path, monkeypatch
-) -> None:
+def test_gateway_status_uses_config_host_port_when_flags_are_omitted(tmp_path, monkeypatch) -> None:
     monkeypatch.setenv("AGENTOS_STATE_DIR", str(tmp_path / "home"))
     custom_config = tmp_path / "custom.toml"
     custom_config.write_text('host = "127.0.0.2"\nport = 19999\n', encoding="utf-8")
@@ -510,9 +492,7 @@ def test_gateway_status_uses_config_host_port_when_flags_are_omitted(
     assert payload["url"] == "http://127.0.0.2:19999"
 
 
-def test_gateway_run_uses_config_host_port_when_flags_are_omitted(
-    tmp_path, monkeypatch
-) -> None:
+def test_gateway_run_uses_config_host_port_when_flags_are_omitted(tmp_path, monkeypatch) -> None:
     custom_config = tmp_path / "custom.toml"
     custom_config.write_text('host = "127.0.0.2"\nport = 19999\n', encoding="utf-8")
     captured = {}
@@ -594,7 +574,7 @@ def test_gateway_start_waits_for_readiness_after_liveness(tmp_path, monkeypatch)
 
     def fake_popen(argv, **kwargs):
         calls.append((argv, kwargs))
-        return SimpleNamespace(pid=4244)
+        return SimpleNamespace(pid=4244, poll=lambda: None)
 
     def fake_health(self):
         nonlocal health_checks

@@ -190,6 +190,9 @@ async def deliver_artifacts_as_channel_files(
     if not callable(send_file) or not artifacts:
         return artifacts
 
+    # The thread or forum topic the text reply goes to, where the adapter has one.
+    route_hook = getattr(channel, "file_reply_kwargs", None)
+    route = route_hook(msg) if callable(route_hook) else {}
     store = ArtifactStore(media_root_from_config(config))
     undelivered: list[dict[str, Any]] = []
     for artifact in dedupe_artifacts_for_channel_delivery(artifacts):
@@ -201,7 +204,7 @@ async def deliver_artifacts_as_channel_files(
         try:
             ref, path = store.resolve_for_download(artifact_id, session_id=session_id)
             with _named_artifact_delivery_path(path, ref.name) as delivery_path:
-                result = send_file(msg.channel_id, str(delivery_path))
+                result = send_file(msg.channel_id, str(delivery_path), **route)
                 if inspect.isawaitable(result):
                     result = await result
                 normalized = normalize_channel_send_result(

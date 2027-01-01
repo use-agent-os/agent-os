@@ -43,6 +43,13 @@ way, so a message that will never parse cannot loop the poller forever
 either. The retry counter is keyed on UID and pruned to the current
 poll's UNSEEN set on every cycle, so it cannot grow without bound across
 the life of the connection.
+
+Leaving mail unread
+-------------------
+With ``mark_seen`` off the mailbox cannot say what was handled, so the
+adapter remembers the UIDs itself, in memory. The first poll takes the
+newest unread mails and counts the older ones as handled; later polls
+take only what is not handled yet, oldest first.
 """
 
 from __future__ import annotations
@@ -87,6 +94,7 @@ from agentos.channels.contract import (
 from agentos.channels.types import (
     Attachment,
     ChannelHealth,
+    ConnectionReporter,
     IncomingMessage,
     OutgoingMessage,
     UnsupportedChannelOperation,
@@ -377,7 +385,7 @@ def reply_subject(subject: str) -> str:
 
 
 @dataclass
-class EmailChannel:
+class EmailChannel(ConnectionReporter):
     """IMAP/SMTP adapter implementing ``ManagedChannel``.
 
     Inbound polls IMAP on a background task; outbound sends over SMTP. Both
@@ -413,6 +421,10 @@ class EmailChannel:
     # resolves elsewhere (moved, expunged, deleted) cannot leave a stale
     # entry behind forever.
     _fetch_attempts: dict[str, int] = field(default_factory=dict, init=False, repr=False)
+    # Only used with ``mark_seen`` off; None until the first poll. Kept whole, so
+    # a handled mail that is read and marked unread again is not taken twice.
+    _handled_uids: set[str] | None = field(default=None, init=False, repr=False)
+    _uid_validity: bytes | None = field(default=None, init=False, repr=False)
 
     # ------------------------------------------------------------------
     # Capability declaration
@@ -547,12 +559,12 @@ class EmailChannel:
             except asyncio.CancelledError:
                 raise
             except Exception as exc:  # noqa: BLE001 — a bad poll must not kill the loop
-                self._connected = False
                 self._last_error = str(exc)
+                self._set_connected(False)
                 log.warning("email.poll_failed", name=self.config.name, error=str(exc))
             else:
-                self._connected = True
                 self._last_error = ""
+                self._set_connected(True)
                 for message in messages:
                     self.enqueue(message)
             await asyncio.sleep(max(1.0, self.config.poll_interval_s))
@@ -580,8 +592,10 @@ class EmailChannel:
             status, data = client.uid("SEARCH", "UNSEEN")
             if status != "OK":
                 raise RuntimeError(f"IMAP search failed: {status}")
-            raw_uids = (data[0] or b"").split()[: max(1, self.config.max_messages_per_poll)]
-            uids = [uid.decode("ascii", "ignore") for uid in raw_uids]
+            unread = [uid.decode("ascii", "ignore") for uid in (data[0] or b"").split()]
+            if not self.config.mark_seen:
+                unread = self._not_handled(client, unread)
+            uids = unread[: max(1, self.config.max_messages_per_poll)]
             # Drop retry counters for any UID no longer in this poll's UNSEEN
             # set (resolved, expunged, or moved elsewhere) so the dict stays
             # bounded by the mailbox's current unseen count, not by history.
@@ -619,6 +633,27 @@ class EmailChannel:
                 client.close()
             with contextlib.suppress(Exception):
                 client.logout()
+
+    def _not_handled(self, client: imaplib.IMAP4, unread: list[str]) -> list[str]:
+        """The unread UIDs still to take, oldest first, when none are flagged."""
+
+        unread = sorted(unread, key=int)
+        validity = client.response("UIDVALIDITY")[1][0]
+        renumbered = None not in (validity, self._uid_validity) and validity != self._uid_validity
+        self._uid_validity = validity or self._uid_validity
+        if self._handled_uids is None:
+            older = unread[: -max(1, self.config.max_messages_per_poll)]
+            self._handled_uids = set(older)
+            if older:
+                log.info("email.older_unread_skipped", name=self.config.name, count=len(older))
+        elif renumbered:
+            # The remembered UIDs mean nothing now, and old mail cannot be told
+            # from new. Not answering is the safe side; the mail stays unread.
+            self._handled_uids = set(unread)
+            self._fetch_attempts = {}
+            log.warning("email.folder_renumbered", name=self.config.name, skipped=len(unread))
+        handled = self._handled_uids
+        return [uid for uid in unread if uid not in handled]
 
     def _fetch_one(self, client: imaplib.IMAP4, uid: str) -> EmailMessage | None:
         """Fetch one message, refusing oversized bodies before downloading them.
@@ -702,6 +737,8 @@ class EmailChannel:
 
     def _mark_seen(self, client: imaplib.IMAP4, uid: str) -> None:
         if not self.config.mark_seen:
+            if self._handled_uids is not None:
+                self._handled_uids.add(uid)
             return
         with contextlib.suppress(Exception):
             client.uid("STORE", uid, "+FLAGS", "\\Seen")

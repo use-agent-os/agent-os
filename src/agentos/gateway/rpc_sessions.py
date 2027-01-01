@@ -81,7 +81,12 @@ from agentos.session.compaction_lifecycle import (
     durable_receipt_allows_destructive_compaction,
     new_compaction_id,
 )
-from agentos.session.keys import canonicalize_session_key, normalize_agent_id, parse_agent_id
+from agentos.session.keys import (
+    canonicalize_session_key,
+    names_an_agent,
+    normalize_agent_id,
+    parse_agent_id,
+)
 from agentos.session.naming import normalize_session_name
 from agentos.session.runtime_state import evict_session_runtime_state
 from agentos.session.status_notes import status_note_of
@@ -329,6 +334,14 @@ def browser_session_of(ctx: RpcContext) -> tuple[str, str] | None:
     return str(device_id), str(session)
 
 
+def _agent_api_ceiling(ctx: RpcContext) -> ToolAuthority | None:
+    """The ceiling of the API turn whose shell this connection comes from, if one's."""
+    from agentos.gateway.agent_surface import recognized_agent
+
+    binding = recognized_agent(ctx)
+    return binding.api_ceiling if binding is not None else None
+
+
 def rpc_turn_authority(
     ctx: RpcContext, authority: ToolAuthority | None = None, *, session_key: str | None = None
 ) -> ToolAuthority | None:
@@ -341,13 +354,19 @@ def rpc_turn_authority(
     :data:`BROWSER_SESSION_TURN_AUTHORITY`, narrowed by *authority*: who asked is
     carried to the work the turn starts (the ceiling's ``caller_kind``), and the
     turn is not the operator's (its origin is withheld too, :func:`_operator_origin`;
-    a turn the runtime sends never has one). Any other request: *authority* as given.
+    a turn the runtime sends never has one). For a connection from the shell of an
+    OpenAI-compatible API turn, or of work one started, it is that turn's own ceiling
+    (``AgentBinding.api_ceiling``): the turn reaches what the API turn did, no more.
+    Any other request: *authority* as given.
 
     With *session_key*, the chat a browser's own turn runs in, the ceiling also
     carries the token of that browser session in that chat
     (``ToolAuthority.unlock``): the same for every such turn, unlocked or not. A
     goal is not given one: it is stored, and runs locked.
     """
+    api_ceiling = _agent_api_ceiling(ctx)
+    if api_ceiling is not None:
+        return narrow_authority(api_ceiling, authority)
     if not _unsigned_browser_session(ctx):
         return authority
     ceiling = BROWSER_SESSION_TURN_AUTHORITY
@@ -1201,17 +1220,23 @@ def _visible_session_rows(visible: list[Any], agent_id: str | None, limit: Any) 
 
 
 def _sessions_list_agent_filter(params: dict | None) -> str | None:
-    """The normalized ``agentId`` / ``agent_id`` filter, or None when absent."""
-    raw = None
+    """The normalized ``agentId`` / ``agent_id`` filter, or None when absent.
+
+    Both names may be given when they mean the same agent.
+    """
+    wanted: set[str] = set()
     for name in ("agentId", "agent_id"):
-        if params and params.get(name) is not None:
-            raw = params[name]
-            break
-    if raw is None:
-        return None
-    if not isinstance(raw, str) or not raw.strip():
-        raise ValueError("agentId must be a non-empty string")
-    return normalize_agent_id(raw)
+        raw = (params or {}).get(name)
+        if raw is None:
+            continue
+        if not isinstance(raw, str) or not raw.strip():
+            raise ValueError(f"{name} must be a non-empty string")
+        if not names_an_agent(raw):
+            raise ValueError(f"{name} is not a valid agent id")
+        wanted.add(normalize_agent_id(raw))
+    if len(wanted) > 1:
+        raise ValueError("agentId and agent_id name different agents")
+    return wanted.pop() if wanted else None
 
 
 async def _with_pinned_sessions(
@@ -1432,7 +1457,8 @@ async def _sessions_send_impl(
     ``authority`` caps the turn's tools and elevation and records who asked
     (``tools.authority``), as for a turn one session queues on another;
     ``api_turn`` runs it in the HTTP API's own route
-    (``routing.build_api_route_envelope``), never the console's;
+    (``routing.build_api_route_envelope``), never the console's, as does a
+    message from an API turn's own shell (:func:`_agent_api_ceiling`);
     ``model_override`` is the provider model for this turn alone, ahead of
     the session's and the agent's, which the caller has already checked
     (``openai_compat``). It is not written on the session.
@@ -1584,7 +1610,7 @@ async def _sessions_send_impl(
     )
 
     agent_id = _effective_agent_id_for_session(session, key)
-    if api_turn:
+    if api_turn or _agent_api_ceiling(ctx) is not None:
         route_envelope = build_api_route_envelope(
             session_key=key,
             agent_id=agent_id,
@@ -2848,8 +2874,6 @@ async def _handle_sessions_delete(params: dict | None, ctx: RpcContext) -> dict:
             evict_session_runtime_state(canonical)
             clear_session_epoch(ctx.session_manager, canonical)
             node = await _session_node_or_none(storage, canonical)
-            if node is not None:
-                await _remove_acp_attachment_copies(ctx, node)
             await storage.delete_session(canonical)
             deleted.append(k)
             if node is not None:
@@ -2869,24 +2893,6 @@ async def _session_node_or_none(storage: Any, session_key: str) -> Any | None:
         return await get_session(session_key)
     except Exception:  # noqa: BLE001 - the delete itself must still run
         return None
-
-
-async def _remove_acp_attachment_copies(ctx: RpcContext, node: Any) -> None:
-    """Delete the files copied out for a harness session's turns, with the session.
-
-    ``acp.attachments`` writes them under the session's own directory. Best
-    effort: a failure is logged and never stops the delete.
-    """
-    from agentos.acp.attachments import remove_session_copies
-
-    try:
-        await asyncio.to_thread(
-            remove_session_copies,
-            media_root_from_config(ctx.config),
-            getattr(node, "session_id", None),
-        )
-    except Exception as exc:  # noqa: BLE001
-        log.warning("sessions.delete.acp_attachments_remove_failed", error=str(exc))
 
 
 async def _remove_session_index_document(ctx: RpcContext, node: Any) -> None:

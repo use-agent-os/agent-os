@@ -9,9 +9,9 @@ const TONE: Record<'accent' | 'info' | 'warn', string> = {
 /**
  * A slim notice bar above the page (setup prompt, restart, protocol and
  * update notices): a faint tone wash fading off to the right, the icon in the
- * tone with a soft halo, and an entrance that grows the bar's row (shell.css
- * `.shell-bar`). Dismissal is instant: exits never outlast entrances, and
- * the notice is gone the moment it is dismissed.
+ * tone with a soft halo. It takes and gives back its room at once, as the page
+ * under it can hold the answers of a request; its content fades in (shell.css
+ * `.shell-bar`), and the notice is gone the moment it is dismissed.
  */
 export function ShellBar({
   tone,
@@ -33,7 +33,7 @@ export function ShellBar({
     >
       <div>
         <div
-          className={`flex min-h-10 items-center gap-2.5 py-1 pr-1.5 pl-4 text-[13px] max-sm:gap-2 max-sm:pl-3 ${className ?? ''}`}
+          className={`flex min-h-10 items-center gap-2.5 py-1 pr-1.5 pl-4 text-[0.8125rem] max-sm:gap-2 max-sm:pl-3 ${className ?? ''}`}
         >
           <span aria-hidden className="shell-bar-icon">
             {icon}

@@ -313,8 +313,8 @@ def _api_derived_route(base: RouteEnvelope) -> RouteEnvelope:
     the request ended, when the runtime has dropped the cached route and *base*
     is the bare ``SYSTEM`` fallback (an interactive ``AGENT`` turn). It runs as
     the API turn did: its own caller kind, unattended, no reply target. An
-    unattended API or subagent route already cached for the session is kept (a
-    subagent's session keeps its spawn route). Never a client message, so the
+    unattended API or subagent route is kept (a subagent's session runs on its
+    spawn route, cached or rebuilt from the ledger). Never a client message, so the
     ``api_message`` provenance is not carried over.
     """
     if base.interaction_mode != InteractionMode.UNATTENDED or base.source_kind not in (
@@ -467,6 +467,13 @@ class SubagentCompletionEvent:
 def _attempt_id_of(task: _RuntimeTask) -> str | None:
     value = task.envelope.metadata.get(ATTEMPT_METADATA_KEY)
     return value if isinstance(value, str) and value else None
+
+
+def _child_task_cause(envelope: RouteEnvelope) -> str | None:
+    """The task a child's turn follows from: the one that sent it this message, or spawned it."""
+    sent = peer_envelope.from_provenance(envelope.input_provenance)
+    cause = sent.source_task_id if sent is not None else envelope.metadata.get("parent_task_id")
+    return cause if isinstance(cause, str) and cause else None
 
 
 def _parent_session_of(task: _RuntimeTask) -> str | None:
@@ -1117,6 +1124,10 @@ class TaskRuntime:
         ``model_override`` is the provider model for this turn alone, ahead of
         the session's and the agent's (``TaskRun.model_override``).
 
+        ``no_memory_capture`` keeps the turn out of long-term memory. A child's
+        turn is kept out as well when the turn that spawned it, or sent it this
+        message, was.
+
         ``harness_binding`` is the sender of a turn on a coding-harness session
         (``TaskRun.harness_binding``). It is on the task's ledger row, so a
         message queued again after a restart keeps its sender.
@@ -1144,6 +1155,9 @@ class TaskRuntime:
             agent_id=normalize_agent_id(envelope.agent_id),
             session_key=canonicalize_session_key(envelope.session_key),
         )
+        if not no_memory_capture and run_kind in _CHILD_RUN_KINDS:
+            caused_by = _child_task_cause(envelope)
+            no_memory_capture = await self._task_skips_memory(caused_by) if caused_by else False
         queue_mode = mode or "followup"
         mode_reason: str | None = None
         if (
@@ -1763,7 +1777,8 @@ class TaskRuntime:
 
         *harness_binding* is the sender of a turn on a coding-harness session
         (:meth:`enqueue`). Without one, a turn that *origin_task_id* or
-        *owner_turn_id* caused on its own session keeps that turn's.
+        *owner_turn_id* caused on its own session keeps that turn's. A turn
+        either of them caused also skips memory capture when that turn did.
         """
         if mode not in ("followup", STEER_QUEUE_MODE, PREEMPT_QUEUE_MODE):
             raise ValueError(f"send mode must be followup, steer or preempt (got {mode!r})")
@@ -1776,6 +1791,7 @@ class TaskRuntime:
         caused_by = origin_task_id or owner_turn_id
         if harness_binding is None and caused_by:
             harness_binding = await self._task_harness_binding(caused_by, session_key)
+        no_memory_capture = await self._task_skips_memory(caused_by) if caused_by else False
         wake_unlock: UnlockRef | None = None
         if authority is None and origin_task_id:
             authority = await self._task_ceiling(origin_task_id)
@@ -1794,7 +1810,12 @@ class TaskRuntime:
         if idempotency_key is None:
             if child_route is not None:
                 return await self._send_as_child(
-                    child_route, message, provenance, stream_event_sink, exchange=exchange
+                    child_route,
+                    message,
+                    provenance,
+                    stream_event_sink,
+                    exchange=exchange,
+                    no_memory_capture=no_memory_capture,
                 )
             return await self._send(
                 session_key,
@@ -1809,6 +1830,7 @@ class TaskRuntime:
                 deferred_input=deferred_input,
                 wake_unlock=wake_unlock,
                 harness_binding=harness_binding,
+                no_memory_capture=no_memory_capture,
             )
         async with self._idempotent_send_lock:
             existing = await self._task_with_idempotency_key(session_key, idempotency_key)
@@ -1822,6 +1844,7 @@ class TaskRuntime:
                     stream_event_sink,
                     idempotency_key=idempotency_key,
                     exchange=exchange,
+                    no_memory_capture=no_memory_capture,
                 )
             return await self._send(
                 session_key,
@@ -1837,6 +1860,7 @@ class TaskRuntime:
                 deferred_input=deferred_input,
                 wake_unlock=wake_unlock,
                 harness_binding=harness_binding,
+                no_memory_capture=no_memory_capture,
             )
 
     def _note_wake_unlock(self, task_id: str, envelope: RouteEnvelope) -> None:
@@ -2102,6 +2126,7 @@ class TaskRuntime:
         *,
         idempotency_key: str | None = None,
         exchange: dict[str, Any] | None = None,
+        no_memory_capture: bool = False,
     ) -> TaskHandle:
         envelope = replace(route, input_provenance=provenance or route.input_provenance)
         envelope = _in_exchange(envelope, exchange)
@@ -2110,6 +2135,7 @@ class TaskRuntime:
             message,
             mode="followup",
             run_kind=run_kinds.SUBAGENT,
+            no_memory_capture=no_memory_capture,
             stream_event_sink=stream_event_sink,
             update_envelope_cache=False,
             idempotency_key=idempotency_key,
@@ -2195,6 +2221,18 @@ class TaskRuntime:
             return None
         return authority_from_stored_metadata(details.get("metadata"))
 
+    async def _task_skips_memory(self, task_id: str) -> bool:
+        """Whether the turn *task_id* was queued to leave nothing in long-term memory.
+
+        Read as :meth:`_task_ceiling` reads the ceiling, a ledger error included.
+        """
+        live = self._tasks.get(task_id)
+        if live is not None:
+            return live.no_memory_capture
+        row = await self._storage.get_agent_task(task_id)
+        details = getattr(row, "details", None)
+        return isinstance(details, dict) and details.get("no_memory_capture") is True
+
     async def _task_harness_binding(self, task_id: str, session_key: str) -> dict[str, Any] | None:
         """Who queued the harness turn *task_id*, when it ran on *session_key*.
 
@@ -2249,6 +2287,7 @@ class TaskRuntime:
         expected_running_task_id: str | None = None,
         wake_unlock: UnlockRef | None = None,
         harness_binding: dict[str, Any] | None = None,
+        no_memory_capture: bool = False,
     ) -> TaskHandle:
         cached = self._last_envelope_by_session.get(session_key)
         if cached is not None:
@@ -2282,6 +2321,10 @@ class TaskRuntime:
                 )
             )
             if authority.caller_kind == API_REQUESTER:
+                if base.source_kind is not SourceKind.SUBAGENT:
+                    # A route someone else's turn left on a subagent session (you
+                    # wrote to it in the console) is not the child's own.
+                    base = await self._subagent_session_route(session_key) or base
                 base = _api_derived_route(base)
             metadata = {key: value for key, value in base.metadata.items() if key != "elevated"}
             metadata[AUTHORITY_METADATA_KEY] = authority_to_metadata(
@@ -2303,6 +2346,7 @@ class TaskRuntime:
                 bound,
                 message,
                 mode=mode,
+                no_memory_capture=no_memory_capture,
                 expected_running_task_id=expected_running_task_id,
                 deferred_input=deferred_input,
                 stream_event_sink=stream_event_sink,
@@ -2323,6 +2367,7 @@ class TaskRuntime:
                 envelope,
                 message,
                 mode=mode,
+                no_memory_capture=no_memory_capture,
                 expected_running_task_id=expected_running_task_id,
                 deferred_input=deferred_input,
                 stream_event_sink=stream_event_sink,
@@ -2338,6 +2383,7 @@ class TaskRuntime:
                 cached,
                 message,
                 mode=mode,
+                no_memory_capture=no_memory_capture,
                 expected_running_task_id=expected_running_task_id,
                 deferred_input=deferred_input,
                 stream_event_sink=stream_event_sink,
@@ -2354,6 +2400,7 @@ class TaskRuntime:
             ephemeral,
             message,
             mode=mode,
+            no_memory_capture=no_memory_capture,
             expected_running_task_id=expected_running_task_id,
             deferred_input=deferred_input,
             stream_event_sink=stream_event_sink,
@@ -2948,6 +2995,8 @@ class TaskRuntime:
         if not _peer_steer(candidate.envelope) and owner_turn(candidate.envelope):
             # With a person's message in it, the turn is theirs: no session stops it.
             running.took_a_persons_message = True
+        if candidate.no_memory_capture:
+            await self._keep_out_of_memory(running)
         # _mark_terminal merges the ledger details: the text goes, the row
         # id and the turn it joined are kept (_terminal_details_update).
         await self._mark_terminal(
@@ -2979,6 +3028,28 @@ class TaskRuntime:
             task_id=candidate.task_id,
             no_memory_capture=candidate.no_memory_capture,
         )
+
+    async def _keep_out_of_memory(self, running: _RuntimeTask) -> None:
+        """*running* took a message sent with ``noMemoryCapture``: its flag is on from now on.
+
+        What the turn spawns or wakes reads the flag from the task
+        (:meth:`_task_skips_memory`), or from its row after a restart.
+        """
+        if running.no_memory_capture:
+            return
+        running.no_memory_capture = True
+        try:
+            existing = await self._storage.get_agent_task(running.task_id)
+            current = getattr(existing, "details", None)
+            details = dict(current) if isinstance(current, dict) else {}
+            details["no_memory_capture"] = True
+            await self._storage.update_agent_task(running.task_id, details=details)
+        except Exception:  # noqa: BLE001 - the live flag holds; the message is already taken
+            log.warning(
+                "task_runtime.memory_flag_update_failed",
+                task_id=running.task_id,
+                exc_info=True,
+            )
 
     def _join_exchange(self, running: _RuntimeTask, taken: peer_envelope.PeerEnvelope) -> None:
         """Move *running* into the exchange of the steering message it took.
@@ -4167,7 +4238,7 @@ class TaskRuntime:
                     error_message=error_message,
                 ),
             )
-        except Exception:
+        except Exception as exc:
             # task.terminal_emitted is already claimed above, so a redundant
             # call from another path (e.g. a DROP_OLDEST eviction racing this
             # task's own cancellation) is now permanently a no-op -- if the
@@ -4178,28 +4249,35 @@ class TaskRuntime:
             # details-merge DB read) that is far less likely to fail the same
             # way, so the record still reaches a terminal status in the
             # common (transient-failure) case.
-            log.warning(
-                "task_runtime.mark_terminal_write_failed",
-                task_id=task.task_id,
-                status=status.value,
-                exc_info=True,
-            )
-            try:
-                await self._storage.update_agent_task(
-                    task.task_id,
-                    status=status,
-                    finished_at=_epoch_time_ms(),
-                    terminal_reason=terminal_reason,
-                    error_class=error_class,
-                    error_message=error_message,
+            if await self._row_was_removed(task, exc):
+                log.info(
+                    "task_runtime.mark_terminal_row_removed",
+                    task_id=task.task_id,
+                    status=status.value,
                 )
-            except Exception:
+            else:
                 log.warning(
-                    "task_runtime.mark_terminal_fallback_write_failed",
+                    "task_runtime.mark_terminal_write_failed",
                     task_id=task.task_id,
                     status=status.value,
                     exc_info=True,
                 )
+                try:
+                    await self._storage.update_agent_task(
+                        task.task_id,
+                        status=status,
+                        finished_at=_epoch_time_ms(),
+                        terminal_reason=terminal_reason,
+                        error_class=error_class,
+                        error_message=error_message,
+                    )
+                except Exception:
+                    log.warning(
+                        "task_runtime.mark_terminal_fallback_write_failed",
+                        task_id=task.task_id,
+                        status=status.value,
+                        exc_info=True,
+                    )
         task.open_tools.clear()
         task.current_tool = task.tool_started_ms = None
         self._notify_changed("finished")
@@ -4414,6 +4492,15 @@ class TaskRuntime:
                 parent_session_key=parent_session_key,
                 exc_info=True,
             )
+
+    async def _row_was_removed(self, task: _RuntimeTask, exc: Exception) -> bool:
+        """Whether *exc* only says that the row of *task* went with its session."""
+        if not isinstance(exc, KeyError):
+            return False
+        try:
+            return await self._storage.get_agent_task(task.task_id) is None
+        except Exception:
+            return False
 
     async def _terminal_details_update(
         self,

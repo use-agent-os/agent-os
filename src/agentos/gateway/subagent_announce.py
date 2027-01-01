@@ -17,6 +17,16 @@ from agentos import run_kinds
 from agentos.gateway.routing import PARENT_COLLECTS_METADATA_KEY
 from agentos.gateway.session_lifecycle import session_status_for_task_status
 from agentos.gateway.session_services import get_session_storage
+from agentos.gateway.subagent_notices import (
+    HeldNotice,
+    NoticeRoute,
+    claim_line,
+    drop_line,
+    lines_left_held,
+    prune_lines,
+    record_heard,
+    record_hold,
+)
 from agentos.gateway.subagent_wakes import (
     AWAITING,
     DELIVERED,
@@ -27,6 +37,7 @@ from agentos.gateway.subagent_wakes import (
     wake_idempotency_key,
 )
 from agentos.gateway.task_runtime import SubagentCompletionEvent
+from agentos.gateway.turn_recovery_route import envelope_from_task
 from agentos.session import attempts
 from agentos.session.keys import canonicalize_session_key, is_acp_key, is_child_session_key
 from agentos.session.models import AgentTaskStatus, SessionStatus
@@ -373,18 +384,21 @@ async def announce_subagent_completion(
                 payload,
             )
 
-        if (
-            channel_manager is not None
-            and parent is not None
-            and not await _chat_hears_another_way(
-                payload, woken=wake is not None, cancel_source=event.cancel_source
-            )
+        # The route is read first: a turn that yields and ends while it is read
+        # must be seen by the check for who else tells the chat.
+        route = (
+            await _notice_route(parent, parent_task_id, session_manager=session_manager)
+            if channel_manager is not None and parent is not None and wake is None
+            else None
+        )
+        if route is not None and not await _chat_hears_another_way(
+            payload, woken=wake is not None, cancel_source=event.cancel_source
         ):
             await _notify_parent_chat(
                 payload,
                 cancel_source=event.cancel_source,
                 parent_session_id=event.parent_session_id,
-                parent=parent,
+                route=route,
                 channel_manager=channel_manager,
                 session_manager=session_manager,
                 task_runtime=task_runtime,
@@ -1416,39 +1430,114 @@ async def _chat_hears_another_way(
     )
 
 
-#: A chat route: ``(channel, to, thread)``, the parent's ``last_*`` fields.
-_NoticeRoute = tuple[str | None, str | None, str | None]
+async def _notice_route(
+    parent: Any, parent_task_id: Any, *, session_manager: Any | None
+) -> NoticeRoute:
+    """The chat a child's notice goes to: the one whose message started it.
 
-
-def _notice_route(parent: Any) -> _NoticeRoute:
-    return (
+    On a session shared across chats the parent's ``last_*`` fields name the
+    chat that spoke last, so they are only used when the spawning turn was not
+    a chat message's, or its route is not known. A wake turn runs on the
+    session's last route too: it answers for the turn that caused it.
+    """
+    chat = await chat_behind_wakes(parent_task_id, session_manager=session_manager)
+    return chat or (
         getattr(parent, "last_channel", None),
         getattr(parent, "last_to", None),
         getattr(parent, "last_thread_id", None),
     )
 
 
-@dataclass(frozen=True)
-class _HeldNotice:
-    payload: dict[str, Any]
-    cancel_source: str | None
-    #: The parent's conversation when the child ended: a reset meanwhile drops it.
-    parent_session_id: str | None
-    #: The chat route when the notice was held: on a session shared across
-    #: channels, the chat that speaks last before the turn ends must not
-    #: steal the line, so the watcher sends to this, not the parent's
-    #: ``last_*`` fields as they stand then.
-    route: _NoticeRoute
+async def chat_behind_wakes(task_id: Any, *, session_manager: Any | None) -> NoticeRoute | None:
+    """The chat whose message began the work of the turn *task_id*, from the ledger.
+
+    ``None`` when that was not a chat's message, or its route is not known.
+    """
+    turn = await chat_turn_behind_wakes(task_id, session_manager=session_manager)
+    if turn is not None:
+        target = envelope_from_task(turn, input_provenance={}, metadata={}).reply_target
+        if target is not None and target.kind == "channel" and target.channel_name:
+            return (target.channel_name, target.to, target.thread_id)
+    return None
+
+
+async def chat_turn_behind_wakes(task_id: Any, *, session_manager: Any | None) -> Any | None:
+    """The chat message's turn that began the work of the turn *task_id*, if one did."""
+    try:
+        turn = await _turn_behind_wakes(task_id, session_manager=session_manager)
+    except Exception:  # noqa: BLE001 - what is sent still goes, by the parent's fields
+        log.warning("subagent_announce.notice_route_read_failed", exc_info=True)
+        return None
+    if turn is not None and _row_value(turn, "run_kind") == run_kinds.CHANNEL_TURN:
+        return turn
+    return None
+
+
+def is_wake_provenance(provenance: Any) -> bool:
+    """Whether a turn with this input provenance was started by finished subagents."""
+    return (
+        isinstance(provenance, dict)
+        and provenance.get("kind") == "internal_system"
+        and provenance.get("source_tool") == "subagent_completion"
+    )
+
+
+def turn_it_carries_on(provenance: Any) -> str | None:
+    """The turn that a turn with this input provenance carries on, if it does.
+
+    A wake carries on the turn that spawned the group it reports, a turn
+    resumed after a restart the one that was cut short.
+    """
+    from agentos.gateway.turn_recovery import RECOVERY_SOURCE_TOOL
+
+    if not isinstance(provenance, dict) or provenance.get("kind") != "internal_system":
+        return None
+    if is_wake_provenance(provenance):
+        task_id = provenance.get("parent_task_id")
+    elif provenance.get("source_tool") == RECOVERY_SOURCE_TOOL:
+        task_id = provenance.get("origin_task_id")
+    else:
+        return None
+    return task_id if isinstance(task_id, str) and task_id else None
+
+
+async def _turn_behind_wakes(task_id: Any, *, session_manager: Any) -> Any | None:
+    """The turn *task_id*, or for a wake turn the one its chain of wakes began with.
+
+    Also followed through a turn that a restart cut short and resumed.
+    ``None`` when a turn on the way is not on record, or ran on another session.
+    """
+    session_key: Any = None
+    seen: set[str] = set()
+    while isinstance(task_id, str) and task_id and task_id not in seen:
+        seen.add(task_id)
+        turn = await _ledger_turn(task_id, session_manager=session_manager)
+        if turn is None:
+            return None
+        ran_on = _row_value(turn, "session_key")
+        if session_key is not None and ran_on != session_key:
+            return None
+        session_key = ran_on
+        details = _row_value(turn, "details")
+        provenance = details.get("input_provenance") if isinstance(details, dict) else None
+        before = turn_it_carries_on(provenance)
+        if before is None or _row_value(turn, "run_kind") == run_kinds.CHANNEL_TURN:
+            return turn  # a chat message's resumed turn has that chat's route itself
+        task_id = before
+    return None
 
 
 #: A spawning turn cancelled this way was replaced by your next message, not
-#: stopped: the notices it held still go.
-_REPLACED_TURN_CANCEL_SOURCES = frozenset({"queue_interrupt"})
+#: stopped: the notices it held still go. ``restart_recovery``: your message
+#: replaced the turn that resumed it after a restart.
+_REPLACED_TURN_CANCEL_SOURCES = frozenset({"queue_interrupt", "restart_recovery"})
 
 
 #: Completion notices held while the turn that spawned the child still runs,
 #: by ``(parent session, parent task)``: that turn may yet yield to the group.
-_held_notices: dict[tuple[str, str], list[_HeldNotice]] = {}
+#: Each is also written down (``subagent_notices``), for the next boot
+#: (:func:`resume_held_notices`).
+_held_notices: dict[tuple[str, str], list[HeldNotice]] = {}
 #: The tasks that send them once that turn ends (kept so they are not collected).
 _notice_watchers: set[asyncio.Task[None]] = set()
 
@@ -1480,6 +1569,27 @@ def note_child_heard(
     _heard_runs[key] = None
 
 
+async def record_child_heard(
+    parent_session_key: str | None,
+    parent_task_id: str | None,
+    *,
+    child_task_id: str,
+    status: Any,
+    session_manager: Any,
+) -> None:
+    """:func:`note_child_heard`, also on the child's line when it is held already.
+
+    A turn that a restart cuts short is resumed with what it had taken in.
+    """
+    note_child_heard(parent_session_key, parent_task_id, child_task_id=child_task_id, status=status)
+    if not _run_heard(parent_session_key, parent_task_id, child_task_id):
+        return
+    group = (canonicalize_session_key(str(parent_session_key)), str(parent_task_id))
+    for notice in list(_held_notices.get(group, ())):
+        if notice.payload.get("task_id") == child_task_id and not notice.heard:
+            await record_heard(notice, session_manager=session_manager)
+
+
 def _run_heard(parent_session_key: Any, parent_task_id: Any, child_task_id: Any) -> bool:
     key = (canonicalize_session_key(str(parent_session_key)), parent_task_id, child_task_id)
     return key in _heard_runs
@@ -1499,19 +1609,31 @@ async def answered_child_run(child_session_key: str, *, session_manager: Any) ->
     return str(_row_value(run, "task_id"))
 
 
-def _heard_by_its_turn(payload: dict[str, Any], route: _NoticeRoute, *, task_runtime: Any) -> bool:
+def _heard_by_its_turn(
+    payload: dict[str, Any],
+    route: NoticeRoute,
+    *,
+    task_runtime: Any,
+    heard: bool = False,
+    resumed_as: Iterable[str] = (),
+) -> bool:
     """Whether the turn that spawned this child took its result in and answered with it.
 
     The answer must have reached the chat the notice would go to (*route*).
     A turn that failed, was cut off or replaced, or ended with nothing said
     gave none: the notice is still that chat's only word. So it is when what
-    the turn said cannot be known.
+    the turn said cannot be known. A turn cut short by a restart goes on in
+    the turns *resumed_as*: what any of them took in (*heard*: before the
+    restart) counts, and the last one's answer.
     """
-    parent_task_id = payload.get("parent_task_id")
-    if not _run_heard(payload.get("parent_session_key"), parent_task_id, payload.get("task_id")):
+    turns = [payload.get("parent_task_id"), *resumed_as]
+    if not heard and not any(
+        _run_heard(payload.get("parent_session_key"), turn, payload.get("task_id"))
+        for turn in turns
+    ):
         return False
     answered_chat = getattr(task_runtime, "answered_chat", None)
-    answered = answered_chat(parent_task_id) if callable(answered_chat) else None
+    answered = answered_chat(turns[-1]) if callable(answered_chat) else None
     return answered is not None and answered == tuple(part or None for part in route)
 
 
@@ -1554,7 +1676,7 @@ async def _notify_parent_chat(
     *,
     cancel_source: str | None,
     parent_session_id: str | None,
-    parent: Any,
+    route: NoticeRoute,
     channel_manager: Any,
     session_manager: Any | None,
     task_runtime: Any | None,
@@ -1588,19 +1710,25 @@ async def _notify_parent_chat(
                 )
                 _notice_watchers.add(watcher)
                 watcher.add_done_callback(_notice_watchers.discard)
-            held.append(
-                _HeldNotice(payload, cancel_source, parent_session_id, _notice_route(parent))
+            notice = HeldNotice(
+                payload,
+                cancel_source,
+                parent_session_id,
+                route,
+                heard=_run_heard(group[0], parent_task_id, payload.get("task_id")),
             )
+            held.append(notice)
             log.info(
                 "subagent_announce.notice_held",
                 parent_session_key=group[0],
                 parent_task_id=parent_task_id,
             )
+            await record_hold(notice, session_manager=session_manager)
             return
-        if _heard_by_its_turn(payload, _notice_route(parent), task_runtime=task_runtime):
+        if _heard_by_its_turn(payload, route, task_runtime=task_runtime):
             return  # it waited for this child, and ended before this report got here
     await _announce_to_parent_channel(
-        payload, parent=parent, channel_manager=channel_manager, session_manager=session_manager
+        payload, route=route, channel_manager=channel_manager, session_manager=session_manager
     )
 
 
@@ -1614,7 +1742,9 @@ async def _send_held_notices(
     """Once the spawning turn ended, send the notices it did not yield to.
 
     None goes when you stopped that turn (``/abort``: the stop was answered),
-    nor into a conversation reset since the child ended.
+    nor into a conversation reset since the child ended. A turn the gateway
+    stopped under has not ended: the next boot may resume it, and settles the
+    notices that were written down (:func:`resume_held_notices`).
     """
     parent_session_key, parent_task_id = group
     record: Any = None
@@ -1631,6 +1761,35 @@ async def _send_held_notices(
             exc_info=True,
         )
     held = _held_notices.pop(group, [])
+    if str(getattr(record, "status", "") or "") == AgentTaskStatus.ABANDONED.value:
+        held = [notice for notice in held if not notice.recorded]
+    await _settle_held_notices(
+        group,
+        held,
+        record,
+        task_runtime=task_runtime,
+        channel_manager=channel_manager,
+        session_manager=session_manager,
+    )
+    await prune_lines(session_manager=session_manager)
+
+
+async def _settle_held_notices(
+    group: tuple[str, str],
+    held: list[HeldNotice],
+    record: Any,
+    *,
+    task_runtime: Any,
+    channel_manager: Any,
+    session_manager: Any | None,
+    resumed_as: tuple[str, ...] = (),
+) -> None:
+    """Send or drop each notice of *group*, whose turn ended as *record* says.
+
+    *record* is the last of the turns *resumed_as* when a restart cut the
+    spawning turn short and it was resumed.
+    """
+    parent_session_key, parent_task_id = group
     if (
         str(getattr(record, "status", "") or "") == AgentTaskStatus.CANCELLED.value
         and _task_cancel_source(record) not in _REPLACED_TURN_CANCEL_SOURCES
@@ -1641,34 +1800,50 @@ async def _send_held_notices(
             parent_task_id=parent_task_id,
             count=len(held),
         )
+        for notice in held:
+            await drop_line(notice, reason=PARENT_ABORTED_REASON, session_manager=session_manager)
         return
     get_session = getattr(session_manager, "get_session", None)
     try:
         parent = await get_session(parent_session_key) if callable(get_session) else None
         if parent is None:
-            return  # deleted meanwhile: there is no chat to tell
+            return  # deleted meanwhile, its rows too: there is no chat to tell
         for notice in held:
             if _session_id_changed(notice.parent_session_id, parent):
-                continue  # the chat was reset since: not into the new conversation
-            if _heard_by_its_turn(notice.payload, notice.route, task_runtime=task_runtime):
+                # The chat was reset since: not into the new conversation.
+                await drop_line(notice, reason="parent_reset", session_manager=session_manager)
+                continue
+            if _heard_by_its_turn(
+                notice.payload,
+                notice.route,
+                task_runtime=task_runtime,
+                heard=notice.heard,
+                resumed_as=resumed_as,
+            ):
                 log.info(
                     "subagent_announce.notice_dropped_heard",
                     parent_session_key=parent_session_key,
                     parent_task_id=parent_task_id,
                     task_id=notice.payload.get("task_id"),
                 )
+                await drop_line(notice, reason="parent_heard", session_manager=session_manager)
                 continue
             # The turn yielded to the group (its wake answers), or was stopped.
             if await _chat_hears_another_way(
                 notice.payload, woken=False, cancel_source=notice.cancel_source
+            ) and not (
+                resumed_as
+                and await _group_closed_by_the_restart(group, session_manager=session_manager)
             ):
+                await drop_line(notice, reason="parent_yielded", session_manager=session_manager)
+                continue
+            if not await claim_line(notice, session_manager=session_manager):
                 continue
             await _announce_to_parent_channel(
                 notice.payload,
-                parent=parent,
+                route=notice.route,
                 channel_manager=channel_manager,
                 session_manager=session_manager,
-                route=notice.route,
             )
     except Exception:  # noqa: BLE001 - a notice is never worth a crash
         log.warning(
@@ -1677,6 +1852,132 @@ async def _send_held_notices(
             parent_task_id=parent_task_id,
             exc_info=True,
         )
+
+
+async def _group_closed_by_the_restart(group: tuple[str, str], *, session_manager: Any) -> bool:
+    """Whether *group*'s wake was only held for a resumed turn, and is never sent.
+
+    The restart announce closes the group of every child the restart cut off,
+    and drops that wake once a resumed turn completed. The spawning turn did
+    not yield to the group then: a row it wrote is older than its own end.
+    """
+    row = await _wake_row(*group)
+    if row is None or row.get("reason") != PARENT_RESUMED_REASON:
+        return False
+    turn = await _ledger_turn(group[1], session_manager=session_manager)
+    ended_at = _int_value(_row_value(turn, "finished_at")) if turn is not None else 0
+    return bool(ended_at) and _int_value(row.get("created_at")) >= ended_at
+
+
+async def _ledger_turn(task_id: str, *, session_manager: Any) -> Any | None:
+    get_task = getattr(get_session_storage(session_manager), "get_agent_task", None)
+    return await get_task(task_id) if callable(get_task) else None
+
+
+async def resume_held_notices(
+    *,
+    session_manager: Any,
+    task_runtime: Any,
+    channel_manager: Any,
+    turn_recovery: Any | None,
+    started_ms: int,
+    max_age_ms: int,
+) -> int:
+    """Settle the notices a previous process still held (boot).
+
+    By the rules of the process that held them, once the spawning turn is
+    over: a turn being resumed is waited for, since it may still answer with
+    the child's result. A notice older than *max_age_ms* is dropped, as a held
+    wake is. Run it after the restart announce and the reconcile, so a group
+    whose wake answers the chat after all is known. Returns how many were left.
+    """
+    await prune_lines(session_manager=session_manager)
+    groups: dict[tuple[str, str], list[HeldNotice]] = {}
+    left = await lines_left_held(session_manager=session_manager, before_ms=started_ms)
+    for notice in left:
+        if notice.held_at < started_ms - max_age_ms:
+            await drop_line(notice, reason="expired", session_manager=session_manager)
+            continue
+        delivery = notice.delivery
+        groups.setdefault((delivery.dest_session_key, str(delivery.source_task_id)), []).append(
+            notice
+        )
+    for group, held in groups.items():
+        watcher = asyncio.create_task(
+            _settle_after_restart(
+                group,
+                held,
+                task_runtime=task_runtime,
+                channel_manager=channel_manager,
+                session_manager=session_manager,
+                turn_recovery=turn_recovery,
+            )
+        )
+        _notice_watchers.add(watcher)
+        watcher.add_done_callback(_notice_watchers.discard)
+    if left:
+        log.info("subagent_announce.held_notices_resumed", count=len(left))
+    return len(left)
+
+
+async def _settle_after_restart(
+    group: tuple[str, str],
+    held: list[HeldNotice],
+    *,
+    task_runtime: Any,
+    channel_manager: Any,
+    session_manager: Any,
+    turn_recovery: Any | None,
+) -> None:
+    from agentos.gateway.turn_recovery import RECOVERY_KEY, recovery_marker
+
+    parent_session_key, parent_task_id = group
+    try:
+        wait_settled = getattr(turn_recovery, "wait_settled", None)
+        if callable(wait_settled):
+            await wait_settled(parent_session_key)
+        if _parent_recovering(turn_recovery, parent_session_key):
+            return  # this gateway stops as well: the next boot carries on
+        record = await _ledger_turn(parent_task_id, session_manager=session_manager)
+        resumed_as: tuple[str, ...] = ()
+        if str(_row_value(record, "status") or "") == AgentTaskStatus.ABANDONED.value:
+            # The recovery is recorded on the first turn that was cut short.
+            details = _row_value(record, "details")
+            details = details if isinstance(details, dict) else {}
+            marker = recovery_marker(details.get("metadata"))
+            if marker is not None and marker.get("origin_task_id"):
+                first = await _ledger_turn(
+                    str(marker["origin_task_id"]), session_manager=session_manager
+                )
+                details = _row_value(first, "details")
+                details = details if isinstance(details, dict) else {}
+            recovery = details.get(RECOVERY_KEY)
+            resumed = recovery.get("resume_task_ids") if isinstance(recovery, dict) else None
+            turns = [str(turn) for turn in resumed or ()]
+            if parent_task_id in turns:
+                turns = turns[turns.index(parent_task_id) + 1 :]
+            resumed_as = tuple(turns)
+            if resumed_as:
+                record = await _ledger_turn(resumed_as[-1], session_manager=session_manager)
+        if str(_row_value(record, "status") or "") in _LIVE_TASK_STATUSES:
+            return  # not over: left written down for the next boot
+    except Exception:  # noqa: BLE001 - left written down for the next boot
+        log.warning(
+            "subagent_announce.held_notice_resume_failed",
+            parent_session_key=parent_session_key,
+            parent_task_id=parent_task_id,
+            exc_info=True,
+        )
+        return
+    await _settle_held_notices(
+        group,
+        held,
+        record,
+        task_runtime=task_runtime,
+        channel_manager=channel_manager,
+        session_manager=session_manager,
+        resumed_as=resumed_as,
+    )
 
 
 #: Longest agent name shown in a completion notice.
@@ -1802,14 +2103,11 @@ async def _group_child_ordinals(
 async def _announce_to_parent_channel(
     payload: dict[str, Any],
     *,
-    parent: Any,
+    route: NoticeRoute,
     channel_manager: Any,
     session_manager: Any | None = None,
-    route: _NoticeRoute | None = None,
 ) -> None:
-    # A held notice carries the route from when it was held; only a notice
-    # sent at once reads the parent's current one.
-    channel_name, channel_id, thread_id = route if route is not None else _notice_route(parent)
+    channel_name, channel_id, thread_id = route
     if not channel_name:
         return
     get_channel = getattr(channel_manager, "get", None)
@@ -3945,19 +4243,32 @@ async def wake_dispatch(
     dropped (or delivered) meanwhile, or whose subagent parent has ended
     (:func:`_reported_without_its_wake`), is not sent. The parent cannot be
     ended between this look and the enqueue: :func:`end_waiting_session`
-    takes the same lock, and then finds the wake turn to stop.
+    takes the same lock, and then finds the wake turn to stop. Nor can the
+    outbox give up on the wake from this look until the sender reported the
+    outcome (``SubagentWakeOutbox.begin_send``).
     """
+    outbox = get_wake_outbox() if parent_task_id else None
     async with _end_lock(parent_session_key):
-        owed = await _wake_still_owed(
-            parent_session_key, parent_task_id, session_manager=session_manager
-        )
-        if not owed:
-            log.info(
-                "subagent_announce.wake_not_owed",
-                parent_session_key=parent_session_key,
-                parent_task_id=parent_task_id,
+        owed = False
+        try:
+            if outbox is not None and parent_task_id:
+                outbox.begin_send(parent_session_key, parent_task_id)
+            owed = await _wake_still_owed(
+                parent_session_key, parent_task_id, session_manager=session_manager
             )
-        yield owed
+            if not owed:
+                log.info(
+                    "subagent_announce.wake_not_owed",
+                    parent_session_key=parent_session_key,
+                    parent_task_id=parent_task_id,
+                )
+            yield owed
+        except BaseException:
+            owed = False  # not enqueued
+            raise
+        finally:
+            if not owed and outbox is not None and parent_task_id:
+                outbox.end_send(parent_session_key, parent_task_id)
 
 
 async def close_to_wakes(

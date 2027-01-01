@@ -356,56 +356,17 @@
     height: 36px;
     align-items: center;
     gap: 8px;
-    padding: 0 14px 0 12px;
+    padding: 0 16px 0 14px;
     border-radius: 9999px;
-    border: 1px solid var(--border);
-    background: color-mix(in oklab, var(--surface-1), transparent 25%);
-    box-shadow: var(--highlight);
-    backdrop-filter: blur(10px);
-    color: var(--text-muted);
-    font-size: 13px;
+    font-size: 0.8125rem;
     font-weight: 500;
     white-space: nowrap;
-    transition:
-      translate var(--duration-base) var(--ease-out),
-      scale var(--duration-press) var(--ease-out),
-      color var(--duration-fast) var(--ease-out),
-      border-color var(--duration-fast) var(--ease-out),
-      background-color var(--duration-fast) var(--ease-out),
-      box-shadow var(--duration-base) var(--ease-out);
   }
   .stage-suggestion > svg {
     width: 15px;
     height: 15px;
     flex-shrink: 0;
-    transition: color var(--duration-fast) var(--ease-out);
-  }
-  @media (hover: hover) {
-    .stage-suggestion:hover {
-      translate: 0 -1px;
-      border-color: var(--border-strong);
-      background: var(--surface-2);
-      color: var(--text);
-      box-shadow:
-        var(--highlight),
-        0 8px 24px -12px hsl(var(--shadow-color) / 0.5);
-    }
-    .stage-suggestion:hover > svg {
-      color: var(--accent);
-    }
-  }
-  .stage-suggestion:active {
-    scale: 0.97;
-  }
-  :root[data-theme='light'] .stage-suggestion {
-    background: color-mix(in oklab, var(--surface-1), transparent 15%);
-    box-shadow: 0 1px 2px hsl(var(--shadow-color) / 0.05);
-  }
-  @media (hover: hover) {
-    :root[data-theme='light'] .stage-suggestion:hover {
-      background: var(--surface-1);
-      box-shadow: 0 8px 22px -12px hsl(var(--shadow-color) / 0.25);
-    }
+    color: var(--text-muted);
   }
   @media (pointer: coarse) {
     .stage-suggestion {
@@ -421,7 +382,7 @@
     justify-content: center;
     gap: 8px;
     color: var(--text-muted);
-    font-size: 12px;
+    font-size: 0.75rem;
   }
   /* Each hint is a small glass bubble. */
   .stage-hint {
@@ -465,7 +426,7 @@
     background: color-mix(in oklab, var(--surface-1), transparent 15%);
     box-shadow: var(--highlight);
     color: var(--text-muted);
-    font-size: 13px;
+    font-size: 0.8125rem;
   }
   .stage-note > svg {
     width: 16px;
@@ -484,68 +445,105 @@
     color: var(--danger);
   }
 
-  /* ---- Composer card ---------------------------------------------------- */
+  /* ---- The composer's panel --------------------------------------------- */
 
+  /* The list pane's ground and radius: one flat panel, with what waits for an
+   * answer as its upper part (request.css) and the field below. */
   .chat-composer {
-    --composer-elevation:
-      0 1px 2px hsl(var(--shadow-color) / 0.3), 0 18px 44px -18px hsl(var(--shadow-color) / 0.7);
+    --composer-pad: 18px;
     position: relative;
+    display: flex;
+    flex-direction: column;
+    min-height: 0;
     container: composer / inline-size;
-    border-radius: 24px;
-    border: 1px solid color-mix(in oklab, var(--border-control), transparent 50%);
-    /* Glass: a translucent surface over the stage glow, lit from the top. */
-    background-color: color-mix(in oklab, var(--surface-1), transparent 12%);
-    background-image: linear-gradient(
-      180deg,
-      color-mix(in oklab, var(--surface-2), transparent 30%),
-      transparent 70%
-    );
-    backdrop-filter: blur(18px) saturate(1.2);
-    box-shadow: var(--highlight), var(--composer-elevation);
-    transition:
-      border-color var(--duration-base) var(--ease-out),
-      box-shadow var(--duration-slow) var(--ease-out);
+    border-radius: var(--panel-radius);
+    background: var(--pane-bg);
   }
-  .chat-composer[data-size='hero'] {
-    --composer-elevation:
-      0 1px 2px hsl(var(--shadow-color) / 0.3), 0 28px 70px -24px hsl(var(--shadow-color) / 0.8);
-    min-height: 140px;
-    border-radius: 28px;
+  /* The panel keeps within the room there is: the requests give way first, down to a
+   * head of two lines and a line of the command, then the field, down to a line of its own, the toolbar never.
+   * What gives way scrolls. */
+  .chat-composer > *,
+  .chat-foot > * {
+    flex-shrink: 0;
   }
-  :root[data-theme='light'] .chat-composer {
-    --composer-elevation:
-      0 1px 2px hsl(var(--shadow-color) / 0.06), 0 14px 36px -14px hsl(var(--shadow-color) / 0.2);
-    background-image: none;
+  .chat-composer > .req-dock,
+  .chat-foot > .chat-queue {
+    flex-shrink: 1000;
+    min-height: 6.5rem;
+    overflow-y: auto;
   }
-  :root[data-theme='light'] .chat-composer[data-size='hero'] {
-    --composer-elevation:
-      0 1px 2px hsl(var(--shadow-color) / 0.06), 0 24px 60px -22px hsl(var(--shadow-color) / 0.26);
+  .chat-foot > .chat-queue {
+    min-height: 2.5rem;
   }
-  @media (hover: hover) {
-    .chat-composer:hover {
-      border-color: color-mix(in oklab, var(--border-control), transparent 22%);
+  .chat-composer > .chat-composer-input {
+    flex-shrink: 1;
+    min-height: calc(1.6em + 20px);
+  }
+  @media (pointer: coarse), (max-height: 37.5rem) {
+    /* Over the inline style that Composer.tsx sizes the field with: it may be lower. */
+    .chat-composer > .chat-composer-input {
+      overflow-y: auto !important;
     }
   }
-  /* Focus, both themes: the accent boundary (3:1) thickened by a 1px ring,
-   * the form fields' focus glow, and a soft lime bloom under the card. */
-  .chat-composer:focus-within {
-    border-color: var(--ring);
-    box-shadow:
-      0 0 0 1px var(--ring),
-      var(--focus-glow),
-      0 18px 60px -22px var(--accent-glow),
-      var(--composer-elevation);
+  .chat-composer > :is(.chat-tray, .chat-slash) {
+    flex-shrink: 10;
+    min-height: 3rem;
+    overflow-y: auto;
+  }
+  .chat-composer[data-size='hero'] {
+    --composer-pad: 22px;
+    min-height: 140px;
+  }
+  @media (max-width: 639.98px) {
+    .chat-composer,
+    .chat-composer[data-size='hero'] {
+      --composer-pad: 14px;
+    }
+  }
+  /* The field has the focus: a ring around the panel, as around any control. */
+  .chat-composer:has([data-composer-input]:focus) {
+    outline: 2px solid var(--ring);
+    outline-offset: 0;
   }
   .chat-composer[data-dragging='true'] {
-    border-color: var(--ring);
-    border-style: dashed;
+    outline: 2px dashed var(--ring);
+    outline-offset: 0;
+  }
+  /* The column's foot: beside the list pane it ends where that ends. */
+  .chat-foot {
+    display: flex;
+    flex-direction: column;
+    min-height: 0;
+    padding-bottom: max(var(--safe-bottom, env(safe-area-inset-bottom)), 16px);
+  }
+  .chat-foot > .chat-composer {
+    flex-shrink: 1;
+  }
+  @media (min-width: 768px) {
+    .chat-foot {
+      padding-bottom: max(var(--safe-bottom, env(safe-area-inset-bottom)), var(--panel-gap));
+    }
+  }
+  /* The slash menu stands over the panel, or between a waiting request and the
+   * field, so it hides no answer. */
+  .chat-slash {
+    position: absolute;
+    inset-inline: 0;
+    bottom: calc(100% + 8px);
+    z-index: 1;
+    max-height: min(16rem, 40dvh);
+  }
+  .req-dock:not(:empty) ~ .chat-slash {
+    position: static;
+    max-height: min(16rem, 20dvh);
+    margin: 8px 8px 0;
   }
   .chat-composer-input {
     display: block;
     width: 100%;
     resize: none;
     background: transparent;
-    padding: 14px 18px 6px;
+    padding: 14px var(--composer-pad) 6px;
     font-size: var(--text-prose);
     line-height: 1.6;
     outline: none;
@@ -567,7 +565,7 @@
     gap: 12px;
     min-width: 0;
     height: calc(var(--text-prose) * 1.6 + 20px);
-    padding: 14px 18px 6px;
+    padding: 14px var(--composer-pad) 6px;
     color: var(--accent);
   }
   .chat-voice > canvas {
@@ -578,7 +576,7 @@
   }
   /* The new-session card has a taller field: a bigger wave, not a stretched one. */
   .chat-composer[data-size='hero'] .chat-voice {
-    padding: 20px 22px 8px;
+    padding: 20px var(--composer-pad) 8px;
   }
   .chat-composer[data-size='hero'] .chat-voice > canvas {
     height: 40px;
@@ -600,7 +598,7 @@
   .chat-composer-glyph {
     position: absolute;
     top: 23px;
-    left: 22px;
+    left: var(--composer-pad);
     width: 18px;
     height: 18px;
     color: var(--accent);
@@ -609,38 +607,33 @@
   }
   .chat-composer-field > .chat-composer-input,
   .chat-composer[data-size='hero'] .chat-composer-field > .chat-composer-input {
-    padding-inline-start: 50px;
+    padding-inline-start: calc(var(--composer-pad) + 28px);
   }
   @media (max-width: 767px), (pointer: coarse) {
     .chat-composer-glyph {
       top: 20px;
-      left: 18px;
-    }
-    .chat-composer-field > .chat-composer-input,
-    .chat-composer[data-size='hero'] .chat-composer-field > .chat-composer-input {
-      padding-inline-start: 44px;
     }
   }
   .chat-composer[data-size='hero'] .chat-composer-input {
-    padding: 20px 22px 8px;
+    padding: 20px var(--composer-pad) 8px;
     font-size: calc(var(--text-prose) * 1.06);
   }
   @media (max-width: 767px), (pointer: coarse) {
     .chat-composer-input,
     .chat-composer[data-size='hero'] .chat-composer-input {
-      font-size: 16px; /* iOS zooms into smaller inputs */
+      font-size: max(16px, 1rem); /* iOS zooms into smaller inputs */
     }
     .chat-composer[data-size='hero'] .chat-composer-input {
-      padding: 16px 18px 6px;
+      padding-block: 16px 6px;
     }
   }
 
-  /* A turn is running: a slow lime sweep along the card's top edge. */
+  /* A turn is running: a slow lime sweep along the panel's top edge. */
   .chat-composer[data-running='true']::after {
     content: '';
     position: absolute;
-    inset-inline: 22px;
-    top: -1px;
+    inset-inline: 24px;
+    top: 0;
     height: 1px;
     pointer-events: none;
     background: linear-gradient(90deg, transparent, var(--accent), transparent) no-repeat;
@@ -660,12 +653,12 @@
     display: flex;
     min-width: 0;
     align-items: center;
-    gap: 4px;
-    padding: 6px 8px 8px;
+    gap: 6px;
+    /* Its first and last button end where the text above begins and ends. */
+    padding: 6px var(--composer-pad) 14px;
   }
   .chat-composer[data-size='hero'] .chat-toolbar {
-    gap: 6px;
-    padding: 8px 12px 12px;
+    padding-block: 8px 18px;
   }
 
   .chat-dropzone {
@@ -677,7 +670,7 @@
     justify-content: center;
     gap: 8px;
     border-radius: inherit;
-    background: color-mix(in oklab, var(--surface-1), var(--accent) 8%);
+    background: var(--accent-soft);
     color: var(--accent);
     font-weight: 500;
     pointer-events: none;
@@ -696,18 +689,15 @@
     flex: 0 1 auto;
     align-items: center;
     gap: 6px;
-    padding: 0 8px 0 7px;
+    padding: 0 11px 0 10px;
     border-radius: 9999px;
-    border: 1px solid var(--border);
-    background: color-mix(in oklab, var(--surface-2), transparent 35%);
     color: var(--text-muted);
-    font-size: max(12px, calc(13px * var(--text-scale)));
+    font-size: max(0.75rem, calc(0.8125rem * var(--text-scale)));
     font-weight: 500;
     white-space: nowrap;
     transition:
       scale var(--duration-press) var(--ease-out),
       color var(--duration-fast) var(--ease-out),
-      border-color var(--duration-fast) var(--ease-out),
       background-color var(--duration-fast) var(--ease-out);
   }
   .chat-tool-chip > svg:not(.chat-tool-chip-chevron) {
@@ -730,8 +720,6 @@
   }
   @media (hover: hover) {
     .chat-tool-chip:hover:not(:disabled) {
-      border-color: var(--border-strong);
-      background: var(--surface-3);
       color: var(--text);
     }
   }
@@ -739,8 +727,6 @@
     scale: 0.97;
   }
   .chat-tool-chip[data-state='open'] {
-    border-color: color-mix(in oklab, var(--accent), transparent 55%);
-    background: var(--surface-3);
     color: var(--text);
   }
   .chat-tool-chip[data-state='open'] > .chat-tool-chip-chevron {
@@ -748,13 +734,11 @@
   }
   .chat-tool-chip:disabled {
     cursor: default;
+    opacity: 0.5;
   }
   /* A pinned route reads as set: the accent icon. */
   .chat-tool-chip[data-pinned='true'] > svg:first-child {
     color: var(--accent);
-  }
-  :root[data-theme='light'] .chat-tool-chip {
-    background: var(--surface-1);
   }
   @media (max-width: 639px) {
     .chat-tool-chip-label {
@@ -766,7 +750,7 @@
       display: none;
     }
     .chat-tool-chip {
-      padding-inline-end: 9px;
+      padding-inline-end: 11px;
     }
   }
   @media (pointer: coarse) {
@@ -779,19 +763,12 @@
     padding-inline-end: 32px;
   }
 
-  /* A labelled action pill (attach): no chevron, a little more
-   * room on the label side. */
+  /* A labelled action pill (attach): no chevron. */
   .chat-tool-action {
     flex-shrink: 0;
-    padding-inline: 9px 11px;
+    padding-inline: 11px 13px;
   }
-  /* A pressed toggle reads as on: accent icon, a lime-tinted rim. */
   .chat-tool-action[aria-pressed='true'] {
-    border-color: color-mix(in oklab, var(--accent), transparent 55%);
-    background: color-mix(in oklab, var(--surface-2), var(--accent) 10%);
-    color: var(--text);
-  }
-  .chat-tool-action[aria-pressed='true'] > svg {
     color: var(--accent);
   }
   /* The lock chip: its state, then its action in the accent. Unlocked
@@ -801,11 +778,7 @@
     color: var(--accent);
   }
   .chat-unlock[data-unlocked] {
-    border-color: color-mix(in oklab, var(--accent), transparent 55%);
-    background: color-mix(in oklab, var(--surface-2), var(--accent) 10%);
-    color: var(--text);
-  }
-  .chat-unlock[data-unlocked] > svg {
+    background: var(--accent-soft);
     color: var(--accent);
   }
   .chat-unlock-short {
@@ -844,9 +817,6 @@
     }
     /* An agent's own avatar is the whole circle, not a tile inside it. The
      * circle lies within the drawing's rounded square, so it clips no face. */
-    .chat-tool-chip[data-collapse][data-face='avatar'] {
-      border-width: 0;
-    }
     .chat-tool-chip[data-collapse][data-face='avatar'] > [data-slot='subagent-avatar'] {
       width: 100%;
       height: auto;
@@ -861,7 +831,7 @@
   /* The hero's row has the most chips: its lock chip is the accent lock icon
    * at any width (with the minutes left while unlocked, where there is room),
    * so the names beside it keep theirs. The smallest phones (320px) close the
-   * gaps: six 44px targets just fit. */
+   * gaps: six 44px targets just fit between the edges. */
   .chat-composer[data-size='hero'] .chat-unlock {
     min-width: var(--chip-size);
     justify-content: center;
@@ -883,13 +853,15 @@
     }
   }
   @container composer (max-width: 310px) {
-    .chat-composer[data-size='hero'] .chat-toolbar {
-      gap: 2px;
-      padding-inline: 4px;
+    .chat-composer .chat-toolbar {
+      gap: 0;
+    }
+    .chat-queue-send {
+      padding-inline: 4px !important; /* over the button's own utility */
     }
   }
 
-  /* Toolbar icon button (capabilities): a round outlined control. */
+  /* Toolbar icon button (capabilities): a circle. */
   .chat-tool-icon {
     display: inline-grid;
     place-items: center;
@@ -897,13 +869,10 @@
     width: calc(32px * var(--text-scale));
     height: calc(32px * var(--text-scale));
     border-radius: 9999px;
-    border: 1px solid var(--border);
-    background: transparent;
     color: var(--text-muted);
     transition:
       scale var(--duration-press) var(--ease-out),
       color var(--duration-fast) var(--ease-out),
-      border-color var(--duration-fast) var(--ease-out),
       background-color var(--duration-fast) var(--ease-out);
   }
   .chat-tool-icon > svg {
@@ -912,8 +881,6 @@
   }
   @media (hover: hover) {
     .chat-tool-icon:hover {
-      border-color: var(--border-strong);
-      background: var(--surface-3);
       color: var(--text);
     }
   }
@@ -927,13 +894,10 @@
   }
   /* Keeps a voice take: the one coloured control, so it reads as "recording". */
   .chat-tool-icon[data-voice='keep'] {
-    border-color: color-mix(in oklab, var(--danger), transparent 55%);
-    background: color-mix(in oklab, var(--danger), transparent 86%);
-    color: var(--danger);
+    background: var(--danger-soft);
+    color: var(--danger-soft-fg);
   }
   .chat-tool-icon[data-state='open'] {
-    border-color: color-mix(in oklab, var(--accent), transparent 55%);
-    background: var(--surface-3);
     color: var(--text);
   }
   @media (pointer: coarse) {
@@ -949,7 +913,7 @@
     display: flex;
     flex-wrap: wrap;
     gap: 8px;
-    padding: 12px 12px 0;
+    padding: 14px var(--composer-pad) 0;
   }
   .chat-chip {
     display: inline-flex;
@@ -961,7 +925,7 @@
     border-radius: var(--chat-radius-inner);
     background: color-mix(in oklab, var(--surface-2), transparent 25%);
     box-shadow: var(--highlight);
-    font-size: max(12px, calc(12px * var(--text-scale)));
+    font-size: max(0.75rem, calc(0.75rem * var(--text-scale)));
   }
   .chat-chip-thumb {
     display: inline-grid;
@@ -986,7 +950,7 @@
   }
   @media (hover: hover) {
     .chat-chip-remove:hover {
-      background: var(--surface-3);
+      background: var(--btn-soft);
       color: var(--text);
     }
   }
@@ -994,14 +958,9 @@
   /* Messages queued behind the running turn: a tab on top of the composer. */
   .chat-queue {
     margin-inline: 18px;
-    margin-bottom: -1px;
     padding: 8px 8px 10px;
-    border: 1px solid color-mix(in oklab, var(--border-control), transparent 50%);
-    border-bottom: 0;
     border-radius: var(--chat-radius-card) var(--chat-radius-card) 0 0;
-    background: color-mix(in oklab, var(--surface-2), transparent 25%);
-    box-shadow: var(--highlight);
-    backdrop-filter: blur(18px) saturate(1.2);
+    background: color-mix(in oklab, var(--surface-0), var(--text) 5%);
   }
   /* A queued message: a rounded row with round edit/remove actions. */
   .chat-queue li {
@@ -1079,17 +1038,18 @@
     border-radius: 9999px;
     padding: 5px 12px;
     text-align: start;
-    font-size: 15px;
+    font-size: 0.9375rem;
     font-weight: 600;
     letter-spacing: -0.012em;
     transition: background-color var(--duration-fast) var(--ease-out);
   }
   @media (hover: hover) {
     .chat-title-button:hover {
-      background: var(--surface-2);
+      background: var(--btn-soft);
     }
   }
-  /* Session badges: the composer chips' glass pills, one size smaller. */
+  /* The header's chips, one size smaller than the composer's: buttons, but for
+   * `data-plain`, a mark that says where the session came from. */
   .chat-meta-chip {
     display: inline-flex;
     height: 28px;
@@ -1099,12 +1059,8 @@
     gap: 6px;
     padding: 0 10px 0 5px;
     border-radius: 9999px;
-    border: 1px solid var(--border);
-    background: color-mix(in oklab, var(--surface-2), transparent 45%);
-    box-shadow: var(--highlight);
-    backdrop-filter: blur(10px);
     color: var(--text-muted);
-    font-size: 12px;
+    font-size: 0.75rem;
     font-weight: 500;
     white-space: nowrap;
   }
@@ -1113,10 +1069,14 @@
     height: 13px;
     flex-shrink: 0;
   }
+  button.chat-meta-chip:is(:hover, [aria-expanded='true']) {
+    color: var(--text);
+  }
   .chat-meta-chip[data-plain] {
     width: 28px;
     justify-content: center;
     padding-inline: 0;
+    border: 1px solid var(--border);
   }
   /* The agent chip folds to a circle where its name is hidden (the name shows
    * from `@lg/chat`), with the avatar as the whole circle, as in the composer. */
@@ -1130,9 +1090,6 @@
     .chat-meta-chip[data-collapse] > svg {
       display: none;
     }
-    .chat-meta-chip[data-collapse][data-face='avatar'] {
-      border-width: 0;
-    }
     .chat-meta-chip[data-collapse][data-face='avatar'] > span:first-child {
       width: 100%;
     }
@@ -1144,51 +1101,14 @@
   }
   .chat-id-chip {
     font-family: var(--font-mono);
-    padding-inline: 10px 8px;
-    transition:
-      color var(--duration-fast) var(--ease-out),
-      border-color var(--duration-fast) var(--ease-out),
-      background-color var(--duration-fast) var(--ease-out);
-  }
-  .chat-id-chip > svg {
-    opacity: 0.6;
-  }
-  @media (hover: hover) {
-    .chat-id-chip:hover {
-      border-color: var(--border-strong);
-      background: var(--surface-2);
-      color: var(--text);
-    }
+    padding-inline: 11px 9px;
   }
 }
 
-/* Unlayered (it restyles a ghost Button): the header's and the side
- * panel's icon actions are round outlined controls, the family of the
- * composer's options button. */
-.chat-head-action {
-  border-radius: 9999px;
+/* Unlayered (it restyles a ghost Button): the header's and the side panel's icon
+ * actions are quieter than their page until they are used. */
+.chat-head-action:not(:hover, [data-state='open'], [aria-pressed='true']) {
   color: var(--text-muted);
-  box-shadow: inset 0 0 0 1px var(--border);
-  transition:
-    color var(--duration-fast) var(--ease-out),
-    background-color var(--duration-fast) var(--ease-out),
-    box-shadow var(--duration-fast) var(--ease-out),
-    scale var(--duration-press) var(--ease-out);
-}
-@media (hover: hover) {
-  .chat-head-action:hover {
-    color: var(--text);
-    background: var(--surface-3);
-    box-shadow: inset 0 0 0 1px var(--border-strong);
-  }
-}
-.chat-head-action:active {
-  scale: 0.95;
-}
-.chat-head-action:is([data-state='open'], [aria-pressed='true']) {
-  color: var(--text);
-  background: var(--surface-3);
-  box-shadow: inset 0 0 0 1px color-mix(in oklab, var(--accent), transparent 55%);
 }
 
 /* Unlayered: the round send/stop is its own control, not a Button variant. */
@@ -1198,8 +1118,6 @@
   border-radius: 9999px;
 }
 .chat-send {
-  position: relative;
-  isolation: isolate;
   display: inline-grid;
   place-items: center;
   flex-shrink: 0;
@@ -1208,28 +1126,14 @@
   border-radius: 9999px;
   background-color: var(--accent);
   color: var(--accent-fg);
-  box-shadow:
-    var(--elevation-primary),
-    0 6px 18px -6px var(--accent-glow);
   transition:
     scale var(--duration-press) var(--ease-out),
     background-color var(--duration-base) var(--ease-out),
-    color var(--duration-base) var(--ease-out),
-    box-shadow var(--duration-base) var(--ease-out);
+    color var(--duration-base) var(--ease-out);
 }
 .chat-send[data-size='lg'] {
   width: 40px;
   height: 40px;
-}
-/* The gradient lives on a layer, so send -> stop can fade it out. */
-.chat-send::before {
-  content: '';
-  position: absolute;
-  inset: 0;
-  z-index: -1;
-  border-radius: inherit;
-  background-image: var(--accent-gradient);
-  transition: opacity var(--duration-base) var(--ease-out);
 }
 .chat-send-icon {
   grid-area: 1 / 1;
@@ -1248,12 +1152,8 @@
   opacity: 0;
   transform: scale(0.3) rotate(-90deg);
 }
-@media (hover: hover) {
-  .chat-send:hover:not(:disabled) {
-    box-shadow:
-      var(--elevation-primary-hover),
-      0 8px 24px -6px var(--accent-glow);
-  }
+.chat-send:is(:hover, :active) {
+  background-color: var(--accent-hover);
 }
 .chat-send:active:not(:disabled) {
   scale: 0.92;
@@ -1261,19 +1161,11 @@
 .chat-send[data-mode='stop'] {
   background-color: var(--text);
   color: var(--surface-0);
-  box-shadow: 0 6px 18px -8px hsl(var(--shadow-color) / 0.6);
 }
 .chat-send:disabled {
   cursor: default;
-  background-color: var(--surface-3);
+  background-color: var(--btn-soft);
   color: var(--text-muted);
-  box-shadow: inset 0 0 0 1px var(--border);
-}
-.chat-send:is([data-mode='stop'], :disabled)::before {
-  opacity: 0;
-}
-:root[data-theme='light'] .chat-send:disabled {
-  background-color: var(--surface-2);
 }
 @media (pointer: coarse) {
   .chat-send,
@@ -1285,15 +1177,11 @@
 
 /* "Stop now" while the gateway winds a turn down: an ink pill. */
 .chat-stop {
-  border-radius: 9999px;
   background: var(--text);
   color: var(--surface-0);
-  border-color: transparent;
 }
-@media (hover: hover) {
-  .chat-stop:hover:not(:disabled) {
-    background: color-mix(in oklab, var(--text), var(--surface-0) 14%);
-  }
+.chat-stop:hover:not(:disabled) {
+  background: color-mix(in oklab, var(--text), var(--surface-0) 14%);
 }
 
 @media (forced-colors: active) {
@@ -1310,8 +1198,5 @@
   .stage-title-rest {
     background: none;
     color: CanvasText;
-  }
-  .chat-send::before {
-    display: none;
   }
 }

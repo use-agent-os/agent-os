@@ -51,6 +51,10 @@ os.environ.setdefault("AGENTOS_OPENROUTER_LIVE_PRICING", "0")
 # (``agentos.gateway.contract``): a params or result mismatch fails the call
 # with CONTRACT_VIOLATION, so the existing dispatch tests prove the specs.
 os.environ.setdefault("AGENTOS_RPC_CONTRACT", "strict")
+# One connect slower than this (1 s by default) moves the whole process to the
+# sqlite3 fallback. On a busy CI runner that made later tests in the same worker
+# run on a backend they are not about; the tests of the fallback ask for it.
+os.environ.setdefault("AGENTOS_AIOSQLITE_CONNECT_TIMEOUT_SEC", "30")
 
 
 import pytest  # noqa: E402
@@ -171,14 +175,21 @@ def _restore_process_globals(monkeypatch: pytest.MonkeyPatch):
     """Undo process-wide state that production entry points set and never reset.
 
     Gateway boot calls ``structlog.configure`` (DEBUG filtering, spliced
-    processors) and registers the channel manager for the ``cron`` tool; the
-    ACP command configures structlog at WARNING. A test that runs one of those
-    leaks it into every later test in the same process, so ``capture_logs``
-    sees no INFO lines and cron validation sees a stranger's channels. Which
-    tests come later depends on how pytest-xdist schedules them.
+    processors), registers the channel manager for the ``cron`` tool and
+    installs the outbox of subagent wakes; the ACP command configures structlog
+    at WARNING. A test that runs one of those leaks it into every later test in
+    the same process, so ``capture_logs`` sees no INFO lines, cron validation
+    sees a stranger's channels and a subagent completion is written to a closed
+    database. Which tests come later depends on how pytest-xdist schedules them.
     """
     import structlog
 
+    from agentos.sandbox import sensitive_paths
+
+    # Paths a gateway puts on the floor. ``execute_code`` hands them all to the
+    # program it starts, and enough of them no longer fit a Windows command line.
+    floors = (sensitive_paths._protected_config_paths, sensitive_paths._protected_secret_paths)
+    kept_floors = [set(paths) for paths in floors]
     config = structlog.get_config()
     config["processors"] = list(config["processors"])
 
@@ -187,8 +198,13 @@ def _restore_process_globals(monkeypatch: pytest.MonkeyPatch):
         monkeypatch.setattr(control, "_channel_manager_ref", control._channel_manager_ref)
 
     yield
+    for paths, kept in zip(floors, kept_floors, strict=True):
+        paths.intersection_update(kept)
 
     structlog.configure(**config)
+    wakes = sys.modules.get("agentos.gateway.subagent_wakes")
+    if wakes is not None:
+        wakes.set_wake_outbox(None)
 
 
 @pytest.fixture(autouse=True)

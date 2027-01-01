@@ -118,7 +118,7 @@ Where you approve:
   above the composer in Trade, and in **Needs you**. See
   [Chat and Trade](desktop-app.md#chat-and-trade) and
   [what needs you](desktop-app.md#runtime-status-and-what-needs-you).
-- **Web UI.** The request docks above the composer in the chat and is listed
+- **Web UI.** The request is on the composer's panel in the chat and is listed
   in the Inbox and on the Trading page. **Approve** and **Reject** work on a
   paired browser, where Approve asks for the passkey; on any other connection
   the card says to decide in the desktop app. See

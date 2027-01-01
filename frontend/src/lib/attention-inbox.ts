@@ -4,7 +4,7 @@
  * trades and automations the engine holds for the owner (trade-approvals.ts),
  * people asking to message a channel (pairing-requests.ts),
  * pending `ask_user` questions (pending-questions.ts), GitHub tickets that need
- * the owner (waiting-tickets.ts), the gateway's unread activity
+ * the owner and what holds changes for them (waiting-tickets.ts), the gateway's unread activity
  * (activity-inbox.ts: ended subagent / coding-agent runs, failed or held-back
  * scheduled runs) and typed runtime issues (runtime-issues.ts).
  *
@@ -22,6 +22,7 @@ import type { WorkTicket } from '@/lib/protocol/work.generated'
 import type { IssueSeverity, RuntimeIssue } from '@/lib/runtime-issues'
 import type { SetupProposal } from '@/lib/setup-proposals-store'
 import { tradeApprovalKey, type TradeApproval } from '@/lib/trade-approvals'
+import type { HeldChanges } from '@/lib/waiting-tickets'
 
 export type AttentionKind =
   'approval' | 'trade' | 'setup' | 'pairing' | 'question' | 'github' | 'child' | 'cron' | 'issue'
@@ -65,6 +66,8 @@ export interface AttentionItem {
   pairing?: PairingRequest
   /** GitHub items: one ticket that waits for the owner (never grouped). */
   ticket?: WorkTicket
+  /** GitHub items: changes that wait for the owner's setup, one item for all of them. */
+  held?: HeldChanges
 }
 
 export interface AttentionInput {
@@ -83,6 +86,8 @@ export interface AttentionInput {
   pairings?: readonly PairingRequest[]
   /** GitHub tickets that need the owner (`work.tickets`), one item per ticket. */
   tickets?: readonly WorkTicket[]
+  /** What holds changes until the owner ends it, while a ticket waits for that. */
+  held?: HeldChanges | null
 }
 
 /** FNV-1a, 32-bit, hex. Enough to keep ids short and stable. */
@@ -250,6 +255,22 @@ export function buildAttentionItems(input: AttentionInput): AttentionItem[] {
     })
   }
 
+  if (input.held) {
+    const id = `github:held:${input.held.reason}`
+    add({
+      id,
+      kind: 'github',
+      severity: 'warn',
+      // The host words it.
+      title: '',
+      detail: '',
+      members: [{ id, sessionKey: null, createdAt: null }],
+      sessions: [],
+      createdAt: null,
+      held: input.held,
+    })
+  }
+
   for (const ticket of input.tickets ?? []) {
     const id = `github:${ticket.ticketId}`
     add({
@@ -302,8 +323,8 @@ export function buildAttentionItems(input: AttentionInput): AttentionItem[] {
 
   // Approvals block a running agent, so they lead; then trades, which expire; then setup
   // proposals; then people waiting to be let into a channel (their request expires too); then
-  // questions; then GitHub tickets, those with a change to review first; then finished work and
-  // scheduled runs; then issues, errors before warnings. Oldest first within
+  // questions; then what holds changes, as none can be approved meanwhile; then GitHub tickets,
+  // those with a change to review first; then finished work and scheduled runs; then issues, errors before warnings. Oldest first within
   // approvals/trades/pairing/questions/tickets (the longest wait first); newest first within
   // finished work and runs.
   const RANK: Partial<Record<AttentionKind, number>> = {
@@ -312,12 +333,13 @@ export function buildAttentionItems(input: AttentionInput): AttentionItem[] {
     setup: 2,
     pairing: 3,
     question: 4,
-    child: 7,
-    cron: 8,
+    child: 8,
+    cron: 9,
   }
   const rank = (item: AttentionItem): number => {
-    if (item.ticket) return hasReadyChange(item.ticket) ? 5 : 6
-    return RANK[item.kind] ?? (item.severity === 'error' ? 9 : 10)
+    if (item.held) return 5
+    if (item.ticket) return hasReadyChange(item.ticket) ? 6 : 7
+    return RANK[item.kind] ?? (item.severity === 'error' ? 10 : 11)
   }
   const newestFirst = (item: AttentionItem): boolean =>
     item.kind === 'child' || item.kind === 'cron'

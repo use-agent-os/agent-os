@@ -206,13 +206,13 @@ def publishing_ctx(workspace: Path, tmp_path: Path) -> Any:
     ],
     ids=["permission", "io", "vanished-between-exists-and-open"],
 )
-async def test_an_io_error_while_hashing_is_reported_in_place_of_the_marker(
+async def test_an_io_error_while_reading_is_reported_in_place_of_the_marker(
     publishing_ctx: Any, monkeypatch: pytest.MonkeyPatch, error: OSError
 ) -> None:
-    def _cannot_read(path: Any, **_kwargs: Any) -> str:
+    def _cannot_read(path: Any) -> int:
         raise error
 
-    monkeypatch.setattr(artifacts_mod, "sha256_file", _cannot_read)
+    monkeypatch.setattr(artifacts_mod, "open_checked", _cannot_read)
 
     out = await publish(f"results ready\n{marker()}\ndone")
 
@@ -228,14 +228,14 @@ async def test_an_io_error_on_one_marker_does_not_stop_the_others(
     publishing_ctx: Any, workspace: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     (workspace / "pear.cards.json").write_text('{"type":"cards","cards":[]}', encoding="utf-8")
-    real = artifacts_mod.sha256_file
+    real = artifacts_mod.open_checked
 
-    def _apple_is_locked(path: Any, **kwargs: Any) -> str:
+    def _apple_is_locked(path: Any) -> int:
         if Path(path).name == "apple.cards.json":
             raise PermissionError(13, "locked")
-        return real(path, **kwargs)
+        return real(path)
 
-    monkeypatch.setattr(artifacts_mod, "sha256_file", _apple_is_locked)
+    monkeypatch.setattr(artifacts_mod, "open_checked", _apple_is_locked)
 
     out = await publish(f"{marker('apple.cards.json')}\n{marker('pear.cards.json')}")
 
@@ -271,10 +271,10 @@ async def test_a_defect_in_publishing_still_surfaces(
     """Best-effort covers what the file system does, not what the code does:
     the handler is (ToolError, OSError), deliberately not Exception."""
 
-    def _bug(path: Any, **_kwargs: Any) -> str:
-        raise TypeError("sha256_file() got an unexpected argument")
+    def _bug(path: Any) -> int:
+        raise TypeError("open_checked() got an unexpected argument")
 
-    monkeypatch.setattr(artifacts_mod, "sha256_file", _bug)
+    monkeypatch.setattr(artifacts_mod, "open_checked", _bug)
 
     with pytest.raises(TypeError):
         await publish(marker())

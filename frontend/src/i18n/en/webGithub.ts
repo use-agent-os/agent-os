@@ -161,17 +161,18 @@ export const webGithub = defineNamespace('webGithub', {
   // Why nobody can ask for a change of the code
   changeDisabled: 'Changing code on request is turned off',
   changeDisabledFix: 'Set it to true.',
-  changeNotAvailable: 'This release cannot change code yet',
-  changeNotAvailableFix: 'The setting has no effect. Questions are answered as before.',
+  changeNotAvailable: 'The gateway’s release cannot change code yet',
+  changeNotAvailableFix:
+    'Update the gateway. Until then the setting has no effect, and questions are answered as before.',
   changeNobodyAllowed: 'Nobody is allowed to ask for a change',
   changeNobodyAllowedFix: 'List the people who may ask for one.',
   changeUserCannotAsk: 'Somebody on the list for changes may not ask questions',
   changeUserCannotAskFix: 'Everybody on it has to be in work.github.allowed_users too.',
   changeCheckMissing: 'No check is set up for a change',
   changeCheckMissingFix: 'Set it to the command that checks the repository, as a list.',
-  changeCheckPath: 'The check would read a folder it must not',
+  changeCheckPath: 'A folder that the check should read is missing or not allowed',
   changeCheckPathFix:
-    'Take out protected folders, and any that is or holds your home folder or the gateway’s state.',
+    'Make it, correct its path or take it out. Not allowed are protected folders, and any that is or holds your home folder or the gateway’s state.',
   changeToolsReduced: 'Your tool policy takes a tool away that writing a change needs',
   changeToolsReducedFix:
     'Allow read_file, list_dir, write_file, edit_file and apply_patch for this agent.',
@@ -181,7 +182,8 @@ export const webGithub = defineNamespace('webGithub', {
   changeRepositoryFix:
     'Nothing more is written or published for this ticket until the setting names its repository again. A change that is ready can still be discarded, and the ticket stopped.',
   changeCannotConfine: 'This machine cannot close the check off from the rest of it',
-  changeCannotConfineFix: 'It needs Linux with bubblewrap (bwrap) installed and allowed to run.',
+  changeCannotConfineFix:
+    'It needs Linux with bubblewrap (bwrap) installed and allowed to run, and a gateway in your own user session with systemd: not in a container, and not as a system service. The gateway log says what is in the way, under work.changes_held, and the guide has a command to try. Questions are answered all the same.',
 
   // Off
   offTitle: 'Let people ask an agent on GitHub',
@@ -210,6 +212,8 @@ export const webGithub = defineNamespace('webGithub', {
 
   // Needs you
   needsTitle: 'Needs you',
+  heldWaits_one: '{count} requested change waits for your setup',
+  heldWaits_other: '{count} requested changes wait for your setup',
   needsClear: 'Nothing needs you',
   needsClearHint: 'No ticket is waiting for you.',
   needsNoTicket: 'No ticket needs you',
@@ -301,6 +305,7 @@ export const webGithub = defineNamespace('webGithub', {
   whyPublishNotDone: 'Publishing failed: it was not done within 7 days',
   whyChangeDiscarded: 'You discarded the change',
   whyChangeHeld: 'Changes are held, so its run waits',
+  whyHeld: 'Held: {why}',
   lastTry: 'The last try failed: {why}. It is tried again',
   whyUnknown: 'It stopped for a reason this version does not know: {word}',
   whyNone: 'The gateway gave no reason',
@@ -362,7 +367,8 @@ export const webGithub = defineNamespace('webGithub', {
     'Another version goes on from there, so no run was started. The gateway log has the reason, under work.change_failed. A new request by an allowed person in the thread starts one. When GitHub asked for a pause, wait a few minutes first. If it stays like this, stop the ticket: a request after that opens a new one, which starts from what the repository has.',
   nextChangeDiscarded:
     'Nothing more of it is published. If its commit was pushed already, it stays public in the agent’s fork. A new request by an allowed person in the thread starts another run.',
-  nextChangeHeld: 'It goes on by itself once changes are not held any more.',
+  nextChangeHeld:
+    'It goes on by itself once changes are not held any more. Stop the ticket if it should not.',
   nextBesideChange:
     'If a change was asked for in this thread too, nobody has to ask for that again: it goes on by itself once changes are not held any more.',
   whyHasLink: 'The change adds, changes or moves a link, which cannot be shown to you',

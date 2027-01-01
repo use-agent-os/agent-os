@@ -4,13 +4,22 @@ Mention an agent in a GitHub issue or pull request comment and it answers in
 that thread, once. You choose the repository, the agent and the people who may
 ask. It is off until you set it up.
 
-The agent answers from files it can read. It does not change code, open pull
-requests or run commands.
+The agent answers from files it can read. It changes nothing and runs no
+commands. With a switch of its own, an allowed person can also ask for a change
+of the code: the agent writes it, a check of yours runs on it, and you read it.
+Only what you approve becomes a draft pull request. See
+[Changing code](#changing-code).
+
+> **Changing code was tested with a simulated GitHub, not with the real one.**
+> Begin with a repository of your own that you can afford to lose, and look at
+> the first pull request yourself. Only a gateway on Linux changes code and
+> checks it. One on a Mac answers questions but makes no change, and says so.
 
 ## When to use it
 
 - People ask the same questions about a repository in its issues.
 - You want an answer in the thread, not in a chat you copy from.
+- Somebody asks for a small change, and you want to review a finished one.
 
 For scheduled reports about a repository, see [Scheduling](scheduling.md).
 
@@ -109,6 +118,9 @@ with its author and its last editor, and decides on that text.
 
 ## What a ticket turn can do
 
+This is about answers. A run that writes a change has other tools: see
+[Changing code](#changing-code).
+
 It can browse folders (`list_dir`) and read files (`read_file`) inside the
 agent's workspace, and nothing else, whatever the comment says and whatever
 your tool policy would allow. Search, history and diffs are not covered yet.
@@ -141,7 +153,8 @@ the ticket runs again. A message that was taken back before the model answered
 is not noticed.
 
 Runs go one at a time. One may take 10 minutes, and waiting for a free turn
-slot counts.
+slot counts. A run that writes a change has a limit of its own, and its check
+another. A question waits for one such run at most.
 
 ## What a reply looks like
 
@@ -170,7 +183,8 @@ every ticket and what was decided on each comment. The macOS app has
 **Stop ticket** is in an opened ticket. Only you may stop one, and a browser on
 the gateway's own machine looks like any other local program until it proves
 that it is you. Unlock it once: run `agentos console --unlock` and open the link
-it prints.
+it prints. **Unlock this browser** in the question that **Stop ticket** asks opens a
+dialog with that command and a field for the owner secret.
 
 Your own program can use `work.status`, `work.tickets`, `work.events` and
 `work.stop` ([HTTP and WebSocket API](http-api.md#github-work-work-workchanged)).
@@ -182,6 +196,11 @@ A stopped ticket posts nothing more. A reply that is already on its way to
 GitHub at that moment can still appear. Only a new mention by an allowed person
 opens a new ticket.
 
+What counts is when the gateway read a comment, not when it was written. One
+from just before the stop that is read only after it belongs to the new ticket:
+a mention opens it, and with `accept_mode = "observe"` another comment is part
+of what the next one sees. Stop that ticket too if you do not want it.
+
 An answer that is saved but could not be posted yet, for example because you
 turned GitHub work off, is posted once the setup holds again. Stop its ticket
 if you do not want that. After 7 days it is given up (`reply_not_sent`).
@@ -190,14 +209,19 @@ if you do not want that. After 7 days it is given up (`reply_not_sent`).
 | --- | --- |
 | `queued` | Waiting for a run |
 | `running` | The agent is working |
-| `replying` | The answer is saved and being posted. A failed attempt is repeated for up to 7 days |
+| `replying` | The answer is saved and being posted, or a change you approved is being published. A failed attempt is repeated for up to 7 days |
 | `answered` | Replied. Stays open for follow-ups |
-| `needs_you` | No reply was posted, see the reason below |
+| `needs_you` | No reply was posted, or a change waits for you: see the reason below |
 | `stopped` | You ended it. With the reason `agent_changed`: the config names another agent now. A new mention opens a new ticket for that agent |
 
 While a ticket is `replying`, its reason is the error of the last attempt. A
 `queued` or `replying` ticket with the reason `repository_changed` waits: the
-config names another repository now. It goes on when its own is back.
+config names another repository now. It goes on when its own is back, and a
+saved answer is then posted at once.
+
+After a repository was **renamed**, its tickets of the old name wait like this
+too, and that name does not come back. Stop them, and ask again under the new
+name where an answer is still wanted.
 
 | Reason on `needs_you` | Meaning |
 | --- | --- |
@@ -252,19 +276,7 @@ its place and tries again after a pause that grows up to 30 minutes.
 | `forbidden`, `not_found` | The account may not read the repository, or it does not exist |
 | `unreachable`, `timed_out` | No answer, or none in time |
 
-## Changing code: not available yet
-
-The config takes a `[work.change]` table, for a later release in which an
-allowed person can ask for a change of the code. In this release it has no
-effect: such a comment is answered like any other question, no file is changed
-and nothing is published. With `enabled = true` in it, `work.status` says so:
-its `change` is `blocked` with the reason `not_available`. The table is part of
-`[work]`, so changing it needs your approval and a restart like the rest.
-
-**The rest of this section is the guide for that later release.** It is here so
-that you can see what it will ask of you. None of it works yet.
-
-### What it will do
+## Changing code
 
 Somebody on a list of yours writes a line in an issue that starts with the
 agent's name and `change:`
@@ -279,15 +291,43 @@ the machine and the network. Then the ticket waits for you. Only what you approv
 is published, as a **draft pull request from the agent's own fork**. Nobody but you
 can approve, and the agent never merges.
 
-In a pull request such a line is refused (`change_in_pull_request`). Without the
-colon it is a question.
+Say in that comment what is wanted. As for an answer, the agent sees the title and the
+comments of allowed people, not the text of the issue.
+
+Without the colon it is a question. While `[work.change]` is off, which it is until you
+switch it on, it is a question too.
+
+Such a line is refused in a pull request (`change_in_pull_request`), from somebody who may
+only ask questions (`change_not_allowed`), and over your daily limit
+(`change_daily_limit`). The **GitHub** page lists it under Decisions. Nobody is told in the
+thread. In a closed or a locked issue it is taken like in any other, and in a locked one
+GitHub refuses only the reply at the very end (`reply_thread_locked`), when the pull
+request is there already.
 
 ### What you need
 
 On the gateway's machine: Linux, `git`, and `bubblewrap` with `systemd` in your own
-user session, which close the check off. A gateway on macOS, on Windows, in a
-container without a user session or in a system service cannot run a check. It goes
-on answering questions, and says `cannot_confine`.
+user session, which close the check off. The service that `agentos gateway install`
+makes belongs to your user, so it will do. A gateway on macOS, on Windows, in a
+container without a user session or in a system service cannot run a check. It goes on
+answering questions, and a ticket with such a request says why it waits
+(`cannot_confine`).
+
+`bubblewrap` also has to be allowed to do its work. If it is, this prints nothing:
+
+```sh
+bwrap --unshare-all --ro-bind / / true
+```
+
+On Ubuntu 24.04 it fails. A program needs an AppArmor profile for that there, and the one
+for `bwrap` is only in the package `apparmor-profiles`: Ubuntu took it out of the ones it
+switches on, as some Flatpak apps could not save files with it. Switch it on yourself:
+
+```sh
+sudo apt install apparmor-profiles
+sudo cp /usr/share/apparmor/extra-profiles/bwrap-userns-restrict /etc/apparmor.d/
+sudo apparmor_parser -r /etc/apparmor.d/bwrap-userns-restrict
+```
 
 On GitHub:
 
@@ -312,21 +352,33 @@ On GitHub:
   Without them every publication ends with `publish_refused`, after the change was
   written and paid for.
 
-### Set it up
+### Switch it on
 
-```toml
-[work.change]
-enabled = true
-allowed_users = [{ id = 7654321, login = "alice" }]
-check_command = ["make", "test"]
-```
+1. [Set the agent up](#set-it-up) for answers first, and let it answer one question.
 
-Everybody in `allowed_users` has to be in `[work.github] allowed_users` too: that list
-alone lets nobody ask for a change. `check_command` is required. It is a list of
-arguments and no shell line, it runs in the changed files, and it has no network. What
-it needs besides them, such as a virtual environment, goes into `check_read_paths`, and
-can be read there and not written. Everything in such a folder can be read, a `.env`
-file too.
+2. **Add a table to the config file**, after `[work.github]`:
+
+   ```toml
+   [work.change]
+   enabled = true
+   allowed_users = [{ id = 7654321, login = "alice" }]
+   check_command = ["make", "test"]
+   ```
+
+   Everybody in `allowed_users` has to be in `[work.github] allowed_users` too: that list
+   alone lets nobody ask for a change. `check_command` is required. It is a list of
+   arguments and no shell line, it runs in the changed files, and it has no network. What
+   it needs besides them, such as a virtual environment, goes into `check_read_paths`, and
+   can be read there and not written. Everything in such a folder can be read, a `.env`
+   file too.
+
+3. **Approve and restart**, as for the rest of `[work]`: `agentos config reload`, then
+   `agentos gateway restart`.
+
+4. **Ask for something small in an issue.** The ticket on the **GitHub** page goes from
+   "The agent is working" to "A change is ready for you to look at", with **Review
+   change**. If changes are held, the page says so under **Needs you**, with the reason and
+   what to do.
 
 A check starts with little. `HOME` is an empty `/tmp`, and `PATH` has the folders of the
 system only, so name a tool in a virtual environment by its whole path, such as
@@ -335,7 +387,7 @@ starts, 4 GiB at most, and up to 512 processes and threads. A file may have 1 Gi
 
 The other keys are limits: how long a run and a check may take, how many
 requests are accepted in a day, how large a change may be. All of them are in
-[Configuration](configuration.md#github-work).
+[Configuration](configuration.md#changes-of-the-code).
 
 ### What you decide
 
@@ -380,8 +432,23 @@ agent's account as its author, and that an AI agent wrote it.
 - Once the pull request is closed or merged, no change of that ticket goes into it. Open
   it again, or stop the ticket and ask again.
 
-An approved change is tried for 7 days when GitHub cannot be reached. After that you
-decide again.
+An approval holds for 7 days, whatever keeps the change from being published: GitHub
+cannot be reached, changes are held, or the gateway is off. After that you decide again.
+While all of GitHub work is held nothing is given back to you either: that comes as soon as
+the hold is over.
+
+### Switch it off again
+
+Set `enabled = false` or take the table out, then `agentos config reload` and restart.
+From the reload on nothing more is written or published, and what is asked for after the
+restart is a question again. This becomes of what was under way:
+
+| What there is | What becomes of it |
+| --- | --- |
+| A request whose change was not finished | It waits (`change_held`) and goes on if you switch changes on again. Nobody is told in the thread. Stop its ticket if it should not |
+| A change that is ready for you | You can still read it and discard it, not approve it. Questions in its thread wait until you have discarded it |
+| A change you approved that is not published yet | Nothing more is sent. Switched on again within 7 days of your approval, it goes out. After them it is ready for you again (`publish_not_done`): discard it. To end it at once, stop the ticket |
+| A published change | Its pull request stays as it is on GitHub |
 
 ### What nobody has tried on the real GitHub
 
@@ -411,16 +478,20 @@ and ask again.
 ### When no change is made
 
 While changes are held, a request waits (`change_held`) and goes on by itself
-afterwards. Questions are answered meanwhile, also in the same thread. `work.status`
-names the reason in `change`:
+afterwards. Questions are answered meanwhile, also in the same thread. The ticket says why,
+and what to do once you open it. `work.status` names the reason in `change`. Of the reasons
+below, all but `disabled`, `not_available` and `repository_changed` are yours to end: the
+GitHub page says so at its top while a ticket waits, Home, the Inbox and the macOS app
+list it once, and the app notifies you.
 
 | Reason | Fix |
 | --- | --- |
-| `disabled`, `not_available` | It is switched off, or not in this release |
+| `disabled` | It is switched off: set `work.change.enabled = true` |
+| `not_available` | The gateway is of a release that has the setting and cannot change code yet. Update it |
 | `change_nobody_allowed`, `change_user_cannot_ask` | Fill in `allowed_users`, and put everybody in it into `[work.github] allowed_users` as well |
 | `check_command_missing`, `check_path_refused` | Name the check. A folder in `check_read_paths` is missing, protected, or holds your home folder or the gateway's own |
 | `change_tools_reduced` | Your tool policy takes one of the five file tools away: `read_file`, `list_dir`, `write_file`, `edit_file`, `apply_patch` |
-| `git_not_found`, `cannot_confine` | See "What you need" |
+| `git_not_found`, `cannot_confine` | Install or allow what is missing: see [What you need](#what-you-need). The gateway's log has what `bwrap` said, under `work.changes_held`. It looks again every ten minutes or sooner, without a restart |
 | `repository_changed` | The config names another repository than the ticket's |
 
 | Reason on the ticket or the change | Meaning |

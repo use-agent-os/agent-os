@@ -144,8 +144,8 @@ way to find which channel crashes the gateway.
 
 A clean stop never counts: `agentos gateway stop`, a service manager's or the
 desktop app's SIGTERM, `Ctrl+C` and an in-place restart are all clean. Nor
-does a boot that failed before it served (a bad config, a failed migration):
-safe mode could not help it. If the boot ledger cannot be read the breaker is
+does a boot that failed before it served (a bad config, a failed migration, a
+taken port): safe mode could not help it. If the boot ledger cannot be read the breaker is
 skipped for that boot (fail open), never the start.
 
 ## Supervisor Contract
@@ -160,7 +160,7 @@ rely on:
 | `GET /startupz` | `200` once every boot sidecar settled (channels started, router preloaded), `503` before; `pending` lists what is left. |
 | WebSocket `connect` during boot | Answered with a retryable error `UNAVAILABLE`, `details: {code: "STARTUP_SIDECARS", retry_after_ms}`, then close `1013` (`gateway starting`). Clients retry after `retry_after_ms`; the CLI retries for up to 30 s, the web console and desktop keep "connecting". |
 | `shutdown` event | `{reason, restart_expected_ms}`, flushed to every connection before its socket closes with `1012`. A number is an in-place restart with an estimate of when the gateway serves again (this boot's own duration plus teardown, at least 3 s); `null` is a terminal stop (a signal, `Ctrl+C`). A client that stopped reading may still miss it (each flush is bounded to 1 s); on close `1012` without the frame, reconnect with the normal backoff. |
-| Exit code `78` | `EX_CONFIG`: a startup failure only a configuration change fixes — a config file that is not valid TOML or does not validate, a schema migration that cannot apply, a public bind without auth. Repair, then retry; systemd's `RestartPreventExitStatus=78` stops a restart loop. Other startup failures exit `1`. |
+| Exit code `78` | `EX_CONFIG`: a startup failure only a configuration change fixes — a config file that is not valid TOML or does not validate, a schema migration that cannot apply, a public bind without auth. Repair, then retry; systemd's `RestartPreventExitStatus=78` stops a restart loop. Other startup failures exit `1`, a taken port among them (the message names the address). On any startup failure the gateway closes what it had opened, reports the error, and ends: a worker thread that does not stop holds the exit for at most 5 seconds. |
 
 The desktop app follows it: a spawned gateway is "running" once `/ready`
 answers `200`; on exit `78` it runs `agentos doctor --json` once, retries the
@@ -177,7 +177,11 @@ grace) it also sweeps channel health and restarts a channel that is
 `disconnected`, `stuck` (its retry loop gave up), `start_failed` (its last
 start raised, e.g. no network at login) or `stale-socket` (no inbound event
 for 30 minutes on a socket or polling transport), at most once per two sweeps
-each.
+each. A Telegram channel with polling reads `disconnected` when its polls have
+failed for 30 seconds. It keeps polling and comes back by itself, so the sweep
+restarts it only after 30 minutes without an inbound event, as before. The same
+holds for a Discord channel that is reconnecting: it reads `disconnected` from
+its first failed attempt until Discord accepts the login again.
 
 A restart that fails — the network is not back yet right after a wake — never
 leaves the channel stopped: the gateway retries the start with backoff
@@ -198,8 +202,12 @@ Use a different port:
 
 ```sh
 agentos gateway run --port 18792
-agentos gateway status --port 18792
+agentos gateway status
 ```
+
+`status`, `stop` and `restart` find the port of the running gateway on their
+own (`gateway.pid` in the state directory records it). Name one with `--port`
+to look elsewhere.
 
 Pick where the gateway listens with a bind mode:
 
@@ -230,7 +238,7 @@ agentos gateway run --listen 127.0.0.1 --port 18791
 
 `--listen` is an alias for the bind host and wins over `--bind` when both are
 provided; either one means bind mode `custom`. `gateway start` records the
-bind mode it used, so a plain `gateway status`, `gateway stop` or `gateway
+host and bind mode it used, so a plain `gateway status`, `gateway stop` or `gateway
 restart` finds that gateway again (`--bind-mode` is accepted there too). On
 macOS the Tailscale app's bundled CLI is used when `tailscale` is not on PATH. Precedence, highest first:
 `--listen`, `--bind`, `--bind-mode`, `AGENTOS_LISTEN`, `AGENTOS_GATEWAY_HOST`,
@@ -375,8 +383,10 @@ and decides from the transcript what to do:
 The resume is a short internal continuation message, not a replay of the
 user's message, and its reply goes where a normal reply would: the web
 console and the desktop app show it in the session, a channel turn's reply is
-sent to the same chat or thread. A turn from a paired channel is resumed only
-while that sender's pairing still stands. Each interrupted turn gets at most
+sent to the same chat or thread. When the turn was one the gateway started
+because subagents had finished, its reply goes to the chat whose message began
+the work. A turn from a paired channel is resumed only while that sender's
+pairing still stands. Each interrupted turn gets at most
 three attempts (counted across restarts, with backoff); after that, or for a
 turn older than 24 hours, the session gets a note asking the user to send a
 message to continue. A new message on the session cancels a resume that has

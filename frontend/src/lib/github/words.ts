@@ -633,11 +633,6 @@ export function errorText(lastError: string | null | undefined): FixText {
   return fixText(entry(ERROR_WORDS, word), said, said === word ? null : said)
 }
 
-/** Whether an approved change of the ticket is on its way to GitHub: it owes no reply yet. */
-export function publishes(ticket: { stage: string; change?: WorkTicket['change'] }): boolean {
-  return ticket.stage === 'replying' && ticket.change?.state === 'approved'
-}
-
 /** Why the last try to post or to publish failed, while it is still tried; null before one did. */
 export function replyTrouble(reason: string | null | undefined): string | null {
   if (!reason) return null

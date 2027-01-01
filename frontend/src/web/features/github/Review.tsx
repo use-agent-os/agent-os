@@ -31,6 +31,7 @@ import { Badge } from '@/web/components/ui/badge'
 import { Button } from '@/web/components/ui/button'
 import { PageHeader } from '@/web/components/ui/page-header'
 import { EmptyState, LoadingRegion, Skeleton, StaleBadge } from '@/web/components/ui/states'
+import { openUnlock, UNLOCK_COMMAND } from '@/web/features/setup/unlock'
 import '@/web/styles/overview.css'
 import '@/web/styles/page-github.css'
 import '@/web/styles/page-github-review.css'
@@ -41,7 +42,6 @@ import { GitHubLink, ReadError, Setting, When } from './parts'
 import { DecideDialog } from './ReviewDialog'
 import { Files } from './ReviewFiles'
 import { Section } from './ReviewSection'
-import { UNLOCK_COMMAND, useUnlockBar } from './use-unlock'
 
 // One change of the code, for the owner to read and decide on: what approving it
 // does, how the check ended, the files, the texts that become public, and last the
@@ -530,7 +530,6 @@ export function Review({ ticketId }: { ticketId: string }) {
   // In the middle, so that the buttons under its name are in view too.
   const focusDecide = useCallback(() => focusOn(['[data-area="decide"] h2']), [focusOn])
   const focusTexts = useCallback(() => focusOn(['[data-area="texts"] h2'], 'start'), [focusOn])
-  const askUnlock = useUnlockBar(focusDecide)
   /** It is on something that can go away with what the gateway says next. */
   const passing = useRef(false)
   useLayoutEffect(() => {
@@ -538,7 +537,12 @@ export function Review({ ticketId }: { ticketId: string }) {
     passing.current = false
     focusStanding()
   })
-  const openedFrom = useRef<Element | null>(null)
+  const openedFrom = useRef<HTMLElement | null>(null)
+  /** To the button a dialog was opened from, or to what took its place. */
+  const goBack = () =>
+    openedFrom.current?.isConnected
+      ? openedFrom.current.focus({ preventScroll: true })
+      : focusStanding()
 
   const hold = change ? holdOf(change, status.data) : null
   const code = errorCode(query.error)
@@ -562,14 +566,12 @@ export function Review({ ticketId }: { ticketId: string }) {
       onUnlock={() => {
         unlocking.current = true
         closeDialog()
-        askUnlock()
+        openUnlock({ onProved: focusDecide, back: goBack })
       }}
       onCloseAutoFocus={(event) => {
         if (unlocking.current) return event.preventDefault()
-        // Back to the button it was opened from, or to what took its place.
-        if (openedFrom.current?.isConnected) return
         event.preventDefault()
-        focusStanding()
+        goBack()
       }}
     />
   ) : null
@@ -637,7 +639,7 @@ export function Review({ ticketId }: { ticketId: string }) {
   const settled = state === 'published' || state === 'discarded'
   const open = (what: Decision) => {
     unlocking.current = false
-    openedFrom.current = document.activeElement
+    openedFrom.current = document.activeElement as HTMLElement | null
     openDialog(what)
   }
 
@@ -716,7 +718,7 @@ export function Review({ ticketId }: { ticketId: string }) {
             connected={connected}
             ready={ready}
             onDecide={open}
-            onUnlock={askUnlock}
+            onUnlock={() => openUnlock({ onProved: focusDecide })}
           />
         </Section>
       ) : null}

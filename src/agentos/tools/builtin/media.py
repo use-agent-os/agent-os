@@ -58,6 +58,7 @@ from agentos.tools.types import (
     UnsupportedURLSchemeError,
     current_tool_context,
 )
+from agentos.util.checked_open import PathChangedError, open_checked
 
 _SUPPORTED_IMAGE_FORMATS = {"png", "jpg", "jpeg", "gif", "webp"}
 _SUPPORTED_AUDIO_FORMATS = {"aac", "flac", "m4a", "mp3", "mp4", "mpeg", "ogg", "wav", "webm"}
@@ -148,7 +149,10 @@ async def image(path: str, prompt: str = "Describe this image") -> str:
         if path_block is not None:
             return json.dumps(path_block)
         _gate_media_strict_read("image", p, path)
-        image_bytes, media_type = await _read_image_file(path)
+        try:
+            image_bytes, media_type = await _read_image_file(path, p)
+        except PathChangedError as exc:
+            raise _media_path_changed_error("image", path) from exc
 
     # Validate not corrupt using Pillow
     try:
@@ -180,8 +184,9 @@ async def image(path: str, prompt: str = "Describe this image") -> str:
     return json.dumps({"description": description, "model": model_used, "path": path})
 
 
-async def _read_image_file(path: str) -> tuple[bytes, str]:
-    p = _resolve_media_path(path)
+async def _read_image_file(path: str, resolved: Path | None = None) -> tuple[bytes, str]:
+    """*resolved* is the path the checks were made on; it is not looked up again."""
+    p = resolved if resolved is not None else _resolve_media_path(path)
     if not p.exists():
         raise SafeToolError(
             f"Image path is not accessible by the image tool: {path}. "
@@ -201,7 +206,7 @@ async def _read_image_file(path: str) -> tuple[bytes, str]:
             f"Supported: {', '.join(sorted(_SUPPORTED_IMAGE_FORMATS))}"
         )
     loop = asyncio.get_running_loop()
-    image_bytes: bytes = await loop.run_in_executor(None, p.read_bytes)
+    image_bytes: bytes = await loop.run_in_executor(None, _read_checked_bytes, p)
     if len(image_bytes) > _IMAGE_SIZE_LIMIT:
         raise SafeToolError("Image exceeds 20MB size limit")
     media_type = _ext_to_mime(ext)
@@ -214,11 +219,13 @@ def _render_pdf_first_page_png(path: Path) -> bytes:
     except Exception as exc:  # pragma: no cover - dependency is provided by pdfplumber
         raise ToolError("PDF image analysis requires pypdfium2 to render pages") from exc
 
+    source = None
     pdf = None
     page = None
     bitmap = None
     try:
-        pdf = pdfium.PdfDocument(str(path))
+        source = os.fdopen(open_checked(path), "rb")
+        pdf = pdfium.PdfDocument(source)
         if len(pdf) < 1:
             raise ToolError(f"PDF has no pages: {path}")
         page = pdf[0]
@@ -227,12 +234,12 @@ def _render_pdf_first_page_png(path: Path) -> bytes:
         out = io.BytesIO()
         image.save(out, format="PNG")
         return out.getvalue()
-    except ToolError:
+    except (ToolError, PathChangedError):
         raise
     except Exception as exc:
         raise ToolError(f"Failed to render PDF first page: {path}") from exc
     finally:
-        for obj in (bitmap, page, pdf):
+        for obj in (bitmap, page, pdf, source):
             close = getattr(obj, "close", None)
             if close is not None:
                 close()
@@ -251,6 +258,17 @@ def _resolve_media_path(path: str) -> Path:
     if ctx and ctx.workspace_dir:
         return (Path(ctx.workspace_dir).expanduser() / candidate).resolve(strict=False)
     return candidate.resolve(strict=False)
+
+
+def _read_checked_bytes(path: Path) -> bytes:
+    with os.fdopen(open_checked(path), "rb") as handle:
+        return handle.read()
+
+
+def _media_path_changed_error(tool_name: str, original_path: str) -> SafeToolError:
+    from agentos.tools.builtin.filesystem import _path_changed_error
+
+    return _path_changed_error(tool_name, original_path)
 
 
 def _sensitive_media_path_block(tool_name: str, resolved: Path, original_path: str) -> dict | None:
@@ -487,7 +505,7 @@ async def _image_generate_impl(
 
     output_format = getattr(config, "output_format", "png")
     target = _resolve_generated_image_path(filename, output_format)
-    from agentos.tools.builtin.filesystem import gate_confined_write
+    from agentos.tools.builtin.filesystem import _write_checked, gate_confined_write
 
     gate_confined_write("image_generate", target, filename or str(target))
     try:
@@ -504,8 +522,9 @@ async def _image_generate_impl(
     except Exception as exc:
         raise ToolError(f"Image generation failed: {exc}") from exc
 
-    target.parent.mkdir(parents=True, exist_ok=True)
-    target.write_bytes(result.image_bytes)
+    await _write_checked(
+        "image_generate", target, result.image_bytes, filename or str(target), parents=True
+    )
     payload: dict[str, Any] = {
         "status": "ok",
         "path": str(target),
@@ -515,7 +534,7 @@ async def _image_generate_impl(
         "size_bytes": len(result.image_bytes),
         "revised_prompt": result.revised_prompt,
     }
-    artifact = _publish_generated_image_artifact(target, result.mime_type)
+    artifact = _publish_generated_image_artifact(target, result.image_bytes, result.mime_type)
     if artifact is not None:
         payload["artifact"] = {k: v for k, v in artifact.items() if k != "download_url"}
         payload["artifact"]["registered_for_delivery"] = True
@@ -528,7 +547,9 @@ async def _image_generate_impl(
     return json.dumps(payload)
 
 
-def _publish_generated_image_artifact(target: Path, mime_type: str) -> dict[str, Any] | None:
+def _publish_generated_image_artifact(
+    target: Path, payload_bytes: bytes, mime_type: str
+) -> dict[str, Any] | None:
     ctx = current_tool_context.get()
     if (
         ctx is None
@@ -541,8 +562,8 @@ def _publish_generated_image_artifact(target: Path, mime_type: str) -> dict[str,
 
     store = ArtifactStore(ctx.artifact_media_root)
     try:
-        ref = store.publish_file(
-            target,
+        ref = store.publish_bytes(
+            payload_bytes,
             session_id=ctx.artifact_session_id,
             session_key=ctx.session_key,
             name=target.name,
@@ -705,7 +726,7 @@ async def pdf(
 
     def _extract() -> dict[str, Any]:
         try:
-            with pdfplumber.open(str(p)) as doc:
+            with os.fdopen(open_checked(p), "rb") as handle, pdfplumber.open(handle) as doc:
                 total_pages = len(doc.pages)
 
                 # Resolve page indices (0-based)
@@ -723,6 +744,8 @@ async def pdf(
                 return {"total_pages": total_pages, "text": extracted}
         except ToolError:
             raise
+        except PathChangedError as exc:
+            raise _media_path_changed_error("pdf", path) from exc
         except Exception as exc:
             err_msg = str(exc).lower()
             if "password" in err_msg or "encrypted" in err_msg:
@@ -1029,7 +1052,10 @@ async def _resolve_supported_audio_file_for_tool(
             f"Unsupported audio format: {ext}. Supported: {', '.join(sorted(allowed_formats))}"
         )
     loop = asyncio.get_running_loop()
-    audio_bytes: bytes = await loop.run_in_executor(None, resolved.read_bytes)
+    try:
+        audio_bytes: bytes = await loop.run_in_executor(None, _read_checked_bytes, resolved)
+    except PathChangedError as exc:
+        raise _media_path_changed_error(tool_name, path) from exc
     if len(audio_bytes) > _AUDIO_SIZE_LIMIT:
         raise ToolError("Audio file exceeds 100MB size limit")
     resolve_mime = mime_type_resolver if mime_type_resolver is not None else _audio_mime_type
@@ -1088,6 +1114,7 @@ def _resolve_generated_audio_path(
 
 def _publish_generated_audio_artifact(
     target: Path,
+    payload_bytes: bytes,
     mime_type: str,
     *,
     source: str,
@@ -1103,8 +1130,8 @@ def _publish_generated_audio_artifact(
         return None
     store = ArtifactStore(ctx.artifact_media_root)
     try:
-        ref = store.publish_file(
-            target,
+        ref = store.publish_bytes(
+            payload_bytes,
             session_id=ctx.artifact_session_id,
             session_key=ctx.session_key,
             name=target.name,
@@ -1142,7 +1169,7 @@ def _gate_generated_audio_write(
     gate_confined_write(artifact_source, target, output_path or str(target))
 
 
-def _write_generated_audio_payload(
+async def _write_generated_audio_payload(
     result: AudioGenerationResult | VoiceConversionResult | MusicGenerationResult,
     *,
     output_path: str | None,
@@ -1156,11 +1183,11 @@ def _write_generated_audio_payload(
         mime_type=result.mime_type,
         prefix=prefix,
     )
-    from agentos.tools.builtin.filesystem import gate_confined_write
+    from agentos.tools.builtin.filesystem import _write_checked, gate_confined_write
 
-    gate_confined_write(artifact_source, target, output_path or str(target))
-    target.parent.mkdir(parents=True, exist_ok=True)
-    target.write_bytes(result.audio_bytes)
+    original_path = output_path or str(target)
+    gate_confined_write(artifact_source, target, original_path)
+    await _write_checked(artifact_source, target, result.audio_bytes, original_path, parents=True)
     payload: dict[str, Any] = {
         "status": "ok",
         "path": str(target),
@@ -1180,6 +1207,7 @@ def _write_generated_audio_payload(
         payload.update(extra)
     artifact = _publish_generated_audio_artifact(
         target,
+        result.audio_bytes,
         result.mime_type,
         source=artifact_source,
     )
@@ -1420,7 +1448,7 @@ async def voice_convert(
             missing_capability="voice_conversion",
             note=str(exc),
         )
-    return _write_generated_audio_payload(
+    return await _write_generated_audio_payload(
         result,
         output_path=output_path,
         prefix="voice-converted",
@@ -1623,7 +1651,7 @@ async def dubbing_download(
         response_format="mp3",
         mime_type=download.mime_type,
     )
-    return _write_generated_audio_payload(
+    return await _write_generated_audio_payload(
         result,
         output_path=output_path,
         prefix="dubbed-audio",
@@ -1690,7 +1718,7 @@ async def music_generate(
             missing_capability="music_generation",
             note=str(exc),
         )
-    return _write_generated_audio_payload(
+    return await _write_generated_audio_payload(
         result,
         output_path=output_path,
         prefix="generated-music",
@@ -1775,7 +1803,7 @@ async def song_generate(
                     missing_capability="singing_generation",
                     note=str(retry_exc),
                 )
-            return _write_generated_audio_payload(
+            return await _write_generated_audio_payload(
                 result,
                 output_path=output_path,
                 prefix="generated-song",
@@ -1794,7 +1822,7 @@ async def song_generate(
             missing_capability="singing_generation",
             note=str(exc),
         )
-    return _write_generated_audio_payload(
+    return await _write_generated_audio_payload(
         result,
         output_path=output_path,
         prefix="generated-song",
@@ -2066,7 +2094,7 @@ async def tts(
             missing_capability="text_to_speech",
             note=str(exc),
         )
-    return _write_generated_audio_payload(
+    return await _write_generated_audio_payload(
         result,
         output_path=output_path,
         prefix="speech",

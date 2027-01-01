@@ -7,7 +7,7 @@ an unofficial API or paste credentials into a chat window.
 
 Three mechanisms provide it:
 
-- **MCP connections** — a featured Robinhood Trading preset in the Web UI, and
+- **MCP connections** — a Robinhood Trading preset in the Web UI, and
   any other MCP server you choose to add.
 - **Bundled skills** — trading, research, and liquidity skills installed with
   AgentOS and loaded only when a task needs them.
@@ -23,7 +23,7 @@ All three run behind the same approval and sandbox layers as every other tool.
 
 ## Robinhood Trading MCP
 
-The Web UI ships a featured preset for Robinhood Agentic Trading.
+The Web UI ships a preset for Robinhood Agentic Trading.
 
 | Setting | Value |
 | --- | --- |
@@ -31,9 +31,9 @@ The Web UI ships a featured preset for Robinhood Agentic Trading.
 | Transport | Streamable HTTP |
 | Authorization | Provider-hosted OAuth flow |
 
-Open **Settings › MCP**, select the Robinhood Trading preset, and save
-it. Saving opens the provider authorization flow and loads the server's tools
-without a gateway restart.
+Open **Settings › MCP**, choose **Add server**, pick **Robinhood agentic
+trading**, apply it and save. Then choose **Authorize** on its row: the provider
+authorization flow opens, and the server's tools load without a gateway restart.
 
 For scripted deployments, declare the same server in TOML:
 
@@ -84,9 +84,8 @@ The bundled `robinhood-agentic-trading` skill encodes the operating rules:
 
 These install with AgentOS and load on demand. Skills marked
 `risk: high` declare `signing` capability. The ones that sign with a hot-wallet
-key of their own (`senior-unilp-manager`, `poolsdotfun-token-launcher`,
-`gmgn-swap`, `gmgn-cooking`) never see that key in the agent's shell; AgentOS
-passes it to a single direct run of the skill's entry point, and asks you to
+key of their own (`senior-unilp-manager`, `gmgn-swap`, `gmgn-cooking`) never
+see that key in the agent's shell; AgentOS passes it to a single direct run of the skill's entry point, and asks you to
 approve any run that moves funds — see [Safety model](#safety-model).
 
 | Skill | What it does |
@@ -163,8 +162,7 @@ calls themselves, and the model turns you route to a remote provider.
 Trading skills are held to a stricter standard than ordinary tools.
 
 - **Your approval for every skill write that moves funds.** The skill
-  hot-wallet keys — `UNIV4_LP_PRIVATE_KEY`, `POOLSFUN_PRIVATE_KEY`,
-  `GMGN_PRIVATE_KEY` — are held back from every process the agent can drive
+  hot-wallet keys — `UNIV4_LP_PRIVATE_KEY`, `GMGN_PRIVATE_KEY` — are held back from every process the agent can drive
   (its shell, `execute_code`, cron scripts, MCP servers, coding agents). AgentOS
   hands one only to a direct invocation of that skill's own entry point, runs
   its packaged copy itself without a shell, and for a `--broadcast`, a ratchet

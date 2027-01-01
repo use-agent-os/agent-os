@@ -53,8 +53,8 @@
   @container hm-bento (min-width: 52rem) {
     .hm-grid {
       gap: 2.25rem 2rem;
-      /* The rail is as wide as the approval tray, which floats over its foot
-         and so leaves Needs you clear. */
+      /* The rail is about as wide as the approval tray, so where the tray floats
+         over the page (shell.css) it covers the rail's foot, not Needs you. */
       grid-template-columns: 18rem minmax(0, 1fr) 22.5rem;
       grid-template-rows: auto auto 1fr;
       grid-template-areas:
@@ -85,12 +85,6 @@
     .hm-activity > [data-area='events'] {
       grid-area: events;
     }
-  }
-
-  /* Entrance: each block rises in its own turn (style="--stagger-i: n"). */
-  .hm-rise {
-    animation: agentos-rise var(--duration-enter) var(--ease-enter) both;
-    animation-delay: calc(var(--stagger-i, 0) * var(--stagger-step));
   }
 
   /* ---- Needs you --------------------------------------------------------- */
@@ -438,7 +432,6 @@
        value changes (backwards fill: the element's own value wins once the
        animation ends). */
     animation: hm-ring-draw var(--duration-spring) var(--ease-enter) backwards;
-    animation-delay: calc(var(--stagger-i, 0) * var(--stagger-step));
   }
   .hm-ring[data-empty] .hm-ring-fill {
     opacity: 0;

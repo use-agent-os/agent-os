@@ -832,21 +832,18 @@ async def test_other_file_writers_keep_the_confinement(
     homeless_lockdown = _sandboxed_child(None, workspace_lockdown=True)
     globbed = _sandboxed_child(tmp_path, write_deny_globs=("*.env",))
 
-    def _as(ctx: ToolContext, fn: Any, *args: Any) -> Any:
-        token = current_tool_context.set(ctx)
-        try:
-            return fn(*args)
-        finally:
-            current_tool_context.reset(token)
-
     # http_request's response body under .fetch/
     for ctx, refusal in (
         (no_sandbox, "sandbox is off"),
         (homeless_lockdown, "workspace lockdown"),
         (globbed, "write deny policy"),
     ):
-        with pytest.raises(ToolError, match=refusal):
-            _as(ctx, web._save_http_response_body, b"TOKEN=dummy", "app.env")
+        token = current_tool_context.set(ctx)
+        try:
+            with pytest.raises(ToolError, match=refusal):
+                await web._save_http_response_body(b"TOKEN=dummy", "app.env")
+        finally:
+            current_tool_context.reset(token)
     assert not (tmp_path / ".fetch").exists()
 
     # image_generate: refused before the provider is even called.

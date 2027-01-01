@@ -595,3 +595,99 @@ def test_the_sql_check_reads_each_line_once(monkeypatch: pytest.MonkeyPatch) -> 
     monkeypatch.setattr(permission_modes, "_SQL_CLIENT", _Client())
     assert not permission_modes._sql_removes_data(command)
     assert len(searched) == 2
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        # Long, split or reordered forms of ``clean -f``, ``branch -D`` and
+        # ``push --force`` / ``push --delete``.
+        "git clean --force",
+        "git clean -d --force",
+        "git branch --delete --force x",
+        "git branch --force --delete x",
+        "git branch -d -f x",
+        "git branch -df x",
+        "git branch -fd x",
+        "git push --mirror",
+        "git push --mirror backup",
+        # The same losses through another git command.
+        "git update-ref -d refs/heads/x",
+        "git worktree remove --force x",
+        "git worktree remove -f x",
+        "git reflog expire --expire=now --all",
+        "git reflog expire --expire-unreachable=now --all",
+        # GNU tools under their ``g`` names.
+        "grm a",
+        "/opt/homebrew/bin/grm -rf build",
+        "gunlink a",
+        "gshred a",
+        "gxargs rm",
+        "ls | gxargs -0 grm",
+        "gfind . -delete",
+        "gfind . -exec grm {} +",
+        "gtimeout 5 rm a",
+        "gdd if=a.img of=/dev/disk2",
+        # Programs that run the command after them.
+        "caffeinate -i rm a",
+        "caffeinate -t 60 rm a",
+        "time caffeinate -w 12 nice rm a",
+        "arch -arm64 rm a",
+        "arch -arm64e rm a",
+        "arch -arch arm64 rm a",
+        "arch -e A=1 -x86_64 rm a",
+        "arch -arm64 zsh -c 'rm a'",
+        "toybox rm x",
+    ],
+)
+def test_other_spellings_of_a_destructive_command_ask_too(command: str) -> None:
+    assert is_irreversible_command(command), command
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        "git clean -n",
+        "git clean --dry-run",
+        "git branch -d x",
+        "git branch --delete feature/force",
+        "git branch -f main origin/main",
+        "git branch -dr origin/x",
+        "git branch --format=x",
+        "git push",
+        "git push -u origin fix/mirror",
+        "git clone --mirror https://example.com/r.git",
+        "git push && git branch -d x",
+        "git switch main",
+        "git switch -c feat/x",
+        "git worktree add --force x",
+        "git worktree remove x",
+        "git worktree remove ../wt-force",
+        "git worktree prune",
+        "git reflog",
+        "git reflog expire --expire=90.days --all",
+        "git update-ref refs/heads/x HEAD",
+        "git commit -m 'document clean --force'",
+        "grm /tmp/out.json",
+        "grep grm notes.md",
+        "gxargs echo",
+        "gfind . -name x",
+        "gtimeout 5 make",
+        "caffeinate",
+        "caffeinate -i make",
+        "caffeinate -dims npm test",
+        "caffeinate -i bash build.sh",
+        "arch",
+        "arch -arm64 brew list",
+        "arch -x86_64 zsh -c 'brew list'",
+        "toybox ls",
+        "parallel echo ::: a b",
+        # A program the line does not spell is no new reason to ask here.
+        "caffeinate -i $PY train.py",
+        "caffeinate -i env A=1 $PY train.py",
+        "gtimeout 60 $PY test.py",
+        "arch -x86_64 zsh",
+    ],
+)
+def test_everyday_commands_near_those_spellings_still_run(command: str) -> None:
+    assert not is_irreversible_command(command), command

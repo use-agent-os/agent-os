@@ -11,11 +11,11 @@ import {
   Pencil,
   Plug,
   Plus,
-  Power,
   RefreshCw,
   Server,
   Terminal,
   Trash2,
+  TriangleAlert,
   Unplug,
   Wrench,
   XCircle,
@@ -24,7 +24,6 @@ import { useId, useState } from 'react'
 import { useLocation } from 'react-router'
 import { toast } from 'sonner'
 import { useRpc } from '@/app/providers'
-import robinhoodSymbolUrl from '@/assets/robinhood-symbol.png'
 import { t, tPlural } from '@/i18n'
 import '@/i18n/en/webCommon'
 import '@/i18n/en/webSetCapabilities'
@@ -40,9 +39,6 @@ import { cn } from '@/lib/utils'
 import { configValueAt } from '@/views/config/logic'
 import {
   createServerDraft,
-  ROBINHOOD_HELP_URL,
-  ROBINHOOD_MCP_URL,
-  robinhoodPresentation,
   serverDetail,
   serverFromDraft,
   serverPresentation,
@@ -56,6 +52,7 @@ import {
   type McpStatusResponse,
   type McpTransport,
 } from '@/views/mcp/logic'
+import { MCP_PRESETS, presetDraft, presetFor, type McpPreset } from '@/views/mcp/presets'
 import {
   AlertDialog,
   AlertDialogAction,
@@ -67,9 +64,7 @@ import {
   AlertDialogTitle,
 } from '@/web/components/ui/alert-dialog'
 import { Badge, StatusDot } from '@/web/components/ui/badge'
-import { Button, buttonVariants } from '@/web/components/ui/button'
-import { StatCard } from '@/web/components/ui/card'
-import { IconTile, STAT_CARD_DENSE, StatWord } from '@/web/features/home/overview-ui'
+import { Button } from '@/web/components/ui/button'
 import {
   Dialog,
   DialogContent,
@@ -81,6 +76,7 @@ import {
 import { Input, Select, Textarea } from '@/web/components/ui/input'
 import { SectionHeader } from '@/web/components/ui/section-header'
 import { EmptyState, ErrorState, LoadingRegion, Skeleton } from '@/web/components/ui/states'
+import { Row, Rows } from '@/web/motion/Rows'
 import { Switch } from '@/web/components/ui/switch'
 import { useDisplayedConnection } from '@/web/shell/use-displayed-connection'
 import { useConfigEditor, useConfigSnapshot, type ConfigEditor } from '../config-editor'
@@ -120,14 +116,6 @@ const TONE_BADGE: Record<McpServerTone, BadgeTone> = {
   unavailable: 'danger',
 }
 
-const PARTNER_BADGE: Record<string, BadgeTone> = {
-  connected: 'ok',
-  authorization: 'warn',
-  paused: 'neutral',
-  ready: 'accent',
-  unavailable: 'danger',
-}
-
 function errorMessage(error: unknown): string {
   return error instanceof Error ? error.message : String(error)
 }
@@ -154,8 +142,9 @@ function useMcpStatus() {
 
 /**
  * The section's editor, with the follow-up a saved server list needs: forget
- * the OAuth tokens of removed or renamed servers, disconnect everything when
- * the runtime is paused, and connect the servers that were added or changed.
+ * the OAuth tokens of servers that were removed, renamed or given another URL,
+ * disconnect everything when the runtime is paused, and connect the servers
+ * that were added or changed.
  */
 function useMcpEditor(): ConfigEditor {
   const editor = useConfigEditor()
@@ -167,16 +156,17 @@ function useMcpEditor(): ConfigEditor {
     const after = asServers(editor.value('mcp.servers'))
     const enabled = Boolean(editor.value('mcp.enabled'))
     if (!(await saved())) return false
-    const kept = new Set(after.map((s) => s.name))
     const settle = (calls: Promise<unknown>[]) => Promise.allSettled(calls)
     await settle(
       before
-        .filter((s) => !kept.has(s.name))
-        .map((s) =>
-          rpc
-            .call('mcp.oauth.clear', { name: s.name })
-            .catch(() => rpc.call('mcp.disconnect', { name: s.name })),
-        ),
+        .filter((s) => !after.some((a) => a.name === s.name && (a.url ?? '') === (s.url ?? '')))
+        .map((s) => {
+          const disconnect = () => rpc.call('mcp.disconnect', { name: s.name })
+          // Tokens are kept by name and URL, and the gateway no longer has this entry.
+          return s.url
+            ? rpc.call('mcp.oauth.clear', { name: s.name, url: s.url }).catch(disconnect)
+            : disconnect()
+        }),
     )
     if (!enabled) {
       await settle(after.map((s) => rpc.call('mcp.disconnect', { name: s.name })))
@@ -215,6 +205,7 @@ export function McpSection() {
   const [outcomeDismissed, setOutcomeDismissed] = useState(false)
 
   const [draft, setDraft] = useState<McpServerDraft | null>(null)
+  const [adding, setAdding] = useState(false)
   const [removing, setRemoving] = useState<string | null>(null)
   const [busy, setBusy] = useState<string | null>(null)
   const [rowErrors, setRowErrors] = useState<Record<string, string>>({})
@@ -298,13 +289,13 @@ export function McpSection() {
     setDraft(null)
   }
 
-  const openRobinhood = () => {
-    const existing = servers.find((s) => s.url === ROBINHOOD_MCP_URL)
-    setDraft(
-      existing
-        ? createServerDraft({ ...existing, originalName: existing.name })
-        : createServerDraft({ name: 'robinhood-trading', url: ROBINHOOD_MCP_URL, oauth: true }),
-    )
+  const openAdd = () => {
+    setAdding(true)
+    setDraft(createServerDraft())
+  }
+  const openEdit = (server: McpServerConfig) => {
+    setAdding(false)
+    setDraft(createServerDraft({ ...server, originalName: server.name }))
   }
 
   if (snapshot.isError) {
@@ -319,19 +310,26 @@ export function McpSection() {
   if (!editor.ready) {
     return (
       <LoadingRegion className="flex flex-col gap-4">
-        <Skeleton className="h-20 rounded-card" />
-        <div className="grid grid-cols-2 gap-3 sm:grid-cols-4">
-          {[0, 1, 2, 3].map((i) => (
-            <Skeleton key={i} className="h-24 rounded-card" />
-          ))}
-        </div>
-        <Skeleton className="h-36 rounded-card" />
+        <Skeleton className="h-28 rounded-card" />
         <Skeleton className="h-32 rounded-card" />
       </LoadingRegion>
     )
   }
 
-  const robinhood = robinhoodPresentation(servers, statusByName, savedEnabled, statusAvailable)
+  const dash = t('webSetCapabilities.dash')
+  const summary = [
+    [t('webSetCapabilities.mcpTileConfigured'), saved.length],
+    [t('webSetCapabilities.mcpTileConnected'), statusAvailable ? connected : dash],
+    [t('webSetCapabilities.mcpTileTools'), statusAvailable ? tools : dash],
+    [
+      t('webSetCapabilities.mcpTileRuntime'),
+      !statusAvailable
+        ? t('webSetCapabilities.mcpRuntimeUnknown')
+        : savedEnabled
+          ? t('webSetCapabilities.mcpRuntimeOn')
+          : t('webSetCapabilities.mcpRuntimeOff'),
+    ],
+  ] as const
 
   return (
     <div className="flex flex-col gap-4">
@@ -339,7 +337,7 @@ export function McpSection() {
         <Notice
           role={outcome.ok ? 'status' : 'alert'}
           tone={outcome.ok ? 'ok' : 'danger'}
-          className="anim-enter"
+          className="anim-fade-in"
           icon={outcome.ok ? <CheckCircle2 data-status-icon /> : <XCircle data-status-icon />}
           actions={
             <Button size="sm" variant="ghost" onClick={() => setOutcomeDismissed(true)}>
@@ -367,6 +365,14 @@ export function McpSection() {
           help={t('webSetCapabilities.mcpRuntimeHelp')}
           type={{ kind: 'boolean' }}
         />
+        <dl className="flex flex-wrap gap-x-5 gap-y-1 border-t border-border py-2.5 text-small">
+          {summary.map(([label, value]) => (
+            <div key={label} className="flex gap-1.5">
+              <dt className="text-text-muted">{label}</dt>
+              <dd className="font-medium tabular-nums">{value}</dd>
+            </div>
+          ))}
+        </dl>
       </div>
 
       {status.isError ? (
@@ -377,117 +383,6 @@ export function McpSection() {
         />
       ) : null}
 
-      <div className="anim-stagger grid grid-cols-2 gap-3 sm:grid-cols-4">
-        <StatCard
-          className={STAT_CARD_DENSE}
-          headingAs="p"
-          icon={
-            <IconTile>
-              <Server />
-            </IconTile>
-          }
-          label={t('webSetCapabilities.mcpTileConfigured')}
-          value={saved.length}
-        />
-        <StatCard
-          className={STAT_CARD_DENSE}
-          headingAs="p"
-          icon={
-            <IconTile>
-              <Link2 />
-            </IconTile>
-          }
-          label={t('webSetCapabilities.mcpTileConnected')}
-          value={statusAvailable ? connected : t('webSetCapabilities.dash')}
-          tone={statusAvailable && connected > 0 ? 'ok' : 'default'}
-        />
-        <StatCard
-          className={STAT_CARD_DENSE}
-          headingAs="p"
-          icon={
-            <IconTile>
-              <Wrench />
-            </IconTile>
-          }
-          label={t('webSetCapabilities.mcpTileTools')}
-          value={statusAvailable ? tools : t('webSetCapabilities.dash')}
-        />
-        <StatCard
-          className={STAT_CARD_DENSE}
-          headingAs="p"
-          icon={
-            <IconTile>
-              <Power />
-            </IconTile>
-          }
-          label={t('webSetCapabilities.mcpTileRuntime')}
-          tone={statusAvailable && savedEnabled ? 'accent' : 'default'}
-          value={
-            <StatWord>
-              {!statusAvailable
-                ? t('webSetCapabilities.mcpRuntimeUnknown')
-                : savedEnabled
-                  ? t('webSetCapabilities.mcpRuntimeOn')
-                  : t('webSetCapabilities.mcpRuntimeOff')}
-            </StatWord>
-          }
-        />
-      </div>
-
-      <section
-        aria-label={t('webSetCapabilities.mcpPartner')}
-        className="set-card relative flex flex-col gap-3 overflow-hidden"
-      >
-        <div
-          aria-hidden
-          className="pointer-events-none absolute inset-0 bg-[radial-gradient(50%_100%_at_0%_0%,var(--accent-tint),transparent_70%)]"
-        />
-        <div className="relative flex items-start gap-3.5">
-          <img
-            src={robinhoodSymbolUrl}
-            alt={t('webSetCapabilities.mcpRobinhoodLogo')}
-            width={44}
-            height={44}
-            className="size-11 shrink-0 rounded-card shadow-card"
-          />
-          <div className="min-w-0 flex-1">
-            <h2 className="set-card-title flex flex-wrap items-center gap-2">
-              {t('webSetCapabilities.mcpRobinhoodTitle')}
-              <Badge
-                tone={PARTNER_BADGE[robinhood.tone] ?? 'neutral'}
-                dot
-                live={robinhood.tone === 'connected'}
-                className="font-normal"
-              >
-                {robinhood.label}
-              </Badge>
-            </h2>
-            <p className="mt-0.5 text-text-muted">{t('webSetCapabilities.mcpRobinhoodBody')}</p>
-            <p className="mt-1 text-small text-text-muted tabular-nums">
-              {robinhood.detail} · {robinhood.tools}
-            </p>
-          </div>
-        </div>
-        <Notice role="note" tone="warn" className="relative py-2 text-small">
-          {t('webSetCapabilities.mcpRobinhoodNotice')}
-        </Notice>
-        <div className="relative flex flex-wrap gap-2">
-          <Button size="sm" variant="primary" onClick={openRobinhood}>
-            <Link2 aria-hidden />
-            {robinhood.action}
-          </Button>
-          <a
-            href={ROBINHOOD_HELP_URL}
-            target="_blank"
-            rel="noopener noreferrer"
-            className={buttonVariants({ size: 'sm', variant: 'ghost' })}
-          >
-            {t('webSetCapabilities.mcpRobinhoodGuide')}
-            <ExternalLink aria-hidden />
-          </a>
-        </div>
-      </section>
-
       <section
         aria-labelledby="mcp-servers-title"
         data-field-id="mcp-servers"
@@ -495,14 +390,14 @@ export function McpSection() {
       >
         <SectionHeader
           id="mcp-servers-title"
-          title={t('webSetCapabilities.mcpServers')}
+          title={t('webSetCapabilities.mcpServersTitle')}
           actions={
             <>
               <Button size="sm" variant="outline" onClick={() => void refresh()}>
                 <RefreshCw aria-hidden className={cn(status.isFetching && 'animate-spin')} />
                 {t('webSetCapabilities.refresh')}
               </Button>
-              <Button size="sm" variant="outline" onClick={() => setDraft(createServerDraft())}>
+              <Button size="sm" variant="outline" onClick={openAdd}>
                 <Plus aria-hidden />
                 {t('webSetCapabilities.mcpAdd')}
               </Button>
@@ -516,7 +411,7 @@ export function McpSection() {
             title={t('webSetCapabilities.mcpEmpty')}
             description={t('webSetCapabilities.mcpEmptyBody')}
             action={
-              <Button size="sm" variant="primary" onClick={() => setDraft(createServerDraft())}>
+              <Button size="sm" variant="primary" onClick={openAdd}>
                 <Plus aria-hidden />
                 {t('webSetCapabilities.mcpAdd')}
               </Button>
@@ -524,36 +419,36 @@ export function McpSection() {
             className="set-card border-dashed py-10 shadow-none"
           />
         ) : (
-          <ul role="list" className="set-list anim-stagger">
-            {servers.map((server) => (
-              <li key={server.name}>
-                <ServerRow
-                  server={server}
-                  status={statusByName[server.name]}
-                  runtimeOn={savedEnabled}
-                  statusAvailable={statusAvailable}
-                  unsaved={
-                    !same(
-                      server,
-                      saved.find((s) => s.name === server.name),
-                    )
-                  }
-                  online={online}
-                  offline={offline}
-                  reasonId={reasonId}
-                  busy={busy}
-                  error={rowErrors[server.name]}
-                  onConnect={() => void connect(server.name)}
-                  onAuthorize={() => void authorize(server.name)}
-                  onDisconnect={() => void disconnect(server.name)}
-                  onSignOut={() => void signOut(server.name)}
-                  onEdit={() =>
-                    setDraft(createServerDraft({ ...server, originalName: server.name }))
-                  }
-                  onRemove={() => setRemoving(server.name)}
-                />
-              </li>
-            ))}
+          <ul role="list" className="set-list">
+            <Rows>
+              {servers.map((server) => (
+                <Row key={server.name}>
+                  <ServerRow
+                    server={server}
+                    status={statusByName[server.name]}
+                    runtimeOn={savedEnabled}
+                    statusAvailable={statusAvailable}
+                    unsaved={
+                      !same(
+                        server,
+                        saved.find((s) => s.name === server.name),
+                      )
+                    }
+                    online={online}
+                    offline={offline}
+                    reasonId={reasonId}
+                    busy={busy}
+                    error={rowErrors[server.name]}
+                    onConnect={() => void connect(server.name)}
+                    onAuthorize={() => void authorize(server.name)}
+                    onDisconnect={() => void disconnect(server.name)}
+                    onSignOut={() => void signOut(server.name)}
+                    onEdit={() => openEdit(server)}
+                    onRemove={() => setRemoving(server.name)}
+                  />
+                </Row>
+              ))}
+            </Rows>
           </ul>
         )}
         {!same(enabled, savedEnabled) || !same(servers, saved) ? (
@@ -566,6 +461,7 @@ export function McpSection() {
 
       <ServerDialog
         draft={draft}
+        adding={adding}
         servers={servers}
         onChange={setDraft}
         onClose={() => setDraft(null)}
@@ -645,7 +541,12 @@ function ServerRow({
   // Connecting acts on the saved configuration, so an unsaved edit blocks it.
   const run = gate(offline, unsaved && blockedBecause(t('webSetCapabilities.mcpSaveFirst')))
   const rowReasonId = `${reasonId}-${server.name}`
-  const describedBy = run.reason ? (online.disabled ? reasonId : rowReasonId) : undefined
+  const riskKey = status?.connected ? undefined : presetFor(server)?.riskKey
+  const riskId = `${rowReasonId}-risk`
+  const describedBy =
+    [riskKey ? riskId : '', run.reason ? (online.disabled ? reasonId : rowReasonId) : '']
+      .filter(Boolean)
+      .join(' ') || undefined
   const rowBusy = busy?.endsWith(`:${server.name}`) ?? false
 
   return (
@@ -770,6 +671,15 @@ function ServerRow({
           </Button>
         </div>
       </div>
+      {state.tone === 'offline' && status?.retry ? (
+        <p className="pl-12 text-small break-words text-text-muted">{state.detail}</p>
+      ) : null}
+      {riskKey ? (
+        <p id={riskId} className="flex items-start gap-1.5 pl-12 text-small text-text-muted">
+          <TriangleAlert className="mt-0.5 size-3.5 shrink-0 text-warn" aria-hidden />
+          {t(riskKey)}
+        </p>
+      ) : null}
       {run.reason && !online.disabled && statusAvailable && runtimeOn && !status?.connected ? (
         <p id={rowReasonId} className="pl-12 text-small text-text-muted">
           {run.reason}
@@ -785,33 +695,141 @@ function ServerRow({
   )
 }
 
-function ServerDialog({
-  draft,
-  servers,
-  onChange,
-  onClose,
-  onSave,
-}: {
-  draft: McpServerDraft | null
+interface ServerFormProps {
+  draft: McpServerDraft
   servers: McpServerConfig[]
   onChange: (draft: McpServerDraft) => void
   onClose: () => void
   onSave: (server: McpServerConfig, originalName: string | null) => void
-}) {
+}
+
+function ServerDialog({
+  draft,
+  adding,
+  ...props
+}: Omit<ServerFormProps, 'draft'> & { draft: McpServerDraft | null; adding: boolean }) {
   return (
-    <Dialog open={draft !== null} onOpenChange={(next) => (next ? undefined : onClose())}>
+    <Dialog open={draft !== null} onOpenChange={(next) => (next ? undefined : props.onClose())}>
       <DialogContent className="max-w-lg">
         {draft ? (
-          <ServerForm
-            draft={draft}
-            servers={servers}
-            onChange={onChange}
-            onClose={onClose}
-            onSave={onSave}
-          />
+          <>
+            <DialogHeader>
+              <DialogTitle>
+                {adding
+                  ? t('webSetCapabilities.mcpAddTitle')
+                  : t('webSetCapabilities.mcpEditTitle')}
+              </DialogTitle>
+              <DialogDescription>{t('webSetCapabilities.mcpDialogBody')}</DialogDescription>
+            </DialogHeader>
+            {adding ? (
+              <AddServer draft={draft} {...props} />
+            ) : (
+              <>
+                <PresetInfo preset={presetFor(draft)} />
+                <ServerForm draft={draft} {...props} />
+              </>
+            )}
+          </>
         ) : null}
       </DialogContent>
     </Dialog>
+  )
+}
+
+const CUSTOM = 'custom'
+
+/** The form with a choice of what to start from: nothing, or a preset. */
+function AddServer({ draft, servers, onChange, ...props }: ServerFormProps) {
+  const name = useId()
+  const [choice, setChoice] = useState(CUSTOM)
+  // What was typed under each choice, so looking at another one loses nothing.
+  const [drafts, setDrafts] = useState<Record<string, McpServerDraft>>({})
+  const chosen = MCP_PRESETS.find((p) => p.id === choice)
+
+  const choose = (id: string, preset?: McpPreset) => {
+    setDrafts({ ...drafts, [choice]: draft })
+    setChoice(id)
+    onChange(drafts[id] ?? (preset ? presetDraft(preset, servers) : createServerDraft()))
+  }
+  const option = (id: string, label: string, icon: React.ReactNode, preset?: McpPreset) => (
+    <label
+      key={id}
+      className={cn(
+        'press flex min-h-11 cursor-pointer items-center gap-3 rounded-control border px-3 py-2 has-focus-visible:ring-2 has-focus-visible:ring-ring',
+        id === choice
+          ? 'border-accent/60 bg-accent-tint'
+          : 'border-border bg-surface-1 hover:bg-surface-2',
+      )}
+    >
+      <input
+        type="radio"
+        name={name}
+        value={id}
+        checked={id === choice}
+        onChange={() => choose(id, preset)}
+        className="size-4 shrink-0 accent-[var(--accent)]"
+      />
+      {icon}
+      <span className="min-w-0 font-medium">{label}</span>
+    </label>
+  )
+
+  return (
+    <>
+      <fieldset className="min-w-0">
+        <legend className="mb-1.5 font-medium">{t('webSetCapabilities.mcpStartFrom')}</legend>
+        <div className="grid gap-2 sm:grid-cols-2">
+          {option(
+            CUSTOM,
+            t('webSetCapabilities.mcpCustom'),
+            <Plug aria-hidden className="size-5 shrink-0 text-text-muted" />,
+          )}
+          {MCP_PRESETS.map((preset) =>
+            option(
+              preset.id,
+              t(preset.titleKey),
+              <img src={preset.icon} alt="" className="size-5 shrink-0 rounded-sm" />,
+              preset,
+            ),
+          )}
+        </div>
+      </fieldset>
+      <PresetInfo preset={presetFor(draft) ?? chosen} />
+      {draft.originalName ? (
+        <Notice role="status" className="py-2 text-small">
+          {t('webSetCapabilities.mcpPresetExisting', { name: draft.originalName })}
+        </Notice>
+      ) : null}
+      {/* Keyed by the choice: errors belong to the draft they were found in. */}
+      <ServerForm key={choice} draft={draft} servers={servers} onChange={onChange} {...props} />
+    </>
+  )
+}
+
+/** What a preset is for, how it signs in, its guide, and its risk. */
+function PresetInfo({ preset }: { preset?: McpPreset }) {
+  if (!preset) return null
+  return (
+    <div className="flex flex-col gap-2 text-small text-text-muted">
+      <p>
+        {t(preset.purposeKey)}{' '}
+        {preset.auth === 'oauth' ? <>{t('webSetCapabilities.mcpPresetOAuth')} </> : null}
+        <a
+          href={preset.helpUrl}
+          target="_blank"
+          rel="noopener noreferrer"
+          className="inline-flex items-center gap-1 text-accent underline-offset-4 hover:underline"
+        >
+          {t('webSetCapabilities.mcpPresetGuide')}
+          <ExternalLink aria-hidden className="size-3.5" />
+        </a>
+      </p>
+      {preset.riskKey ? (
+        <Notice role="note" tone="warn" className="py-2 text-small">
+          {t(preset.riskKey)}
+        </Notice>
+      ) : null}
+    </div>
   )
 }
 
@@ -849,19 +867,7 @@ function Field({
   )
 }
 
-function ServerForm({
-  draft,
-  servers,
-  onChange,
-  onClose,
-  onSave,
-}: {
-  draft: McpServerDraft
-  servers: McpServerConfig[]
-  onChange: (draft: McpServerDraft) => void
-  onClose: () => void
-  onSave: (server: McpServerConfig, originalName: string | null) => void
-}) {
+function ServerForm({ draft, servers, onChange, onClose, onSave }: ServerFormProps) {
   const id = useId()
   const [errors, setErrors] = useState<McpDraftErrors>({})
   const [headersShown, toggleHeaders] = useReveal()
@@ -888,15 +894,6 @@ function ServerForm({
         onSave(serverFromDraft(draft), draft.originalName)
       }}
     >
-      <DialogHeader>
-        <DialogTitle>
-          {draft.originalName
-            ? t('webSetCapabilities.mcpEditTitle')
-            : t('webSetCapabilities.mcpAddTitle')}
-        </DialogTitle>
-        <DialogDescription>{t('webSetCapabilities.mcpDialogBody')}</DialogDescription>
-      </DialogHeader>
-
       <Field
         id={`${id}-name`}
         label={t('webSetCapabilities.mcpFieldName')}
@@ -1025,13 +1022,17 @@ function ServerForm({
             id={`${id}-args`}
             label={t('webSetCapabilities.mcpFieldArgs')}
             help={t('webSetCapabilities.mcpFieldArgsHelp')}
+            error={errors.args}
           >
-            <Input
+            {/* A text area, because an argument may hold a line break. */}
+            <Textarea
               id={`${id}-args`}
+              rows={2}
+              spellCheck={false}
               className="font-mono"
               value={draft.args}
-              autoComplete="off"
-              aria-describedby={`${id}-args-help`}
+              aria-invalid={errors.args ? true : undefined}
+              aria-describedby={described('args', true, errors.args)}
               onChange={(e) => update('args', e.target.value)}
             />
           </Field>

@@ -82,7 +82,7 @@ nobody answers within `approval_ttl_seconds` expires.
 | Surface | Where | Approve or reject |
 | --- | --- | --- |
 | Desktop app | The approvals area above the composer in **Trade**, and the **Needs you** tray. The strip next to the Chat / Trade pill shows **AWAITING** while a decision waits. | Buttons on the card (**Approve & start** for a DCA mandate, **Approve & arm** for a trigger or bracket). |
-| Web UI | Docked above the composer in the chat, in the **Inbox**, and on the **Trading** page. | **Approve** and **Reject** on a paired browser; Approve asks for the passkey. On any other connection the card says to decide in the desktop app. |
+| Web UI | On the composer's panel in the chat, in the **Inbox**, and on the **Trading** page. | **Approve** and **Reject** on a paired browser; Approve asks for the passkey. On any other connection the card says to decide in the desktop app. |
 | Terminal | `agentos trade orders --status awaiting_approval` | `agentos trade approve <id>` / `agentos trade reject <id>`; for proposals `agentos trade dca approve <id>`, `agentos trade trigger approve <id>`, `agentos trade bracket approve <id>` (each has a matching `reject`). |
 
 The agent cannot approve for you: these commands are owner-only and fail

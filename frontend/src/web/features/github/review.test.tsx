@@ -5,7 +5,6 @@ import userEvent from '@testing-library/user-event'
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
 import { useOperatorStanding } from '@/lib/operator-standing'
 import type { WorkChange } from '@/lib/protocol/work_change.generated'
-import { useSetupProposals } from '@/lib/setup-proposals-store'
 import { SignCancelled } from '@/lib/passkey-request'
 import { useSignPrompt } from '@/lib/sign-prompt'
 import { useConnection } from '@/stores/connection'
@@ -82,7 +81,6 @@ beforeAll(async () => {
 beforeEach(() => {
   resetShellState()
   standing(true)
-  useSetupProposals.setState({ unlockWanted: 0 })
   outOfView = []
   vi.stubGlobal('IntersectionObserver', Window)
 })
@@ -1156,12 +1154,42 @@ describe('a browser that has not proved it is the owner’s', () => {
     expect(area('decide')).toHaveTextContent('agentos console --unlock')
     await userEvent.click(button('Unlock this browser'))
     await waitFor(() => expect(screen.getByLabelText('Owner secret')).toHaveFocus())
+    expect(screen.getByRole('dialog', { name: 'Unlock this browser' })).toBeVisible()
     act(() => standing(true))
-    await waitFor(() => expect(screen.queryByLabelText('Owner secret')).toBeNull())
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
     await waitFor(() =>
       expect(screen.getByRole('heading', { name: 'Your decision' })).toHaveFocus(),
     )
     expect(decisions()).toEqual([APPROVE, 'Ask for changes', 'Discard'])
+  })
+
+  it.each([
+    ['the button of the decision', false],
+    ['the decisions, once it is proved', true],
+  ])('goes from the confirmation to the unlock dialog, and back to %s', async (_where, proves) => {
+    standing(null)
+    const work = new FakeChanges(change())
+    work.rpc.handle('work.change.approve', () => {
+      throw refused('work.operator_required', { via: 'unbound' })
+    })
+    await open(work)
+    const dialog = await press(APPROVE)
+    await userEvent.click(within(dialog).getByRole('button', { name: 'Approve' }))
+    await userEvent.click(
+      await within(dialog).findByRole('button', { name: 'Unlock this browser' }),
+    )
+    await waitFor(() => expect(screen.getByLabelText('Owner secret')).toHaveFocus())
+    expect(screen.queryByRole('alertdialog')).toBeNull()
+    if (proves) act(() => standing(true))
+    else await userEvent.keyboard('{Escape}')
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
+    await waitFor(() =>
+      expect(
+        proves ? screen.getByRole('heading', { name: 'Your decision' }) : button(APPROVE),
+      ).toHaveFocus(),
+    )
+    // Neither dialog left its lock on the page.
+    expect(document.body.style.pointerEvents).not.toBe('none')
   })
 
   it('waits while an agent command runs', async () => {
@@ -1253,18 +1281,19 @@ describe('a browser that has not proved it is the owner’s', () => {
 describe('while changes are held', () => {
   it('gives the reason and its fix, and only a discard goes through', async () => {
     const work = new FakeChanges(change())
-    work.status = status({ change: { state: 'blocked', reason: 'not_available' } })
+    work.status = status({ change: { state: 'blocked', reason: 'cannot_confine' } })
     await open(work)
     expect(notices()).toHaveTextContent('Changes are held')
-    expect(notices()).toHaveTextContent('This release cannot change code yet')
-    expect(notices()).toHaveTextContent('The setting has no effect.')
+    const title = 'This machine cannot close the check off from the rest of it'
+    expect(notices()).toHaveTextContent(title)
+    expect(notices()).toHaveTextContent('It needs Linux with bubblewrap (bwrap)')
     // Nothing is promised that cannot happen.
     expect(area('plan')).toHaveTextContent('What approving would do')
     expect(area('plan')).toHaveTextContent('It is off for now.')
     expect(area('plan')).not.toHaveTextContent('The gateway pushes')
     expect(area('texts')).not.toHaveTextContent('once you approve')
     const why = area('decide')
-    expect(why).toHaveTextContent('Held: This release cannot change code yet. Discarding works.')
+    expect(why).toHaveTextContent(`Held: ${title}. Discarding works.`)
     for (const name of [APPROVE, 'Ask for changes']) {
       expect(button(name)).toHaveAttribute('aria-disabled', 'true')
       expect(button(name)).toHaveAccessibleDescription(/^Held: /)

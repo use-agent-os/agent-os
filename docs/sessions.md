@@ -318,9 +318,10 @@ aborted parent is not woken at all.
   interrupted turn) never sends it.
 - A wake whose delivery has had no outcome for 10 minutes is taken over and
   retried; one still not delivered 30 minutes after it was written is given up
-  (`delivery_timeout`). Only then does the session's task-group card show the
-  group as failed, and the chat the parent answers in gets the fixed notice
-  described below.
+  (`delivery_timeout`), and its turn never runs afterwards. A wake that is being
+  queued right then is not given up. Only when a wake is given up does the
+  session's task-group card show the group as failed, and the chat the parent
+  answers in gets the fixed notice described below.
 - Deleting a session (or pruning stale sessions) deletes its wake records.
   Delivered, given-up and awaiting records are deleted after 7 days.
 
@@ -354,8 +355,12 @@ started it once:
   chat, or in one that cannot be told to be this one. A wake turn that waited
   for a subagent this way and then said nothing sends that line, not the fixed
   words described below.
-  Held lines live in the gateway's memory; a restart in that window drops
-  them (the completion is still recorded on the parent session).
+  A held line survives a restart: the next boot settles it by the same rules.
+  If the interrupted turn is resumed, the line waits for the resumed turn, and
+  is not sent when that turn answers this chat with the subagent's end taken in
+  (by itself or before the restart). A line held more than 24 hours ago is
+  dropped. No line is sent twice: a crash while one is being sent can lose it
+  (the completion is still recorded on the parent session).
 - A scheduled run sends neither: it collects its subagents inside its turn and
   its output goes to the job's delivery target.
 - After `/abort` nothing more arrives. The reply to `/abort` says what was
@@ -1064,6 +1069,14 @@ agentos sessions delete <session-key> --yes
 Deleting a session is for cleanup. Export first if you may need the transcript
 later.
 
+The files you attached are kept under `<media>/transcripts/<session id>/` and
+are deleted with the session, also when it is pruned or reaped. They stay when
+something may still need them: a session forked from it or spawned by it
+remains, or another conversation names the directory. Also kept are files from
+before a reset (the archive the reset writes refers to them) and files from
+channel messages and `agentos agent`, whose directory several sessions can
+share. A file that cannot be deleted is logged and does not stop the removal.
+
 ## ACP Harness Sessions
 
 When the agent delegates to an external coding harness with
@@ -1080,7 +1093,7 @@ and its final answer is pushed back to the parent with a `Stats:` line.
 ## Web UI Workflow
 
 The Web UI uses the same session system. In the control console, the
-**Sessions** list in the rail lists, searches and opens sessions (by name as
+**Sessions** list beside the menu lists, searches and opens sessions (by name as
 well as by key); a row's `⋯` menu (or right-click) has Open in new tab,
 Rename, Pin, Reset, Export, Copy session key and Delete. The
 **Sessions** page (`/control/sessions`) does the same in bulk; click a row's

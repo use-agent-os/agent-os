@@ -1,6 +1,6 @@
 import { defineNamespace } from '../registry'
 
-/** Copy of the rebuilt web console's shell: rail, list pane, routes, tray. */
+/** Copy of the rebuilt web console's shell: menu, list pane, routes, tray. */
 export const webShell = defineNamespace('webShell', {
   appName: 'AgentOS',
   documentTitle: '{title} · AgentOS',
@@ -38,35 +38,31 @@ export const webShell = defineNamespace('webShell', {
   routeErrorTitle: 'This view failed to load',
   routeErrorReload: 'Reload',
 
-  // Rail
+  // Menu: the rail, and the phone's bar and More
   railLabel: 'Main navigation',
   railNewSession: 'New session',
-  railSessions: 'Sessions',
-  railPages: 'Pages',
   railSearch: 'Search',
-  railHome: 'Home',
-  railInbox: 'Inbox',
+  railMore: 'More',
   railInboxCount: 'Inbox, {count} items need attention',
   railInboxAtLeast: 'Inbox, at least {count} items need attention',
   railStatus: 'Status and account',
-  agentSwitcher: 'Agent: {agent}',
-  agentSwitcherLabel: 'Filter by agent',
-  agentManage: 'Manage agents',
-  agentFilterAll: 'All agents',
-  agentsLoading: 'Loading agents…',
-  agentsFailed: "Couldn't load agents",
 
   // List pane
-  listPaneLabel: 'Sessions and pages',
+  listPaneLabel: 'Session list',
   listPaneResize: 'Resize sidebar',
-  pagesHeading: 'Pages',
-  pagesGroupOverview: 'Overview',
-  pagesGroupWork: 'Work',
   pagesCountRunning: '{count} running',
 
   // Session list
   sessionsHeading: 'Sessions',
+  sessionsAll: 'View all',
+  sessionsAllLabel: 'View all sessions as a table',
   sessionsFilter: 'Filter sessions',
+  agentFilter: 'Filter by agent',
+  agentFilterOn: 'Filter by agent: {agent}',
+  agentFilterAll: 'All agents',
+  agentManage: 'Manage agents',
+  agentsLoading: 'Loading agents…',
+  agentsFailed: "Couldn't load agents",
   sessionsFilterActive: 'Active filters',
   sessionsFilterChipText: 'Text: {value}',
   sessionsFilterChipAgent: 'Agent: {value}',
@@ -141,6 +137,56 @@ export const webShell = defineNamespace('webShell', {
   trayDenyReasonPlaceholder: 'Why? Sent with Deny',
   trayFailed: "Couldn't resolve: {message}",
   trayAnnounce: 'Approval needed: {tool}',
+  trayDetails: 'Details',
+  trayShowAll: 'Show all {count} lines',
+  trayShowAllLong: 'Show all {count} characters',
+  trayShowAllContext: '{all} of the folder and the variables',
+  trayShowLess: 'Show less',
+
+  // The head of a request: who wants what (request-words.ts). One line for each
+  // tool that can ask; `askTool` for one without a line.
+  askerAgent: 'An agent',
+  askerProgram: 'A connected program',
+  askerPlugin: 'Plugin {plugin}',
+  askerSomePlugin: 'A plugin',
+  askedFor: 'Asked for the agent {agent}',
+  askedClaim: 'The caller says it is the agent {agent}',
+  askedClaimSession: 'The caller names the session {session}',
+  askedFrom: '{channel} · {title}',
+  askedIn: 'In {path}',
+  askedMasked_one: '{name}=•••••• ({count} character)',
+  askedMasked_other: '{name}=•••••• ({count} characters)',
+  askedShow: 'Show',
+  askedHide: 'Hide',
+  askedShowValue: 'Show the value of {name}',
+  askedHideValue: 'Hide the value of {name}',
+  originWebchat: 'Web chat',
+  askCommand: '{agent} wants to run a command',
+  askCode: '{agent} wants to run code',
+  askInput: '{agent} wants to send input to a running process',
+  askWorktree: '{agent} wants to run a repository’s setup command',
+  askSkillDeps: '{agent} wants to install what a skill needs',
+  askReadProtected: '{agent} wants to read a protected file',
+  askWriteFile: '{agent} wants to write a file',
+  askEditFile: '{agent} wants to edit a file',
+  askPatch: '{agent} wants to change files with a patch',
+  askCommit: '{agent} wants to make a Git commit',
+  askGitWrite: '{agent} wants to change a Git repository',
+  askEnv: '{agent} wants to set an environment variable',
+  askFlow: '{agent} wants to run an Image Flow',
+  askNetwork: '{agent} wants to use the network',
+  askRead: '{agent} wants to read something',
+  askEdit: '{agent} wants to edit something',
+  askDelete: '{agent} wants to delete something',
+  askMove: '{agent} wants to move something',
+  askSearch: '{agent} wants to search',
+  askFetch: '{agent} wants to fetch something',
+  askSwitchMode: '{agent} wants to switch its mode',
+  askSomeTool: '{agent} wants to use a tool',
+  askTool: '{agent} wants to use {tool}',
+  askPluginHook: '{agent} wants to use {tool}, and the plugin {plugin} asks you first',
+  askPermissions: '{agent} asks for permissions',
+  askPermissionsFor: '{agent} asks for permissions for the plugin {plugin}',
   // A coding agent's question on the approval card (HarnessQuestionFields)
   questionFrom: '{agent} asks',
   questionAgent: 'The coding agent',
@@ -162,10 +208,6 @@ export const webShell = defineNamespace('webShell', {
   themeDark: 'Dark',
   openSettings: 'Settings',
   shortcutsOpen: 'Keyboard shortcuts',
-
-  // Mobile
-  drawerOpen: 'Open navigation',
-  drawerTitle: 'Navigation',
 
   // Attention
   attentionAnnounce_one: '{count} item needs attention',

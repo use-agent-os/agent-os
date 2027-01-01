@@ -9,7 +9,7 @@ import threading
 import time
 import uuid
 from collections import deque
-from collections.abc import Callable, Iterator
+from collections.abc import Callable, Iterable, Iterator, Mapping
 from contextlib import contextmanager, suppress
 from contextvars import ContextVar
 from dataclasses import dataclass
@@ -444,6 +444,13 @@ so is every DST transition, so a quarter-hour slot never straddles a local
 midnight: the per-day split is exact in any zone while SQLite still does the
 summing."""
 
+_UTC_DAY_MS = 86_400_000
+
+_LEDGER_SLACK_USD = 1e-6
+"""How far a day's ledger spend may be above its rows before it means a lost call.
+
+Both add up the same per-call costs, so only float rounding is allowed for."""
+
 MAX_DAILY_RANGE_DAYS = 400
 """Longest date range :py:meth:`UsageTracker.daily_usage` answers for."""
 
@@ -486,13 +493,42 @@ _CREATE_USAGE_RECORDS = """
 """
 
 
+_CREATE_MISSED_USAGE_RECORDS = """
+    CREATE TABLE IF NOT EXISTS missed_usage_records (slot INTEGER PRIMARY KEY)
+"""
+"""The quarter hours (``created_at / _DAY_SLOT_MS``) with a call whose row was lost."""
+
+
+_PRUNE_USAGE_RECORDS = (
+    "DELETE FROM usage_records WHERE id IN "
+    "(SELECT id FROM usage_records WHERE created_at < ? ORDER BY created_at LIMIT ?)"
+)
+
+
 def _ensure_usage_records(conn: sqlite3.Connection) -> None:
-    """Create the ``usage_records`` table and its index if missing."""
+    """Create the ``usage_records`` table, its index and the table of missed ones if missing."""
     with conn:
         conn.execute(_CREATE_USAGE_RECORDS)
+        conn.execute(_CREATE_MISSED_USAGE_RECORDS)
         conn.execute(
             "CREATE INDEX IF NOT EXISTS idx_usage_records_created_at ON usage_records (created_at)"
         )
+
+
+def _saved_missed_slots(conn: sqlite3.Connection, low_ms: int, high_ms: int) -> list[int]:
+    """The quarter hours in ``low_ms``..``high_ms`` (exclusive) the file has lost rows for."""
+    # Absent from a file that could not be written when the gateway started.
+    if not conn.execute(
+        "SELECT 1 FROM sqlite_master WHERE name = 'missed_usage_records'"
+    ).fetchone():
+        return []
+    return [
+        slot
+        for (slot,) in conn.execute(
+            "SELECT slot FROM missed_usage_records WHERE slot >= ? AND slot < ?",
+            (low_ms // _DAY_SLOT_MS, high_ms // _DAY_SLOT_MS),
+        )
+    ]
 
 
 def _create_usage_records(path: str) -> None:
@@ -642,15 +678,35 @@ class _UsageRecordWriter:
     a minute) so a stuck disk cannot grow memory without limit. A batch that
     finds the file corrupt has it moved aside (:py:class:`_CorruptDbRecovery`)
     and is then written to the new file.
+
+    A lost row leaves its quarter hour behind, so its day is not read as a day
+    without calls. What lost the row mostly also keeps that from being written,
+    so it is held in memory (:py:meth:`missed_slots`) and tried again after
+    each batch, while idle and at close. A process that ends before the file
+    can be written loses it.
+
+    With ``retention_days`` set, rows older than that are deleted on the same
+    thread, after a batch and at most every ``_PRUNE_INTERVAL_S``: a few
+    thousand per transaction, so a reader or a budget write is never held up.
     """
 
     _BATCH = 500
+    _PRUNE_BATCH = 5_000
+    _PRUNE_INTERVAL_S = 6 * 3600.0
     _IDLE_EXIT_S = 30.0
     _MAX_QUEUED = 10_000
     _DROP_LOG_INTERVAL_S = 60.0
 
-    def __init__(self, path: str, recovery: _CorruptDbRecovery | None = None) -> None:
+    def __init__(
+        self,
+        path: str,
+        recovery: _CorruptDbRecovery | None = None,
+        *,
+        retention_days: int = 0,
+    ) -> None:
         self._path = path
+        self._retention_days = retention_days
+        self._pruned_at: float | None = None
         self._recovery = recovery if recovery is not None else _CorruptDbRecovery(path)
         self._lock = threading.Lock()
         self._changed = threading.Condition(self._lock)
@@ -660,15 +716,48 @@ class _UsageRecordWriter:
         self._closed = False
         self._dropped = 0
         self._drop_logged_at: float | None = None
+        self._missed: set[int] = set()
+
+    def _note_missed(self, rows: Iterable[tuple[Any, ...]]) -> None:
+        """Remember when the lost ``rows`` were made. Call it with the lock held."""
+        self._missed.update(row[-1] // _DAY_SLOT_MS for row in rows)
+
+    def missed_slots(self) -> set[int]:
+        """The quarter hours with lost rows that are not in the file yet."""
+        with self._lock:
+            return set(self._missed)
+
+    def _save_missed(self) -> None:
+        """Write the quarter hours with lost rows to the file; kept for later if it fails."""
+        slots = self.missed_slots()
+        if not slots:
+            return
+        try:
+            conn = sqlite3.connect(self._path, timeout=1.0)
+            try:
+                with conn:
+                    conn.execute(_CREATE_MISSED_USAGE_RECORDS)
+                    conn.executemany(
+                        "INSERT OR IGNORE INTO missed_usage_records (slot) VALUES (?)",
+                        [(slot,) for slot in slots],
+                    )
+            finally:
+                conn.close()
+        except Exception as e:  # noqa: BLE001 - the lost rows were logged; tried again
+            log.debug("usage_tracker.save_missed_failed", error=str(e))
+            return
+        with self._lock:
+            self._missed -= slots
 
     def submit(self, row: tuple[Any, ...]) -> None:
         dropped = 0
         try:
             with self._lock:
                 if self._closed:
+                    self._note_missed([row])
                     return
                 if len(self._rows) >= self._MAX_QUEUED:
-                    self._rows.popleft()
+                    self._note_missed([self._rows.popleft()])
                     self._dropped += 1
                     now = time.monotonic()
                     if (
@@ -679,23 +768,25 @@ class _UsageRecordWriter:
                         dropped = self._dropped
                 self._rows.append(row)
                 if self._thread is None:
-                    thread = threading.Thread(
-                        target=self._run, name="usage-records-writer", daemon=True
-                    )
                     try:
-                        thread.start()
+                        self._start_thread()
                     except BaseException:
                         # Nothing will write this row: take it back so the next
                         # call starts a thread again and ``flush`` is not stuck.
-                        self._rows.pop()
+                        self._note_missed([self._rows.pop()])
                         raise
-                    self._thread = thread
                 self._changed.notify_all()
         finally:
             # Logged after the lock is released: a slow log handler must not
             # stall the turns queueing rows or the writer taking them.
             if dropped:
                 log.warning("usage_tracker.usage_record_queue_full", dropped=dropped)
+
+    def _start_thread(self) -> None:
+        """Start the writer thread. Call it with the lock held."""
+        thread = threading.Thread(target=self._run, name="usage-records-writer", daemon=True)
+        thread.start()
+        self._thread = thread
 
     def flush(self, timeout: float = 5.0) -> bool:
         """Wait until every queued row is written (or dropped). True when idle."""
@@ -711,6 +802,9 @@ class _UsageRecordWriter:
         """
         with self._lock:
             self._closed = True
+            if self._thread is None and self._missed:
+                with suppress(RuntimeError):  # no thread to be had: nothing to write with
+                    self._start_thread()
             thread = self._thread
             self._changed.notify_all()
         if thread is not None:
@@ -726,25 +820,68 @@ class _UsageRecordWriter:
             with self._changed:
                 if not self._rows and not self._closed:
                     self._changed.wait(self._IDLE_EXIT_S)
-                if not self._rows:
+                closing = self._closed and not self._rows
+                if not self._rows and not self._missed:
                     # ``submit`` queues under this lock, so nothing is on
                     # its way: the next row starts a fresh thread.
                     self._thread = None
                     return
                 batch = [self._rows.popleft() for _ in range(min(self._BATCH, len(self._rows)))]
                 self._writing = len(batch)
-            try:
-                self._write(batch)
-            except BaseException:
-                # ``_write`` catches ``Exception``; anything past that ends the
-                # thread, so let the next row start a new one.
-                with self._changed:
+            if batch:
+                try:
+                    self._write(batch)
+                except BaseException:
+                    # ``_write`` catches ``Exception``; anything past that ends the
+                    # thread, so let the next row start a new one.
+                    with self._changed:
+                        self._note_missed(batch)
+                        self._thread = None
+                    raise
+                finally:
+                    with self._changed:
+                        self._writing = 0
+                        self._changed.notify_all()
+            self._save_missed()
+            if batch:
+                self._prune_if_due()
+            if closing:
+                with self._lock:
                     self._thread = None
-                raise
+                return
+
+    def _prune_if_due(self) -> None:
+        """Delete the rows past the retention, when it is set and the last pass is old enough."""
+        now = time.monotonic()
+        if self._retention_days <= 0 or (
+            self._pruned_at is not None and now - self._pruned_at < self._PRUNE_INTERVAL_S
+        ):
+            return
+        self._pruned_at = now
+        cutoff_ms = int((time.time() - self._retention_days * 86_400) * 1000)
+        deleted = 0
+        try:
+            conn = sqlite3.connect(self._path, timeout=5.0)
+            try:
+                while True:
+                    with conn:
+                        count = conn.execute(_PRUNE_USAGE_RECORDS, (cutoff_ms, self._PRUNE_BATCH))
+                    deleted += count.rowcount
+                    # What is left when the gateway stops goes with a later pass.
+                    if count.rowcount < self._PRUNE_BATCH or self._closed:
+                        break
+                with conn:
+                    conn.execute(_CREATE_MISSED_USAGE_RECORDS)
+                    conn.execute(
+                        "DELETE FROM missed_usage_records WHERE slot < ?",
+                        (cutoff_ms // _DAY_SLOT_MS,),
+                    )
             finally:
-                with self._changed:
-                    self._writing = 0
-                    self._changed.notify_all()
+                conn.close()
+        except Exception as e:  # noqa: BLE001 - tried again after the interval
+            log.warning("usage_tracker.prune_failed", error=str(e))
+        if deleted:
+            log.info("usage_tracker.pruned", rows=deleted, retention_days=self._retention_days)
 
     def _write(self, batch: list[tuple[Any, ...]]) -> None:
         generation = self._recovery.generation
@@ -753,6 +890,8 @@ class _UsageRecordWriter:
             # The corrupt file was moved aside: this batch goes to the new one.
             error = self._insert(batch)
         if error is not None:
+            with self._lock:
+                self._note_missed(batch)
             log.warning(
                 "usage_tracker.insert_usage_record_failed", error=str(error), rows=len(batch)
             )
@@ -891,12 +1030,14 @@ class UsageTracker:
         db_path: str | None = None,
         *,
         ledger_db_path: str | None = None,
+        retention_days: int = 0,
     ) -> None:
         """
         ``db_path`` backs the detailed ``usage_records`` history: one
         timestamped row per billed model call, which is what per-day figures
         are summed from. Rows are written on a background thread
         (:py:class:`_UsageRecordWriter`), never on the turn's event loop.
+        ``retention_days`` is how long they are kept; ``0`` keeps them for good.
 
         ``ledger_db_path`` backs the spend ledger that budget ceilings read.
         It is deliberately a *separate* file from the session database: the
@@ -961,7 +1102,9 @@ class UsageTracker:
         if self._db_path:
             self._records_recovery = _CorruptDbRecovery(self._db_path)
             self._init_db()
-            self._records = _UsageRecordWriter(self._db_path, self._records_recovery)
+            self._records = _UsageRecordWriter(
+                self._db_path, self._records_recovery, retention_days=retention_days
+            )
         if self._ledger_db_path:
             self._init_ledger_db()
 
@@ -1939,15 +2082,109 @@ class UsageTracker:
         )
         return int(first) if first is not None else None
 
+    def _ledger_spend(self) -> dict[int, float]:
+        """The gateway's spend per UTC day (its first millisecond), from the budget ledger."""
+        if not self._ledger_db_path:
+            return {}
+        try:
+            conn = self._connect(self._ledger_db_path)
+            try:
+                rows = conn.execute(
+                    "SELECT day, cost_usd FROM spend_ledger "
+                    "WHERE scope_kind = 'gateway' AND scope_id = 'global'"
+                ).fetchall()
+            finally:
+                conn.close()
+            return {self._date_bounds_ms(day, None)[0]: float(cost) for day, cost in rows}
+        except Exception as e:  # noqa: BLE001 - only a hint about gaps; the history still answers
+            log.warning("usage_tracker.ledger_query_failed", error=str(e))
+            return {}
+
+    def _settled_ledger_spend(self) -> dict[int, float]:
+        """:py:meth:`_ledger_spend` that the rows on file can be held against.
+
+        Read before the queue is flushed, so a call made meanwhile can only add
+        a row. Empty when rows are still waiting: they are not lost.
+        """
+        spend = self._ledger_spend()
+        return spend if self.flush_records(timeout=1.0) else {}
+
+    @staticmethod
+    def _unrecorded_utc_days(
+        conn: sqlite3.Connection, spend: Mapping[int, float], low_ms: int, high_ms: int
+    ) -> list[int]:
+        """The UTC days (first millisecond) touching the window with more spend than rows.
+
+        The budget ledger is a file of its own that versions without this
+        history write too, so spend it has and the rows do not is a call that
+        was never recorded. Only days after the one with the first row count:
+        that one may have begun before the history did, or be cut by the
+        retention.
+        """
+        days = [day for day in sorted(spend) if low_ms - _UTC_DAY_MS < day < high_ms]
+        if not days:
+            return []
+        (since,) = conn.execute("SELECT MIN(created_at) FROM usage_records").fetchone()
+        if since is None:
+            return []
+        lost = []
+        for day in days:
+            if day < since:
+                continue
+            # The ledger takes its day just before the row takes its time, so a
+            # call at midnight may have its row in the first moments of the next.
+            (recorded,) = conn.execute(
+                f"SELECT SUM({_EFFECTIVE_COST_SQL}) FROM usage_records "
+                "WHERE created_at >= ? AND created_at < ?",
+                (day, day + _UTC_DAY_MS + 60_000),
+            ).fetchone()
+            if spend[day] > float(recorded or 0.0) + _LEDGER_SLACK_USD:
+                lost.append(day)
+        return lost
+
+    def missed_calls(self, *, start_date: str | None = None, end_date: str | None = None) -> bool:
+        """Whether a call made in the range (UTC days, as in ``query_usage``) has its row lost.
+
+        Only the time of a lost row is kept, so this cannot be narrowed to a
+        session, agent, channel, tool or skill. A day the budget ledger has more
+        spend for than the rows counts too (:py:meth:`_unrecorded_utc_days`).
+        False without a ``db_path``.
+        """
+        if self._records is None:
+            return False
+        low_ms, last_ms = self._date_bounds_ms(start_date, end_date)
+        high_ms = last_ms + 1
+        spend = self._settled_ledger_spend()
+        # Taken before the file is read: one saved in between is then in both.
+        unsaved = self._records.missed_slots()
+        if any(low_ms <= slot * _DAY_SLOT_MS < high_ms for slot in unsaved):
+            return True
+
+        def read(conn: sqlite3.Connection) -> bool:
+            if _saved_missed_slots(conn, low_ms, high_ms):
+                return True
+            days = self._unrecorded_utc_days(conn, spend, low_ms, high_ms)
+            return any(low_ms <= day < high_ms for day in days)
+
+        return bool(self._read_records(read))
+
     def daily_usage(self, *, start: date, end: date, tz: tzinfo) -> dict[str, Any] | None:
         """Usage from ``usage_records`` for ``start``..``end``, days cut at midnight in ``tz``.
 
         None when this tracker keeps no history (no ``db_path``). Every day of
         the range is listed, zero when nothing was recorded on it. Cost is the
         provider-billed figure where a call had one and the pricing-table
-        estimate otherwise. ``recordedSince`` is the first row ever written:
+        estimate otherwise. ``recordedSince`` is the first row still kept:
         usage from before it was never recorded per call, so it cannot be
         placed on a day.
+
+        A day's ``missedCalls`` is true when a call was made on it whose row
+        was lost (a failed write, a full queue): with no rows either, its
+        zeros mean "not recorded", not "no calls"; with some, they are too low.
+        It is also true for calls only the budget ledger knows of, such as those
+        an older version made after a downgrade. The ledger has only the UTC day
+        of a call. In another zone two local days share it, and a day is marked
+        only when nothing was recorded on it: its zero cannot be vouched for.
 
         ``agents`` splits the same window by the agent each call ran under,
         costliest first (then most calls, then agent id). Its token, call and
@@ -1962,6 +2199,9 @@ class UsageTracker:
         low_ms, high_ms = _local_day_bounds_ms(start, end, tz)
         window = "WHERE created_at >= ? AND created_at < ?"
 
+        def day_of(slot: int) -> str:
+            return datetime.fromtimestamp(slot * _DAY_SLOT_MS / 1000, tz).date().isoformat()
+
         def read(conn: sqlite3.Connection) -> dict[str, Any]:
             # Built per attempt: a read that meets a corrupt file runs again.
             per_day: dict[str, list[float]] = {}
@@ -1974,8 +2214,7 @@ class UsageTracker:
                 f"{window} GROUP BY slot",
                 (_DAY_SLOT_MS, low_ms, high_ms),
             ):
-                key = datetime.fromtimestamp(slot * _DAY_SLOT_MS / 1000, tz).date().isoformat()
-                bucket = per_day.get(key)
+                bucket = per_day.get(day_of(slot))
                 if bucket is None:  # pragma: no cover - the window keeps rows in range
                     continue
                 for index, value in enumerate(sums):
@@ -2004,9 +2243,22 @@ class UsageTracker:
                 (low_ms, high_ms),
             ).fetchone()
             (recorded_since,) = conn.execute("SELECT MIN(created_at) FROM usage_records").fetchone()
+            missed = {day_of(slot) for slot in unsaved}
+            missed.update(day_of(slot) for slot in _saved_missed_slots(conn, low_ms, high_ms))
+            for utc_day in self._unrecorded_utc_days(conn, spend, low_ms, high_ms):
+                first = day_of(utc_day // _DAY_SLOT_MS)
+                last = day_of((utc_day + _UTC_DAY_MS - 1) // _DAY_SLOT_MS)
+                # The other local day may be the one it was lost on, so a day with
+                # rows is marked only when it holds the whole UTC day.
+                missed.update(
+                    key
+                    for key in {first, last}
+                    if key in per_day and (first == last or not per_day[key][-1])
+                )
             return {
                 "days": [
-                    {"date": key, **_usage_sums(tuple(sums))} for key, sums in per_day.items()
+                    {"date": key, **_usage_sums(tuple(sums)), "missedCalls": key in missed}
+                    for key, sums in per_day.items()
                 ],
                 "models": models,
                 "agents": agents,
@@ -2016,7 +2268,9 @@ class UsageTracker:
                 "rangeEndMs": high_ms,
             }
 
-        self.flush_records(timeout=1.0)
+        spend = self._settled_ledger_spend()
+        # Taken before the file is read: one saved in between is then in both.
+        unsaved = self._records.missed_slots() if self._records is not None else set()
         return self._read_records(read)
 
     @staticmethod

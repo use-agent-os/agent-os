@@ -50,6 +50,7 @@ VENDORED_PACKAGE_LICENSES = {
     # publishes only dist/ and constants/; its MIT text lives in the repository.
     "react-remove-scroll-bar": "react-remove-scroll-bar-LICENSE.txt",
 }
+ASSET_LICENSE_RE = re.compile(r"licen[cs]e|copying|notice", flags=re.IGNORECASE)
 REQUIRED_DIST_FILES = ("theme-bootstrap.js",)
 TYPE_ONLY_PACKAGES = frozenset({"csstype"})
 RUNTIME_TEXT_SUFFIXES = frozenset({".css", ".html", ".js", ".json", ".map", ".mjs"})
@@ -211,6 +212,36 @@ def _license_files(
     return (vendored_path,)
 
 
+def bundled_asset_licenses(frontend_dir: Path) -> tuple[Path, ...]:
+    """Return the notice files of the fonts and logos vendored in src/assets.
+
+    A subdirectory holds third-party assets, so one without a notice is an
+    error. The files directly in src/assets are brand marks and have none.
+    """
+
+    assets_dir = frontend_dir / "src" / "assets"
+    font_licenses = [assets_dir / "fonts" / name for name in BUNDLED_FONT_LICENSES]
+    for license_path in font_licenses:
+        if not license_path.is_file():
+            raise ControlUIError(f"Bundled font license is missing: {license_path}")
+
+    found: list[Path] = []
+    for directory in sorted(path for path in assets_dir.iterdir() if path.is_dir()):
+        files = sorted(path for path in directory.rglob("*") if path.is_file())
+        notices = [path for path in files if ASSET_LICENSE_RE.search(path.name)]
+        if files and not notices:
+            raise ControlUIError(f"Bundled assets have no license file: {directory}")
+        found.extend(path for path in notices if path not in font_licenses)
+    return (*font_licenses, *found)
+
+
+def _bundled_asset_license_bytes(license_path: Path) -> bytes:
+    license_bytes = license_path.read_bytes()
+    if not license_bytes.strip():
+        raise ControlUIError(f"Bundled asset license is empty: {license_path}")
+    return license_bytes
+
+
 def render_third_party_licenses(frontend_dir: Path) -> bytes:
     """Render a deterministic bundle containing every upstream license verbatim."""
 
@@ -237,17 +268,15 @@ def render_third_party_licenses(frontend_dir: Path) -> bytes:
             if not license_bytes.endswith(b"\n"):
                 output.extend(b"\n")
 
-    font_license_dir = frontend_dir / "src" / "assets" / "fonts"
-    for filename in BUNDLED_FONT_LICENSES:
-        license_path = font_license_dir / filename
-        try:
-            license_bytes = license_path.read_bytes()
-        except OSError as exc:
-            raise ControlUIError(f"Bundled font license is missing: {license_path}") from exc
-        if not license_bytes:
-            raise ControlUIError(f"Bundled font license is empty: {license_path}")
+    assets_dir = frontend_dir / "src" / "assets"
+    for license_path in bundled_asset_licenses(frontend_dir):
+        license_bytes = _bundled_asset_license_bytes(license_path)
+        if license_path.parent == assets_dir / "fonts":
+            heading = f"Bundled font license: {license_path.name}"
+        else:
+            heading = f"Bundled asset license: {license_path.relative_to(assets_dir).as_posix()}"
         output.extend(b"\n" + b"=" * 80 + b"\n")
-        output.extend(f"Bundled font license: {filename}\n".encode())
+        output.extend(f"{heading}\n".encode())
         output.extend(b"-" * 80 + b"\n")
         output.extend(license_bytes)
         if not license_bytes.endswith(b"\n"):
@@ -407,7 +436,17 @@ def _verify_runtime_references(dist_dir: Path) -> None:
                 )
 
 
-def _verify_license_bundle(dist_dir: Path, lock_path: Path) -> None:
+def _verify_asset_licenses(bundle: bytes, frontend_dir: Path, location: Path) -> None:
+    missing = [
+        license_path.relative_to(frontend_dir).as_posix()
+        for license_path in bundled_asset_licenses(frontend_dir)
+        if _bundled_asset_license_bytes(license_path) not in bundle
+    ]
+    if missing:
+        raise ControlUIError(f"Control UI license bundle lacks asset notices {missing}: {location}")
+
+
+def _verify_license_bundle(dist_dir: Path, frontend_dir: Path) -> None:
     bundle_path = dist_dir / LICENSE_BUNDLE_NAME
     try:
         bundle = bundle_path.read_text(encoding="utf-8")
@@ -425,7 +464,9 @@ def _verify_license_bundle(dist_dir: Path, lock_path: Path) -> None:
         for line in bundle.splitlines()
         if line.startswith("Package: ")
     }
-    expected_packages = {package.identifier for package in production_packages(lock_path)}
+    expected_packages = {
+        package.identifier for package in production_packages(frontend_dir / "package-lock.json")
+    }
     if actual_packages != expected_packages:
         missing = sorted(expected_packages - actual_packages)
         unexpected = sorted(actual_packages - expected_packages)
@@ -433,6 +474,7 @@ def _verify_license_bundle(dist_dir: Path, lock_path: Path) -> None:
             f"Control UI license bundle is out of date: missing={missing}, "
             f"unexpected={unexpected}"
         )
+    _verify_asset_licenses(bundle_path.read_bytes(), frontend_dir, bundle_path)
 
 
 def verify_control_ui(repo_root: Path) -> None:
@@ -440,7 +482,7 @@ def verify_control_ui(repo_root: Path) -> None:
     dist_dir = repo_root / "src" / "agentos" / "gateway" / "static" / "dist"
     _verify_index_assets(dist_dir / "index.html", dist_dir / "assets")
     _verify_runtime_references(dist_dir)
-    _verify_license_bundle(dist_dir, frontend_dir / "package-lock.json")
+    _verify_license_bundle(dist_dir, frontend_dir)
 
 
 def _normalized_archive_name(name: str) -> str:
@@ -454,6 +496,7 @@ def _verify_archive_contents(
     archive_path: Path,
     raw_names: list[str],
     read_member: Callable[[str], bytes],
+    frontend_dir: Path | None,
 ) -> None:
     names_by_normalized: dict[str, str] = {}
     for raw_name in raw_names:
@@ -530,6 +573,8 @@ def _verify_archive_contents(
     license_bytes = read_member(names_by_normalized[license_name])
     if not license_bytes.startswith(LICENSE_BUNDLE_PREAMBLE.encode()):
         raise ControlUIError(f"Archive has an invalid Control UI license bundle: {archive_path}")
+    if frontend_dir is not None:
+        _verify_asset_licenses(license_bytes, frontend_dir, archive_path)
 
     referenced_assets = {
         f"{dist_root}/{reference.removeprefix('./')}"
@@ -575,15 +620,21 @@ def _verify_archive_contents(
                 )
 
 
-def verify_archive(archive_path: Path) -> None:
-    """Verify packaged UI contents without extracting an untrusted archive."""
+def verify_archive(archive_path: Path, frontend_dir: Path | None = None) -> None:
+    """Verify packaged UI contents without extracting an untrusted archive.
+
+    With ``frontend_dir``, the archive must also carry the notice of every
+    asset vendored in that source tree.
+    """
 
     if not archive_path.is_file():
         raise ControlUIError(f"Build archive is missing: {archive_path}")
     if archive_path.suffix == ".whl":
         try:
             with zipfile.ZipFile(archive_path) as archive:
-                _verify_archive_contents(archive_path, archive.namelist(), archive.read)
+                _verify_archive_contents(
+                    archive_path, archive.namelist(), archive.read, frontend_dir
+                )
         except zipfile.BadZipFile as exc:
             raise ControlUIError(f"Invalid wheel archive: {archive_path}") from exc
         return
@@ -604,6 +655,7 @@ def verify_archive(archive_path: Path) -> None:
                     archive_path,
                     archive.getnames(),
                     read_tar_member,
+                    frontend_dir,
                 )
         except tarfile.TarError as exc:
             raise ControlUIError(f"Invalid source archive: {archive_path}") from exc
@@ -644,7 +696,7 @@ def main(argv: list[str] | None = None) -> int:
             if not args.archives:
                 raise ControlUIError("verify-archive requires at least one archive path")
             for archive_path in args.archives:
-                verify_archive(archive_path.resolve())
+                verify_archive(archive_path.resolve(), repo_root / "frontend")
     except ControlUIError as exc:
         print(f"Control UI {args.command} failed: {exc}", file=sys.stderr)
         return 1

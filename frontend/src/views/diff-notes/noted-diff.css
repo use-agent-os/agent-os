@@ -15,8 +15,8 @@
   container-type: inline-size;
   overflow: auto;
   font-family: var(--font-mono, ui-monospace, SFMono-Regular, Menlo, Consolas, monospace);
-  font-size: 12px;
-  line-height: 18px;
+  font-size: 0.75rem;
+  line-height: 1.125rem;
   tab-size: 8;
 }
 
@@ -100,7 +100,7 @@
   gap: 6px;
   padding: 6px 8px 8px 4.5em;
   font-family: system-ui, sans-serif;
-  font-size: 13px;
+  font-size: 0.8125rem;
   line-height: 1.45;
   white-space: normal;
 }
@@ -127,7 +127,7 @@
   flex-wrap: wrap;
   align-items: center;
   gap: 6px;
-  font-size: 12px;
+  font-size: 0.75rem;
 }
 .nd-note-range {
   font-weight: 600;
@@ -147,7 +147,7 @@
   padding: 0 6px;
   border-radius: 9999px;
   background: rgb(127 127 127 / 0.16);
-  font-size: 11px;
+  font-size: 0.6875rem;
 }
 .nd-chip--outdated {
   background: rgb(217 119 6 / 0.2);
@@ -181,7 +181,7 @@
   background: transparent;
   color: inherit;
   font: inherit;
-  font-size: 12px;
+  font-size: 0.75rem;
   cursor: pointer;
 }
 .nd-button--primary {
@@ -211,13 +211,13 @@
 
 .nd-hint {
   margin: 0;
-  font-size: 12px;
+  font-size: 0.75rem;
   opacity: 0.7;
 }
 .nd-error {
   margin: 0;
   color: #dc2626;
-  font-size: 12px;
+  font-size: 0.75rem;
 }
 
 .nd-outdated {
@@ -233,7 +233,7 @@
   gap: 8px;
   padding: 6px 8px;
   border-top: 1px solid rgb(127 127 127 / 0.25);
-  font-size: 12px;
+  font-size: 0.75rem;
 }
 .nd-bar-count {
   font-weight: 600;
@@ -256,7 +256,7 @@
   border-radius: 8px;
   background: rgb(127 127 127 / 0.07);
   font-family: system-ui, sans-serif;
-  font-size: 12px;
+  font-size: 0.75rem;
 }
 .nd-review-title {
   margin: 0;
@@ -278,8 +278,8 @@
   border: 1px solid rgb(127 127 127 / 0.3);
   border-radius: 6px;
   font-family: var(--font-mono, ui-monospace, SFMono-Regular, Menlo, Consolas, monospace);
-  font-size: 12px;
-  line-height: 18px;
+  font-size: 0.75rem;
+  line-height: 1.125rem;
   white-space: pre-wrap;
   overflow-wrap: anywhere;
 }

@@ -5,6 +5,7 @@ import './gateway'
 import { act, screen } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { operatorAuthFor } from '@/lib/operator-proof'
 import { readStoredToken, storeToken } from '@/lib/credentials'
 import { NO_DEVICE_GATE, useDeviceGate } from '@/lib/device-gate'
 import { useConnection } from '@/stores/connection'
@@ -46,7 +47,7 @@ describe('Settings › Gateway connection', () => {
     const submit = screen.getByRole('button', { name: 'Connect' })
     expect(submit).toBeEnabled()
     await user.click(submit)
-    expect(connect).toHaveBeenCalledWith('ws://10.0.0.5:18791/ws', undefined)
+    expect(connect).toHaveBeenCalledWith('ws://10.0.0.5:18791/ws', undefined, operatorAuthFor)
     expect(readStoredToken()).toBe('')
     // Saved only once the new address answers.
     expect(localStorage.getItem('agentos.wsUrl')).toBeNull()

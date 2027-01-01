@@ -19,8 +19,8 @@ import {
 } from '@/web/components/ui/alert-dialog'
 import { Button } from '@/web/components/ui/button'
 import { Textarea } from '@/web/components/ui/input'
+import { UNLOCK_COMMAND } from '@/web/features/setup/unlock'
 import { Shown, spelled } from './marks'
-import { UNLOCK_COMMAND } from './use-unlock'
 
 // The confirmation of a decision, as the web console draws it. What it is about, what is
 // sent and when it is over is decided in `lib/github/use-send-decision.ts`.
@@ -253,7 +253,6 @@ export function DecideDialog({
 
   return (
     <AlertDialog open onOpenChange={(open) => (open || (busy && !slow) ? undefined : leave())}>
-      {/* Scrolls on a low window: what is decided must be readable before it is confirmed. */}
       <AlertDialogContent
         onOpenAutoFocus={(event) => {
           if (!field.current) return
@@ -262,7 +261,6 @@ export function DecideDialog({
         }}
         onCloseAutoFocus={onCloseAutoFocus}
         data-decision={decision}
-        className="max-h-[calc(100dvh-2rem)] overflow-y-auto"
       >
         <AlertDialogHeader>
           <AlertDialogTitle>{title}</AlertDialogTitle>

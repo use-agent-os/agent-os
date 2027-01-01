@@ -28,7 +28,7 @@ import structlog
 
 from agentos.work import github as gh
 from agentos.work import reply
-from agentos.work.change import CHANGE_REQUEST, DISABLED, OWNER_NOTE
+from agentos.work.change import CHANGE_REQUEST, DISABLED, OWNER_NOTE, REPOSITORY_CHANGED
 from agentos.work.model import (
     ACCEPT_OBSERVE,
     ACCEPTED,
@@ -148,6 +148,7 @@ class Store(Protocol):
         now_ms: int,
         url: str | None = None,
         changes_held: bool = False,
+        repo: str | None = None,
     ) -> bool: ...
     async def resume_changes(self, repo: str, *, now_ms: int) -> bool: ...
     async def note_reply_error(self, ticket_id: str, attempt: int, error: str) -> bool: ...
@@ -164,6 +165,7 @@ class Outbox(Protocol):
 
     async def stage(self, ticket: Row, payload: dict[str, Any]) -> None: ...
     async def drop(self, delivery: str, *, reason: str) -> None: ...
+    async def hasten(self, delivery: str) -> None: ...
     async def state(self, delivery: str) -> tuple[str, str | None] | None: ...
 
 
@@ -176,6 +178,25 @@ def for_change(events: Sequence[Row]) -> bool:
     return any(
         event["mentioned"] and event["reason"] in (CHANGE_REQUEST, OWNER_NOTE) for event in events
     )
+
+
+def _cursors_of(row: Row | None) -> dict[str, Any]:
+    try:
+        cursors = json.loads(row["cursors_json"]) if row else {}
+    except ValueError:
+        return {}
+    return cursors if isinstance(cursors, dict) else {}
+
+
+def last_read_ms(row: Row | None, repo: str) -> int | None:
+    """When *repo* was last read, by the source's *row*; ``None`` if it never was."""
+    if row is None:
+        return None
+    mine = _cursors_of(row).get(repo.lower())
+    if isinstance(mine, dict) and mine.get("read_ms") is not None:
+        return int(mine["read_ms"])
+    # Written before each repository had its own time: the row's is the last one's.
+    return row["last_ok_ms"] if str(row["repo"] or "").lower() == repo.lower() else None
 
 
 class Engine:
@@ -277,13 +298,15 @@ class Engine:
             # A full page of one second's updates has no newer time to go on from.
             since, page = (newest, 1) if newest > since else (since, page + 1)
         before = await self._store.source(SOURCE) or {}
+        mine["read_ms"] = self._clock()
         await self._store.set_source(
             SOURCE,
             now_ms=self._clock(),
             account_id=account.id,
             account_login=account.login,
             repo=self.settings.repo,
-            last_ok_ms=self._clock(),
+            last_ok_ms=mine["read_ms"],
+            cursors_json=json.dumps(cursors, sort_keys=True),
             last_error=None,
             failures=0,
         )
@@ -298,13 +321,7 @@ class Engine:
         before GitHub is asked anything: what people write while the first
         reads fail is answered once one succeeds.
         """
-        row = await self._store.source(SOURCE)
-        try:
-            cursors = json.loads(row["cursors_json"]) if row else {}
-        except ValueError:
-            cursors = {}
-        if not isinstance(cursors, dict):
-            cursors = {}
+        cursors = _cursors_of(await self._store.source(SOURCE))
         if self.settings.repo.lower() not in cursors:
             now = gh.to_stamp(self._clock())
             cursors[self.settings.repo.lower()] = {"started": now, "comments": now}
@@ -519,7 +536,7 @@ class Engine:
             return
         try:
             if ticket["repo"].lower() != self.settings.repo.lower():
-                raise HeldError("repository_changed")
+                raise HeldError(REPOSITORY_CHANGED)
             posted = await self._post(ticket_id, attempt, payload, reply_id)
         except (gh.GitHubError, AccountMismatchError, HeldError) as exc:
             if isinstance(exc, gh.GitHubError) and exc.permanent:
@@ -593,6 +610,7 @@ class Engine:
             now_ms=self._clock(),
             url=url,
             changes_held=self._changes_may_wait(),
+            repo=self.settings.repo,
         )
         if given_up or url:
             self._changed("tickets")
@@ -620,6 +638,13 @@ class Engine:
             agent_id=self.settings.agent_id, repo=self.settings.repo, now_ms=self._clock()
         ):
             self._changed("tickets")
+        # What only waited for its repository goes out now, not after the pause that grew.
+        for ticket in await self._store.replying():
+            if (
+                ticket["stage_reason"] == REPOSITORY_CHANGED
+                and ticket["repo"].lower() == self.settings.repo.lower()
+            ):
+                await self._outbox.hasten(delivery_id(ticket["ticket_id"], ticket["attempt"]))
 
     async def recover(self) -> None:
         """At boot, before anything else runs."""

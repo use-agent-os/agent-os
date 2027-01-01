@@ -88,7 +88,6 @@
     border-radius: var(--radius-card);
     background: var(--surface-1);
     box-shadow: var(--elevation-card);
-    animation: agentos-rise var(--duration-enter) var(--ease-enter) both;
   }
   /* A faint lime wash from the figure's corner. */
   .us-lead::before {
@@ -181,15 +180,6 @@
     border-radius: var(--radius-card);
     background: var(--surface-1);
     box-shadow: var(--elevation-card);
-    animation: agentos-rise var(--duration-enter) var(--ease-enter) both;
-    animation-delay: calc(1 * var(--stagger-step));
-  }
-  .us-panel + .us-panel {
-    animation-delay: calc(2 * var(--stagger-step));
-  }
-  .us-rise {
-    animation: agentos-rise var(--duration-enter) var(--ease-enter) both;
-    animation-delay: calc(3 * var(--stagger-step));
   }
 
   /* Top sessions: key and value on one line, the bar beneath. */
@@ -234,6 +224,21 @@
     border: 1px dashed color-mix(in oklab, var(--text-muted) 45%, transparent);
     border-bottom: 0;
     opacity: 1;
+  }
+  /* Some of the day's calls were not recorded: the bar is too short. */
+  .us-day[data-incomplete],
+  .us-day-swatch-incomplete {
+    background: repeating-linear-gradient(
+      135deg,
+      var(--us-c) 0 4px,
+      color-mix(in oklab, var(--us-c) 35%, transparent) 4px 8px
+    );
+  }
+  .us-day-swatch-incomplete {
+    display: inline-block;
+    width: 0.625rem;
+    height: 0.625rem;
+    border-radius: 3px;
   }
   .us-day-swatch-unrecorded {
     display: inline-block;
@@ -596,6 +601,11 @@
   .us-day[data-unrecorded] {
     background: none;
     border-color: GrayText;
+  }
+  .us-day[data-incomplete],
+  .us-day-swatch-incomplete {
+    forced-color-adjust: none;
+    background: repeating-linear-gradient(135deg, CanvasText 0 4px, Canvas 4px 8px);
   }
   .us-bar,
   .us-lead,

@@ -19,6 +19,7 @@ from __future__ import annotations
 import asyncio
 from typing import Any
 
+from agentos.config_roots import touches_root
 from agentos.gateway.config_commit import (
     ConfigCommitResult,
     commit_config,
@@ -101,11 +102,15 @@ def _commit_mutation(
     restart_reason: str,
 ) -> ConfigCommitResult:
     reasons = (restart_reason,) if restart_required else ()
+    explicit_paths = _onboarding_explicit_paths(new_cfg)
+    sections = tuple(changed_paths)
     return commit_config(
         ctx,
         new_cfg,
         source_config=source_cfg,
-        explicit_paths=_onboarding_explicit_paths(new_cfg),
+        explicit_paths=explicit_paths,
+        # The sections this form saves; the rest of the config only rides along.
+        chosen_paths={path for path in explicit_paths if touches_root(path, sections)},
         changed_paths=changed_paths,
         expected=expected_revision(params),
         restart_reasons=reasons,

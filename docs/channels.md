@@ -400,10 +400,20 @@ downloaded.
 
 `poll_interval_s` (default 30) sets how often the mailbox is checked, and
 `max_messages_per_poll` (default 10) bounds one cycle. Handled mail is flagged
-`\Seen`; set `mark_seen=false` to leave the mailbox untouched, at the cost of
-re-reading the same messages on the next poll. There is no IMAP IDLE support —
-a failed poll is logged, surfaces in `agentos channels status`, and the loop
-retries on the next interval.
+`\Seen`. There is no IMAP IDLE support — a failed poll is logged, surfaces in
+`agentos channels status`, and the loop retries on the next interval.
+
+Set `mark_seen=false` to leave the mailbox untouched. The gateway then remembers
+in memory which mail it handled:
+
+- The first poll takes the newest `max_messages_per_poll` unread mails. Older
+  unread mail counts as handled and is not answered.
+- Later polls take only unread mail that was not handled yet, oldest first. Mail
+  that does not fit into one poll comes with the next ones.
+- After a gateway restart nothing is remembered, so the newest unread mails are
+  taken again, also when they were answered before.
+- If the mail server renumbers the folder (a new `UIDVALIDITY`), the mail that is
+  unread at that moment counts as handled, and the gateway log says how many.
 
 ## Telegram Account Pairing
 
@@ -653,6 +663,13 @@ If a channel does not respond:
 5. For Discord and Slack, confirm the sender is admitted: look for
    `channel.sender_not_admitted` in the gateway log and run `agentos doctor`.
    See [Sender Admission](#sender-admission).
+
+6. A Telegram channel with polling that reads `terminal` stopped because Telegram
+   refused its bot token. Set the token BotFather shows, then restart the channel.
+   When another program polls with the same token, the gateway log has
+   `telegram.poll_error` with `HTTP 409`: stop the other one, or give each its own
+   bot. After a failed poll the channel waits 1 second, then up to 30 seconds, or
+   as long as Telegram asks for.
 
 ---
 

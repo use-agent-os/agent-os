@@ -65,6 +65,7 @@ def test_unlock_puts_only_the_nonce_in_the_fragment(
     assert result.stdout.strip() == f"http://127.0.0.1:18791/control/inbox#unlock={NONCE}"
     assert SECRET not in result.output
     assert "120 seconds" in result.output and "Single-use" in result.output
+    assert "the console's dialog 'Unlock this browser'" in result.output
 
 
 def test_unlock_with_open_is_refused_and_nothing_is_minted(

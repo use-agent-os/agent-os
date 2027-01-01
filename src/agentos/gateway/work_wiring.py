@@ -47,6 +47,7 @@ from agentos.work.engine import (
     RunResult,
     RunSpoiledError,
     Settings,
+    last_read_ms,
 )
 from agentos.work.model import CHANGE_TOOLS, SOURCE, TICKET_TOOLS, Row, delivery_id
 from agentos.work.prompt import ticket_message
@@ -360,6 +361,9 @@ class _Replies:
     async def drop(self, delivery: str, *, reason: str) -> None:
         await self.outbox.drop(delivery, reason=reason)
 
+    async def hasten(self, delivery: str) -> None:
+        await self.outbox.hasten(delivery)
+
     async def state(self, delivery: str) -> tuple[str, str | None] | None:
         row = await self.outbox.get(delivery)
         return None if row is None else (str(row["state"]), row["reason"])
@@ -373,6 +377,10 @@ class _Publications:
         self._clock = clock
 
     async def owe(self, delivery: str, ticket: Row, payload: Row, *, since_ms: int) -> bool:
+        if self._clock() - since_ms >= REPLY_MAX_AGE_S * 1000:
+            # The outbox counts from its own first look: a gateway may have been off till then.
+            await self.outbox.drop(delivery, reason=DELIVERY_TIMEOUT_REASON)
+            return False
         if (row := await self.outbox.get(delivery)) is not None:
             # Else it was left by the approval before this one, whose seven days are not these.
             its_own = int(row["staged_at"] or 0) >= since_ms
@@ -509,7 +517,8 @@ class WorkService:
         if runner is None:
             folder = str(Path(work.github.gh_config_dir or "").expanduser())
             runner = gh.GhProcess(folder, command=(which("gh") or "gh",))
-        #: Writes changes. ``None`` as long as the lock of ``CHANGES_AVAILABLE`` is on.
+        #: Writes changes, and clears up after them once they are switched off.
+        #: ``None``: no repository is configured.
         self.change_runs: ChangeRuns | None = None
         if changes_available and self.settings.repo:
             self._change_timeout_s = change_timeout_s or work.change.run_timeout_minutes * 60.0
@@ -536,7 +545,7 @@ class WorkService:
         )
         self.outbox = outbox
         self.worker = OutboxWorker(outbox, self._deliver)
-        #: Publishes what the owner approved. ``None`` as long as the lock is on.
+        #: Publishes what the owner approved. There is one wherever something writes changes.
         self.publisher: Publisher | None = None
         if self.change_runs is not None:
             self.publications = _outbox(PUBLISH_KIND, self._publication_expired)
@@ -565,8 +574,8 @@ class WorkService:
         self._logged: set[str] = set()
         #: GitHub asked to be left alone until then. For reads and posts alike.
         self._paused_until_ms = 0
-        #: The ticket that runs now, and its task.
-        self._running: tuple[str, str] | None = None
+        #: The ticket that runs now, its session and its task.
+        self._running: tuple[str, str, str] | None = None
 
     def _open_changes(
         self,
@@ -869,14 +878,24 @@ class WorkService:
                 await asyncio.sleep(POST_CHECK_S)
 
     async def publish_waiting(self) -> None:
-        """Publish what is approved, while changes are not held and GitHub asks for no pause."""
-        if self.publisher is None:
+        """Publish what is approved, while changes are not held and GitHub asks for no pause.
+
+        Until the first look at this machine nobody knows whether it holds them, so nothing
+        goes out before that. A look ends within a minute, unless a folder of
+        ``check_read_paths`` is on a drive that does not answer.
+
+        An approval ends after its seven days all the same (``stage``). Changes may be
+        switched off for good, and then nothing else gives the change back to the owner.
+        """
+        if self.publisher is None or self.change_runs is None:
             return
         try:
-            ready = await self._ready() and self.change_hold() is None
-            if ready and self._pause_left_s() <= 0:
-                await self.publisher.stage()
-                await self.publish_worker.run_once()
+            if await self._ready():
+                if self.change_hold() is not None or not self.change_runs.looked:
+                    await self.publisher.stage()
+                elif self._pause_left_s() <= 0:
+                    await self.publisher.stage()
+                    await self.publish_worker.run_once()
             self._logged.discard("work.publish_failed")
         except Exception:  # noqa: BLE001 - the changes stay approved; look again later
             self._log_once("work.publish_failed")
@@ -972,7 +991,7 @@ class WorkService:
             stream_event_sink=text,
             idempotency_key=f"{ticket_id}:{ticket['attempt']}",
         )
-        self._running = (ticket_id, handle.task_id)
+        self._running = (ticket_id, session_key, handle.task_id)
         try:
             current = await self.store.ticket(ticket_id)
             if current is None or current["ended_at_ms"] is not None:
@@ -1019,15 +1038,16 @@ class WorkService:
 
         if self._running is None or self._running[0] != ticket_id:
             return
+        # Nothing is looked up here: the database may be why the run is given up.
+        _ticket, session_key, task_id = self._running
         try:
-            ticket = await self.store.ticket(ticket_id)
             await abort_session_runs(
                 self._runtime,
-                ticket["session_key"] if ticket else "",
+                session_key,
                 session_manager=self._sessions,
                 source="work",
                 reason="work_stopped",
-                runs=[self._running[1]],
+                runs=[task_id],
             )
         except Exception:  # noqa: BLE001 - its answer is not used either way
             log.warning("work.cancel_failed", ticket_id=ticket_id, exc_info=True)
@@ -1099,7 +1119,7 @@ class WorkService:
             "agentId": self.settings.agent_id or None,
             "acceptMode": self.settings.accept_mode,
             "accountLogin": row.get("account_login"),
-            "lastOkAt": row.get("last_ok_ms"),
+            "lastOkAt": last_read_ms(row or None, self.settings.repo),
             "lastError": row.get("last_error"),
             "failures": int(row.get("failures") or 0),
             "nextPollAt": self._next_poll_ms if hold is None and self._tasks else None,

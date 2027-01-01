@@ -7,9 +7,11 @@ timeouts are retried, and a fatal 4xx is returned on the first attempt.
 
 from __future__ import annotations
 
+import json
 from pathlib import Path
 from typing import Any
 from unittest.mock import AsyncMock, patch
+from urllib.parse import parse_qsl
 
 import httpx
 import pytest
@@ -180,6 +182,39 @@ async def test_send_file_retries_and_reopens_the_upload_body(tmp_path: Path, no_
     assert calls.count("/files.completeUploadExternal") == 1
 
 
+async def test_send_file_asks_for_the_upload_url_with_form_fields(tmp_path: Path) -> None:
+    """Slack documents only a form body for this method; a JSON body is not read."""
+    sample = tmp_path / "Q3 report & notes.txt"
+    sample.write_bytes(b"hello world")
+    completed: list[dict[str, Any]] = []
+
+    def _slack(request: httpx.Request) -> httpx.Response:
+        if request.url.path == "/api/files.getUploadURLExternal":
+            form = {}
+            if request.headers["content-type"] == "application/x-www-form-urlencoded":
+                form = dict(parse_qsl(request.content.decode()))
+            if form != {"filename": sample.name, "length": "11"}:
+                return httpx.Response(200, json={"ok": False, "error": "invalid_arguments"})
+            return httpx.Response(
+                200, json={"ok": True, "upload_url": "https://up.slack/x", "file_id": "F1"}
+            )
+        if request.url.path == "/api/files.completeUploadExternal":
+            completed.append(json.loads(request.content))
+        return httpx.Response(200, json={"ok": True})
+
+    channel = _channel()
+    channel._client = httpx.AsyncClient(
+        base_url="https://slack.com/api", transport=httpx.MockTransport(_slack)
+    )
+    try:
+        result = await channel.send_file("C123", str(sample))
+    finally:
+        await channel.close()
+
+    assert result.provider_file_id == "F1"
+    assert completed == [{"files": [{"id": "F1", "title": sample.name}], "channel_id": "C123"}]
+
+
 async def test_send_does_not_retry_slack_level_error(no_sleep) -> None:
     """``ok: false`` on an HTTP 200 is a Slack verdict — surfaced, not retried."""
     channel = _channel()
@@ -206,4 +241,3 @@ async def test_send_streaming_edit_surfaces_slack_level_error(no_sleep) -> None:
 
     with pytest.raises(RuntimeError, match="ratelimited"):
         await channel.send_streaming(chunks(), update_interval_ms=0)
-

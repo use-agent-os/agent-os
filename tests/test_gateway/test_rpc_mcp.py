@@ -1,11 +1,14 @@
 from __future__ import annotations
 
+from pathlib import Path
+from typing import Any
 from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 
 from agentos.gateway.config import GatewayConfig, MCPServerEntry
 from agentos.gateway.rpc import RpcContext, get_dispatcher
+from agentos.mcp.streamable_http import FileOAuthStorage
 from agentos.tools.registry import ToolRegistry
 
 
@@ -47,6 +50,7 @@ async def test_mcp_status_reports_configured_oauth_server(tmp_path) -> None:
                 "url": "https://agent.robinhood.com/mcp/trading",
                 "oauth": True,
                 "authenticated": False,
+                "signInError": None,
                 "connected": False,
                 "tools": [],
                 "toolMap": {},
@@ -218,6 +222,74 @@ async def test_oauth_rpc_completes_pending_browser_flow(
     activate.assert_awaited_once()
 
 
+def _saved_sign_in(tmp_path, name: str, url: str) -> Path:
+    """A token file as a completed sign-in leaves it."""
+    path = FileOAuthStorage(name, url, str(tmp_path)).path
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text('{"tokens": null}', encoding="utf-8")
+    return path
+
+
+async def _clear(ctx: RpcContext, **params: str):
+    return await get_dispatcher().dispatch("r1", "mcp.oauth.clear", params, ctx)
+
+
+@pytest.mark.asyncio
+async def test_oauth_clear_forgets_a_server_that_is_no_longer_configured(tmp_path) -> None:
+    url = "https://gone.example.com/mcp"
+    gone = _saved_sign_in(tmp_path, "gone", url)
+    kept = _saved_sign_in(tmp_path, "robinhood-trading", "https://agent.robinhood.com/mcp/trading")
+
+    # Without its URL the entry, and so its file, cannot be known.
+    assert (await _clear(_ctx(tmp_path), name="gone")).error is not None
+    assert gone.exists()
+
+    result = await _clear(_ctx(tmp_path), name="gone", url=url)
+
+    assert result.error is None
+    assert result.payload == {"cleared": True}
+    assert not gone.exists()
+    assert kept.exists()
+
+
+@pytest.mark.asyncio
+async def test_oauth_clear_with_the_old_url_keeps_the_sign_in_for_the_new_one(tmp_path) -> None:
+    old_url = "https://old.example.com/mcp"
+    old = _saved_sign_in(tmp_path, "robinhood-trading", old_url)
+    new = _saved_sign_in(tmp_path, "robinhood-trading", "https://agent.robinhood.com/mcp/trading")
+
+    result = await _clear(_ctx(tmp_path), name="robinhood-trading", url=old_url)
+
+    assert result.error is None
+    assert not old.exists()
+    assert new.exists()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("name", "url"),
+    [
+        ("../victim", "https://gone.example.com/mcp"),
+        ("..", "../../victim"),
+        ("/etc/victim", "file:///victim"),
+        ("gone", "/../../victim.oauth.json"),
+    ],
+)
+async def test_oauth_clear_only_reaches_files_in_the_token_store(
+    tmp_path, monkeypatch: pytest.MonkeyPatch, name: str, url: str
+) -> None:
+    victim = tmp_path / "victim.oauth.json"
+    victim.write_text("{}", encoding="utf-8")
+    removed: list[Path] = []
+    monkeypatch.setattr(Path, "unlink", lambda self, **_: removed.append(self))
+
+    result = await _clear(_ctx(tmp_path), name=name, url=url)
+
+    assert result.error is None
+    assert [path.resolve().parent for path in removed] == [(tmp_path / "mcp").resolve()]
+    assert victim.exists()
+
+
 @pytest.mark.asyncio
 async def test_mcp_config_patch_preserves_redacted_headers_after_removal(tmp_path) -> None:
     ctx = _ctx(tmp_path)
@@ -250,3 +322,83 @@ async def test_mcp_config_patch_preserves_redacted_headers_after_removal(tmp_pat
     persisted = (tmp_path / "agentos.toml").read_text(encoding="utf-8")
     assert "Bearer secret-token" in persisted
     assert "[redacted]" not in persisted
+
+
+def _server(name: str, host: str, secret: str = "[redacted]", **extra: Any) -> dict[str, Any]:
+    return {
+        "name": name,
+        "transport": "streamable_http",
+        "url": f"https://{host}.example.test/mcp",
+        "headers": {"Authorization": secret, "X-Team": "ops"},
+        **extra,
+    }
+
+
+_SAVED = [_server("a", "a", "secret-a"), _server("b", "b", "secret-b")]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("method", ["config.patch", "config.set", "config.apply"])
+@pytest.mark.parametrize(
+    ("servers", "secrets"),
+    [
+        ([_server("a", "a"), _server("b", "b")], ["secret-a", "secret-b"]),
+        ([_server("b", "b"), _server("a", "a")], ["secret-b", "secret-a"]),
+        ([_server("b", "b")], ["secret-b"]),
+        ([_server("a", "a"), _server("c", "b")], ["secret-a", "secret-b"]),
+        ([_server("c", "b")], ["secret-b"]),
+        ([_server("c", "b"), _server("d", "a")], ["secret-b", "secret-a"]),
+        ([_server("a", "b")], ["secret-b"]),
+        ([_server("b", "a"), _server("a", "b")], ["secret-a", "secret-b"]),
+        ([_server("c", "b", enabled=False, tool_timeout_seconds=5)], ["secret-b"]),
+        ([_server("a", "new"), _server("b", "b")], ["secret-a", "secret-b"]),
+        ([_server("new", "new", "typed"), _server("b", "b")], ["typed", "secret-b"]),
+    ],
+    ids=[
+        "unchanged",
+        "reordered",
+        "removed",
+        "renamed",
+        "removed-and-renamed",
+        "both-renamed-and-reordered",
+        "removed-and-name-reused",
+        "names-swapped",
+        "renamed-with-switch-and-number",
+        "address-edited",
+        "added-with-its-own",
+    ],
+)
+async def test_a_masked_header_stays_with_its_server(
+    tmp_path, method: str, servers: list[dict[str, Any]], secrets: list[str]
+) -> None:
+    result, ctx = await _write_servers(tmp_path, method, servers)
+    assert result.error is None
+    assert [s.headers["Authorization"] for s in ctx.config.mcp.servers] == secrets
+    assert [s.name for s in ctx.config.mcp.servers] == [s["name"] for s in servers]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("method", ["config.patch", "config.set", "config.apply"])
+@pytest.mark.parametrize("servers", [[_server("c", "c")], [_server("c", "c"), _server("b", "b")]])
+async def test_a_masked_header_of_no_known_server_is_refused(
+    tmp_path, method: str, servers: list[dict[str, Any]]
+) -> None:
+    result, ctx = await _write_servers(tmp_path, method, servers)
+    assert result.error is not None
+    assert "enter it again" in result.error.message
+    assert "secret-" not in result.error.message
+    assert [s.name for s in ctx.config.mcp.servers] == ["a", "b"]
+
+
+async def _write_servers(tmp_path, method: str, servers: list[dict[str, Any]]):
+    ctx = _ctx(tmp_path)
+    ctx.config.mcp.servers = [MCPServerEntry(**entry) for entry in _SAVED]
+    if method == "config.patch":
+        params: dict[str, Any] = {"patches": {"mcp.servers": servers}}
+    elif method == "config.set":
+        params = {"path": "mcp.servers", "value": servers}
+    else:
+        payload = ctx.config.model_dump(mode="json")
+        payload["mcp"]["servers"] = servers
+        params = {"config": payload}
+    return await get_dispatcher().dispatch("w", method, params, ctx), ctx

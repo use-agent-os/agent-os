@@ -75,7 +75,10 @@ def _load_config(config_path: Path | None) -> Any:
     try:
         return GatewayConfig.load(str(config_path) if config_path else None)
     except Exception as exc:  # noqa: BLE001 - surface the loader error, keep the CLI exit clean
-        emit_error(f"could not load config: {exc}", code="CONFIG_ERROR")
+        from agentos.cli.config_errors import config_error_lines
+
+        reason = "\n".join(config_error_lines(exc) or [str(exc)])
+        emit_error(f"could not load config: {reason}", code="CONFIG_ERROR")
         raise typer.Exit(1) from exc
 
 

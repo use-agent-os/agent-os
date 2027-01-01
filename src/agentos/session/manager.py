@@ -31,6 +31,7 @@ from agentos.session.compaction_state import (
 )
 from agentos.session.keys import canonicalize_session_key, is_acp_key, normalize_agent_id
 from agentos.session.models import (
+    EARLIER_SESSION_IDS_ORIGIN_KEY,
     MemoryDurableReceipt,
     SessionContextState,
     SessionIntent,
@@ -300,6 +301,24 @@ def _is_harness_session(node: Any, session_key: str) -> bool:
         return True
     origin = getattr(node, "origin", None)
     return isinstance(origin, dict) and origin.get("kind") == "acp"
+
+
+def _keep_track_of_copies(node: SessionNode) -> None:
+    """Before *node*'s ``session_id`` is replaced: remember whose copies it has.
+
+    The files copied out for a harness session's turns lie under the
+    ``session_id`` of the time (``agentos.acp.attachments``). A reset replaces
+    the id and empties the transcript, but the harness goes on with its own
+    conversation (``origin.acp_session_id``), and that one still links to those
+    files. So a reset keeps them, and the ids stay on the row for the day the
+    session is removed.
+    """
+    if not _is_harness_session(node, node.session_key):
+        return
+    origin = dict(node.origin or {})
+    earlier = [str(sid) for sid in origin.get(EARLIER_SESSION_IDS_ORIGIN_KEY) or []]
+    origin[EARLIER_SESSION_IDS_ORIGIN_KEY] = [*earlier, node.session_id]
+    node.origin = origin
 
 
 class SessionManager:
@@ -828,6 +847,7 @@ class SessionManager:
             node.session_key,
             reason="session_reset",
         )
+        _keep_track_of_copies(node)
         node.session_id = str(uuid.uuid4())
         node.updated_at = _now_ms()
         node.input_tokens = 0
@@ -934,6 +954,7 @@ class SessionManager:
             node.session_key,
             reason="session_reset",
         )
+        _keep_track_of_copies(node)
         node.session_id = str(uuid.uuid4())
         node.updated_at = _now_ms()
         node.input_tokens = 0

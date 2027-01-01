@@ -271,16 +271,72 @@ async def start_acp(config: Any, *, session_manager: Any) -> AcpSessionManager |
     return manager
 
 
+def remove_copies_with_sessions(config: Any, storage: Any) -> None:
+    """Delete a session's files when the session is removed.
+
+    The files copied out for a harness session, and the attachments stored for
+    the session's transcript (:func:`_remove_transcript_material`).
+
+    Wired once to the session storage, where every removal ends
+    (``SessionStorage.attach_removal_listener``), whether ACP is available now
+    or not: the files may be from an earlier run.
+    """
+    attach = getattr(storage, "attach_removal_listener", None)
+    if not callable(attach):
+        return
+    from agentos.acp.attachments import remove_session_copies
+    from agentos.paths import media_root_from_config
+    from agentos.session.models import EARLIER_SESSION_IDS_ORIGIN_KEY
+
+    def remove(session_ids: list[Any]) -> None:
+        media_root = media_root_from_config(config)
+        for session_id in session_ids:
+            remove_session_copies(media_root, session_id)
+
+    async def removed(node: Any) -> None:
+        earlier = (node.origin or {}).get(EARLIER_SESSION_IDS_ORIGIN_KEY) or []
+        try:
+            await asyncio.to_thread(remove, [node.session_id, *earlier])
+        finally:
+            await _remove_transcript_material(config, storage, node)
+
+    attach(removed)
+
+
+async def _remove_transcript_material(config: Any, storage: Any, node: Any) -> None:
+    """Delete the attachments stored for the removed session *node*, if nothing needs them.
+
+    Only those of its last ``session_id``: what it had before a reset stays,
+    because the archive written at the reset refers to it.
+    """
+    from agentos.attachment_refs import remove_session_material, session_material_dir
+    from agentos.paths import media_root_from_config
+
+    folder = await asyncio.to_thread(
+        session_material_dir, media_root_from_config(config), node.session_id
+    )
+    if folder is None:
+        return
+    if await storage.removed_session_in_use(node.session_key, node.session_id):
+        log.info("session.attachments_kept", session_id=node.session_id)
+    elif not await asyncio.to_thread(remove_session_material, folder):
+        log.warning("session.attachments_not_removed", session_id=node.session_id)
+
+
 async def _sweep_spawn_snapshots(config: Any) -> None:
     """Delete the image copies of spawns a crashed gateway had queued.
 
     Before the manager is published, so no spawn of this process is staging.
     """
-    from agentos.acp.attachments import sweep_spawn_snapshots
-    from agentos.paths import media_root_from_config
+    from agentos.acp.attachments import snapshot_owner, sweep_spawn_snapshots
+    from agentos.paths import gateway_state_dir, media_root_from_config
+
+    def sweep() -> int:
+        owner = snapshot_owner(gateway_state_dir(config))
+        return sweep_spawn_snapshots(media_root_from_config(config), owner=owner)
 
     try:
-        swept = await asyncio.to_thread(sweep_spawn_snapshots, media_root_from_config(config))
+        swept = await asyncio.to_thread(sweep)
     except Exception:  # noqa: BLE001 - a failed sweep must not take ACP down
         log.warning("acp.wiring.snapshot_sweep_failed", exc_info=True)
         return

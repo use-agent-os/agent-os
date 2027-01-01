@@ -40,10 +40,11 @@
     text-size-adjust: 100%;
   }
 
-  /* Interface text is 14px; the root stays at the browser default so rem
-     units (Tailwind spacing, 16px inputs) keep their meaning. */
+  /* Interface text is 14px at the browser's default size. Every text size is
+     in rem and the root is left alone, so a larger default font size in the
+     browser enlarges the text. */
   body {
-    font-size: 14px;
+    font-size: 0.875rem;
     line-height: 1.45;
     margin: 0;
     min-height: 100dvh;
@@ -207,7 +208,7 @@ input[type='search']::-webkit-search-decoration {
 .page-description {
   max-width: 64ch;
   margin-top: 6px;
-  font-size: 15px;
+  font-size: 0.9375rem;
   line-height: 1.5;
   letter-spacing: -0.005em;
   color: var(--text-muted);
@@ -309,7 +310,7 @@ input[type='search']::-webkit-search-decoration {
   height: 20px;
 }
 .empty-title {
-  font-size: 18px;
+  font-size: 1.125rem;
   font-weight: 600;
   line-height: 1.3;
   letter-spacing: -0.02em;
@@ -336,12 +337,12 @@ input[type='search']::-webkit-search-decoration {
   height: 17px;
 }
 .empty-state[data-size='sm'] .empty-title {
-  font-size: 15px;
+  font-size: 0.9375rem;
   letter-spacing: -0.01em;
 }
 .empty-state[data-size='sm'] .empty-description {
   margin-top: 4px;
-  font-size: 13px;
+  font-size: 0.8125rem;
 }
 /* An error notice: a soft danger tint with an inner hairline, not an
    outlined slab. */
@@ -355,18 +356,57 @@ input[type='search']::-webkit-search-decoration {
   background-image: none;
 }
 
-/* The outlined button family (button.tsx secondary and outline): the 3:1
-   control boundary, warming towards the text colour on hover. A component
-   layer, so a caller's utilities still win. */
+/* The button family (button.tsx, and the buttons drawn by hand in chat-stage.css
+   and beside it): flat pills and circles without an outline. A fill says how it
+   rests, is under the pointer or pressed, holds a menu open, or is switched on.
+   A component layer, so a caller's utilities still win. */
 @layer components {
-  .btn-outline {
-    border: 1px solid var(--border-control);
-    background-color: transparent;
+  .btn-soft {
+    background-color: var(--btn-soft);
     color: var(--text);
   }
-  .btn-outline:hover {
-    border-color: color-mix(in oklab, var(--border-control), var(--text) 28%);
-    background-color: var(--surface-3);
+  .btn-danger-soft {
+    background-color: var(--danger-soft);
+    color: var(--danger-soft-fg);
+  }
+  .btn-ghost {
+    color: var(--text);
+  }
+  .btn-ghost:hover {
+    background-color: var(--btn-soft);
+  }
+  .btn-soft:hover,
+  :is(.btn-soft, .btn-ghost):is(
+    :active,
+    [data-state='open'],
+    [aria-haspopup][aria-expanded='true']
+  ) {
+    background-color: var(--btn-soft-hover);
+  }
+  .btn-danger-soft:is(:hover, :active) {
+    background-color: var(--danger-soft-hover);
+  }
+  /* The mark of the current item of a menu (motion/Mark.tsx): inside that item, and
+     behind what every item says, also on its way from one to the next. An item must be
+     positioned and not isolated. Its colour: --mark. */
+  [data-marks] {
+    isolation: isolate;
+  }
+  .menu-mark {
+    position: absolute;
+    inset: 0;
+    z-index: -1;
+    background: var(--mark, var(--surface-overlay));
+    pointer-events: none;
+  }
+  /* A segmented control: one soft pill, the choice on a lighter one inside it. */
+  .segmented {
+    --mark: var(--segment);
+    background-color: var(--btn-soft);
+  }
+  :is(.btn-soft, .btn-ghost)[aria-pressed='true'] {
+    background-color: var(--accent-soft);
+    color: var(--accent);
   }
 }
 
@@ -412,7 +452,9 @@ input[type='search']::-webkit-search-decoration {
   }
 
   /* Pressed state for anything clickable: a quick shrink that confirms the
-     press. Uses the `scale` property so it composes with transforms. */
+     press. Uses the `scale` property so it composes with transforms. Not an item of a
+     menu with a mark: while it has a scale it is a stacking context, and its mark would
+     lie over what the items before it say. */
   .press {
     transition:
       scale var(--duration-press) var(--ease-out),
@@ -421,7 +463,7 @@ input[type='search']::-webkit-search-decoration {
       color var(--duration-fast) var(--ease-out),
       box-shadow var(--duration-fast) var(--ease-out);
   }
-  .press:active:not(:disabled, [aria-disabled='true']) {
+  .press:active:not(:disabled, [aria-disabled='true'], [data-marks] *) {
     scale: 0.97;
   }
 
@@ -468,13 +510,18 @@ input[type='search']::-webkit-search-decoration {
 
   /* ---- Motion: entrances ---------------------------------------------- */
 
-  /* Arrival: fade plus a small rise. For a page's main column, a section
-     that appears, a newly inserted card. Plays once on mount. */
+  /* Arrival: fade plus a small rise, once, for something that comes alone. What is
+     there when a page opens comes in with the page (motion/presets.ts). */
   .anim-enter {
     animation: agentos-rise var(--duration-enter) var(--ease-enter) both;
   }
   .anim-fade-in {
     animation: agentos-fade-in var(--duration-base) var(--ease-out) both;
+  }
+  /* What is resolved fades where it stands, out of reach; then its place closes. */
+  .anim-leave {
+    pointer-events: none;
+    animation: agentos-fade-out var(--duration-exit) var(--ease-in) both;
   }
   /* A one-shot scale-in from the element's own transform-origin (set
      `origin-*` to point it at its trigger). */
@@ -520,16 +567,10 @@ input[type='search']::-webkit-search-decoration {
     animation: agentos-fade-out var(--duration-exit) var(--ease-in) both;
   }
   .anim-dialog-in[data-state='open'] {
-    animation: agentos-dialog-in var(--duration-spring) var(--ease-spring);
+    animation: agentos-dialog-in var(--duration-slow) var(--ease-enter);
   }
   .anim-dialog-in[data-state='closed'] {
     animation: agentos-dialog-out var(--duration-exit) var(--ease-in) both;
-  }
-  .anim-drawer-in[data-state='open'] {
-    animation: agentos-slide-in var(--duration-slow) var(--ease-enter);
-  }
-  .anim-drawer-in[data-state='closed'] {
-    animation: agentos-slide-out var(--duration-base) var(--ease-in) both;
   }
   .anim-sheet-right[data-state='open'] {
     animation: agentos-slide-in-right var(--duration-slow) var(--ease-enter);
@@ -545,8 +586,7 @@ input[type='search']::-webkit-search-decoration {
   }
 
   /* Menus, popovers and tooltips grow out of their trigger: the origin comes
-     from Radix's per-component transform-origin variable, and the content
-     drifts in from the side it opened on. */
+     from Radix's per-component transform-origin variable. */
   .anim-pop {
     transform-origin: var(
       --radix-dropdown-menu-content-transform-origin,
@@ -558,18 +598,6 @@ input[type='search']::-webkit-search-decoration {
         )
       )
     );
-  }
-  .anim-pop[data-side='bottom'] {
-    --pop-y: -4px;
-  }
-  .anim-pop[data-side='top'] {
-    --pop-y: 4px;
-  }
-  .anim-pop[data-side='right'] {
-    --pop-x: -4px;
-  }
-  .anim-pop[data-side='left'] {
-    --pop-x: 4px;
   }
   .anim-pop:is([data-state='open'], [data-state='delayed-open'], [data-state='instant-open']) {
     animation: agentos-pop-in var(--duration-slow) var(--ease-enter);
@@ -628,48 +656,6 @@ input[type='search']::-webkit-search-decoration {
     background: var(--accent);
     animation: agentos-caret var(--caret-period) steps(2, jump-none) infinite;
   }
-
-  /* ---- Gliding active indicator ---------------------------------------- */
-
-  /* A track (tabs, segmented control, nav list) whose active item is marked
-     by one pill that glides between items. The `useGlide()` hook measures the
-     active item into --glide-x/y/w/h and sets data-glide; until it has (or
-     without JS) the active item paints its own background, so nothing is
-     ever missing. Pill colour: --glide-bg; radius: --glide-radius. */
-  .glide-track {
-    position: relative;
-    isolation: isolate;
-  }
-  .glide-track::before {
-    content: '';
-    position: absolute;
-    inset: 0;
-    z-index: -1;
-    pointer-events: none;
-    background: var(--glide-bg, var(--surface-overlay));
-    clip-path: inset(
-      var(--glide-y, 0px) calc(100% - var(--glide-x, 0px) - var(--glide-w, 0px))
-        calc(100% - var(--glide-y, 0px) - var(--glide-h, 0px)) var(--glide-x, 0px) round
-        var(--glide-radius, 6px)
-    );
-    opacity: 0;
-  }
-  .glide-track[data-glide]::before {
-    opacity: 1;
-  }
-  .glide-track[data-glide='animate']::before {
-    transition: clip-path var(--duration-spring) var(--ease-spring);
-  }
-  .glide-track:not([data-glide])
-    > :is(
-      [data-state='active'],
-      [aria-pressed='true'],
-      [aria-current='page'],
-      [aria-selected='true'],
-      [data-active='true']
-    ) {
-    background: var(--glide-bg, var(--surface-overlay));
-  }
 }
 
 @keyframes agentos-fade-in {
@@ -697,7 +683,7 @@ input[type='search']::-webkit-search-decoration {
 @keyframes agentos-dialog-in {
   from {
     opacity: 0;
-    transform: translateY(8px) scale(0.96);
+    transform: scale(0.98);
   }
 }
 @keyframes agentos-dialog-out {
@@ -709,23 +695,13 @@ input[type='search']::-webkit-search-decoration {
 @keyframes agentos-pop-in {
   from {
     opacity: 0;
-    transform: translate(var(--pop-x, 0), var(--pop-y, 0)) scale(0.96);
+    transform: scale(0.97);
   }
 }
 @keyframes agentos-pop-out {
   to {
     opacity: 0;
     transform: scale(0.97);
-  }
-}
-@keyframes agentos-slide-in {
-  from {
-    transform: translateX(-100%);
-  }
-}
-@keyframes agentos-slide-out {
-  to {
-    transform: translateX(-100%);
   }
 }
 @keyframes agentos-slide-in-right {
@@ -782,44 +758,9 @@ input[type='search']::-webkit-search-decoration {
     opacity: 0;
   }
 }
-@keyframes agentos-vt-out {
-  to {
-    opacity: 0;
-  }
-}
-@keyframes agentos-vt-in {
-  from {
-    opacity: 0;
-    transform: translateY(8px);
-  }
-}
 
-/* Page transitions (View Transitions API, opted into per link with
-   react-router's `viewTransition`). Only the main content area moves: the
-   rail, list pane and everything else are captured in the root snapshot,
-   which swaps without animation. */
-#main-content {
-  view-transition-name: agentos-main;
-}
-/* Floating layers that overlap the main area need their own name, or the
-   main area's snapshot paints over them while it animates: the toaster here,
-   the approval tray through its `[view-transition-name:agentos-tray]` class. */
-[data-sonner-toaster] {
-  view-transition-name: agentos-toasts;
-}
-::view-transition-old(root),
-::view-transition-new(root) {
-  animation: none;
-}
-::view-transition-old(agentos-main) {
-  animation: agentos-vt-out var(--duration-exit) var(--ease-in) both;
-}
-::view-transition-new(agentos-main) {
-  animation: agentos-vt-in var(--duration-enter) var(--ease-enter) both;
-}
-
-/* Reduced motion: dialogs, the drawer, panels, entrances, page transitions,
-   smooth scrolling and message entry become instant, and nothing waits on a
+/* Reduced motion: dialogs, sheets, panels, entrances, smooth scrolling and
+   message entry become instant, and nothing waits on a
    delay. A running indicator is status, not decoration, so it keeps a (slow,
    opacity-only) pulse via .motion-status. */
 @media (prefers-reduced-motion: reduce) {
@@ -832,11 +773,6 @@ input[type='search']::-webkit-search-decoration {
     transition-duration: 0s !important;
     transition-delay: 0s !important;
     scroll-behavior: auto !important;
-  }
-  ::view-transition-group(*),
-  ::view-transition-old(*),
-  ::view-transition-new(*) {
-    animation: none !important;
   }
   .motion-status {
     animation-duration: 2s !important;
@@ -866,7 +802,8 @@ input[type='search']::-webkit-search-decoration {
   [role='tab'],
   input,
   textarea,
-  select {
+  select,
+  .btn {
     border: 1px solid ButtonText;
   }
   [data-status-icon],
@@ -880,27 +817,14 @@ input[type='search']::-webkit-search-decoration {
     forced-color-adjust: none;
     background: CanvasText;
   }
-  .glide-track:not([data-glide])
-    > :is(
-      [data-state='active'],
-      [aria-pressed='true'],
-      [aria-current='page'],
-      [aria-selected='true'],
-      [data-active='true']
-    ),
-  .glide-track
-    > :is(
-      [data-state='active'],
-      [aria-pressed='true'],
-      [aria-current='page'],
-      [aria-selected='true'],
-      [data-active='true']
-    ) {
+  [data-marks] > :has(> .menu-mark) {
     forced-color-adjust: none;
     background: Highlight;
     color: HighlightText;
   }
-  .glide-track::before,
+  .menu-mark {
+    display: none;
+  }
   .bg-atmosphere,
   #main-content:has([data-page-header]),
   #main-content:has(.set-pane),

@@ -123,13 +123,68 @@ async def test_absent_param_is_unchanged(dispatcher, ctx, manager):
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("bad", [123, True, ["alpha"], {"id": "alpha"}, "", "   "])
+@pytest.mark.parametrize(
+    "bad", [123, True, ["alpha"], {"id": "alpha"}, "", "   ", "!!!", "---", " . "]
+)
 @pytest.mark.parametrize("name", ["agentId", "agent_id"])
 async def test_bad_agent_id_is_rejected(dispatcher, ctx, manager, name, bad):
     # A3
     await _seed(manager)
     res = await dispatcher.dispatch("r1", "sessions.list", {name: bad}, ctx)
     assert res.ok is False
+    assert res.error.code == "INVALID_REQUEST"
+    # The other name being fine does not hide it.
+    other = "agent_id" if name == "agentId" else "agentId"
+    res = await dispatcher.dispatch("r2", "sessions.list", {name: bad, other: "main"}, ctx)
+    assert res.ok is False
+    assert res.error.code == "INVALID_REQUEST"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("value", ["main", " Main ", "default", " DEFAULT "])
+@pytest.mark.parametrize("name", ["agentId", "agent_id"])
+async def test_every_spelling_of_main_lists_only_main(dispatcher, ctx, manager, name, value):
+    await _seed(manager)
+    res = await dispatcher.dispatch("r1", "sessions.list", {name: value}, ctx)
+    assert res.ok is True
+    assert {row["agentId"] for row in res.payload["sessions"]} == {"main"}
+    assert res.payload["count"] == res.payload["total"] == 3
+
+
+@pytest.mark.asyncio
+async def test_an_id_that_only_needs_normalizing_is_kept(dispatcher, ctx, manager):
+    await manager.create("agent:my-agent:webchat:x", agent_id="my-agent")
+    for value in ("my-agent", "My Agent", "my.agent!"):
+        res = await dispatcher.dispatch("r1", "sessions.list", {"agentId": value}, ctx)
+        assert _keys(res) == ["agent:my-agent:webchat:x"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("camel", "snake", "agent"),
+    [
+        ("alpha", " Alpha ", "alpha"),
+        ("main", "default", "main"),
+        ("alpha", None, "alpha"),
+        (None, "alpha", "alpha"),
+    ],
+)
+async def test_both_names_for_one_agent_are_accepted(dispatcher, ctx, manager, camel, snake, agent):
+    await _seed(manager)
+    params = {"agentId": camel, "agent_id": snake}
+    res = await dispatcher.dispatch("r1", "sessions.list", params, ctx)
+    assert res.ok is True
+    assert {row["agentId"] for row in res.payload["sessions"]} == {agent}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("camel", "snake"), [("alpha", "main"), ("default", "alpha")])
+async def test_names_for_different_agents_are_rejected(dispatcher, ctx, manager, camel, snake):
+    await _seed(manager)
+    params = {"agentId": camel, "agent_id": snake}
+    res = await dispatcher.dispatch("r1", "sessions.list", params, ctx)
+    assert res.ok is False
+    assert res.error.code == "INVALID_REQUEST"
 
 
 @pytest.mark.asyncio

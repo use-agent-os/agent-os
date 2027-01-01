@@ -124,6 +124,38 @@ def _url_host(parsed: urllib.parse.SplitResult) -> str:
     return f"{parsed.scheme}://{host}" if parsed.scheme else host or "the URL"
 
 
+#: A part of a URL this short carries no provider key worth hiding, and replacing
+#: it would mangle ordinary text (``/v2``, ``/rpc``).
+_MIN_SECRET_FRAGMENT = 8
+
+
+def scrub_rpc_url(text: str, url: str) -> str:
+    """*text* with the key of the RPC *url* taken out, for an error message.
+
+    A provider's refusal may repeat the URL, its path or query, or the key alone,
+    as configured or percent-decoded. The URL becomes its host; every long path
+    segment, query value and user info becomes ``…``. Every long query value
+    counts, whatever its name: providers do not agree on what to call a key.
+    AgentOS does the same for its own clients (``agentos.trading.chains``), which
+    a skill does not import.
+    """
+    try:
+        parsed = urllib.parse.urlsplit(url)
+        text = text.replace(url, _url_host(parsed))
+    except ValueError:  # not a URL, or a port that is not a number
+        return text.replace(url, "the URL")
+    parts = parsed.path.split("/")
+    parts += [pair.partition("=")[2] for pair in parsed.query.split("&")]
+    parts += [parsed.username or "", parsed.password or ""]
+    query = f"?{parsed.query}" if parsed.query else ""
+    fragments = {parsed.path + query, parsed.query, *parts, *map(urllib.parse.unquote, parts)}
+    # Longest first: a part that starts with another one must go whole.
+    for fragment in sorted(fragments, key=len, reverse=True):
+        if len(fragment.strip("/")) >= _MIN_SECRET_FRAGMENT:
+            text = text.replace(fragment, "…")
+    return text
+
+
 def _validate_http_url(url: str) -> str:
     """Validate and return a URL that must be http:// or https://.
 
@@ -145,6 +177,10 @@ def _validate_http_url(url: str) -> str:
         )
     if not parsed.netloc:
         raise ValueError("URL missing host: must be http:// or https://")
+    try:
+        _ = parsed.port
+    except ValueError:
+        raise ValueError("invalid port in the URL: must be 0 to 65535") from None
     return cleaned
 
 
@@ -160,7 +196,22 @@ def _http_json(url: str, timeout: float, payload: dict[str, Any] | None = None) 
 
 
 def _eth_call(rpc_url: str, to: str, data: str, timeout: float) -> str:
-    """Return the raw hex result of an ``eth_call``, or raise ``RpcError``."""
+    """Return the raw hex result of an ``eth_call``, or raise ``RpcError``.
+
+    A provider's refusal may repeat the URL or its key, and every error is
+    printed in ``readErrors``: none raised here carries them.
+    """
+    try:
+        return _send_eth_call(rpc_url, to, data, timeout)
+    except Exception as exc:
+        text = str(exc)
+        clean = scrub_rpc_url(text, rpc_url)
+        if clean == text:
+            raise
+        raise RpcError(clean, answered=getattr(exc, "answered", False)) from None
+
+
+def _send_eth_call(rpc_url: str, to: str, data: str, timeout: float) -> str:
     body = _http_json(
         rpc_url,
         timeout,
@@ -607,7 +658,7 @@ def main(argv: list[str] | None = None) -> int:
     result = {
         "query": args.query,
         "chainId": CHAIN_ID,
-        "rpcUrl": args.rpc_url,
+        "rpcUrl": _url_host(urllib.parse.urlsplit(args.rpc_url)),
         "explorer": f"{EXPLORER_URL}/token/{address}",
         "sources": {"tokenList": TOKEN_LIST_URL, "priceFeeds": FEEDS_URL},
         "token": state,

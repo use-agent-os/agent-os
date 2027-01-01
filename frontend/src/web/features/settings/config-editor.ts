@@ -5,7 +5,7 @@ import { useRpc } from '@/app/providers'
 import { callWithSecret } from '@/lib/secret-write'
 import { configValueAt, type ConfigData } from '@/views/config/logic'
 import { SETTINGS_SNAPSHOT_QUERY_KEY } from '@/views/settings/snapshot'
-import { fieldErrors, isRevisionConflict, isWriteBlocked } from './config-errors'
+import { fieldErrors, isRevisionConflict, isWriteBlocked } from '@/views/config/errors'
 
 // Explicit-save editing of gateway configuration (overhaul-control-ui D9,
 // settings spec "Explicit save with pending-change review", "Save conflicts

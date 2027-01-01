@@ -6,6 +6,7 @@ export const mcp = defineNamespace('mcp', {
   errorNameCharset: 'Use letters, numbers, dots, underscores, or hyphens.',
   errorNameTaken: 'This server name already exists.',
   errorCommand: 'Enter a command.',
+  errorArgs: 'Close the open quote.',
   errorUrlScheme: 'Use an HTTP or HTTPS URL.',
   errorUrl: 'Enter a valid absolute URL.',
   errorHeadersObject: 'Headers must be a JSON object.',
@@ -19,6 +20,12 @@ export const mcp = defineNamespace('mcp', {
   transportStdio: 'Local process',
   detailIncomplete: 'Configuration incomplete',
 
+  // Presets (presets.ts).
+  robinhoodTitle: 'Robinhood agentic trading',
+  robinhoodPurpose: "Connect AgentOS to Robinhood's remote MCP server.",
+  robinhoodRisk:
+    'Trading tools act on a real brokerage account. Review every order the agent proposes.',
+
   // Per-server presentation (logic.ts).
   statePaused: 'Paused',
   statePausedDetail: 'Runtime disabled',
@@ -31,27 +38,11 @@ export const mcp = defineNamespace('mcp', {
   stateAuthorizationDetail: 'Sign in before tools can load',
   stateOffline: 'Disconnected',
   stateOfflineDetail: 'Ready to connect',
-
-  // Robinhood presentation (logic.ts).
-  rhReady: 'Ready to connect',
-  rhReadyDetail: 'Secure setup ready',
-  rhReadyTools: 'Discovered on connect',
-  rhReadyAction: 'Connect Robinhood',
-  rhPaused: 'Runtime paused',
-  rhPausedDetail: 'Configured and paused',
-  rhPausedTools: 'Available when enabled',
-  rhReviewAction: 'Review connection',
-  rhUnavailable: 'Status unavailable',
-  rhUnavailableDetail: 'Configuration is still available',
-  rhUnavailableTools: 'Live discovery unavailable',
-  rhConnected: 'Connected',
-  rhConnectedDetail_one: '{count} live tool',
-  rhConnectedDetail_other: '{count} live tools',
-  rhConnectedTools: '{count} registered',
-  rhManageAction: 'Manage connection',
-  rhOauthRequired: 'OAuth required',
-  rhOauthDetail: 'Ready for authorization',
-  rhOauthTools: 'Loads after authorization',
-  rhAuthorizeAction: 'Authorize Robinhood',
-  rhSavedDetail: 'Configuration saved',
+  stateRetrying: 'Reconnecting',
+  retryBoot: 'The server did not connect.',
+  retryExited: 'The server stopped.',
+  retryAttempts_one: '{count} failed attempt.',
+  retryAttempts_other: '{count} failed attempts.',
+  retryNext: 'Next attempt at {time}.',
+  retryError: 'Last error: {message}',
 } as const)

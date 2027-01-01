@@ -184,6 +184,7 @@ async def test_rpc_handle_usage_cost_fallback_decline() -> None:
         "totalCostUsd": 0.0,
         "source": "session_totals",
         "recordedSince": None,
+        "missedCalls": False,
         "truncated": False,
         "limit": 500,
     }
@@ -195,6 +196,7 @@ async def test_rpc_handle_usage_cost_fallback_decline() -> None:
         "totalCostUsd": 0.0,
         "source": "session_totals",
         "recordedSince": None,
+        "missedCalls": False,
         "truncated": False,
         "limit": 500,
     }

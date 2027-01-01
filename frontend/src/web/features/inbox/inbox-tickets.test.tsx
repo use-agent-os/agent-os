@@ -117,6 +117,27 @@ describe('GitHub tickets in the Inbox', () => {
     expect(await screen.findByRole('heading', { name: 'All caught up' })).toBeInTheDocument()
   })
 
+  it('have one row before them for changes that wait for the owner’s setup', async () => {
+    list([READY])
+    act(() =>
+      useWaitingTickets.setState({
+        held: {
+          reason: 'cannot_confine',
+          tickets: ['t1', 't2'].map((ticketId) => ({ ticketId, attempt: 0 })),
+        },
+      }),
+    )
+    renderShell('/inbox')
+    const [held, ...rest] = within(await group()).getAllByRole('article')
+    expect(rest).toHaveLength(1)
+    expect(held).toHaveAccessibleName('GitHub: 2 requested changes wait for your setup')
+    expect(within(held!).getByRole('img', { name: 'Needs you' })).toBeInTheDocument()
+    const link = within(held!).getByRole('link')
+    expect(link).toHaveTextContent('This machine cannot close the check off from the rest of it')
+    expect(link).toHaveAttribute('href', '/github')
+    expect(screen.getByText('2 waiting')).toBeInTheDocument()
+  })
+
   it('are read again by Re-check', async () => {
     const user = userEvent.setup()
     list([READY])
@@ -149,14 +170,12 @@ describe('GitHub tickets in the Inbox', () => {
     expect(
       screen.getByRole('link', { name: 'Inbox, at least 1 items need attention' }),
     ).toBeInTheDocument()
-    // Said when it grows, and beside the page in the list of pages.
+    // Said when it grows, and in the name of the rail's link.
     list([FAILED, READY], true)
     expect(await screen.findByText('At least 2 items need attention')).toBeInTheDocument()
-    await userEvent.setup().click(screen.getByRole('button', { name: 'Pages' }))
-    const pages = await screen.findByRole('navigation', { name: 'Pages' })
-    expect(within(pages).getByRole('link', { name: /^Inbox/ })).toHaveAccessibleDescription(
-      /At least 2 items need attention/,
-    )
+    expect(
+      screen.getByRole('link', { name: 'Inbox, at least 2 items need attention' }),
+    ).toBeInTheDocument()
   })
 
   it('show a hostile title as text, with a mark for what hides in it', async () => {

@@ -418,6 +418,28 @@ export interface BuilderState {
   atLocal: string
 }
 
+/** The interval the builder opens on when a job has none, in the form's own seconds. */
+export function defaultEverySeconds(): string {
+  const { value, unit } = secondsToInterval(0)
+  return String(intervalToSeconds(value, unit))
+}
+
+/**
+ * The template Duplicate opens the sheet with: the job without its id. The
+ * shared form reads a template's interval and one-time date under other names
+ * than a job from `cron.list` has them.
+ */
+export function duplicateTemplate(job: RawJob): Partial<RawJob> {
+  const kind = jobScheduleKind(job)
+  return {
+    ...job,
+    id: undefined,
+    name: `${job.name || ''} copy`,
+    every_seconds: jobEverySeconds(job) || undefined,
+    at: kind === 'at' ? (job.scheduleRaw ?? job.schedule_raw) : undefined,
+  }
+}
+
 export function seedBuilder(form: CronForm, isEdit: boolean): BuilderState {
   const natural =
     form.scheduleKind === 'cron' && form.cron.trim()

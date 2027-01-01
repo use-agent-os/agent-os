@@ -35,6 +35,7 @@ import { Button } from '@/web/components/ui/button'
 import { Input, Select } from '@/web/components/ui/input'
 import { PageHeader } from '@/web/components/ui/page-header'
 import { EmptyState, ErrorState, LoadingRegion, Skeleton } from '@/web/components/ui/states'
+import { Row, Rows } from '@/web/motion/Rows'
 import { PAGE_CLASS } from '@/web/features/home/overview-ui'
 import { useDocumentVisible } from '@/web/shell/session-data'
 import { useDisplayedConnection } from '@/web/shell/use-displayed-connection'
@@ -42,7 +43,6 @@ import '@/web/styles/page-automations.css'
 import { AutomationEditor, type SaveRequest } from './AutomationEditor'
 import { JobRow } from './JobRow'
 import { RunHistory } from './RunHistory'
-import { useArrival } from './schedule'
 import { Upcoming } from './Upcoming'
 import { ZeroState } from './ZeroState'
 
@@ -129,7 +129,7 @@ export function AutomationsPage() {
   const [selectedJob, setSelectedJob] = useState<string | null>(null)
   const location = useLocation()
   const [deepLink, setDeepLink] = useState<{ key: string; found: boolean } | null>(null)
-  const selectedRef = useRef<HTMLLIElement | null>(null)
+  const selectedRef = useRef<HTMLDivElement | null>(null)
   // The deep link the effect below has already acted on: dropping `job`
   // gives `setParams` a new identity and re-runs the effect, which must not
   // toast or navigate a second time.
@@ -209,8 +209,6 @@ export function AutomationsPage() {
     () => sortJobs(filterJobs(list, search), sortCol, sortAsc),
     [list, search, sortCol, sortAsc],
   )
-  // Cards rise in once, when the jobs first arrive; never on a poll or a tick.
-  const arriving = useArrival(!jobs.isPending)
 
   // A deep link to one job, handled once per navigation when the list has
   // been read since this page mounted (a cached list may predate the job, or
@@ -316,7 +314,7 @@ export function AutomationsPage() {
   } else {
     body = (
       <>
-        <Upcoming jobs={list} animate={arriving} />
+        <Upcoming jobs={list} />
         <section aria-labelledby={listId} className="flex flex-col gap-3">
           <div className="am-toolbar">
             <div className="flex min-w-0 flex-wrap items-baseline gap-x-3 gap-y-1">
@@ -396,32 +394,35 @@ export function AutomationsPage() {
               }
             />
           ) : (
-            <ul role="list" className={cn('am-list', arriving && 'anim-stagger')}>
-              {visible.map((job, i) => {
-                const selected = selectedJob !== null && String(job.id ?? '') === selectedJob
-                return (
-                  <li
-                    key={String(job.id ?? i)}
-                    ref={selected ? selectedRef : undefined}
-                    data-selected={selected || undefined}
-                    aria-current={selected || undefined}
-                    className={cn('min-w-0', selected && 'rounded-card ring-2 ring-accent')}
-                  >
-                    <JobRow
-                      job={job}
-                      control={control}
-                      onSchedulerError={noteSchedulerError}
-                      onChanged={() => void refresh()}
-                      onEdit={() => {
-                        setSaveError(null)
-                        setEditor({ kind: 'edit', job })
-                      }}
-                      onHistory={() => setHistory(job)}
-                      onDelete={() => setPendingDelete(job)}
-                    />
-                  </li>
-                )
-              })}
+            <ul role="list" className="am-list">
+              <Rows quiet={JSON.stringify([search, sortCol, sortAsc])}>
+                {visible.map((job, i) => {
+                  const selected = selectedJob !== null && String(job.id ?? '') === selectedJob
+                  return (
+                    <Row
+                      key={String(job.id ?? i)}
+                      data-selected={selected || undefined}
+                      aria-current={selected || undefined}
+                      className={cn('min-w-0', selected && 'rounded-card ring-2 ring-accent')}
+                    >
+                      <div ref={selected ? selectedRef : undefined}>
+                        <JobRow
+                          job={job}
+                          control={control}
+                          onSchedulerError={noteSchedulerError}
+                          onChanged={() => void refresh()}
+                          onEdit={() => {
+                            setSaveError(null)
+                            setEditor({ kind: 'edit', job })
+                          }}
+                          onHistory={() => setHistory(job)}
+                          onDelete={() => setPendingDelete(job)}
+                        />
+                      </div>
+                    </Row>
+                  )
+                })}
+              </Rows>
             </ul>
           )}
         </section>

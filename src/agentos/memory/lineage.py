@@ -45,6 +45,8 @@ from typing import Any, Final
 
 import structlog
 
+from agentos.util.checked_open import remove_checked
+
 from .evidence import (
     CURATED_TARGETS,
     MemoryEvidenceStore,
@@ -543,6 +545,9 @@ def _note_file(root: Path, rel_path: str) -> Path | None:
         return None
     candidate = root / rel_path
     try:
+        # Only the name itself may still be a link: one found later on the
+        # directories before it was not checked.
+        candidate = candidate.parent.resolve() / candidate.name
         candidate.resolve().relative_to(root.resolve())
     except (OSError, ValueError):
         return None
@@ -1008,7 +1013,7 @@ async def _apply_notes(manager: Any, plan: ForgetPlan, done: _Applied) -> bool:
 
                 atomic_write_text(file_path, new_text)
             else:
-                file_path.unlink()
+                remove_checked(file_path, link=file_path.is_symlink())
         except OSError as exc:
             done.errors.append(
                 {

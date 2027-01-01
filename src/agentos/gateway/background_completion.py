@@ -343,6 +343,9 @@ class BackgroundCompletionManager:
         self._state_lock = asyncio.Lock()
         self._waiting_groups: set[str] = set()
         self._wake_groups: set[str] = set()
+        # Groups whose wake is not enqueued yet (it waits for the parent's
+        # task), and who is told once it was, or failed to be.
+        self._enqueue_reports: dict[str, EnqueueResult | None] = {}
         self._delivery_attempted: set[str] = set()
         self._delivery_targets: dict[str, _DeliveryTarget] = {}
         self._watch_tasks: set[asyncio.Task[None]] = set()
@@ -413,9 +416,11 @@ class BackgroundCompletionManager:
         runtime: with ``None`` when it was accepted, with the exception when it
         was not (the durable outbox in ``gateway/subagent_wakes.py`` then
         retries, and reports a ``failed`` group only once it gives up, through
-        :meth:`emit_wake_dropped`). A group already being woken reports
-        ``None``. *idempotency_key* is passed to ``TaskRuntime.send``: a wake
-        turn already queued under it is not queued again.
+        :meth:`emit_wake_dropped`). A group whose wake was enqueued before
+        reports ``None``; one whose wake still waits to be enqueued is not
+        woken twice, and the latest caller is told that wake's outcome.
+        *idempotency_key* is passed to ``TaskRuntime.send``: a wake turn
+        already queued under it is not queued again.
 
         *dispatch_guard* is entered right before the wake is enqueued, after
         the wait for the parent's task: it yields whether the wake is still
@@ -433,8 +438,14 @@ class BackgroundCompletionManager:
         async with self._state_lock:
             closing = self._closing
             already_waking = not closing and group_id in self._wake_groups
+            if already_waking and group_id in self._enqueue_reports:
+                # Not sent yet, so not accepted either: it reports when it is.
+                if on_enqueue_result is not None:
+                    self._enqueue_reports[group_id] = on_enqueue_result
+                return
             if not closing and not already_waking:
                 self._wake_groups.add(group_id)
+                self._enqueue_reports[group_id] = on_enqueue_result
                 self._waiting_groups.discard(group_id)
                 delivery_target = self._delivery_targets.get(group_id) or delivery_target
                 if delivery_target is not None:
@@ -448,7 +459,6 @@ class BackgroundCompletionManager:
                         message=message,
                         provenance=provenance,
                         delivery_target=delivery_target,
-                        on_enqueue_result=on_enqueue_result,
                         idempotency_key=idempotency_key,
                         dispatch_guard=dispatch_guard,
                     )
@@ -602,6 +612,7 @@ class BackgroundCompletionManager:
                 parent_session_key=parent_session_key,
                 content=WAKE_FAILED_NOTICE,
                 delivery_target=self._delivery_targets.get(group_id)
+                or await _delivery_target_behind_wakes(self._session_manager, parent_task_id)
                 or _delivery_target_from_fields(
                     channel_name=getattr(parent, "last_channel", None),
                     channel_id=getattr(parent, "last_to", None),
@@ -654,6 +665,7 @@ class BackgroundCompletionManager:
         async with self._state_lock:
             self._waiting_groups.clear()
             self._wake_groups.clear()
+            self._enqueue_reports.clear()
             self._delivery_attempted.clear()
             self._delivery_targets.clear()
             self._watch_tasks.clear()
@@ -687,7 +699,6 @@ class BackgroundCompletionManager:
         message: str,
         provenance: dict[str, Any],
         delivery_target: _DeliveryTarget | None,
-        on_enqueue_result: EnqueueResult | None = None,
         idempotency_key: str | None = None,
         dispatch_guard: DispatchGuard | None = None,
     ) -> None:
@@ -713,6 +724,7 @@ class BackgroundCompletionManager:
             # must start a new wake, not be taken as already waking.
             async with self._state_lock:
                 self._wake_groups.discard(group_id)
+                on_enqueue_result = self._enqueue_reports.pop(group_id, None)
             await _report(on_enqueue_result, exc)
             if on_enqueue_result is not None:
                 # The outbox retries this wake: the group is not failed (yet).
@@ -743,6 +755,8 @@ class BackgroundCompletionManager:
             )
             return
 
+        async with self._state_lock:
+            on_enqueue_result = self._enqueue_reports.pop(group_id, None)
         await _report(on_enqueue_result, None)
         if not owed:
             await self._evict_group(group_id)
@@ -1065,13 +1079,40 @@ async def _capture_delivery_target(
     parent_session_key: str,
     parent_task_id: str,
 ) -> _DeliveryTarget | None:
+    """The chat a turn of *parent_task_id*'s group answers; ``None`` at the console.
+
+    A wake turn runs on the session's last route, which another chat may have
+    left: it answers the chat that began the work, also when a restart cut it
+    short and it was resumed. So does a turn that is over, whose own route only
+    its task record still has.
+    """
     envelope = _parent_envelope(task_runtime, parent_task_id)
+    from agentos.gateway.subagent_announce import turn_it_carries_on
+
+    if envelope is None or turn_it_carries_on(getattr(envelope, "input_provenance", None)):
+        began = await _delivery_target_behind_wakes(session_manager, parent_task_id)
+        if began is not None:
+            return began
     if _answers_at_the_console(envelope):
         # The console shows the wake's answer itself: there is no channel to
         # send it to, and none to report a failed delivery for.
         return None
     return _delivery_target_from_envelope(envelope) or await _delivery_target_from_session(
         session_manager, parent_session_key
+    )
+
+
+async def _delivery_target_behind_wakes(
+    session_manager: Any, parent_task_id: str
+) -> _DeliveryTarget | None:
+    from agentos.gateway.subagent_announce import chat_behind_wakes
+
+    chat = await chat_behind_wakes(parent_task_id, session_manager=session_manager)
+    if chat is None:
+        return None
+    channel_name, channel_id, thread_id = chat
+    return _delivery_target_from_fields(
+        channel_name=channel_name, channel_id=channel_id, thread_id=thread_id
     )
 
 

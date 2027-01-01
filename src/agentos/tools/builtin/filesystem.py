@@ -45,6 +45,7 @@ from agentos.tools.types import (
     current_tool_context,
 )
 from agentos.tools.write_tracking import record_workspace_file_write
+from agentos.util.checked_open import PathChangedError, open_checked, write_checked
 
 if TYPE_CHECKING:
     from agentos.sandbox.sensitive_paths import ProtectedPlaces
@@ -218,8 +219,28 @@ def _looks_binary(raw: bytes, p: Path) -> str | None:
     return None
 
 
+def _path_changed_error(tool_name: str, original_path: str) -> SafeToolError:
+    return SafeToolError(
+        f"{tool_name} blocked: {original_path} changed while it was being read; read it again"
+    )
+
+
+async def _write_checked(
+    tool_name: str, source: Path, data: bytes, original_path: str, *, parents: bool = False
+) -> None:
+    """Write *source*, resolved before the checks: a link found on it now was not checked."""
+    write = functools.partial(write_checked, source, data, parents=parents)
+    try:
+        await asyncio.get_running_loop().run_in_executor(None, write)
+    except PathChangedError as exc:
+        raise SafeToolError(
+            f"{tool_name} blocked: a directory or link on {original_path} changed while it was"
+            " being written; nothing was written. Check the path, then retry."
+        ) from exc
+
+
 def _read_binary_sample(p: Path, size: int = 8192) -> bytes:
-    with p.open("rb") as fh:
+    with os.fdopen(open_checked(p), "rb") as fh:
         return fh.read(size)
 
 
@@ -255,7 +276,7 @@ def _stream_numbered_lines_from_file(
     total = 0
     cut_lines = 0
     try:
-        with p.open("rb") as fh:
+        with os.fdopen(open_checked(p), "rb") as fh:
             for lineno, raw_line in enumerate(fh, start=1):
                 total = lineno
                 if lineno >= start_line + max_lines:
@@ -434,13 +455,16 @@ def _protected_path(
 
     ``(None, None, ALLOW)`` for an ordinary path. AgentOS's own vault, operator
     proof and config are ``protected`` (refused in every mode); any other
-    protected path is a ``secret`` (``agentos.permission_modes``).
+    protected path is a ``secret`` (``agentos.permission_modes``). A hard link
+    to a protected file counts as that file.
     """
-    from agentos.sandbox.sensitive_paths import sensitive_path_marker
+    from agentos.sandbox.sensitive_paths import hard_link_marker, sensitive_path_marker
     from agentos.tools.builtin.shell import _permission_mode, secret_action
 
     root = workspace if workspace is not None else _workspace_root()
-    marker, action = secret_action(lambda: sensitive_path_marker(str(resolved), workspace=root))
+    marker, action = secret_action(
+        lambda: sensitive_path_marker(str(resolved), workspace=root) or hard_link_marker(resolved)
+    )
     if marker is None or action is None:
         return None, None, Verdict.ALLOW
     return marker, action, decide(action, _permission_mode())
@@ -691,7 +715,8 @@ async def read_file(
     limit: int | None = None,
     approval_id: str | None = None,
 ) -> str:
-    p = _resolve_path(path)
+    # Resolved before the checks: a link found on it later is not the one checked.
+    p = _resolve_path(path).resolve()
     blocked = await _gate_secret_read("read_file", p, path, approval_id)
     if blocked is not None:
         return json.dumps(blocked)
@@ -701,6 +726,13 @@ async def read_file(
     if not p.is_file():
         raise IsADirectoryError(f"Path is a directory: {path}")
 
+    try:
+        return await _read_checked_file(p, path, offset=offset, limit=limit)
+    except PathChangedError as exc:
+        raise _path_changed_error("read_file", path) from exc
+
+
+async def _read_checked_file(p: Path, path: str, *, offset: int | None, limit: int | None) -> str:
     loop = asyncio.get_running_loop()
     sample: bytes = await loop.run_in_executor(None, _read_binary_sample, p)
     if not sample:
@@ -758,10 +790,12 @@ async def read_spreadsheet(
     limit: int | None = None,
 ) -> str:
     p = _resolve_path(path)
-    blocked = _sensitive_access_block("read_spreadsheet", p, path)
+    # Checked and read where it leads; the name and type stay those of ``p``.
+    source = p.resolve()
+    blocked = _sensitive_access_block("read_spreadsheet", source, path)
     if blocked is not None:
         return json.dumps(blocked)
-    _gate_workspace_strict_read("read_spreadsheet", p, path)
+    _gate_workspace_strict_read("read_spreadsheet", source, path)
     if not p.exists():
         raise FileNotFoundError(f"File not found: {path}")
     if not p.is_file():
@@ -772,15 +806,18 @@ async def read_spreadsheet(
     row_limit = limit if limit and limit > 0 else 200
     loop = asyncio.get_running_loop()
 
-    if ext in {".csv", ".tsv"}:
-        delimiter = "\t" if ext == ".tsv" else ","
-        sheets = await loop.run_in_executor(None, _read_delimited_rows, p, delimiter)
-    elif ext == ".xlsx":
-        sheets = await loop.run_in_executor(None, _read_xlsx_sheets, p)
-    else:
-        raise ToolError(
-            f"Unsupported spreadsheet format: {ext or '(none)'}. Use .csv, .tsv, or .xlsx."
-        )
+    try:
+        if ext in {".csv", ".tsv"}:
+            delimiter = "\t" if ext == ".tsv" else ","
+            sheets = await loop.run_in_executor(None, _read_delimited_rows, p, delimiter, source)
+        elif ext == ".xlsx":
+            sheets = await loop.run_in_executor(None, _read_xlsx_sheets, p, source)
+        else:
+            raise ToolError(
+                f"Unsupported spreadsheet format: {ext or '(none)'}. Use .csv, .tsv, or .xlsx."
+            )
+    except PathChangedError as exc:
+        raise _path_changed_error("read_spreadsheet", path) from exc
 
     selected = _select_spreadsheet_sheets(sheets, sheet)
     return await loop.run_in_executor(
@@ -799,9 +836,13 @@ async def read_spreadsheet(
 _CSV_FIELD_LIMIT_LOCK = threading.Lock()
 
 
-def _read_delimited_rows(path: Path, delimiter: str) -> list[tuple[str, dict[int, list[str]], int]]:
+def _read_delimited_rows(
+    path: Path, delimiter: str, source: Path | None = None
+) -> list[tuple[str, dict[int, list[str]], int]]:
+    """*source* is where *path* was checked to lead (default: where it leads now)."""
     try:
-        text = path.read_text(encoding="utf-8-sig")
+        with os.fdopen(open_checked(source or path.resolve()), encoding="utf-8-sig") as handle:
+            text = handle.read()
     except UnicodeDecodeError as exc:
         raise ToolError(f"Cannot read spreadsheet as UTF-8 text: {path}") from exc
 
@@ -826,9 +867,15 @@ def _read_delimited_rows(path: Path, delimiter: str) -> list[tuple[str, dict[int
     return [(path.name, rows, len(parsed))]
 
 
-def _read_xlsx_sheets(path: Path) -> list[tuple[str, dict[int, list[str]], int]]:
+def _read_xlsx_sheets(
+    path: Path, source: Path | None = None
+) -> list[tuple[str, dict[int, list[str]], int]]:
+    """*source* is as for :func:`_read_delimited_rows`."""
     try:
-        with zipfile.ZipFile(path) as zf:
+        with (
+            os.fdopen(open_checked(source or path.resolve()), "rb") as handle,
+            zipfile.ZipFile(handle) as zf,
+        ):
             names = set(zf.namelist())
             if "xl/workbook.xml" not in names:
                 raise ToolError(f"Invalid .xlsx workbook: missing xl/workbook.xml in {path}")
@@ -1100,32 +1147,26 @@ def _format_spreadsheet(
 )
 async def write_file(path: str, content: str, approval_id: str | None = None) -> str:
     p = _resolve_path(path)
+    source = p.resolve()
     approval = await _gate_out_of_workspace_write("write_file", p, path, approval_id)
     if approval is not None:
         return json.dumps(approval)
     if p.is_file():
         _require_current_view("write_file", p, path)
 
-    loop = asyncio.get_running_loop()
-
-    def _write() -> int:
-        p.parent.mkdir(parents=True, exist_ok=True)
-        # Encode once and write the bytes: no newline translation (the content
-        # is the sole authority on line endings, where write_text() would stamp
-        # os.linesep onto every line), and the count reported is exactly what
-        # reached the disk. len(content) was code points, which under-reported
-        # every multibyte character -- 10 emoji as "10 bytes" for a 40-byte
-        # file -- to callers comparing against byte budgets and limits.
-        data = content.encode("utf-8")
-        p.write_bytes(data)
-        return len(data)
-
-    written = await loop.run_in_executor(None, _write)
+    # Encode once and write the bytes: no newline translation (the content
+    # is the sole authority on line endings, where write_text() would stamp
+    # os.linesep onto every line), and the count reported is exactly what
+    # reached the disk. len(content) was code points, which under-reported
+    # every multibyte character -- 10 emoji as "10 bytes" for a 40-byte
+    # file -- to callers comparing against byte budgets and limits.
+    data = content.encode("utf-8")
+    await _write_checked("write_file", source, data, path, parents=True)
     record_file_seen(p)
     record_workspace_file_write(p)
     _notify_memory_source_write(p)
     _notify_bootstrap_source_write(p)
-    return f"Written {written} bytes to {p}"
+    return f"Written {len(data)} bytes to {p}"
 
 
 def _require_current_view(tool_name: str, p: Path, path: str) -> None:
@@ -1149,7 +1190,7 @@ def _require_current_view(tool_name: str, p: Path, path: str) -> None:
 
 def _read_raw_text(p: Path) -> str:
     """Read *p* with universal-newline translation off, so CRLF survives."""
-    with p.open("r", encoding="utf-8", newline="") as handle:
+    with os.fdopen(open_checked(p), encoding="utf-8", newline="") as handle:
         return handle.read()
 
 
@@ -1366,6 +1407,8 @@ async def edit_file(
     replace_all: bool = False,
 ) -> str:
     p = _resolve_path(path)
+    # Resolved before the checks: a link found on it later is not the one checked.
+    source = p.resolve()
     approval = await _gate_out_of_workspace_write("edit_file", p, path, approval_id)
     if approval is not None:
         return json.dumps(approval)
@@ -1374,7 +1417,17 @@ async def edit_file(
     _require_current_view("edit_file", p, path)
 
     loop = asyncio.get_running_loop()
-    raw = await loop.run_in_executor(None, _read_raw_text, p)
+    try:
+        raw = await loop.run_in_executor(None, _read_raw_text, source)
+    except PathChangedError as exc:
+        raise SafeToolError(
+            f"edit_file blocked: {path} changed while it was being read; nothing was written."
+            " Read it again with read_file, then retry."
+        ) from exc
+    except UnicodeDecodeError as exc:
+        raise SafeToolError(
+            f"Cannot edit {path}: it is not valid UTF-8 text. Nothing was written."
+        ) from exc
     # Match against LF-only text — old_text from a model is LF-separated and
     # would miss every multi-line edit on a CRLF file — then splice the result
     # back into the raw text so the file's own endings survive.
@@ -1391,11 +1444,7 @@ async def edit_file(
     )
     updated, shown_start, shown_end = _splice_edit(raw, original, match, new_text)
 
-    def _write() -> None:
-        with p.open("w", encoding="utf-8", newline="") as handle:
-            handle.write(updated)
-
-    await loop.run_in_executor(None, _write)
+    await _write_checked("edit_file", source, updated.encode("utf-8"), path)
     record_file_seen(p)
     # Same bookkeeping as write_file / apply_patch: an edited deliverable is
     # still a workspace write, and artifact delivery only sees the ones recorded.

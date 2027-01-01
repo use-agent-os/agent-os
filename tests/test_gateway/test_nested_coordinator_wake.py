@@ -86,6 +86,7 @@ from agentos.scheduler.handlers import make_agent_run_handler
 from agentos.scheduler.payloads import make_agent_turn_payload
 from agentos.scheduler.types import CronJob, DeliveryConfig, DeliveryMode, SessionTarget
 from agentos.session.manager import SessionManager
+from agentos.session.models import AgentTaskRecord, AgentTaskStatus
 from agentos.session.storage import CHILD_REPORT_KEY, SessionStorage, StaleEpochError
 from agentos.tools.authority import AUTHORITY_METADATA_KEY
 from agentos.tools.builtin import agents as agents_tool
@@ -98,6 +99,16 @@ MAIN = "agent:main:webchat:team-flow"
 ASIDE = "ASIDE:"
 CRON = "cron:job-1:run:r1"
 CHAT = "4242"
+
+
+@pytest.fixture(autouse=True)
+def no_agent_names(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Notices name an agent by its id here.
+
+    The registry is process-wide, and a test that booted a gateway earlier in
+    the same worker leaves its own behind.
+    """
+    monkeypatch.setattr(agents_tool, "_agent_registry", None)
 
 
 @pytest.fixture
@@ -898,6 +909,7 @@ async def _recover(rig: _Rig, recovery: _Recovering | None = None) -> None:
         SimpleNamespace(session_manager=rig.manager, turn_recovery=recovery),
         listener=rig._announce,
         task_runtime=rig.runtime,
+        channel_manager=rig.chat,
     )
 
 
@@ -914,8 +926,8 @@ async def _reboot(
     await rig.crash()
     await storage.mark_abandoned_agent_tasks()
     _forget_spawn_groups()
-    # Held completion notices live in the dead process's memory only: the
-    # new process must not send a line the old one was still holding.
+    # The dead process's memory of its held notices goes with it: the new one
+    # sends them from the database.
     subagent_announce.reset_held_notices()
     team = rig.team
     team.manager = SessionManager(storage, inject_time_prefix=False)
@@ -2585,6 +2597,170 @@ async def test_a_notice_held_for_a_turn_that_does_not_yield_goes_when_it_ends(
     assert await rig.wake_rows() == {}
 
 
+@pytest.mark.parametrize("report", ["held", "late"])
+async def test_a_notice_goes_to_the_chat_that_started_the_helper(
+    rigs: Callable[[Any, _Chat], _Rig], storage: SessionStorage, report: str
+) -> None:
+    """Another chat on the same session spoke last: the line is not for it.
+
+    The helper ends while main's turn still runs (its line is ``held``) or after it (``late``).
+    """
+    team = _SlowParent(
+        SessionManager(storage, inject_time_prefix=False),
+        yields=False,
+        helper_waits=report == "late",
+    )
+    chat = _Chat()
+    rig = rigs(team, chat)
+    await rig.manager.get_or_create(MAIN, last_channel="tg", last_to="another-chat")
+    main_task = await rig.ask("look into the numbers")
+    if report == "held":
+        await _helpers_reported(rig)
+    team.go_on.set()
+    await rig.runtime.wait(main_task, timeout=_PATIENCE)
+    team.gate.set()
+    await _until(lambda: bool(chat.sent), "the notice")
+    await _settled(rig)
+
+    assert [message.reply_to for message in chat.sent] == [CHAT]
+
+
+async def test_a_notice_of_a_wake_turns_helper_goes_to_the_chat_that_started_it_all(
+    rigs: Callable[[Any, _Chat], _Rig], storage: SessionStorage
+) -> None:
+    """Main's wake turn starts one more helper; another chat on the session spoke last."""
+    team = _SlowParent(
+        SessionManager(storage, inject_time_prefix=False), yields=True, wake_does="spawns"
+    )
+    team.go_on.set()
+    chat = _Chat()
+    rig = rigs(team, chat)
+    await rig.manager.get_or_create(MAIN, last_channel="tg", last_to="another-chat")
+    main_task = await rig.ask("look into the numbers")
+    await rig.runtime.wait(main_task, timeout=_PATIENCE)
+    await asyncio.wait_for(team.wake_spawned.wait(), _PATIENCE)
+    team.gate.set()
+    await _until(lambda: bool(_helper_notices(chat)), "the notice")
+    await _settled(rig)
+
+    notices = [m for m in chat.sent if str(m.content).startswith("Subagent ")]
+    assert [message.reply_to for message in notices] == [CHAT]
+
+
+@pytest.mark.parametrize(
+    ("first", "expected"),
+    [
+        pytest.param({}, CHAT, id="a chat's turn"),
+        pytest.param({"run_kind": run_kinds.SESSION_TURN}, "last-chat", id="a console turn"),
+        pytest.param({"session_key": "agent:main:webchat:other"}, "last-chat", id="elsewhere"),
+        pytest.param(None, "last-chat", id="not on record"),
+    ],
+)
+async def test_the_route_of_a_notice_is_followed_through_every_wake(
+    storage: SessionStorage, first: dict[str, Any] | None, expected: str
+) -> None:
+    manager = SessionManager(storage, inject_time_prefix=False)
+    parent, _created = await manager.get_or_create(MAIN, last_channel="tg", last_to="last-chat")
+
+    def _turn(task_id: str, to: str, provenance: dict[str, Any], **fields: Any) -> AgentTaskRecord:
+        target = {"kind": "channel", "channel_name": "tg", "to": to}
+        details = {"input_provenance": provenance, "route": {"reply_target": target}}
+        return AgentTaskRecord(
+            **{"task_id": task_id, "session_key": MAIN, "details": details, **fields}
+        )
+
+    def _wake_of(task_id: str) -> dict[str, Any]:
+        return {
+            "kind": "internal_system",
+            "source_tool": "subagent_completion",
+            "parent_task_id": task_id,
+        }
+
+    if first is not None:
+        fields = {"run_kind": run_kinds.CHANNEL_TURN, **first}
+        await storage.create_agent_task(_turn("asked", CHAT, {"kind": "external_user"}, **fields))
+    await storage.create_agent_task(_turn("wake-1", "last-chat", _wake_of("asked")))
+    await storage.create_agent_task(_turn("wake-2", "last-chat", _wake_of("wake-1")))
+
+    # A restart cut the second wake turn short; this one resumed it.
+    resumed = {"kind": "internal_system", "source_tool": "restart_recovery"}
+    resumed["origin_task_id"] = "wake-2"
+    await storage.create_agent_task(_turn("resume", "last-chat", resumed))
+
+    for task_id in ("wake-2", "resume"):
+        route = await subagent_announce._notice_route(parent, task_id, session_manager=manager)
+        assert route == ("tg", expected, None), task_id
+
+
+async def test_a_resumed_wake_turn_that_yields_again_answers_the_chat_that_started_it_all(
+    rigs: Callable[[Any, _Chat], _Rig], storage: SessionStorage
+) -> None:
+    """A restart cut a wake turn short; resumed, it hands out more work and waits for it."""
+    team = _SlowParent(SessionManager(storage, inject_time_prefix=False), yields=True)
+    team.go_on.set()
+    chat = _Chat()
+    rig = rigs(team, chat)
+    await rig.manager.get_or_create(MAIN, last_channel="tg", last_to="another-chat")
+    asked = {"route": {"reply_target": {"kind": "channel", "channel_name": "tg", "to": CHAT}}}
+    wake = {
+        "kind": "internal_system",
+        "source_tool": "subagent_completion",
+        "parent_task_id": "asked",
+    }
+    done = {"session_key": MAIN, "status": AgentTaskStatus.SUCCEEDED}
+    for task_id, run_kind, details in (
+        ("asked", run_kinds.CHANNEL_TURN, asked),
+        ("wake", run_kinds.DEFAULT, {"input_provenance": wake}),
+    ):
+        await storage.create_agent_task(
+            AgentTaskRecord(**done, task_id=task_id, run_kind=run_kind, details=details)
+        )
+    await rig.runtime.enqueue(
+        RouteEnvelope(
+            source_kind=SourceKind.CHANNEL,
+            source_name="test",
+            agent_id="main",
+            session_key=MAIN,
+            reply_target=ReplyTarget(kind="channel", channel_name="tg", to="another-chat"),
+            input_provenance={
+                "kind": "internal_system",
+                "source_tool": "restart_recovery",
+                "origin_task_id": "wake",
+            },
+        ),
+        "continue",
+        update_envelope_cache=False,
+    )
+    await _until(lambda: bool(chat.sent), "a chat")
+    await _settled(rig)
+
+    assert [(message.reply_to, message.content) for message in chat.sent] == [
+        (CHAT, "MAIN-ANSWER: the helper says 42")
+    ]
+
+
+async def test_a_notice_of_a_console_turn_goes_to_the_chat_the_session_knows(
+    rigs: Callable[[Any, _Chat], _Rig], storage: SessionStorage
+) -> None:
+    """The spawning turn came from no chat, so the session's own route is used."""
+    team = _SlowParent(SessionManager(storage, inject_time_prefix=False), yields=False)
+    chat = _Chat()
+    rig = rigs(team, chat)
+    await rig.manager.get_or_create(MAIN, last_channel="tg", last_to="known-chat")
+    team.go_on.set()
+    await rig.runtime.enqueue(
+        RouteEnvelope(
+            source_kind=SourceKind.WEB, source_name="test", agent_id="main", session_key=MAIN
+        ),
+        "look into the numbers",
+        run_kind=run_kinds.SESSION_TURN,
+    )
+    await _until(lambda: bool(chat.sent), "the notice")
+    await _settled(rig)
+
+    assert [message.reply_to for message in chat.sent] == ["known-chat"]
+
+
 async def test_settled_waits_for_a_held_notice_that_is_still_on_its_way(
     rigs: Callable[[Any, _Chat], _Rig], storage: SessionStorage, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -2623,15 +2799,13 @@ async def test_settled_waits_for_a_held_notice_that_is_still_on_its_way(
     assert chat.texts()[0].endswith("completed with status succeeded.\nHELPER-DONE: 42")
 
 
-async def test_a_held_notice_does_not_survive_a_reboot(
+async def test_a_held_notice_survives_a_reboot(
     rigs: Callable[[Any, _Chat], _Rig], storage: SessionStorage
 ) -> None:
-    """#4162 item 9: a notice held by the dead process is not sent by the new one.
+    """#4162: the helper ends while main's turn runs, then the process dies.
 
-    The helper ends while main's turn still runs, so its line is held. The
-    process then dies and boots again on the same store: ``_reboot`` forgets
-    the held notice and its watcher, so nothing the old process was holding
-    can reach the chat afterwards.
+    Main's turn is over with it (nothing resumes it here), so the new process
+    sends the line, and no later boot sends it again.
     """
     team = _SlowParent(SessionManager(storage, inject_time_prefix=False), yields=False)
     chat = _Chat()
@@ -2640,15 +2814,39 @@ async def test_a_held_notice_does_not_survive_a_reboot(
     await _helpers_reported(rig)
     assert chat.sent == []
     assert subagent_announce._held_notices
-    assert subagent_announce._notice_watchers
 
     rebooted = await _reboot(rig, rigs, storage)
-
-    assert subagent_announce._held_notices == {}
-    assert not subagent_announce._notice_watchers
     team.go_on.set()
     await _settled(rebooted)
+
+    (line,) = chat.texts()
+    assert line.endswith("completed with status succeeded.\nHELPER-DONE: 42")
+    assert chat.sent[0].reply_to == CHAT
+
+    again = await _reboot(rebooted, rigs, storage)
+    await _settled(again)
+    assert len(chat.sent) == 1
+
+
+async def test_a_notice_held_when_the_gateway_stops_waits_for_the_next_boot(
+    rigs: Callable[[Any, _Chat], _Rig], storage: SessionStorage
+) -> None:
+    """An orderly stop cuts main's turn short: it may be resumed, so its line is not sent yet."""
+    team = _SlowParent(SessionManager(storage, inject_time_prefix=False), yields=False)
+    chat = _Chat()
+    rig = rigs(team, chat)
+    main_task = await rig.ask("look into the numbers")
+    await _helpers_reported(rig)
+
+    await rig.runtime.shutdown(cancel=True, timeout=5)
+    assert await subagent_announce.drain_held_notices(timeout=_PATIENCE)
+    turn = await storage.get_agent_task(main_task)
+    assert turn is not None and turn.status == "abandoned"
     assert chat.sent == []
+
+    rebooted = await _reboot(rig, rigs, storage)
+    await _settled(rebooted)
+    assert len(chat.sent) == 1
 
 
 async def test_aborting_a_turn_that_did_not_yield_sends_no_notice_for_its_helper(
@@ -2820,6 +3018,114 @@ async def test_a_wake_turn_that_delegates_again_sends_only_the_later_answer(
     assert chat.texts() == ["MAIN-ANSWER: round two"]
     assert [role for role in team.roles.values()].count("helper") == 2
     assert rig.announce_errors == []
+
+
+async def _another_chat_speaks(rig: _Rig, where: str) -> None:
+    """Someone else used main's session last: its route is that chat's, or the console's."""
+    await rig.manager.update(MAIN, last_channel="tg", last_to="another-chat")
+    if where == "session":
+        return
+    kind = SourceKind.WEB if where == "console" else SourceKind.CHANNEL
+    target = ReplyTarget(kind="channel", channel_name="tg", to="another-chat")
+    rig.runtime._last_envelope_by_session[MAIN] = RouteEnvelope(
+        source_kind=kind,
+        source_name="test",
+        agent_id="main",
+        session_key=MAIN,
+        reply_target=None if where == "console" else target,
+    )
+
+
+@pytest.mark.parametrize("where", ["session", "chat", "console"])
+@pytest.mark.parametrize("answers", [True, False], ids=["answers", "says nothing"])
+async def test_the_answer_of_a_second_round_goes_to_the_chat_that_started_it_all(
+    rigs: Callable[[Any, _Chat], _Rig],
+    storage: SessionStorage,
+    monkeypatch: pytest.MonkeyPatch,
+    where: str,
+    answers: bool,
+) -> None:
+    """Main's wake turn hands out more work and yields, after another chat spoke."""
+    team = _SlowParent(
+        SessionManager(storage, inject_time_prefix=False),
+        yields=True,
+        wake_does="delegates",
+        wake_answer="MAIN-ANSWER: round two" if answers else "",
+    )
+    chat = _Chat()
+    rig = rigs(team, chat)
+    send = rig.runtime.send
+
+    async def _after_another_chat(*args: Any, **kwargs: Any) -> Any:
+        await _another_chat_speaks(rig, where)
+        return await send(*args, **kwargs)
+
+    monkeypatch.setattr(rig.runtime, "send", _after_another_chat)
+    team.go_on.set()
+    await rig.ask("look into the numbers")
+    await _until(lambda: team.turns.count(MAIN) == 3, "the second wake turn")
+    await _until(lambda: bool(chat.sent), "a chat")
+    await _settled(rig)
+
+    text = "MAIN-ANSWER: round two" if answers else WAKE_FAILED_NOTICE
+    assert [(message.reply_to, message.content) for message in chat.sent] == [(CHAT, text)]
+    assert rig.announce_errors == []
+
+
+@pytest.mark.parametrize("ends", ["wake", "given up"])
+async def test_a_second_round_cut_off_by_a_restart_still_answers_the_first_chat(
+    rigs: Callable[[Any, _Chat], _Rig],
+    storage: SessionStorage,
+    monkeypatch: pytest.MonkeyPatch,
+    ends: str,
+) -> None:
+    """The process that knew the chat is gone; another chat spoke before the next boot."""
+    team = _SlowParent(
+        SessionManager(storage, inject_time_prefix=False),
+        yields=True,
+        wake_does="delegates",
+        wake_answer="MAIN-ANSWER: round two",
+    )
+    team.go_on.set()
+    chat = _Chat()
+    rig = rigs(team, chat)
+    prepare = subagent_announce._prepare_parent_wake
+    died: list[str] = []
+
+    async def _dies_in_round_two(*args: Any, **kwargs: Any) -> Any:
+        if team.turns.count(MAIN) == 2:
+            died.append(MAIN)
+            raise RuntimeError("process killed")
+        return await prepare(*args, **kwargs)
+
+    monkeypatch.setattr(subagent_announce, "_prepare_parent_wake", _dies_in_round_two)
+    await rig.ask("look into the numbers")
+    await _until(lambda: bool(died), "the second round's report")
+    await _settled(rig)
+    await rig.close()
+    monkeypatch.setattr(subagent_announce, "_prepare_parent_wake", prepare)
+    assert chat.sent == []
+
+    _forget_spawn_groups()
+    team.manager = SessionManager(storage, inject_time_prefix=False)
+    rebooted = rigs(team, chat)
+    await _another_chat_speaks(rebooted, "session")
+    if ends == "wake":
+        await reconcile_awaiting_wakes(
+            session_manager=rebooted.manager, task_runtime=rebooted.runtime
+        )
+    else:
+        (second,) = [
+            task.task_id
+            for task in await rebooted.runtime.list(session_key=MAIN)
+            if task.run_kind != run_kinds.CHANNEL_TURN
+        ]
+        await rebooted.completion.emit_wake_dropped(MAIN, second, "delivery_timeout")
+    await _until(lambda: bool(chat.sent), "a chat")
+    await _settled(rebooted)
+
+    text = "MAIN-ANSWER: round two" if ends == "wake" else WAKE_FAILED_NOTICE
+    assert [(message.reply_to, message.content) for message in chat.sent] == [(CHAT, text)]
 
 
 @pytest.mark.parametrize("wake_does", ["messages", "messages_alias", "silent"])
@@ -3155,6 +3461,26 @@ async def test_a_helper_main_waited_for_still_tells_your_chat_when_main_then_fai
     assert _helper_notices(chat) == [
         "Subagent main completed with status succeeded.\nHELPER-DONE: 42"
     ]
+
+
+async def test_another_chat_gets_no_line_for_a_helper_whose_result_your_chat_was_told(
+    rigs: Callable[[Any, _Chat], _Rig], storage: SessionStorage
+) -> None:
+    """Main answered your chat with the result; the chat that spoke last did not ask for it."""
+    team = _Waiting(
+        SessionManager(storage, inject_time_prefix=False),
+        "yield",
+        ends="answers",
+        helper_says="HELPER-DONE: 42",
+    )
+    chat = _Chat()
+    rig = rigs(team, chat)
+    await rig.manager.get_or_create(MAIN, last_channel="tg", last_to="another-chat")
+    main_task = await rig.ask("look into the numbers")
+    await rig.runtime.wait(main_task, timeout=_PATIENCE)
+    await _settled(rig)
+
+    assert _helper_notices(chat) == []
 
 
 #: How a turn that waited for its helper can end, and whether the helper's line

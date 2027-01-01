@@ -12,7 +12,9 @@ import { sessionTab } from './en/session-tab'
 import { sessions } from './en/sessions'
 import { settings } from './en/settings'
 import { agents } from './en/settings-agents'
+import { approvals } from './en/settings-approvals'
 import { capabilities } from './en/settings-capabilities'
+import { mcp } from './en/settings-mcp'
 import { memory } from './en/settings-memory'
 import { overview } from './en/settings-overview'
 import { setup } from './en/setup'
@@ -33,6 +35,8 @@ const en = {
   ...memory,
   ...capabilities,
   ...agents,
+  ...approvals,
+  ...mcp,
   ...setup,
   ...notifications,
   ...trading,

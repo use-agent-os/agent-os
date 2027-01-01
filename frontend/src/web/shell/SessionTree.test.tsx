@@ -1,6 +1,6 @@
 import '@/test/web'
 import { readFileSync } from 'node:fs'
-import { act, render, screen, waitFor, within } from '@testing-library/react'
+import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { MemoryRouter } from 'react-router'
 import { beforeEach, describe, expect, it } from 'vitest'
@@ -55,6 +55,12 @@ const item = (key: string) => document.querySelector<HTMLElement>(`li[data-sessi
 const rowLink = (key: string) => item(key)!.querySelector<HTMLAnchorElement>(':scope > div a')!
 const avatarOf = (key: string) => rowLink(key).querySelector('[data-slot="subagent-avatar"]')
 
+/** Each row shows its avatar on its own once the chunk is there: wait for every one read. */
+const avatarsShown = (...keys: string[]) =>
+  waitFor(() => {
+    for (const key of keys) expect(avatarOf(key)).not.toBeNull()
+  })
+
 async function openParent(user: ReturnType<typeof userEvent.setup>) {
   await screen.findByRole('link', { name: /Launch plan review/ })
   await user.click(within(item(P)!).getAllByRole('button', { name: 'Show child sessions' })[0]!)
@@ -70,24 +76,26 @@ describe('a nested row', () => {
     expect(row).not.toHaveTextContent('subagent · 7f3a91c2')
     expect(row).toHaveAttribute('title', 'Compare pricing tiers')
     expect(row).toHaveAttribute('href', sessionKeyToPath(C_DONE))
-    await waitFor(() => expect(row.querySelector('[data-child-status]')).toHaveTextContent('Done'))
     const words = (key: string) => rowLink(key).querySelector('[data-child-status]')?.textContent
-    expect([C_RUN, C_WAIT, C_FAIL, C_STOP].map(words)).toEqual([
-      'Running · ',
-      'Queued · ',
-      'Failed (timed out) · ',
-      'Cancelled · ',
-    ])
+    // Each row shows its words on its own: wait for all of them, not for one.
+    await waitFor(() =>
+      expect([C_RUN, C_WAIT, C_FAIL, C_STOP, C_DONE].map(words)).toEqual([
+        'Running · ',
+        'Queued · ',
+        'Failed (timed out) · ',
+        'Cancelled · ',
+        'Done · ',
+      ]),
+    )
   })
 
   it('shows the avatar the Session tab draws for the same subagent, with its badge', async () => {
     const user = userEvent.setup()
     renderShell('/home', shellRpc(family()))
     await openParent(user)
-    await waitFor(() => expect(avatarOf(C_DONE)).not.toBeNull())
     await user.click(within(item(C_RUN)!).getByRole('button', { name: 'Show child sessions' }))
-    await waitFor(() => expect(avatarOf(G)).not.toBeNull())
     const rows = family().filter((r) => r.parent_session_key)
+    await avatarsShown(...rows.map((r) => r.key))
     const inList = rows.map((r) => [
       avatarOf(r.key)!.getAttribute('data-avatar'),
       rowLink(r.key).querySelector('.session-title')!.textContent,
@@ -116,7 +124,7 @@ describe('a nested row', () => {
     const user = userEvent.setup()
     renderShell('/home', shellRpc(family()))
     await openParent(user)
-    await waitFor(() => expect(avatarOf(C_DONE)).not.toBeNull())
+    await avatarsShown(C_RUN, C_WAIT, C_FAIL, C_STOP, C_DONE)
     expect(avatarOf(C_DONE)).toHaveAttribute('width', '24')
     expect(avatarOf(C_DONE)!.closest('[aria-hidden]')).not.toBeNull()
     // The icon's class names it; which alias comes first is lucide's business.
@@ -238,7 +246,7 @@ describe('a subagent at the top level', () => {
     await waitFor(() => expect(avatarOf(C_DONE)).not.toBeNull())
     expect(avatarOf(C_DONE)).toHaveAttribute('data-avatar', avatarId(avatarFor(C_DONE)))
     expect(row.querySelector('.session-tile')).toBeNull()
-    expect(row.querySelector('[data-child-status]')).toHaveTextContent('Done')
+    await waitFor(() => expect(row.querySelector('[data-child-status]')).toHaveTextContent('Done'))
     expect(row.querySelector('.ws-subagent-badge')).toHaveAttribute('data-status', 'done')
   })
 
@@ -510,5 +518,44 @@ describe('Session tree: the shared state glyphs', () => {
     ).toBeInTheDocument()
     const quiet = screen.getByRole('link', { name: /quiet/ })
     expect(within(quiet.closest('li')!).queryByRole('img', { name: 'Needs you' })).toBeNull()
+  })
+})
+
+describe('dragging a pin', () => {
+  /** A drag from one element onto another, as the browser tells of it. */
+  function drag(from: Element, onto: Element) {
+    const data = new Map<string, string>()
+    const dataTransfer = {
+      setData: (type: string, value: string) => data.set(type, value),
+      getData: (type: string) => data.get(type) ?? '',
+      get types() {
+        return [...data.keys()]
+      },
+    }
+    fireEvent.dragStart(from, { dataTransfer })
+    // Where nothing takes it, the browser drops nothing.
+    if (!fireEvent.dragOver(onto, { dataTransfer })) fireEvent.drop(onto, { dataTransfer })
+  }
+  const LAST = 'agent:main:webchat:last'
+  const pinned = (at: number) => ({ pinned: true, pinned_at: at, updated_at: NOW - at })
+  const pins = () =>
+    [...document.querySelectorAll('section:first-of-type > ul > li')].map((li) =>
+      li.getAttribute('data-session-key'),
+    )
+
+  it('puts it in the place of the pin it is dropped on, or on an open child of', async () => {
+    const user = userEvent.setup()
+    const rows = family().map((row) =>
+      row.key === P ? { ...row, ...pinned(1) } : row.key === OTHER ? { ...row, ...pinned(2) } : row,
+    )
+    const last = sessionRow(LAST, { display_name: 'Last pin', ...pinned(3) })
+    renderShell('/home', shellRpc([...rows, last]))
+    await openParent(user)
+    expect(pins()).toEqual([P, OTHER, LAST])
+    expect(item(LAST)).toHaveAttribute('draggable', 'true')
+    drag(rowLink(LAST), rowLink(OTHER))
+    await waitFor(() => expect(pins()).toEqual([P, LAST, OTHER]))
+    drag(rowLink(OTHER), rowLink(C_DONE))
+    await waitFor(() => expect(pins()).toEqual([OTHER, P, LAST]))
   })
 })

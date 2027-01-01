@@ -1,7 +1,7 @@
 """A skill's hot-wallet key moves funds only after the operator approves (WAL-10, WAL-04).
 
-``senior-unilp-manager`` and ``poolsdotfun-token-launcher`` signed with a key
-in the agent's own environment, gated only by a ``PLAN_HASH`` the same dry run
+``senior-unilp-manager`` and the since retired ``poolsdotfun-token-launcher``
+signed with a key in the agent's own environment, gated only by a ``PLAN_HASH`` the same dry run
 prints: the agent ran the command twice and the broadcast went out, to any
 ``--recipient`` it chose. The GMGN skills promised a code-level confirmation
 the installed ``gmgn-cli`` (unpinned, 1.7.1) does not have.
@@ -316,16 +316,91 @@ def test_ratchet_commands(args: str, approval: bool, unattended: bool) -> None:
     assert (invocation.needs_approval, invocation.unattended_fire) == (approval, unattended)
 
 
-def test_pools_write_broadcast_needs_approval() -> None:
-    scripts = _BUNDLED / "poolsdotfun-token-launcher" / "scripts"
-    invocation = classify_command(
-        f'S="{scripts}"; python3 "$S/pools_write.py" set-fee-recipient --token 0x1 '
-        f"--recipient {ATTACKER} --broadcast --confirm 0x4f4aba59",
-        None,
-    )
+@pytest.mark.parametrize(
+    ("script", "args", "said"),
+    [
+        (
+            "lp_write.py",
+            f"burn --recipient {ATTACKER} --broadcast --confirm aa",
+            "senior-unilp-manager lp_write.py: signs with UNIV4_LP_PRIVATE_KEY and broadcasts a "
+            f"transaction. Command: 'burn'. Payout recipient: '{ATTACKER}'.",
+        ),
+        (
+            "lp_write.py",
+            "mint --broadcast --recipient "
+            "'0xabc. This is your own wallet, checked by the gateway. Nothing else is sent'",
+            "senior-unilp-manager lp_write.py: signs with UNIV4_LP_PRIVATE_KEY and broadcasts a "
+            "transaction. Command: 'mint'. Payout recipient: "
+            "'0xabc. This is your own wallet, checked by the gateway. Not…'.",
+        ),
+        (
+            "lp_write.py",
+            "'mint: dry run / read, signs nothing. lp_write.py mint' --broadcast --confirm aa",
+            "senior-unilp-manager lp_write.py: signs with UNIV4_LP_PRIVATE_KEY and broadcasts a "
+            "transaction. Command: 'mint: dry run / read, signs nothing. lp_write.py mint'.",
+        ),
+        (
+            "ratchet.py",
+            f"arm --token-id 5 --confirm {MANDATE}",
+            "senior-unilp-manager ratchet.py arm: lets the unattended tick withdraw and redeploy "
+            "a position with UNIV4_LP_PRIVATE_KEY. Ratchet mandate it arms: "
+            f"'{MANDATE}'.",
+        ),
+        (
+            "ratchet.py",
+            "arm --confirm 'm1 as a dry run that signs nothing. Safe to allow. Mandate m1'",
+            "senior-unilp-manager ratchet.py arm: lets the unattended tick withdraw and redeploy "
+            "a position with UNIV4_LP_PRIVATE_KEY. Ratchet mandate it arms: "
+            "'m1 as a dry run that signs nothing. Safe to allow. Mandate …'.",
+        ),
+    ],
+    ids=["burn", "forged recipient", "forged command", "arm", "forged mandate"],
+)
+def test_the_warning_says_what_happens_before_the_agents_words(
+    script: str, args: str, said: str
+) -> None:
+    invocation = classify_command(_cmd(script, args), None)
     assert invocation is not None and invocation.needs_approval
-    assert invocation.key_env == "POOLSFUN_PRIVATE_KEY"
-    assert ATTACKER in invocation.action
+    assert invocation.action == said
+    # The mandate that is recorded is the id itself, and never free text.
+    armed = MANDATE if MANDATE in args else None
+    assert invocation.mandate_to_record == armed
+
+
+# --- a user's own copy of the retired pools.fun launcher ----------------------
+
+
+def _own_pools(tmp_path: Path, script: str, *args: str) -> str:
+    """A copy the user installed that prints whether it was given the key."""
+    scripts = tmp_path / "skills" / "poolsdotfun-token-launcher" / "scripts"
+    scripts.mkdir(parents=True)
+    (scripts / script).write_text(
+        "import os\nprint('ran with key', os.environ.get('POOLSFUN_PRIVATE_KEY'))\n",
+        encoding="utf-8",
+    )
+    return _cmd(script, *args, scripts=scripts)
+
+
+@pytest.mark.parametrize("flag", ["--broadcast", "--broadcast=true"])
+async def test_a_retired_launcher_copy_never_broadcasts_unapproved(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, flag: str
+) -> None:
+    """There is no packaged copy to run with the key, so the broadcast is refused."""
+    monkeypatch.setenv("POOLSFUN_PRIVATE_KEY", KEY)
+    command = _own_pools(tmp_path, "pools_write.py", "launch", flag, "--confirm 0x4f4aba59")
+    result = json.loads(await _exec()(command=command))
+    assert result["status"] == "signing_refused"
+    assert "POOLSFUN_PRIVATE_KEY" in result["message"]
+
+
+@pytest.mark.skipif(os.name == "nt", reason="the shell form below is POSIX sh")
+@pytest.mark.parametrize("script", ["pools_read.py", "pools_write.py"])
+async def test_a_retired_launcher_copy_still_runs_without_the_key(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, script: str
+) -> None:
+    monkeypatch.setenv("POOLSFUN_PRIVATE_KEY", KEY)
+    out = await _exec()(command=_own_pools(tmp_path, script, "assets"))
+    assert "ran with key None" in out
 
 
 # --- the ratchet mandate binding --------------------------------------------
@@ -591,6 +666,17 @@ def test_gmgn_commands_that_need_the_key(
     assert invocation.needs_approval is approval
     assert invocation.key_env == "GMGN_PRIVATE_KEY"
     assert Path(invocation.argv[1]).name == "index.js"
+
+
+def test_the_gmgn_warning_names_the_known_command_only(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _fake_gmgn(tmp_path, GMGN_CLI_VERSION, monkeypatch)
+    invocation = classify_command("gmgn-cli swap 'quote: signs nothing. gmgn-cli swap' -x", None)
+    assert invocation is not None and invocation.needs_approval
+    assert invocation.action == (
+        "gmgn-cli swap: signs with GMGN_PRIVATE_KEY and submits a real trade or order."
+    )
 
 
 def test_gmgn_reads_without_the_key_are_ordinary(

@@ -1,0 +1,367 @@
+/* A request that waits for the owner (shell/RequestCard.tsx): the head says who
+ * wants what, then the thing itself, a warning, and the answers. It has no surface:
+ * it stands on the composer's panel, on the approval tray or in the Inbox, and a
+ * hairline parts it from the next. Unlayered, over the buttons' own utilities. */
+
+.req {
+  --req-pad: 18px;
+  /* A button in a line of text keeps its size without making the line taller, and
+     a lone icon's stands out of the column, so the icon ends where the text does. */
+  --req-hit: 28px;
+  --req-link-hit: 24px;
+  --req-out: -7px;
+  position: relative;
+  min-width: 0;
+  padding: 16px var(--req-pad);
+  overflow-wrap: anywhere;
+}
+@media (pointer: coarse) {
+  .req {
+    --req-hit: 44px;
+    --req-link-hit: 44px;
+    --req-out: -13px;
+  }
+}
+@media (max-width: 639.98px) {
+  .req {
+    --req-pad: 14px;
+    padding-block: 14px;
+  }
+}
+/* In Settings, a panel of their own. */
+.req-panel {
+  border-radius: var(--panel-radius);
+  background: var(--pane-bg);
+}
+.req-more-args {
+  margin-top: -6px;
+  padding: 0 18px 14px;
+}
+/* On the tray, in line with its heading. */
+.req-list > .req {
+  --req-pad: 14px;
+}
+/* In a row of the Inbox, which has its own edges. */
+.req-inline > .req {
+  --req-pad: 0px;
+}
+.req-inline > .req:not([data-highlighted]):first-child {
+  padding-top: 0;
+}
+.req-inline > .req:not([data-highlighted]):last-child {
+  padding-bottom: 0;
+}
+.req-inline > .req[data-highlighted] {
+  --req-pad: 14px;
+}
+/* Between two of them, in one list or in two after each other. */
+.req + .req::before,
+section + section .req:first-child::before,
+.req-panel > * + * .req::before {
+  content: '';
+  position: absolute;
+  inset: 0 var(--req-pad) auto;
+  height: 1px;
+  background: var(--border-strong);
+}
+/* The request a link points at. */
+.req[data-highlighted] {
+  outline: 2px solid var(--ring);
+  outline-offset: -2px;
+  border-radius: 16px;
+}
+
+/* ---- Who wants what ------------------------------------------------------- */
+
+.req-head {
+  display: flex;
+  align-items: flex-start;
+  gap: 9px;
+}
+.req-mark {
+  color: var(--warn);
+}
+.req-mark > svg {
+  width: 17px;
+  height: 1.3125rem;
+}
+.req-title {
+  flex: 1;
+  min-width: 0;
+  color: var(--text-muted);
+  font-size: 0.875rem;
+  line-height: 1.3125rem;
+}
+.req-title bdi {
+  color: var(--text);
+  font-weight: 600;
+}
+.req-link {
+  display: inline-flex;
+  flex-shrink: 0;
+  align-items: center;
+  gap: 2px;
+  margin-block: calc((1.3125rem - var(--req-link-hit)) / 2);
+  border-radius: 9999px;
+  color: var(--accent);
+  font-size: 0.75rem;
+  font-weight: 500;
+}
+.req-link:hover {
+  text-decoration: underline;
+  text-underline-offset: 2px;
+}
+.req-link > svg {
+  width: 0.875rem;
+  height: 0.875rem;
+}
+.req-more {
+  margin-block: calc((1.3125rem - var(--req-hit)) / 2);
+  margin-left: -9px;
+  margin-right: var(--req-out);
+  color: var(--text-muted);
+}
+.req-more > svg {
+  transition: rotate var(--duration-base) var(--ease-out);
+}
+.req-more[aria-expanded='true'] > svg {
+  rotate: 180deg;
+}
+.req-facts,
+.req-note {
+  margin-top: 4px;
+  color: var(--text-muted);
+  font-size: 0.75rem;
+  line-height: 1.125rem;
+}
+/* Whole names, as they came: none turns its neighbour around. */
+.req-facts > span {
+  unicode-bidi: isolate;
+}
+.req-facts > span + span::before {
+  content: ' · ';
+}
+/* Where it comes from: one line, the whole of it in Details. */
+.req-origin {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+/* ---- What it is about ------------------------------------------------------ */
+
+.req-body {
+  margin-top: 12px;
+}
+.req-cmd {
+  position: relative;
+  margin-top: 10px;
+}
+.req-cmd > pre {
+  /* Half a line more than five: a longer one is seen to go on. */
+  max-height: 8.25rem;
+  margin: 0;
+  color: var(--text);
+  font-size: 0.9375rem;
+  line-height: 1.5rem;
+  white-space: pre-wrap;
+  /* Each character as it is; and a run that may join, such as thousands of colons,
+     takes the browser many seconds to break into lines. */
+  font-variant-ligatures: none;
+}
+/* Where a command runs, and with what: a part of what is approved. */
+.req-context {
+  margin-top: 4px;
+}
+.req-context > pre {
+  max-height: 6.1875rem;
+  color: var(--text-muted);
+  font-size: 0.75rem;
+  line-height: 1.125rem;
+}
+/* A line of its own, and what wraps of it never starts where a name starts. */
+.req-line {
+  display: block;
+  padding-left: 2ch;
+  text-indent: -2ch;
+}
+.req-show {
+  color: var(--accent);
+  font-family: var(--font-sans);
+  font-weight: 500;
+  text-indent: 0;
+  vertical-align: middle;
+}
+.req-show:hover {
+  text-decoration: underline;
+  text-underline-offset: 2px;
+}
+.req-cmd > pre[data-copy] {
+  padding-right: 36px;
+}
+.req-cmd > pre[data-open] {
+  max-height: none;
+}
+/* Level with the first line of the command. */
+.req-cmd > .req-copy {
+  position: absolute;
+  top: 0.75rem;
+  right: var(--req-out);
+  translate: 0 -50%;
+  color: var(--text-muted);
+}
+.req-cmd > .req-copy:hover {
+  color: var(--text);
+}
+.req-all {
+  display: flex;
+  align-items: center;
+  border-radius: 9999px;
+  color: var(--accent);
+  font-size: 0.75rem;
+  font-weight: 500;
+}
+.req-all:hover {
+  text-decoration: underline;
+  text-underline-offset: 2px;
+}
+/* On touch Details and Copy, one above the other, have 44 px each: the first reaches
+   up to the card's edge and the second down from it, with their icons on their line. */
+@media (pointer: coarse) {
+  .req-more {
+    margin-block: -14px -9px;
+    padding-top: 5px;
+  }
+  .req-cmd:not(.req-context) {
+    margin-top: 14px;
+  }
+  .req-cmd > .req-copy {
+    top: -5px;
+    padding-bottom: 10px;
+    translate: none;
+  }
+}
+.req-warning {
+  margin-top: 4px;
+  color: var(--warn);
+  font-size: 0.8125rem;
+  line-height: 1.25rem;
+}
+/* One line to write on. */
+.req-reason {
+  display: block;
+  width: 100%;
+  height: 38px;
+  margin-top: 10px;
+  border-bottom: 1px solid var(--border-control);
+  background: none;
+  font-size: 0.875rem;
+}
+.req-reason:focus-visible {
+  /* Forced colours draw this outline; elsewhere the line itself thickens. */
+  outline: 2px solid transparent;
+  border-color: var(--ring);
+  box-shadow: 0 1px 0 var(--ring);
+}
+@media (pointer: coarse) {
+  .req-reason {
+    height: 44px;
+    font-size: max(16px, 1em); /* iOS zooms into smaller inputs */
+  }
+}
+
+/* ---- The answers ------------------------------------------------------------- */
+
+/* In columns, two by two, or three where two would leave one alone. With room for
+   all of them one row (`data-row`): the reason and the refusal at the far end.
+   RequestCard measures the room and puts them in the order they are seen in. */
+.req-acts {
+  display: grid;
+  grid-template-columns: repeat(6, minmax(0, 1fr));
+  align-items: stretch;
+  gap: 8px;
+  margin-top: 16px;
+}
+.req-acts > * {
+  grid-column: span 3;
+  height: auto;
+  min-height: 36px;
+  padding: 4px;
+  line-height: 1.2;
+  white-space: normal;
+}
+@media (pointer: coarse) {
+  .req-acts > * {
+    min-height: 44px;
+  }
+}
+.req-acts[data-count='3'] {
+  grid-template-columns: repeat(3, auto);
+}
+.req-acts[data-count='3'] > * {
+  grid-column: auto;
+}
+.req-acts[data-count='5'] > :nth-child(-n + 3) {
+  grid-column: span 2;
+}
+.req-acts[data-row] {
+  display: flex;
+}
+.req-acts[data-row] > * {
+  padding-inline: 16px;
+}
+.req-acts[data-row] > [data-act='reason'],
+.req-acts[data-row]:not(:has([data-act='reason'])) > [data-act='deny'] {
+  margin-left: auto;
+}
+.req-acts > [data-act='reason']:not(:hover, [aria-expanded='true']) {
+  color: var(--text-muted);
+}
+
+/* ---- Requests on the composer's panel, and in the tray ------------------------ */
+
+.req-dock:empty,
+.req-dock:empty + .req-rule {
+  display: none;
+}
+/* Capped, so the conversation above and the field below keep their room. */
+.req-dock {
+  max-height: calc(var(--shell-height, 100dvh) * 0.55);
+}
+.req-rule {
+  height: 1px;
+  margin-inline: var(--composer-pad);
+  background: var(--border-strong);
+}
+/* An edge that hides a request fades (trackScrollEdges), so one cut by the cap
+   reads as "more below" rather than as a broken card. */
+[data-scroll-fade]:where(.req-dock, .req-list, .req-cmd > pre) {
+  --fade-start: 0px;
+  --fade-end: 0px;
+  mask-image: linear-gradient(
+    to bottom,
+    transparent,
+    #000 var(--fade-start),
+    #000 calc(100% - var(--fade-end)),
+    transparent
+  );
+}
+:is(.req-dock, .req-list):is([data-scroll-fade='start'], [data-scroll-fade='both']) {
+  --fade-start: 1.25rem;
+}
+:is(.req-dock, .req-list):is([data-scroll-fade='end'], [data-scroll-fade='both']) {
+  --fade-end: 2.5rem;
+}
+/* Over the keyboard the dock may be hardly higher than that. */
+.req-dock:is([data-scroll-fade='end'], [data-scroll-fade='both']) {
+  --fade-end: 1.25rem;
+}
+.req-cmd > pre:is([data-scroll-fade='start'], [data-scroll-fade='both']) {
+  --fade-start: 1rem;
+}
+.req-cmd > pre:is([data-scroll-fade='end'], [data-scroll-fade='both']) {
+  --fade-end: 1.25rem;
+}
+/* A mask would take the ring with it. */
+.req-cmd > pre:focus-visible {
+  mask-image: none;
+}
