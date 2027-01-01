@@ -21,7 +21,6 @@ import {
   needsRetype,
   PRICE_MOVED,
   quoteCountdown,
-  sameAddress,
   walletLabel,
 } from './logic'
 import { Sheet } from './parts'
@@ -42,7 +41,8 @@ const timeFmt = new Intl.DateTimeFormat(undefined, {
 export function ConfirmBridge({
   quote: liveQuote,
   fetchedAt: liveFetchedAt,
-  wallet: liveWallet,
+  wallet,
+  gone,
   tokenIn,
   tokenOut,
   amount,
@@ -55,6 +55,8 @@ export function ConfirmBridge({
   quote: BridgeQuote
   fetchedAt: number
   wallet: Wallet
+  /** The ticket has no price for this any more: another wallet pays there, or the vault is locked. */
+  gone: boolean
   tokenIn: Token
   tokenOut: Token
   amount: string
@@ -69,9 +71,9 @@ export function ConfirmBridge({
   // `asked`: the live price of that moment. Nothing is confirmed until the next one is there.
   const [asked, setAsked] = useState<number | null>(null)
   // The one of now, for the engine's refusal: the ticket may have fetched one since the press.
-  const live = useRef(liveFetchedAt)
+  const live = useRef({ fetchedAt: liveFetchedAt, gone })
   useLayoutEffect(() => {
-    live.current = liveFetchedAt
+    live.current = { fetchedAt: liveFetchedAt, gone }
   })
   const [typed, setTyped] = useState('')
   if (asked !== null && liveFetchedAt !== asked) {
@@ -82,25 +84,23 @@ export function ConfirmBridge({
       setTyped('')
   }
   function refresh() {
-    setAsked(live.current)
+    setAsked(live.current.fetchedAt)
     onRefresh()
   }
   const quote = frozen.quote
   const fetchedAt = frozen.fetchedAt
-  const stale = quoteCountdown(fetchedAt, now).expired
+  const bridge = useBridge()
+  const stale = !bridge.isPending && quoteCountdown(fetchedAt, now).expired
   const retype = needsRetype(quote.valueUsd)
   const retypeOk = !retype || confirmWordMatches(typed)
-  const bridge = useBridge()
   const retypeId = useId()
   const eta = formatEta(quote.timeEstimateSeconds)
 
-  // The sheet is about the wallet it was opened for. When another one pays in the ticket,
-  // because the primary was changed elsewhere, it closes, but not on a send on its way.
-  const [wallet] = useState(liveWallet)
-  const other = !sameAddress(wallet.address, liveWallet.address) && !bridge.isPending
+  // Closes, but not on a send on its way: who sent it is told here what became of it.
+  const over = gone && !bridge.isPending
   useEffect(() => {
-    if (other) onClose()
-  }, [other, onClose])
+    if (over) onClose()
+  }, [over, onClose])
 
   const stood = useStood(`${fetchedAt}:${bridge.isPending}`)
 
@@ -137,7 +137,7 @@ export function ConfirmBridge({
         onError: (err) => {
           // Declined: the gate has said why, and nothing was sent.
           if (isTouchIdDeclined(err)) return
-          if (errorCode(err) === PRICE_MOVED) {
+          if (errorCode(err) === PRICE_MOVED && !live.current.gone) {
             toast.warning(t('trading.confirm.priceMoved'), { id: 'trd-bridge' })
             refresh()
             return

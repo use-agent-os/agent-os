@@ -21,7 +21,6 @@ import {
   needsRetype,
   PRICE_MOVED,
   quoteCountdown,
-  sameAddress,
   toRaw,
   walletLabel,
 } from './logic'
@@ -48,7 +47,8 @@ const timeFmt = new Intl.DateTimeFormat(undefined, {
 export function ConfirmSwap({
   quote: liveQuote,
   fetchedAt: liveFetchedAt,
-  wallet: liveWallet,
+  wallet,
+  gone,
   tokenIn,
   tokenOut,
   amount,
@@ -62,6 +62,8 @@ export function ConfirmSwap({
   quote: Quote
   fetchedAt: number
   wallet: Wallet
+  /** The ticket has no price for this any more: another wallet pays there, or the vault is locked. */
+  gone: boolean
   tokenIn: Token
   tokenOut: Token
   amount: string
@@ -80,9 +82,9 @@ export function ConfirmSwap({
   // `asked`: the live price of that moment. Nothing is confirmed until the next one is there.
   const [asked, setAsked] = useState<number | null>(null)
   // The one of now, for the engine's refusal: the ticket may have fetched one since the press.
-  const live = useRef(liveFetchedAt)
+  const live = useRef({ fetchedAt: liveFetchedAt, gone })
   useLayoutEffect(() => {
-    live.current = liveFetchedAt
+    live.current = { fetchedAt: liveFetchedAt, gone }
   })
   const [typed, setTyped] = useState('')
   if (asked !== null && liveFetchedAt !== asked) {
@@ -93,25 +95,23 @@ export function ConfirmSwap({
       setTyped('')
   }
   function refresh() {
-    setAsked(live.current)
+    setAsked(live.current.fetchedAt)
     onRefresh()
   }
   const quote = frozen.quote
   const fetchedAt = frozen.fetchedAt
-  const stale = quoteCountdown(fetchedAt, now, quote.expiresAt).expired
+  const swap = useSwap()
+  const stale = !swap.isPending && quoteCountdown(fetchedAt, now, quote.expiresAt).expired
   const retype = needsRetype(quote.valueUsd)
   const retypeOk = !retype || confirmWordMatches(typed)
-  const swap = useSwap()
   const retypeId = useId()
   const impact = impactTone(quote.priceImpactPct)
 
-  // The sheet is about the wallet it was opened for. When another one pays in the ticket,
-  // because the primary was changed elsewhere, it closes, but not on a send on its way.
-  const [wallet] = useState(liveWallet)
-  const other = !sameAddress(wallet.address, liveWallet.address) && !swap.isPending
+  // Closes, but not on a send on its way: who sent it is told here what became of it.
+  const over = gone && !swap.isPending
   useEffect(() => {
-    if (other) onClose()
-  }, [other, onClose])
+    if (over) onClose()
+  }, [over, onClose])
 
   const stood = useStood(`${fetchedAt}:${swap.isPending}`)
 
@@ -157,7 +157,7 @@ export function ConfirmSwap({
         onError: (err) => {
           // Declined: the gate has said why, and nothing was sent.
           if (isTouchIdDeclined(err)) return
-          if (errorCode(err) === PRICE_MOVED) {
+          if (errorCode(err) === PRICE_MOVED && !live.current.gone) {
             // Nothing was sent. The sheet stays open on a fresh price so the
             // person can read the new numbers and decide again.
             toast.warning(t('trading.confirm.priceMoved'), { id: 'trd-swap' })
