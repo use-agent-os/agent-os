@@ -42,7 +42,7 @@ import {
   type LpToken,
   type LpWallet,
 } from './lp'
-import { createPressGuard } from './press'
+import { asAnswer, enableAnew } from './press'
 
 /** The mime the engine publishes a DCA mandate read-out under. */
 export const DCA_ARTIFACT_MIME = 'application/vnd.agentos.dca+json'
@@ -1123,7 +1123,11 @@ function actionsRow(mandate: DcaMandate, compact: boolean): HTMLElement | null {
   row.setAttribute('role', 'group')
   row.setAttribute('aria-label', t('chat.dcaActionsLabel', { name: mandate.name }))
   const buttons = el('div', 'dca-actions__buttons')
-  actions.forEach((action) => buttons.append(actionButton(action, mandate, compact)))
+  actions.forEach((action) => {
+    const button = actionButton(action, mandate, compact)
+    // Buys at once, and its button is back as soon as the answer is.
+    buttons.append(action === 'run' ? asAnswer(button) : button)
+  })
   const error = el('p', 'dca-actions__error')
   error.setAttribute('role', 'alert')
   error.hidden = true
@@ -2129,7 +2133,6 @@ export function createDcaMounter(deps: DcaMounterDeps) {
   const payloads = new Map<HTMLElement, DcaPayload>()
   const refreshing = new Set<HTMLElement>()
   const wired = new WeakSet<HTMLElement>()
-  const press = createPressGuard()
   /** Controls in flight, by mandate id; they outlive a re-render. */
   const busy = new Map<string, DcaAction>()
   /** The last failed control's message, by mandate id, until the next click. */
@@ -2362,9 +2365,10 @@ export function createDcaMounter(deps: DcaMounterDeps) {
         row.removeAttribute('aria-busy')
       }
       row.querySelectorAll<HTMLButtonElement>('button[data-dca-action]').forEach((b) => {
-        b.disabled = Boolean(action) || staleState !== undefined
         if (action && b.dataset.dcaAction === action) b.dataset.dcaPending = 'true'
         else delete b.dataset.dcaPending
+        if (action || staleState !== undefined) b.disabled = true
+        else if (b.disabled) enableAnew(b)
       })
       const line = row.querySelector<HTMLElement>('.dca-actions__error')
       if (line) {
@@ -2455,10 +2459,7 @@ export function createDcaMounter(deps: DcaMounterDeps) {
     const actions = getActions()
     const id = button.dataset.dcaId ?? ''
     const action = button.dataset.dcaAction as DcaAction
-    const counts = press.counts()
     if (!actions || !id || !ACTIONS.has(action) || busy.has(id)) return
-    // Buys at once, and its button is back as soon as the answer is.
-    if (action === 'run' && !counts) return
     if (action === 'stop' && button.dataset.dcaConfirm !== 'true') {
       armStop(button)
       return
@@ -2476,7 +2477,6 @@ export function createDcaMounter(deps: DcaMounterDeps) {
       const next = normalizeDcaPayload(raw)
       if (!next || next.kind !== 'mandate') throw new Error(t('chat.dcaUnreadable'))
       busy.delete(id)
-      press.renewed()
       applyMandate(next.mandate, next)
       paintAll()
       const orderId = action === 'run' ? next.run?.orderId : null
@@ -2487,7 +2487,6 @@ export function createDcaMounter(deps: DcaMounterDeps) {
       diag('dca.action.done', { action, mandateId: id, status: next.mandate.status })
     } catch (error) {
       busy.delete(id)
-      press.renewed()
       errors.set(id, dcaErrorText(error))
       paintAll()
       diag('dca.action.error', { action, error: String(error) })
