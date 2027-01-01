@@ -9,6 +9,8 @@ import { renderRoutes } from '@/test/render-web'
 import { FakeWork, ticket } from '@/test/web-github'
 import { finishAll, letThingsMove, moves, withMotion } from '@/test/web-motion'
 import { NOW, resetShellState, shellRpc } from '@/test/web-shell'
+import { mandate, tradingRpc } from '@/test/web-trading'
+import type { Mandate } from '@/views/trading/types'
 import { webRoutes } from '@/web/app/WebApp'
 import { LONG_TABLE } from './presets'
 
@@ -22,9 +24,7 @@ const jobs = () =>
   shellRpc()
     .handle('cron.list', { jobs: [job] })
     .handle('cron.runs', {
-      runs: [
-        { id: 'r', runId: 'r', status: 'ok', summary: 'All is well' },
-      ],
+      runs: [{ id: 'r', runId: 'r', status: 'ok', summary: 'All is well' }],
     })
     .handle('cron.runOutput', { output: 'All is well' })
 const usage = (count: number) =>
@@ -48,13 +48,22 @@ const github = () => {
   work.tickets = [ticket(7, { stage: 'running' })]
   return work.rpc
 }
+const plans = (...statuses: Mandate['status'][]) =>
+  tradingRpc().handle('trading.dca.list', {
+    mandates: statuses.map((status, i) => mandate({ id: `dca_${i}`, status })),
+  })
+const automations = {
+  path: '/trading',
+  first: () => screen.queryByRole('radio', { name: 'Automations' }),
+  press: '.trd-auto__history > summary',
+}
 
 interface Case {
   path: string
   rpc: () => FakeRpc
   /** What is pressed, after what opens its place. */
   press: string
-  first?: string
+  first?: string | (() => HTMLElement | null)
   before?: () => void
 }
 const waiting = {
@@ -84,6 +93,7 @@ const MOVES: Record<string, Case> = {
       }),
     press: '[data-env-row] button[aria-expanded]',
   },
+  'the history of an automation': { ...automations, rpc: () => plans('active') },
   'a ticket': { path: '/github', rpc: github, press: '.gh-ticket button[aria-expanded]' },
 }
 const STILL: Record<string, Case> = {
@@ -97,6 +107,10 @@ const STILL: Record<string, Case> = {
     rpc: shellRpc,
     press: '.req-panel .set-disclosure > summary',
     before: () => useApprovals.setState({ pending: [waiting] }),
+  },
+  'an automation while another one waits for approval': {
+    ...automations,
+    rpc: () => plans('active', 'awaiting_approval'),
   },
   'a very long table': {
     path: '/usage',
@@ -112,10 +126,10 @@ async function at({ path, rpc, press, first, before }: Case) {
     rpc: rpc(),
   })
   await screen.findByTestId('motion-ready')
-  const find = (selector: string) =>
+  const find = (what: NonNullable<Case['first']>) =>
     waitFor(() => {
-      const found = document.querySelector<HTMLElement>(selector)
-      expect(found, selector).not.toBeNull()
+      const found = typeof what === 'string' ? document.querySelector<HTMLElement>(what) : what()
+      expect(found, `${what}`).not.toBeNull()
       return found!
     })
   if (first) fireEvent.click(await find(first))

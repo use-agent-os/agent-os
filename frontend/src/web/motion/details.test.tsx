@@ -185,6 +185,10 @@ describe('a part that is there only while it is open', () => {
     expect(moves()).toEqual([])
     await then(false, true)
     expect(input()).toBeNull()
+    // The next time it is opened by a press, as any other.
+    await then(false)
+    await then(true)
+    expect(moves()[0]).toBe('height 0px>200px')
   })
 
   it('makes room at the same pace for what it loads', async () => {
