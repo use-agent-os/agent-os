@@ -64,7 +64,8 @@ export function BridgePanel({
   const [chainId, setChainId] = useState<ChainId>(8453)
   const [asset, setAsset] = useState<BridgeAsset>('ETH')
   const [amount, setAmount] = useState('')
-  const [confirm, setConfirm] = useState(false)
+  // The wallet the confirm sheet was opened for.
+  const [confirm, setConfirm] = useState<string | null>(null)
   const now = useNow(1000)
   const toChainId = otherChain(chainId)
 
@@ -152,6 +153,9 @@ export function BridgePanel({
   }
 
   const selectedWalletObj = wallets.find((w) => sameAddress(w.address, wallet)) ?? null
+  // Gone with its price, as another wallet pays now: it does not come back for that one.
+  // While it is there it closes by itself.
+  if (confirm !== null && !fresh && !sameAddress(confirm, wallet)) setConfirm(null)
   const live = ready && fresh !== null
   const eta = fresh ? formatEta(fresh.timeEstimateSeconds) : null
 
@@ -369,7 +373,7 @@ export function BridgePanel({
           style={
             { '--fresh': live && !countdown.expired ? countdown.fraction : 0 } as CSSProperties
           }
-          onClick={() => setConfirm(true)}
+          onClick={() => setConfirm(wallet)}
         >
           {ctaKey ? t(ctaKey) : t('trading.bridge.cta')}
         </button>
@@ -404,9 +408,9 @@ export function BridgePanel({
           refreshing={quote.isFetching}
           quoteError={quoteError}
           onRefresh={() => void quote.refetch()}
-          onClose={() => setConfirm(false)}
+          onClose={() => setConfirm(null)}
           onSent={(orders) => {
-            setConfirm(false)
+            setConfirm(null)
             setAmount('')
             onSent(orders)
           }}

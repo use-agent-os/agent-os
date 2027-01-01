@@ -9,7 +9,7 @@ import { pressClock } from '~/test/press-clock'
 import { ConfirmBridge } from './ConfirmBridge'
 import { ConfirmSwap } from './ConfirmSwap'
 import { ETH, quote, renderDesk, USDC, WALLET } from './test-utils'
-import type { BridgeQuote } from './types'
+import type { BridgeQuote, Wallet } from './types'
 
 const rpcCall = vi.fn<(...args: unknown[]) => Promise<unknown>>()
 vi.mock('@/app/providers', () => ({
@@ -35,6 +35,13 @@ const onRefresh = vi.fn()
 const onClose = vi.fn()
 /** What the ticket behind the sheet has: the last price, and whether it asks for one. */
 let ticket: (next: { out?: string; asking: boolean }) => void = () => {}
+/** Another wallet pays in the ticket: the primary was changed elsewhere. */
+let pays: (wallet: Wallet) => void = () => {}
+const SECOND: Wallet = {
+  ...WALLET,
+  address: '0x3333333333333333333333333333333333333333',
+  label: 'Second',
+}
 
 describe.each(['swap', 'bridge'])('Confirm %s', (kind) => {
   function Ticket({ valueUsd, age }: { valueUsd: number; age: number }) {
@@ -43,6 +50,8 @@ describe.each(['swap', 'bridge'])('Confirm %s', (kind) => {
       at: Date.now() - age,
       asking: false,
     }))
+    const [wallet, setWallet] = useState(WALLET)
+    pays = setWallet
     ticket = (next) =>
       set((was) => ({
         out: next.out ?? was.out,
@@ -52,7 +61,7 @@ describe.each(['swap', 'bridge'])('Confirm %s', (kind) => {
       }))
     const price = quote({ amountOut: out, minOut: out, valueUsd, expiresAt: at + 15_000 })
     const shared = {
-      ...{ fetchedAt: at, wallet: WALLET, tokenIn: ETH, tokenOut: USDC, amount: '0.1' },
+      ...{ fetchedAt: at, wallet, tokenIn: ETH, tokenOut: USDC, amount: '0.1' },
       ...{ refreshing: asking, onRefresh, onClose, onSent: vi.fn() },
     }
     return kind === 'swap' ? (
@@ -166,6 +175,29 @@ describe.each(['swap', 'bridge'])('Confirm %s', (kind) => {
     expect(confirm()).toBeEnabled()
   })
 
+  it('closes when another wallet pays, and sends nothing from that one', async () => {
+    const hand = open()
+    hand.pause()
+    act(() => pays(SECOND))
+    expect(onClose).toHaveBeenCalled()
+    expect(screen.getByRole('alertdialog')).not.toHaveTextContent('Second')
+    fireEvent.click(confirm())
+    await act(async () => {})
+    const [, params] = rpcCall.mock.calls.at(-1) ?? []
+    expect(JSON.stringify(params ?? {})).not.toContain(SECOND.address)
+  })
+
+  it('stays for a send that is on its way, and closes after it', async () => {
+    const hand = open()
+    hand.pause()
+    fireEvent.click(confirm())
+    await waitFor(() => expect(confirm()).toBeDisabled())
+    act(() => pays(SECOND))
+    expect(onClose).not.toHaveBeenCalled()
+    await refused()
+    await waitFor(() => expect(onClose).toHaveBeenCalled())
+  })
+
   it('is not sent again by a press right after it failed', async () => {
     let fail = () => {}
     rpcCall.mockImplementation(() => new Promise((_, no) => (fail = () => no(new Error('no')))))
@@ -245,6 +277,7 @@ describe.each(['swap', 'bridge'])('Confirm %s', (kind) => {
 
   it.each([
     ['199', ''],
+    ['250', 'confirm'],
     ['251', 'confirm'],
   ])('a price of %s after 250 leaves the typed word at "%s"', (out, word) => {
     open({ valueUsd: 2_500 })

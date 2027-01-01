@@ -117,7 +117,8 @@ export function SwapPanel({
   const [amount, setAmount] = useState('')
   const [slippage, setSlippage] = useState<Slippage>('auto')
   const [picker, setPicker] = useState<'in' | 'out' | null>(null)
-  const [confirm, setConfirm] = useState(false)
+  // The wallet the confirm sheet was opened for.
+  const [confirm, setConfirm] = useState<string | null>(null)
   const now = useNow(1000)
 
   // The rail's choice follows into the ticket ("all" means the primary)
@@ -256,6 +257,9 @@ export function SwapPanel({
   }
 
   const selectedWalletObj = wallets.find((w) => sameAddress(w.address, wallet)) ?? null
+  // Gone with its price, as another wallet pays now: it does not come back for that one.
+  // While it is there it closes by itself.
+  if (confirm !== null && !fresh && !sameAddress(confirm, wallet)) setConfirm(null)
 
   const [inRef, inStyle] = useAmountFit<HTMLInputElement>(amount)
   const outText = fresh && ready ? formatAmount(fresh.amountOut) : quote.isFetching ? '…' : '0'
@@ -469,7 +473,7 @@ export function SwapPanel({
               '--fresh': ready && fresh && !countdown.expired ? countdown.fraction : 0,
             } as CSSProperties
           }
-          onClick={() => setConfirm(true)}
+          onClick={() => setConfirm(wallet)}
         >
           {ctaKey ? t(ctaKey) : t('trading.swap.cta')}
         </button>
@@ -536,9 +540,9 @@ export function SwapPanel({
           refreshing={quote.isFetching}
           quoteError={quoteError}
           onRefresh={() => void quote.refetch()}
-          onClose={() => setConfirm(false)}
+          onClose={() => setConfirm(null)}
           onSent={(orders) => {
-            setConfirm(false)
+            setConfirm(null)
             setAmount('')
             onSent(orders)
           }}

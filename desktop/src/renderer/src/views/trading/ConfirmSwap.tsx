@@ -1,5 +1,5 @@
 import { ArrowDown, RefreshCw, TriangleAlert } from 'lucide-react'
-import { useId, useLayoutEffect, useRef, useState } from 'react'
+import { useEffect, useId, useLayoutEffect, useRef, useState } from 'react'
 import { toast } from 'sonner'
 import { answerRow } from '@/lib/answer-press'
 import { Button } from '~/components/ui/button'
@@ -21,6 +21,7 @@ import {
   needsRetype,
   PRICE_MOVED,
   quoteCountdown,
+  sameAddress,
   toRaw,
   walletLabel,
 } from './logic'
@@ -47,7 +48,7 @@ const timeFmt = new Intl.DateTimeFormat(undefined, {
 export function ConfirmSwap({
   quote: liveQuote,
   fetchedAt: liveFetchedAt,
-  wallet,
+  wallet: liveWallet,
   tokenIn,
   tokenOut,
   amount,
@@ -103,6 +104,14 @@ export function ConfirmSwap({
   const swap = useSwap()
   const retypeId = useId()
   const impact = impactTone(quote.priceImpactPct)
+
+  // The sheet is about the wallet it was opened for. When another one pays in the ticket,
+  // because the primary was changed elsewhere, it closes, but not on a send on its way.
+  const [wallet] = useState(liveWallet)
+  const other = !sameAddress(wallet.address, liveWallet.address) && !swap.isPending
+  useEffect(() => {
+    if (other) onClose()
+  }, [other, onClose])
 
   const stood = useStood(`${fetchedAt}:${swap.isPending}`)
 

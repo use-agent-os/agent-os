@@ -266,6 +266,28 @@ describe('BridgePanel', () => {
     expect(amountInput()).toHaveValue('')
   })
 
+  it('closes the confirm sheet when the primary wallet is changed elsewhere', async () => {
+    const second = { ...WALLET, address: '0x3333333333333333333333333333333333333333', label: 'B' }
+    const ticket = (primary: string) => (
+      <BridgePanel
+        wallets={[WALLET, second]}
+        primary={primary}
+        selectedWallet="all"
+        unlocked
+        onSent={vi.fn()}
+      />
+    )
+    const { rerender } = renderDesk(ticket(WALLET.address))
+    fireEvent.change(amountInput(), { target: { value: '0.1' } })
+    await waitFor(() => expect(screen.getByTestId('bridge-review')).not.toBeDisabled())
+    fireEvent.click(screen.getByTestId('bridge-review'))
+    expect(await screen.findByTestId('confirm-send')).toBeInTheDocument()
+    rerender(ticket(second.address))
+    await waitFor(() => expect(screen.queryByTestId('confirm-send')).toBeNull())
+    await waitFor(() => expect(screen.getByTestId('bridge-review')).not.toBeDisabled())
+    expect(screen.queryByRole('alertdialog')).toBeNull()
+  })
+
   it('a large bridge asks for the word before it sends', async () => {
     rpcCall.mockImplementation(async (method: string) => {
       if (method === 'wallet.balances')

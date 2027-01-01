@@ -1,5 +1,5 @@
 import { ArrowDown, RefreshCw, TriangleAlert } from 'lucide-react'
-import { useId, useLayoutEffect, useRef, useState } from 'react'
+import { useEffect, useId, useLayoutEffect, useRef, useState } from 'react'
 import { toast } from 'sonner'
 import { answerRow } from '@/lib/answer-press'
 import { Button } from '~/components/ui/button'
@@ -21,6 +21,7 @@ import {
   needsRetype,
   PRICE_MOVED,
   quoteCountdown,
+  sameAddress,
   walletLabel,
 } from './logic'
 import { Sheet } from './parts'
@@ -41,7 +42,7 @@ const timeFmt = new Intl.DateTimeFormat(undefined, {
 export function ConfirmBridge({
   quote: liveQuote,
   fetchedAt: liveFetchedAt,
-  wallet,
+  wallet: liveWallet,
   tokenIn,
   tokenOut,
   amount,
@@ -92,6 +93,14 @@ export function ConfirmBridge({
   const bridge = useBridge()
   const retypeId = useId()
   const eta = formatEta(quote.timeEstimateSeconds)
+
+  // The sheet is about the wallet it was opened for. When another one pays in the ticket,
+  // because the primary was changed elsewhere, it closes, but not on a send on its way.
+  const [wallet] = useState(liveWallet)
+  const other = !sameAddress(wallet.address, liveWallet.address) && !bridge.isPending
+  useEffect(() => {
+    if (other) onClose()
+  }, [other, onClose])
 
   const stood = useStood(`${fetchedAt}:${bridge.isPending}`)
 
