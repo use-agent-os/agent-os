@@ -12,6 +12,7 @@ import {
 } from '@/web/components/ui/alert-dialog'
 import { Button } from '@/web/components/ui/button'
 import { cn } from '@/lib/utils'
+import { HOLD_MS } from '@/lib/answer-press'
 
 /**
  * A part of what is signed. When it is longer than its place it scrolls, and is a stop
@@ -40,17 +41,57 @@ function Signed({ className, ...props }: ComponentProps<'div'>) {
   )
 }
 
+/**
+ * How long a button may stay disabled and still get the focus back. Most writes are
+ * answered well within it. After that one reads or looks elsewhere on the page without
+ * moving the focus, and it should not turn up under the next key.
+ */
+const WAIT_MS = 2000
+
+/** Ends what the last `giveBack` still does. The next one and each sheet that opens do that. */
+let stop = () => {}
+
 /** Gives the focus back. A button that is disabled while its write ends gets it after that. */
 function giveBack(el: HTMLElement) {
+  stop()
+  if (!el.matches(':disabled')) return focusForNextPress(el)
   const wait = new MutationObserver(() => {
     if (el.matches(':disabled')) return
-    wait.disconnect()
+    stop()
     // Not when it has gone somewhere else in the meantime.
-    if (document.activeElement === document.body) el.focus({ preventScroll: true })
+    if (document.activeElement === document.body) focusForNextPress(el)
   })
-  if (el.matches(':disabled')) wait.observe(el, { attributes: true, attributeFilter: ['disabled'] })
-  else el.focus({ preventScroll: true })
+  wait.observe(el, { attributes: true, attributeFilter: ['disabled'] })
+  const end = setTimeout(() => wait.disconnect(), WAIT_MS)
+  stop = () => {
+    clearTimeout(end)
+    wait.disconnect()
+  }
 }
+
+/**
+ * The press that closed the sheet may still be held, or pressed again: on a button that
+ * has the focus back it would start the write anew. So Enter and Space do nothing until
+ * the hand has paused; a repeat never does, as a system may send the first one late.
+ */
+function focusForNextPress(el: HTMLElement) {
+  el.focus({ preventScroll: true })
+  let last = performance.now()
+  const look = (e: KeyboardEvent) => {
+    if (e.isComposing) return
+    const press = e.key === 'Enter' || e.key === ' '
+    if (!press || (!e.repeat && e.timeStamp - last >= HOLD_MS)) return stop()
+    last = e.timeStamp
+    e.preventDefault()
+    // From the page only: the rule for answers (answer-press.ts) sees it, on the window too.
+    e.stopPropagation()
+  }
+  window.addEventListener('keydown', look, true)
+  stop = () => window.removeEventListener('keydown', look, true)
+}
+
+/** What goes away as a whole, and leaves the focus to what had it before. */
+const PASSING = '[role="dialog"], [role="alertdialog"], [role="menu"]'
 
 /**
  * What this browser's passkey is about to sign, and the tap that asks it.
@@ -63,7 +104,9 @@ function giveBack(el: HTMLElement) {
  * The sheet opens by itself, perhaps under a key on its way. So it takes the focus
  * itself, and none of its buttons does: that key signs nothing and cancels nothing.
  * `focused`: what had the focus outside the sheet, the latest last. It goes back to the
- * last of these that is still there.
+ * latest, or to the one before a dialog that is gone. When a write takes its own button
+ * away it goes nowhere: an older place, such as the field of a chat, would take the next
+ * Enter for its own.
  */
 export function SignRequestSheet(props: { focused?: RefObject<HTMLElement[]> }) {
   const prompt = useSignPrompt((s) => s.prompt)
@@ -75,6 +118,8 @@ function Sheet({ prompt, focused }: { prompt: SignPrompt; focused?: RefObject<HT
   const sheet = useRef<HTMLDivElement>(null)
   const cancel = useRef<HTMLButtonElement>(null)
   const confirm = useRef<HTMLButtonElement>(null)
+  // In the sheet its own rules hold.
+  useLayoutEffect(() => stop(), [])
   // While the passkey is asked Confirm is disabled, and a browser takes the focus off it.
   useLayoutEffect(() => {
     if (phase !== 'ready' && document.activeElement === confirm.current) sheet.current?.focus()
@@ -92,10 +137,13 @@ function Sheet({ prompt, focused }: { prompt: SignPrompt; focused?: RefObject<HT
         className="outline-none"
         onOpenAutoFocus={() => sheet.current?.focus()}
         onCloseAutoFocus={(event) => {
-          const back = focused?.current.filter((el) => el.isConnected).at(-1)
-          if (!back) return
           event.preventDefault()
-          giveBack(back)
+          // The next one may be open already, as this runs a moment after closing.
+          if (useSignPrompt.getState().prompt) return
+          const back = focused?.current
+            .filter((el) => el.isConnected || !el.closest(PASSING))
+            .at(-1)
+          if (back?.isConnected) giveBack(back)
         }}
         onKeyDown={(event) => {
           // Back from the sheet itself is its last button, not the page behind it.
