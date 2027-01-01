@@ -1,9 +1,10 @@
 import '@/test/web'
-import { act, cleanup, render, screen, waitFor } from '@testing-library/react'
+import { act, cleanup, fireEvent, render, screen } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
-import { afterEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { useSignPrompt, type SignPrompt } from '@/lib/sign-prompt'
 import { renderShell, resetShellState } from '@/test/web-shell'
+import { answerRow } from '@/lib/answer-press'
 import { SignRequestSheet } from './SignRequestSheet'
 
 function ask(change: Partial<SignPrompt> = {}) {
@@ -152,11 +153,35 @@ describe('the focus and the keys of the sheet', () => {
     expect(cancel()).toHaveFocus()
   })
 
+  it('has a stop there once its place gets too small', async () => {
+    let change = () => {}
+    vi.stubGlobal(
+      'ResizeObserver',
+      class {
+        constructor(readonly look: () => void) {}
+        observe() {
+          change = this.look
+        }
+        disconnect() {}
+      },
+    )
+    isLong(100)
+    open()
+    const list = screen.getByRole('group', { name: 'The values that get signed' })
+    expect(list).not.toHaveAttribute('tabindex')
+    isLong(900)
+    act(() => change())
+    expect(list).toHaveAttribute('tabindex', '0')
+    vi.unstubAllGlobals()
+  })
+
   it('goes back from itself to its last button, not into the page behind it', async () => {
     const user = userEvent.setup()
     open()
     await user.tab({ shift: true })
     expect(confirm()).toHaveFocus()
+    await user.tab({ shift: true })
+    expect(cancel()).toHaveFocus()
     cleanup()
     open({ phase: 'preparing' })
     await user.tab({ shift: true })
@@ -174,11 +199,20 @@ describe('the focus and the keys of the sheet', () => {
 
   describe('when it closes', () => {
     /** A button of the page with the focus. */
-    const button = (name: string) => {
-      const el = document.body.appendChild(document.createElement('button'))
+    const button = (name: string, place: Element = document.body) => {
+      const el = place.appendChild(document.createElement('button'))
       el.textContent = name
       act(() => el.focus())
       return el
+    }
+    /** As a page does with the button that wrote, and a browser with its focus. */
+    const disable = (el: HTMLButtonElement) => {
+      act(() => el.blur())
+      el.disabled = true
+    }
+    const opens = async () => {
+      act(() => void ask())
+      await screen.findByRole('alertdialog', { name: 'Confirm with your passkey' })
     }
     /** And the sheet has given the focus back, which it does a moment after it is gone. */
     const closes = () =>
@@ -186,51 +220,316 @@ describe('the focus and the keys of the sheet', () => {
         useSignPrompt.setState({ prompt: null })
         await new Promise((next) => setTimeout(next, 10))
       })
-    afterEach(() => document.querySelectorAll('body > button').forEach((el) => el.remove()))
-
-    it('gives the focus back to the button that wrote, once that is enabled again', async () => {
+    const enable = (el: HTMLButtonElement) =>
+      act(async () => {
+        el.disabled = false
+      })
+    beforeEach(async () => {
       resetShellState()
       renderShell()
       await screen.findByRole('main')
-      const save = button('Save')
-      // As a page does while it saves, and a browser with it.
-      save.disabled = true
-      act(() => save.blur())
-      act(() => void ask())
-      await screen.findByRole('alertdialog')
-      await closes()
-      expect(document.body).toHaveFocus()
-      save.disabled = false
-      await waitFor(() => expect(save).toHaveFocus())
+    })
+    afterEach(() => {
+      vi.useRealTimers()
+      document.querySelectorAll('body > button').forEach((el) => el.remove())
     })
 
-    it('gives it back to what had it before a dialog that is gone', async () => {
-      resetShellState()
-      renderShell()
-      await screen.findByRole('main')
-      const remove = button('Remove')
-      const yes = button('Yes, remove it')
-      act(() => void ask())
-      await screen.findByRole('alertdialog')
-      yes.remove()
+    it('gives the focus back to the button that wrote, once that is enabled again', async () => {
+      button('Older')
+      const save = button('Save')
+      disable(save)
+      await opens()
       await closes()
-      await waitFor(() => expect(remove).toHaveFocus())
+      expect(document.body).toHaveFocus()
+      await enable(save)
+      expect(save).toHaveFocus()
+      // Once: a later write of the page is not the sheet's.
+      disable(save)
+      await enable(save)
+      expect(document.body).toHaveFocus()
+    })
+
+    it('gives it back to the latest, not to a button of its own', async () => {
+      button('Older')
+      const save = button('Save')
+      // More places than are kept, in sheet after sheet.
+      for (let i = 0; i < 4; i++) {
+        save.disabled = i < 3
+        await opens()
+        for (const el of [cancel(), confirm()]) act(() => el.focus())
+        await closes()
+      }
+      expect(save).toHaveFocus()
+    })
+
+    it.each(['dialog', 'alertdialog', 'menu'])(
+      'gives it back past a %s that is gone',
+      async (role) => {
+        button('Older')
+        const remove = button('Remove')
+        const dialog = document.body.appendChild(document.createElement('div'))
+        dialog.setAttribute('role', role)
+        button('Yes, remove it', dialog)
+        await opens()
+        dialog.remove()
+        await closes()
+        expect(remove).toHaveFocus()
+      },
+    )
+
+    describe('after a click that gives the button no focus, as in Safari', () => {
+      /** The field had the focus, and the click leaves it on the page. */
+      const page = () => {
+        const save = button('Save')
+        const field = button('Message')
+        act(() => field.blur())
+        return { save, field }
+      }
+
+      it('gives it back to that button', async () => {
+        const { save } = page()
+        fireEvent.click(save.appendChild(document.createElement('span')), { detail: 1 })
+        await opens()
+        await closes()
+        expect(save).toHaveFocus()
+      })
+
+      it('gives it to nothing when that button is gone', async () => {
+        const { save } = page()
+        fireEvent.click(save, { detail: 1 })
+        await opens()
+        save.remove()
+        await closes()
+        expect(document.body).toHaveFocus()
+      })
+
+      it('does not count a click by a script, on no button, or that left the focus in a field', async () => {
+        const { save, field } = page()
+        act(() => field.focus())
+        fireEvent.click(save, { detail: 1 })
+        act(() => field.blur())
+        fireEvent.click(save, { detail: 0 })
+        fireEvent.click(document.body, { detail: 1 })
+        await opens()
+        await closes()
+        expect(field).toHaveFocus()
+      })
+
+      it('counts a button that has the focus too only once', async () => {
+        const remove = button('Remove')
+        const dialog = document.body.appendChild(document.createElement('div'))
+        dialog.setAttribute('role', 'alertdialog')
+        const yes = button('Yes, remove it', dialog)
+        for (let i = 0; i < 9; i++) fireEvent.click(yes, { detail: 1 })
+        await opens()
+        dialog.remove()
+        await closes()
+        expect(remove).toHaveFocus()
+      })
+    })
+
+    it('hears nothing any more when the page is gone', () => {
+      cleanup()
+      const heard = new Set<unknown>()
+      vi.spyOn(document, 'addEventListener').mockImplementation((_, listener) =>
+        heard.add(listener),
+      )
+      vi.spyOn(document, 'removeEventListener').mockImplementation(
+        (_, listener) => void heard.delete(listener),
+      )
+      renderShell()
+      expect(heard.size).toBeGreaterThan(0)
+      cleanup()
+      expect(heard.size).toBe(0)
+    })
+
+    it('gives it to nothing when the button that wrote is gone', async () => {
+      button('Older')
+      const save = button('Save')
+      await opens()
+      save.remove()
+      await closes()
+      expect(document.body).toHaveFocus()
+    })
+
+    it.each([
+      [1900, 'gets it'],
+      [2100, 'does not get it any more'],
+    ])('a button that is enabled after %i ms %s', async (ms) => {
+      const save = button('Save')
+      disable(save)
+      await opens()
+      vi.useFakeTimers()
+      act(() => useSignPrompt.setState({ prompt: null }))
+      // The sheet gives it back in a turn of its own.
+      act(() => void vi.advanceTimersByTime(1))
+      act(() => void vi.advanceTimersByTime(ms))
+      await enable(save)
+      expect(ms < 2000 ? save : document.body).toHaveFocus()
+    })
+
+    it('a later sheet ends the wait of the one before', async () => {
+      const first = button('First')
+      disable(first)
+      await opens()
+      await closes()
+      const second = button('Second')
+      disable(second)
+      await opens()
+      await closes()
+      await enable(first)
+      expect(document.body).toHaveFocus()
+      await enable(second)
+      expect(second).toHaveFocus()
     })
 
     it('leaves it where it went in the meantime', async () => {
-      resetShellState()
-      renderShell()
-      await screen.findByRole('main')
       const save = button('Save')
-      save.disabled = true
-      act(() => save.blur())
-      act(() => void ask())
-      await screen.findByRole('alertdialog')
+      disable(save)
+      await opens()
       await closes()
       const other = button('Other')
-      save.disabled = false
-      await act(async () => {})
+      await enable(save)
       expect(other).toHaveFocus()
+    })
+
+    describe('and the hand that closed it', () => {
+      let now = 0
+      let wrote = 0
+      let heard: string[] = []
+      /** A key goes down after *ms*, and Enter clicks as in a browser. True when it did something. */
+      const key = (ms: number, name = 'Enter', init: KeyboardEventInit = {}) => {
+        now += ms
+        const el = document.activeElement!
+        const went = fireEvent.keyDown(el, { key: name, ...init })
+        if (went && name === 'Enter' && !init.isComposing) fireEvent.click(el)
+        return went
+      }
+      const held = { repeat: true }
+      const writer = () => {
+        const save = button('Save')
+        save.addEventListener('click', () => wrote++)
+        save.addEventListener('keydown', (e) => heard.push(e.key))
+        return save
+      }
+      beforeEach(() => {
+        now = 10_000
+        wrote = 0
+        heard = []
+        vi.spyOn(performance, 'now').mockImplementation(() => now)
+        vi.spyOn(Event.prototype, 'timeStamp', 'get').mockImplementation(() => now)
+      })
+
+      it.each(['Enter', ' '])('%j does nothing there until the hand has paused', async (name) => {
+        writer()
+        await opens()
+        await closes()
+        // One right after it, and each of them counts as one.
+        for (const ms of [60, 150, 300, 499]) expect(key(ms, name)).toBe(false)
+        expect(heard).toEqual([])
+        expect(key(500, name)).toBe(true)
+        // Nothing is left that looks.
+        expect(key(50, name)).toBe(true)
+        expect(heard).toEqual([name, name])
+      })
+
+      it.each([30, 900])(
+        'a held Enter writes nothing, its first repeat after %i ms',
+        async (ms) => {
+          writer()
+          await opens()
+          await closes()
+          key(ms, 'Enter', held)
+          for (let i = 0; i < 40; i++) key(30, 'Enter', held)
+          expect(wrote).toBe(0)
+          key(500)
+          expect(wrote).toBe(1)
+        },
+      )
+
+      it('nor does it when the button is enabled later', async () => {
+        const save = writer()
+        disable(save)
+        await opens()
+        await closes()
+        key(300, 'Enter', held)
+        await enable(save)
+        expect(save).toHaveFocus()
+        key(30, 'Enter', held)
+        key(200)
+        expect(wrote).toBe(0)
+      })
+
+      it('another key ends it, and an Enter that ends a composition is no press', async () => {
+        writer()
+        await opens()
+        await closes()
+        expect(key(100, 'Enter', { isComposing: true })).toBe(true)
+        expect(key(100)).toBe(false)
+        expect(key(450, 'Enter', { isComposing: true })).toBe(true)
+        expect(key(50)).toBe(true)
+        await opens()
+        await closes()
+        expect(key(50, 'a')).toBe(true)
+        expect(key(50)).toBe(true)
+      })
+
+      it('the next sheet hears every key', async () => {
+        writer()
+        await opens()
+        await closes()
+        const prompt = ask()
+        await screen.findByRole('alertdialog')
+        act(() => confirm().focus())
+        key(50)
+        expect(prompt.confirm).toHaveBeenCalledOnce()
+      })
+
+      it('one that closes before the other has given back leaves nothing that looks', async () => {
+        writer()
+        await opens()
+        act(() => useSignPrompt.setState({ prompt: null }))
+        act(() => void ask())
+        await closes()
+        expect(key(60)).toBe(false)
+        expect(key(500)).toBe(true)
+        expect(key(30, 'Enter', held)).toBe(true)
+      })
+
+      it('also one that opens as the other closes', async () => {
+        const save = writer()
+        await opens()
+        const took = vi.spyOn(save, 'focus')
+        act(() => useSignPrompt.setState({ prompt: null }))
+        const prompt = ask()
+        await screen.findByRole('alertdialog')
+        await act(() => new Promise((next) => setTimeout(next, 10)))
+        expect(took).not.toHaveBeenCalled()
+        act(() => confirm().focus())
+        key(50)
+        expect(prompt.confirm).toHaveBeenCalledOnce()
+      })
+
+      it('is a press for the answers to requests too', async () => {
+        writer()
+        await opens()
+        await closes()
+        const row = document.body.appendChild(document.createElement('div'))
+        const allow = vi.fn()
+        const answer = button('Allow once', row)
+        answer.addEventListener('click', allow)
+        act(() => document.querySelector<HTMLElement>('body > button')!.focus())
+        const forget = answerRow(row)
+        key(400)
+        now += 200
+        fireEvent.click(answer, { detail: 1 })
+        expect(allow).not.toHaveBeenCalled()
+        now += 500
+        fireEvent.click(answer)
+        expect(allow).toHaveBeenCalledOnce()
+        forget?.()
+        row.remove()
+      })
     })
   })
 })
