@@ -117,10 +117,9 @@
     gap: 6px;
   }
 
-  /* Pills on a gliding pill, like the composer's chips. */
+  /* Pills, and the mark of the open one. */
   .ws-tabs {
-    --glide-bg: var(--surface-3);
-    --glide-radius: 9999px;
+    --mark: var(--surface-3);
     display: flex;
     flex: 1;
     gap: 4px;
@@ -152,6 +151,10 @@
     border-color: color-mix(in oklab, var(--accent), transparent 60%);
     color: var(--text);
     font-weight: 500;
+  }
+  /* Under the tab's border too. */
+  .ws-tab > .menu-mark {
+    inset: -1px;
   }
   .ws-tab[data-active='true'] svg {
     color: var(--accent);
@@ -930,7 +933,6 @@
     font-family: var(--font-sans, inherit);
   }
   .ws-btabs {
-    --glide-bg: var(--surface-3);
     display: flex;
     flex-shrink: 0;
     gap: 4px;

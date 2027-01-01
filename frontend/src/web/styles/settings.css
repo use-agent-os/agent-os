@@ -19,14 +19,11 @@
     }
   }
 
-  /* The nav: one accent-tinted pill glides between links across groups
-     (.glide-track + useGlide). The lime bar on its leading edge is painted
-     into the pill itself (a 2px layer at the track's start edge, which the
-     pill's rounded clip trims to a bar), so pill and bar move as one piece
-     instead of a bar per link growing and shrinking under the glide. */
+  /* The nav: one accent-tinted mark glides between links across groups. The lime
+     bar on its leading edge is painted into it (a 2px layer, which its round
+     corners trim to a bar), so the two move as one piece. */
   .set-nav {
-    --glide-bg: linear-gradient(to right, var(--accent) 0 2px, transparent 2px), var(--accent-tint);
-    --glide-radius: 8px;
+    --mark: linear-gradient(to right, var(--accent) 0 2px, transparent 2px), var(--accent-tint);
   }
   .set-nav-link {
     position: relative;
@@ -61,11 +58,6 @@
   .set-nav-link[aria-current='page'] svg {
     color: var(--accent);
     opacity: 1;
-  }
-  /* Until useGlide has measured (or without JS) the active link paints its
-     own tint: the links are not direct children of the track. */
-  .set-nav:not([data-glide]) .set-nav-link[aria-current='page'] {
-    background: var(--glide-bg);
   }
 
   /* Search results: a dropdown-like list under the field. */

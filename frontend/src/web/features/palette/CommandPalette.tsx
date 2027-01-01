@@ -1,6 +1,6 @@
-import { Command } from 'cmdk'
+import { Command, useCommandState } from 'cmdk'
 import { CornerDownLeft, FileText, MessageSquare, Search, Settings, Zap } from 'lucide-react'
-import { useLayoutEffect, useRef, useState, type ReactNode } from 'react'
+import { useLayoutEffect, useRef, useState, type ComponentProps, type ReactNode } from 'react'
 import { useLocation, useNavigate } from 'react-router'
 import { toast } from 'sonner'
 import { useRpc } from '@/app/providers'
@@ -13,8 +13,8 @@ import { useConnection } from '@/stores/connection'
 import { useTheme } from '@/stores/theme'
 import { Dialog, DialogContent, DialogTitle } from '@/web/components/ui/dialog'
 import { Kbd } from '@/web/components/ui/kbd'
-import { useGlide } from '@/web/components/ui/use-glide'
 import { ALL_SETTINGS_SECTIONS } from '@/web/features/settings/registry'
+import { Mark, Marks } from '@/web/motion/Mark'
 import { PAGES } from '@/web/shell/pages'
 import { usePhonePage } from '@/web/shell/phone-page'
 import { exportSessionMarkdown } from '@/web/shell/session-actions'
@@ -33,9 +33,9 @@ function errorMessage(error: unknown): string {
   return error instanceof Error ? error.message : String(error)
 }
 
-// The highlighted row's fill is the list's gliding pill (`.palette-track`, a
-// soft accent wash); `.palette-item` adds a short 3:1 accent bar on its
-// leading edge (shell.css), since focus stays in the input.
+// The highlighted row has the list's one mark (a soft accent wash) and a short 3:1
+// accent bar on its leading edge (`.palette-item`, shell.css), since focus stays in
+// the input.
 const itemClass =
   'palette-item target relative flex cursor-default items-center gap-3 rounded-lg px-2 py-1.5 text-ui outline-none select-none data-[disabled=true]:opacity-60'
 const groupClass =
@@ -53,16 +53,38 @@ function EnterHint() {
 }
 
 /**
- * The results list whose highlight glides. Its own component so the glide
- * hook mounts with the dialog content: called in the palette itself, it ran
- * while the dialog was closed (no element) and never measured.
+ * The search and its results with the one mark. While an arrow key is held down the
+ * mark is simply on the selected row: on a glide it would fall behind the selection.
+ * So are its bar and its Enter hint (`data-held`, shell.css).
  */
-function PaletteTrack({ children }: { children: ReactNode }) {
-  const track = useGlide<HTMLDivElement>('[cmdk-item][aria-selected="true"]')
+function PaletteCommand({ children }: { children: ReactNode }) {
+  const [held, setHeld] = useState(false)
   return (
-    <div ref={track} className="palette-track glide-track [--glide-radius:8px]">
+    <Marks pace={held ? 'still' : 'quick'}>
+      <Command
+        label={t('webPalette.title')}
+        loop
+        data-held={held || undefined}
+        onKeyDown={(e) => setHeld(e.repeat)}
+        onKeyUp={() => setHeld(false)}
+      >
+        {children}
+      </Command>
+    </Marks>
+  )
+}
+
+function PaletteItem({
+  value,
+  children,
+  ...props
+}: ComponentProps<typeof Command.Item> & { value: string }) {
+  const selected = useCommandState((state) => state.value === value)
+  return (
+    <Command.Item value={value} className={itemClass} {...props}>
+      {selected ? <Mark radius={8} /> : null}
       {children}
-    </div>
+    </Command.Item>
   )
 }
 
@@ -162,7 +184,7 @@ export function CommandPalette({
         }}
       >
         <DialogTitle className="sr-only">{t('webPalette.title')}</DialogTitle>
-        <Command label={t('webPalette.title')} loop>
+        <PaletteCommand>
           <div className="relative">
             <Search
               className="pointer-events-none absolute top-1/2 left-4 size-[18px] -translate-y-1/2 text-text-muted"
@@ -183,107 +205,99 @@ export function CommandPalette({
               <Search className="size-5" aria-hidden />
               {t('webPalette.empty', { query })}
             </Command.Empty>
-            <PaletteTrack>
-              <Command.Group heading={t('webPalette.groupSessions')} className={groupClass}>
-                {sessions.isError ? (
-                  <div role="alert" className="px-2 py-1.5 text-danger">
-                    {t('webPalette.sessionsFailed')}
-                  </div>
-                ) : sessions.isPending ? (
-                  <div className="px-2 py-1.5 text-text-muted">
-                    {t('webPalette.sessionsLoading')}
-                  </div>
-                ) : (
-                  sessions.rows.slice(0, MAX_SESSIONS).map((row) => (
-                    <Command.Item
-                      key={row.key}
-                      value={`session ${row.key}`}
-                      keywords={[sessionTitle(row), row.key]}
-                      onSelect={() => run(() => navigate(sessionKeyToPath(row.key)))}
-                      className={itemClass}
-                    >
-                      <span aria-hidden className={tileClass}>
-                        <MessageSquare />
-                        {sessionIsRunning(row) ? (
-                          <span className="absolute -top-1 -right-1 flex rounded-full bg-surface-overlay p-0.5 text-accent">
-                            <span data-live className="status-dot motion-status size-1.5" />
-                          </span>
-                        ) : null}
-                      </span>
-                      <span className="truncate">{sessionTitle(row)}</span>
-                      <EnterHint />
-                    </Command.Item>
-                  ))
-                )}
-              </Command.Group>
-
-              <Command.Group heading={t('webPalette.groupPages')} className={groupClass}>
-                {PAGES.map((page) => (
-                  <Command.Item
-                    key={page.id}
-                    value={`page ${page.id}`}
-                    keywords={[t(page.titleKey), t(page.descriptionKey)]}
-                    onSelect={() => run(() => navigate(page.path))}
-                    className={itemClass}
+            <Command.Group heading={t('webPalette.groupSessions')} className={groupClass}>
+              {sessions.isError ? (
+                <div role="alert" className="px-2 py-1.5 text-danger">
+                  {t('webPalette.sessionsFailed')}
+                </div>
+              ) : sessions.isPending ? (
+                <div className="px-2 py-1.5 text-text-muted">{t('webPalette.sessionsLoading')}</div>
+              ) : (
+                sessions.rows.slice(0, MAX_SESSIONS).map((row) => (
+                  <PaletteItem
+                    key={row.key}
+                    value={`session ${row.key}`}
+                    keywords={[sessionTitle(row), row.key]}
+                    onSelect={() => run(() => navigate(sessionKeyToPath(row.key)))}
                   >
                     <span aria-hidden className={tileClass}>
-                      <page.icon />
+                      <MessageSquare />
+                      {sessionIsRunning(row) ? (
+                        <span className="absolute -top-1 -right-1 flex rounded-full bg-surface-overlay p-0.5 text-accent">
+                          <span data-live className="status-dot motion-status size-1.5" />
+                        </span>
+                      ) : null}
                     </span>
-                    <span className="shrink-0">{t(page.titleKey)}</span>
-                    <span className="truncate text-small text-text-muted">
-                      {t(page.descriptionKey)}
-                    </span>
+                    <span className="truncate">{sessionTitle(row)}</span>
                     <EnterHint />
-                  </Command.Item>
-                ))}
-              </Command.Group>
+                  </PaletteItem>
+                ))
+              )}
+            </Command.Group>
 
-              <Command.Group heading={t('webPalette.groupSettings')} className={groupClass}>
-                {ALL_SETTINGS_SECTIONS.map((section) => (
-                  <Command.Item
-                    key={section.id}
-                    value={`settings ${section.id}`}
-                    keywords={[t(section.titleKey), t(section.descriptionKey), ...section.keywords]}
-                    onSelect={() => run(() => navigate(`/settings/${section.id}`))}
-                    className={itemClass}
-                  >
-                    <span aria-hidden className={tileClass}>
-                      <Settings />
+            <Command.Group heading={t('webPalette.groupPages')} className={groupClass}>
+              {PAGES.map((page) => (
+                <PaletteItem
+                  key={page.id}
+                  value={`page ${page.id}`}
+                  keywords={[t(page.titleKey), t(page.descriptionKey)]}
+                  onSelect={() => run(() => navigate(page.path))}
+                >
+                  <span aria-hidden className={tileClass}>
+                    <page.icon />
+                  </span>
+                  <span className="shrink-0">{t(page.titleKey)}</span>
+                  <span className="truncate text-small text-text-muted">
+                    {t(page.descriptionKey)}
+                  </span>
+                  <EnterHint />
+                </PaletteItem>
+              ))}
+            </Command.Group>
+
+            <Command.Group heading={t('webPalette.groupSettings')} className={groupClass}>
+              {ALL_SETTINGS_SECTIONS.map((section) => (
+                <PaletteItem
+                  key={section.id}
+                  value={`settings ${section.id}`}
+                  keywords={[t(section.titleKey), t(section.descriptionKey), ...section.keywords]}
+                  onSelect={() => run(() => navigate(`/settings/${section.id}`))}
+                >
+                  <span aria-hidden className={tileClass}>
+                    <Settings />
+                  </span>
+                  <span className="shrink-0">{t(section.titleKey)}</span>
+                  <span className="truncate text-small text-text-muted">
+                    {t(section.descriptionKey)}
+                  </span>
+                  <EnterHint />
+                </PaletteItem>
+              ))}
+            </Command.Group>
+
+            <Command.Group heading={t('webPalette.groupActions')} className={groupClass}>
+              {actions.map((action) => (
+                <PaletteItem
+                  key={action.id}
+                  value={`action ${action.id}`}
+                  keywords={[t(action.labelKey), ...action.keywords]}
+                  disabled={action.gate.disabled}
+                  onSelect={() => run(action.run)}
+                >
+                  <span aria-hidden className={tileClass}>
+                    {action.id === 'export' ? <FileText /> : <Zap />}
+                  </span>
+                  <span className="shrink-0">{t(action.labelKey)}</span>
+                  {action.gate.reason ? (
+                    <span className="ml-auto truncate text-small text-text-muted">
+                      {action.gate.reason}
                     </span>
-                    <span className="shrink-0">{t(section.titleKey)}</span>
-                    <span className="truncate text-small text-text-muted">
-                      {t(section.descriptionKey)}
-                    </span>
+                  ) : (
                     <EnterHint />
-                  </Command.Item>
-                ))}
-              </Command.Group>
-
-              <Command.Group heading={t('webPalette.groupActions')} className={groupClass}>
-                {actions.map((action) => (
-                  <Command.Item
-                    key={action.id}
-                    value={`action ${action.id}`}
-                    keywords={[t(action.labelKey), ...action.keywords]}
-                    disabled={action.gate.disabled}
-                    onSelect={() => run(action.run)}
-                    className={itemClass}
-                  >
-                    <span aria-hidden className={tileClass}>
-                      {action.id === 'export' ? <FileText /> : <Zap />}
-                    </span>
-                    <span className="shrink-0">{t(action.labelKey)}</span>
-                    {action.gate.reason ? (
-                      <span className="ml-auto truncate text-small text-text-muted">
-                        {action.gate.reason}
-                      </span>
-                    ) : (
-                      <EnterHint />
-                    )}
-                  </Command.Item>
-                ))}
-              </Command.Group>
-            </PaletteTrack>
+                  )}
+                </PaletteItem>
+              ))}
+            </Command.Group>
           </Command.List>
           <div
             aria-hidden
@@ -303,7 +317,7 @@ export function CommandPalette({
               {t('webPalette.hintClose')}
             </span>
           </div>
-        </Command>
+        </PaletteCommand>
       </DialogContent>
     </Dialog>
   )

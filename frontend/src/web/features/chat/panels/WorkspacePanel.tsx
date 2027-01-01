@@ -49,7 +49,7 @@ import {
 } from '@/web/components/ui/dropdown-menu'
 import { ErrorState, Skeleton } from '@/web/components/ui/states'
 import { SimpleTooltip, Tooltip, TooltipContent, TooltipTrigger } from '@/web/components/ui/tooltip'
-import { useGlide } from '@/web/components/ui/use-glide'
+import { Mark, Marks } from '@/web/motion/Mark'
 import '@/web/styles/chat-thread.css'
 import '@/web/styles/workspace-panel.css'
 import {
@@ -295,7 +295,6 @@ function TabStrip({ announce }: { announce(message: string): void }) {
   const setActive = usePanels((s) => s.setActive)
   const closeTab = usePanels((s) => s.closeTab)
   const moveTab = usePanels((s) => s.moveTab)
-  const glide = useGlide<HTMLDivElement>('.ws-tab[data-active="true"]')
   const [dragging, setDragging] = useState<string | null>(null)
   const [drop, setDrop] = useState<DropTarget | null>(null)
   const describedBy = useId()
@@ -389,75 +388,77 @@ function TabStrip({ announce }: { announce(message: string): void }) {
   }
 
   return (
-    <div
-      ref={glide}
-      role="tablist"
-      aria-label={t('webPanel.tablist')}
-      aria-describedby={describedBy}
-      className="ws-tabs glide-track"
-    >
-      {tabs.map((tab, index) => {
-        const { icon: Icon } = tabMeta(tab.kind)
-        const active = tab.id === activeId
-        const title = tabTitle(tab)
-        return (
-          <div
-            key={tab.id}
-            data-active={active}
-            data-dragging={dragging === tab.id || undefined}
-            data-drop={drop?.id === tab.id ? (drop.after ? 'after' : 'before') : undefined}
-            draggable
-            onDragStart={(e) => onDragStart(e, tab)}
-            onDragOver={(e) => onDragOver(e, tab)}
-            onDrop={onDrop}
-            onDragEnd={() => {
-              setDragging(null)
-              setDrop(null)
-            }}
-            onAuxClick={(e) => {
-              // Middle-click closes a tab, as in a browser.
-              if (e.button === 1) closeTab(tab.id)
-            }}
-            className="ws-tab"
-          >
-            <button
-              type="button"
-              role="tab"
-              id={domId('ws-tab', tab.id)}
-              aria-selected={active}
-              aria-label={title}
-              aria-controls={domId('ws-tabpanel', tab.id)}
-              aria-keyshortcuts="Delete Control+Shift+ArrowLeft Control+Shift+ArrowRight"
-              tabIndex={active ? 0 : -1}
-              title={title}
-              onClick={() => setActive(tab.id)}
-              onKeyDown={(e) => onTabKeyDown(e, tab, index)}
-              className="ws-tab-button target"
-            >
-              <Icon aria-hidden />
-              <span className="truncate">{title}</span>
-            </button>
-            {/* Pointer only: a tablist may hold nothing but tabs, so the
-                keyboard closes a tab with Delete (announced on the tab). */}
-            <span
-              aria-hidden
-              title={t('webPanel.closeTab', { title })}
-              onClick={() => {
-                closeTab(tab.id)
-                const after = usePanels.getState()
-                focusTab(after.activeId ?? undefined)
+    <Marks>
+      <div
+        role="tablist"
+        aria-label={t('webPanel.tablist')}
+        aria-describedby={describedBy}
+        className="ws-tabs"
+      >
+        {tabs.map((tab, index) => {
+          const { icon: Icon } = tabMeta(tab.kind)
+          const active = tab.id === activeId
+          const title = tabTitle(tab)
+          return (
+            <div
+              key={tab.id}
+              data-active={active}
+              data-dragging={dragging === tab.id || undefined}
+              data-drop={drop?.id === tab.id ? (drop.after ? 'after' : 'before') : undefined}
+              draggable
+              onDragStart={(e) => onDragStart(e, tab)}
+              onDragOver={(e) => onDragOver(e, tab)}
+              onDrop={onDrop}
+              onDragEnd={() => {
+                setDragging(null)
+                setDrop(null)
               }}
-              className="ws-tab-close"
+              onAuxClick={(e) => {
+                // Middle-click closes a tab, as in a browser.
+                if (e.button === 1) closeTab(tab.id)
+              }}
+              className="ws-tab"
             >
-              <X />
-            </span>
-          </div>
-        )
-      })}
-      <span id={describedBy} hidden>
-        {t('webPanel.tabKeys')}
-      </span>
-    </div>
+              {active ? <Mark radius={9999} /> : null}
+              <button
+                type="button"
+                role="tab"
+                id={domId('ws-tab', tab.id)}
+                aria-selected={active}
+                aria-label={title}
+                aria-controls={domId('ws-tabpanel', tab.id)}
+                aria-keyshortcuts="Delete Control+Shift+ArrowLeft Control+Shift+ArrowRight"
+                tabIndex={active ? 0 : -1}
+                title={title}
+                onClick={() => setActive(tab.id)}
+                onKeyDown={(e) => onTabKeyDown(e, tab, index)}
+                className="ws-tab-button target"
+              >
+                <Icon aria-hidden />
+                <span className="truncate">{title}</span>
+              </button>
+              {/* Pointer only: a tablist may hold nothing but tabs, so the
+                keyboard closes a tab with Delete (announced on the tab). */}
+              <span
+                aria-hidden
+                title={t('webPanel.closeTab', { title })}
+                onClick={() => {
+                  closeTab(tab.id)
+                  const after = usePanels.getState()
+                  focusTab(after.activeId ?? undefined)
+                }}
+                className="ws-tab-close"
+              >
+                <X />
+              </span>
+            </div>
+          )
+        })}
+        <span id={describedBy} hidden>
+          {t('webPanel.tabKeys')}
+        </span>
+      </div>
+    </Marks>
   )
 }
 
