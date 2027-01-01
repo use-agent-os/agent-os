@@ -6,6 +6,7 @@ import { DEFAULT_SETTINGS, type TouchIdMode } from '@shared/settings'
 import { resetBiometricGateForTests, useTouchIdPrompt } from '~/lib/biometric-gate'
 import { useSettings } from '~/stores/settings'
 import { useOrderDecision } from '~/stores/trading'
+import { pressClock } from '~/test/press-clock'
 import { bridgeOrder, order, renderDesk, USDC, WALLET } from '../test-utils'
 import type { Order } from '../types'
 import { ApprovalCard } from './ApprovalCard'
@@ -94,6 +95,7 @@ describe('ApprovalCard', () => {
   it('arms a high-risk approve and executes on the second click within the window', () => {
     vi.useFakeTimers()
     const onApprove = vi.fn()
+    const hand = pressClock()
     renderDesk(
       <ApprovalCard
         order={order({ valueUsd: 900 })}
@@ -106,6 +108,7 @@ describe('ApprovalCard', () => {
     )
     expect(screen.getByTestId('risk-high')).toBeInTheDocument()
     const approve = screen.getByTestId('card-approve')
+    hand.pause()
     fireEvent.click(approve)
     expect(onApprove).not.toHaveBeenCalled()
     expect(approve).toHaveTextContent('Click again to approve and execute')
@@ -113,7 +116,9 @@ describe('ApprovalCard', () => {
       vi.advanceTimersByTime(4100)
     })
     expect(approve).toHaveTextContent('Approve')
+    hand.pause()
     fireEvent.click(approve)
+    hand.pause()
     fireEvent.click(approve)
     expect(onApprove).toHaveBeenCalledTimes(1)
     vi.useRealTimers()
@@ -457,6 +462,7 @@ describe('ApprovalCard for sends, batches and revokes', () => {
       send({ orderId: 'a', batchId: 'bat_1', amountIn: '0.1', valueUsd: 250 }),
       send({ orderId: 'b', batchId: 'bat_1', amountIn: '0.15', valueUsd: 375, recipient: B }),
     ]
+    const hand = pressClock()
     renderDesk(
       <ApprovalsRegion
         pending={legs}
@@ -482,7 +488,9 @@ describe('ApprovalCard for sends, batches and revokes', () => {
     // 625 USD is over the high-risk line: the batch total decides, not a leg.
     expect(screen.getByTestId('risk-high')).toBeInTheDocument()
     const approve = screen.getByTestId('card-approve')
+    hand.pause()
     fireEvent.click(approve)
+    hand.pause()
     fireEvent.click(approve)
     expect(onApprove).toHaveBeenCalledTimes(1)
     expect(onApprove.mock.calls[0]![0]).toMatchObject({ orderId: 'a' })
@@ -856,6 +864,7 @@ describe('ApprovalCard · Touch ID', () => {
           settle = resolve
         }),
     )
+    const hand = pressClock()
     renderDesk(
       <ApprovalCard
         order={order({ valueUsd: 50 })}
@@ -867,11 +876,15 @@ describe('ApprovalCard · Touch ID', () => {
       />,
     )
     const approve = screen.getByTestId('card-approve')
+    hand.pause()
     fireEvent.click(approve)
+    hand.pause()
     fireEvent.click(approve)
+    hand.pause()
     fireEvent.click(approve)
     expect(onApprove).toHaveBeenCalledTimes(1)
     await act(async () => settle())
+    hand.pause()
     fireEvent.click(approve)
     expect(onApprove).toHaveBeenCalledTimes(2)
   })
@@ -885,16 +898,20 @@ describe('ApprovalCard · Touch ID', () => {
           answer = resolve
         }),
     )
+    const hand = pressClock()
     renderDesk(<GatedCard o={order({ amountIn: '0.4', valueUsd: 900 })} />)
     const approve = screen.getByTestId('card-approve')
+    hand.pause()
     fireEvent.click(approve)
     expect(authenticate).not.toHaveBeenCalled()
     expect(approve).toHaveTextContent('Click again to approve and execute')
+    hand.pause()
     fireEvent.click(approve)
     await waitFor(() => expect(approve).toHaveTextContent('Touch ID…'))
     expect(authenticate).toHaveBeenCalledWith('approve 0.4 ETH → USDC on Base')
     expect(approve).toBeDisabled()
     // The sheet is up: another click is nothing.
+    hand.pause()
     fireEvent.click(approve)
     expect(authenticate).toHaveBeenCalledTimes(1)
 
@@ -906,7 +923,9 @@ describe('ApprovalCard · Touch ID', () => {
 
     // Try again and pass: the decision goes out exactly once.
     authenticate.mockResolvedValue({ ok: true })
+    hand.pause()
     fireEvent.click(approve)
+    hand.pause()
     fireEvent.click(approve)
     await waitFor(() =>
       expect(rpcCall).toHaveBeenCalledWith('trading.orders.approve', { orderId: 'o1' }),
@@ -917,7 +936,9 @@ describe('ApprovalCard · Touch ID', () => {
 
   it('High-risk: a low-risk approval goes out on one click with no prompt', async () => {
     setTouchId('high')
+    const hand = pressClock()
     renderDesk(<GatedCard o={order({ valueUsd: 50 })} />)
+    hand.pause()
     fireEvent.click(screen.getByTestId('card-approve'))
     await waitFor(() =>
       expect(rpcCall).toHaveBeenCalledWith('trading.orders.approve', { orderId: 'o1' }),
@@ -928,8 +949,10 @@ describe('ApprovalCard · Touch ID', () => {
   it('Every approval: a low-risk one prompts too, and a failed prompt sends nothing', async () => {
     setTouchId('all')
     authenticate.mockResolvedValue({ ok: false, reason: 'failed' })
+    const hand = pressClock()
     renderDesk(<GatedCard o={order({ valueUsd: 50 })} />)
     const approve = screen.getByTestId('card-approve')
+    hand.pause()
     fireEvent.click(approve)
     await waitFor(() => expect(authenticate).toHaveBeenCalledTimes(1))
     await waitFor(() => expect(approve).not.toBeDisabled())

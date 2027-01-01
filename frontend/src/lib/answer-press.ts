@@ -53,6 +53,8 @@ let press: { on: Element; by: 'pointer' | 'key'; counts: boolean } | null = null
 let meant: Element | null = null
 /** During a Tab or a press that counted: the focus that moves now is moved by the hand. */
 let byHand = false
+/** The last Enter or Space, when the hand had paused before it. */
+let afterPause: KeyboardEvent | null = null
 
 function look(el: HTMLElement): void {
   const box = el.getBoundingClientRect()
@@ -156,6 +158,8 @@ function onKeyDown(e: KeyboardEvent): void {
   }
   // Space answers when it is let go, so keeping it down is still the one press.
   if (e.repeat && e.key === ' ' && press && press.on === on) return
+  // Before this press is noted as the last one: who asks for it comes later (`shortcutAnswers`).
+  afterPause = !e.repeat && paused(e.timeStamp) ? e : null
   const ready = on !== null && !e.repeat && counts(on, e.timeStamp)
   press = on && { on, by: 'key', counts: ready && meant === on }
   if (ready) meant = on
@@ -226,6 +230,7 @@ function keep(set: Set<HTMLElement>, el: HTMLElement | null) {
     last = -Infinity
     press = null
     meant = null
+    afterPause = null
   }
 }
 
@@ -238,6 +243,18 @@ export const answerField = (el: HTMLElement | null) => keep(fields, el)
 /** Whether this key in an `answerField` answers: an Enter that counts. */
 export function enterAnswers(e: { key: string; currentTarget: Element }): boolean {
   return e.key === 'Enter' && press?.on === e.currentTarget && press.counts
+}
+
+/**
+ * Whether a shortcut with Enter may give *answer*, with the focus elsewhere: the first two
+ * conditions of the rule, of which the third is about the focus. Asked with the event of
+ * its `keydown`, in a listener below the window. However it is answered, the shortcut was
+ * a press: nothing takes another one until the hand has paused.
+ */
+export function shortcutAnswers(e: KeyboardEvent, answer: Element): boolean {
+  // It is used up: no click comes of it, should the focus have been on an answer.
+  press = null
+  return e === afterPause && stands(answer, e.timeStamp)
 }
 
 /** Whether every answer there is takes a press now. */

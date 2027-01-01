@@ -10,7 +10,7 @@ import { KeyboardShortcutProvider } from '@/components/KeyboardShortcuts'
 import type { Bootstrap } from '@/lib/bootstrap'
 import { TooltipProvider } from '@/web/components/ui/tooltip'
 import { ShortcutOverviewHost } from '@/web/features/palette/overview-host'
-import { answersReady } from '@/web/shell/answer-press'
+import { answersReady } from '@/lib/answer-press'
 import { FakeRpc } from './fake-rpc'
 
 export const TEST_BOOTSTRAP: Bootstrap = {
@@ -58,7 +58,7 @@ export function WebTestProviders({
   )
 }
 
-/** Wait until a request's answers take a press again (shell/answer-press.ts). */
+/** Wait until a request's answers take a press again (lib/answer-press.ts). */
 export const answersFree = () => vi.waitFor(() => expect(answersReady()).toBe(true))
 
 export function renderRoutes(routes: RouteObject[], options: WebRenderOptions = {}) {
