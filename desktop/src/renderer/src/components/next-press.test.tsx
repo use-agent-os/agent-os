@@ -80,19 +80,32 @@ interface Case {
 const requests: Approval[] = ['one', 'two'].map((id) => ({
   ...{ id, namespace: 'exec', toolName: 'bash', command: `make ${id}`, sessionKey: id },
 }))
-const answering = () => {
-  useApprovals.setState({ pending: requests, count: 2 })
+/** Pages that an agent asks to open: answered with "Continue". */
+const questions: Approval[] = ['one', 'two'].map((id) => ({
+  ...{ id, namespace: 'acp_elicitation', sessionKey: id },
+  params: { mode: 'url', agent: 'codex', message: `Open ${id}`, url: `https://example.org/${id}` },
+}))
+/** Answered elsewhere, or the answer is through. */
+const gone = (id: string) =>
+  useApprovals.setState((s) => ({ pending: s.pending.filter((one) => one.id !== id) }))
+const answering = (pending = requests) => {
+  useApprovals.setState({ pending, count: pending.length })
   vi.spyOn(approvalMonitor, 'resolve').mockImplementation(async ({ id }) => {
     grant(id)
-    useApprovals.setState((s) => ({ pending: s.pending.filter((one) => one.id !== id) }))
+    gone(id)
     return null
   })
 }
 
 const CASES: Record<string, Case> = {
-  'the approval dialog': { button: 'Allow Once', before: answering, ui: <ApprovalDialog /> },
+  'the approval dialog': {
+    ...{ button: 'Allow Once', before: () => answering(), ui: <ApprovalDialog /> },
+  },
   'the approval dialog, for good': {
-    ...{ button: 'Always Allow', before: answering, ui: <ApprovalDialog /> },
+    ...{ button: 'Always Allow', before: () => answering(), ui: <ApprovalDialog /> },
+  },
+  "an agent's question": {
+    ...{ button: 'Continue', before: () => answering(questions), ui: <ApprovalDialog /> },
   },
   'the attention panel': {
     button: 'Approve once',
@@ -417,6 +430,124 @@ describe('⌘↵ on the trading desk', () => {
     hand.pause()
     on('mandate-card')
     expect(granted).toEqual(['the order', 'the buy'])
+  })
+})
+
+describe('the approval dialog, which stays for the next request', () => {
+  it.each([
+    [550, 600],
+    [550, 700],
+    [550, 900],
+    [900, 950],
+    [900, 1100],
+    [900, 1300],
+  ])('an answer that takes %i ms, and a click after %i ms', async (takes, gap) => {
+    answering()
+    let arrive = () => {}
+    vi.mocked(approvalMonitor.resolve).mockImplementation(({ id }) => {
+      grant(id)
+      return new Promise((resolve) => {
+        arrive = () => {
+          gone(id)
+          resolve(null)
+        }
+      })
+    })
+    const hand = pressClock()
+    show(<ApprovalDialog />)
+    hand.pause()
+    fireEvent.click(first('Allow Once'))
+    hand.pass(takes)
+    await act(async () => arrive())
+    expect(screen.getByText('make two')).toBeInTheDocument()
+    hand.pass(gap - takes)
+    fireEvent.click(first('Allow Once'))
+    expect(granted).toEqual(['one'])
+    hand.pause()
+    fireEvent.click(first('Allow Once'))
+    expect(granted).toEqual(['one', 'two'])
+  })
+
+  it.each([60, 300])('a click %i ms after the request was answered elsewhere', (gap) => {
+    answering()
+    const hand = pressClock()
+    show(<ApprovalDialog />)
+    hand.pause()
+    act(() => gone('one'))
+    hand.pass(gap)
+    fireEvent.click(first('Allow Once'))
+    expect(granted).toEqual([])
+    hand.pause()
+    fireEvent.click(first('Allow Once'))
+    expect(granted).toEqual(['two'])
+  })
+
+  it.each(['Allow Once', 'Always Allow'])(
+    '%s keeps the focus, but not for one Return',
+    async (name) => {
+      answering()
+      const hand = pressClock()
+      show(<ApprovalDialog />)
+      const user = userEvent.setup()
+      hand.pause()
+      while (document.activeElement !== first(name)) await user.tab()
+      act(() => gone('one'))
+      expect(screen.getByText('make two')).toBeInTheDocument()
+      expect(first(name)).toHaveFocus()
+      hand.pause()
+      // The hand did not bring it to this request.
+      await user.keyboard('{Enter}')
+      expect(granted).toEqual([])
+      hand.pause()
+      await user.keyboard('{Enter}')
+      expect(granted).toEqual(['two'])
+    },
+  )
+
+  it('Deny has the focus when it opens, and the first Return denies at once', async () => {
+    answering()
+    pressClock()
+    show(<ApprovalDialog />)
+    expect(first('Deny')).toHaveFocus()
+    await userEvent.setup().keyboard('{Enter}')
+    expect(approvalMonitor.resolve).toHaveBeenCalledWith(requests[0], 'deny')
+  })
+})
+
+describe('a setup request', () => {
+  const proposal = (extra: Parameters<typeof makeProposal>[0]) =>
+    makeProposal({ id: 'one', expiresAt: Date.now() + 600_000, ...extra })
+  const asked = () => rpc.call.mock.calls.map(([method]) => method as string)
+  beforeEach(() =>
+    noteOperatorHello({ auth: { operator: { proved: true, via: null, presented: false } } }),
+  )
+
+  it.each(GAPS)('is not denied by the second click, %i ms after the first', async (gap) => {
+    const hand = pressClock()
+    show(<SetupProposalCard proposal={proposal({})} />)
+    hand.pause()
+    fireEvent.click(first('Deny'))
+    hand.pass(gap)
+    fireEvent.click(first('Deny request'))
+    expect(asked()).not.toContain('setup.proposals.deny')
+    hand.pause()
+    fireEvent.click(first('Deny request'))
+    await waitFor(() => expect(asked()).toContain('setup.proposals.deny'))
+  })
+
+  it('is not undone by a press that comes before the card has stood there', async () => {
+    const hand = pressClock()
+    const applied = proposal({
+      ...{ status: 'applied', kind: 'proposal', result: { warnings: [], restartRequired: false } },
+      decidedBy: { kind: 'operator', connId: 'auto:desktop', surface: 'auto', origin: 'desktop' },
+    })
+    show(<SetupProposalCard proposal={applied} />)
+    hand.pass(200)
+    fireEvent.click(first('Undo'))
+    expect(asked()).not.toContain('setup.proposals.revert')
+    hand.pause()
+    fireEvent.click(first('Undo'))
+    await waitFor(() => expect(asked()).toContain('setup.proposals.revert'))
   })
 })
 

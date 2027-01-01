@@ -1,6 +1,6 @@
 import './approval-dialog.css'
 import { HelpCircle, ShieldAlert } from 'lucide-react'
-import { useId, useState } from 'react'
+import { useCallback, useId, useRef, useState, type ReactNode } from 'react'
 import { ModalShell } from '@/components/ModalShell'
 import {
   gateWarningOf,
@@ -130,11 +130,11 @@ export function ApprovalDialog() {
         </div>
         {/* Laid out reversed like the approval's row: the answer on the right. */}
         <div className="approval-dialog__buttons">
-          <div ref={answerRow} className="contents">
+          <Answers request={item.id}>
             <Button variant="primary" disabled={busy || !ready} onClick={() => void answer(true)}>
               {ask.kind === 'url' ? t('approval.question.continue') : t('approval.question.send')}
             </Button>
-          </div>
+          </Answers>
           <Button
             disabled={busy}
             title={t('approval.question.decline.title')}
@@ -232,7 +232,7 @@ export function ApprovalDialog() {
         </Button>
         {/* The next request comes to the same place (lib/answer-press.ts). Deny has the
             focus by itself, for a Return at once, so it stands outside. */}
-        <div ref={answerRow} className="contents">
+        <Answers request={item.id}>
           <Button
             disabled={busy}
             title={t('approval.once.title')}
@@ -261,7 +261,7 @@ export function ApprovalDialog() {
               {t('approval.bypass')}
             </Button>
           ) : null}
-        </div>
+        </Answers>
         {item.namespace !== 'plugin' && !reasonOpen ? (
           <Button
             variant="ghost"
@@ -299,4 +299,32 @@ function targetPaths(item: Approval): string[] {
   const raw = args?.outside_paths
   if (!Array.isArray(raw)) return []
   return raw.filter((p): p is string => typeof p === 'string' && p.length > 0)
+}
+
+/**
+ * The answers that grant something, new for each request. The dialog stays when the next
+ * one comes; kept as they are, they would have stood in their place all the time, and the
+ * rule (lib/answer-press.ts) would take a press on a request that has just appeared. One
+ * that has the focus when its request goes hands it on to the same answer to the next.
+ */
+function Answers({ request, children }: { request: string; children: ReactNode }) {
+  const focusedRef = useRef<string | null>(null)
+  const ref = useCallback((row: HTMLDivElement) => {
+    const answers = [...row.querySelectorAll('button')]
+    const forget = answerRow(row)
+    if (focusedRef.current !== null) {
+      ;(answers.find((one) => one.textContent === focusedRef.current) ?? answers[0])?.focus()
+    }
+    // Runs before they leave the document.
+    return () => {
+      forget?.()
+      const focused = row.contains(document.activeElement) ? document.activeElement : null
+      focusedRef.current = focused?.textContent ?? null
+    }
+  }, [])
+  return (
+    <div key={request} ref={ref} className="contents">
+      {children}
+    </div>
+  )
 }
