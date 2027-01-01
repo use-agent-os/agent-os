@@ -168,7 +168,7 @@ export function Row({
     <Tag
       {...props}
       ref={own}
-      data-far={near === false || undefined}
+      data-far={(from && near === false) || undefined}
       inert={leaving}
       variants={box}
       initial={still ? false : from}
