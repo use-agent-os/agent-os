@@ -2,22 +2,18 @@ import { cva, type VariantProps } from 'class-variance-authority'
 import * as React from 'react'
 import { cn } from '@/lib/utils'
 
-// Text fields and the styled native <select>. The inset fill, inner shadow,
-// hover step and ring-plus-glow focus come from base.css (it keys on
-// `border-border-control`), so hand-rolled fields that use the same class
-// string look identical. `aria-invalid` turns the boundary red.
+// Text fields and the styled native <select>. The ground, the round corners and every
+// state come from `.field` in base.css, so a field drawn by hand with the same class
+// looks identical.
 
 export const fieldVariants = cva(
-  [
-    'w-full min-w-0 rounded-control border border-border-control bg-surface-inset text-ui text-text',
-    'aria-[invalid=true]:border-danger touch:text-base',
-  ].join(' '),
+  ['field w-full min-w-0 text-ui text-text', 'touch:text-base'].join(' '),
   {
     variants: {
       size: {
-        sm: 'h-8 px-2.5',
-        md: 'h-9 px-3 touch:h-11',
-        lg: 'h-10 px-3 touch:h-11',
+        sm: 'h-8 px-3.5',
+        md: 'h-9 px-4 touch:h-11',
+        lg: 'h-10 px-4 touch:h-11',
       },
     },
     defaultVariants: { size: 'md' },
@@ -38,7 +34,7 @@ export function Input({ className, size, icon, wrapperClassName, ...props }: Inp
   const input = (
     <input
       data-slot="input"
-      className={cn(fieldVariants({ size }), icon ? 'pl-8' : null, className)}
+      className={cn(fieldVariants({ size }), icon ? 'pl-9.5' : null, className)}
       {...props}
     />
   )
@@ -47,7 +43,7 @@ export function Input({ className, size, icon, wrapperClassName, ...props }: Inp
     <span className={cn('relative block min-w-0', wrapperClassName)}>
       <span
         aria-hidden
-        className="pointer-events-none absolute top-1/2 left-2.5 -translate-y-1/2 text-text-muted [&_svg]:size-4"
+        className="pointer-events-none absolute top-1/2 left-3.5 -translate-y-1/2 text-text-muted [&_svg]:size-4"
       >
         {icon}
       </span>
@@ -62,7 +58,7 @@ export function Textarea({ className, ...props }: React.ComponentProps<'textarea
       data-slot="textarea"
       className={cn(
         fieldVariants({ size: null }),
-        'min-h-20 px-3 py-2 leading-normal [resize:vertical]',
+        'min-h-20 px-4 py-2 leading-normal [resize:vertical]',
         className,
       )}
       {...props}

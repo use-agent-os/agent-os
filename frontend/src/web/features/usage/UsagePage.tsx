@@ -245,7 +245,7 @@ function SourceBadge({ badge }: { badge: CostSourceBadge }) {
 function ModelBreakdown({ row }: { row: UsageRow }) {
   const data = sessionExpandRows(row)
   return (
-    <div className="flex flex-col gap-2 border-t border-border bg-surface-inset px-4 py-3 shadow-inset">
+    <div className="flex flex-col gap-2 border-t border-border bg-well px-4 py-3">
       <p className="text-small text-text-muted">
         {tPlural('webPagesOverview.usageBreakdownModels', data.count, {
           tokens: formatNumber(data.totalTokens),
@@ -284,7 +284,7 @@ function ModelBreakdown({ row }: { row: UsageRow }) {
 
 // Cells carry data-col (the layout hooks in page-usage.css) and, for the
 // narrow card layout, data-label (the column name shown above the value).
-const CELL = 'px-2 py-2.5 first:pl-4 last:pr-4'
+const CELL = 'px-2 py-2.5 first:pl-box last:pr-box'
 
 const COL_ID: Record<Column['key'], string> = {
   session: 'session',
@@ -346,7 +346,7 @@ function SessionsTable({ rows }: { rows: UsageRow[] }) {
                       col.sortable && active ? (sortAsc ? 'ascending' : 'descending') : undefined
                     }
                     className={cn(
-                      'px-2 py-2 font-medium whitespace-nowrap first:pl-4 last:pr-4',
+                      'px-2 py-2 font-medium whitespace-nowrap first:pl-box last:pr-box',
                       col.numeric && 'text-right',
                     )}
                   >
@@ -390,8 +390,8 @@ function SessionsTable({ rows }: { rows: UsageRow[] }) {
                 <Fragment key={key || `row-${index}`}>
                   <tr
                     className={cn(
-                      'border-t border-border transition-colors duration-[var(--duration-fast)] first:border-t-0 hover:bg-surface-2',
-                      open && 'bg-surface-2',
+                      'border-t border-border transition-colors duration-[var(--duration-fast)] first:border-t-0 hover:bg-well',
+                      open && 'bg-well',
                     )}
                   >
                     <td className={CELL} {...cellProps('session')}>
@@ -771,7 +771,7 @@ function AgentsTable({ grid }: { grid: AgentGrid }) {
               <tr
                 key={agent.agentId || 'unattributed'}
                 data-agent={agent.agentId}
-                className="border-t border-border transition-colors duration-[var(--duration-fast)] hover:bg-surface-2"
+                className="border-t border-border transition-colors duration-[var(--duration-fast)] hover:bg-well"
               >
                 <th scope="row" className={cn(cell, 'max-w-[14rem] font-normal')}>
                   <span className="flex min-w-0 items-center gap-2">
@@ -1460,7 +1460,7 @@ export function UsagePage() {
         }
       />
 
-      <QuotaCard pollMs={visibleTab ? USAGE_POLL_MS : 0} />
+      <QuotaCard pollMs={visibleTab ? USAGE_POLL_MS : 0} className="box px-box py-5" />
 
       {query.isError ? (
         <ErrorState

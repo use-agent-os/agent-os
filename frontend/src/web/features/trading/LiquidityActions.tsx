@@ -402,7 +402,7 @@ export function LpNewForm({
         <Field id={`${id}-fee`} label={t('webTrading.lpFee')}>
           <select
             id={`${id}-fee`}
-            className="trd-select"
+            className="field trd-select"
             value={fee}
             onChange={(e) => setFee(e.target.value)}
           >
@@ -446,7 +446,7 @@ export function LpNewForm({
         <Field id={`${id}-range`} label={t('webTrading.lpRange')}>
           <select
             id={`${id}-range`}
-            className="trd-select"
+            className="field trd-select"
             value={kind}
             onChange={(e) => setKind(e.target.value as RangeKind)}
           >

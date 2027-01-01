@@ -175,8 +175,8 @@ export function LiquidityView({
       ) : null}
       <Card asChild padding="none" className="trd-table-wrap">
         <section aria-label={t('webTrading.viewLiquidity')}>
-          <CardHeader title={t('webTrading.viewLiquidity')} className="px-4 pt-4" />
-          <p className="trd-note px-4 pb-2">
+          <CardHeader title={t('webTrading.viewLiquidity')} className="px-box pt-5" />
+          <p className="trd-note px-box pb-2">
             {t(canWrite ? 'webTrading.liquidityActionsPaired' : 'webTrading.liquidityActionsNote')}
           </p>
           <table className="trd-table" aria-label={t('webTrading.viewLiquidity')}>

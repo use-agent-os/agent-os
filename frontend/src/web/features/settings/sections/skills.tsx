@@ -144,7 +144,7 @@ function PartnerMark({ partner, className }: { partner: Partner; className?: str
       alt={t('webSetCapabilities.skillsPartnerLogo', { name: partnerCopy(partner).name })}
       width={32}
       height={32}
-      className={cn('size-9 shrink-0 rounded-control object-contain shadow-highlight', className)}
+      className={cn('size-9 shrink-0 rounded-xl object-contain', className)}
     />
   )
 }
@@ -233,7 +233,7 @@ function RowsSkeleton({ rows = 4 }: { rows?: number }) {
   return (
     <LoadingRegion className="set-list">
       {Array.from({ length: rows }, (_, i) => (
-        <div key={i} className="flex items-center gap-3 px-4 py-3">
+        <div key={i} className="flex items-center gap-3 px-box py-3">
           <Skeleton className="size-9 rounded-control" />
           <div className="flex flex-1 flex-col gap-1.5">
             <Skeleton className="h-4 w-40" />
@@ -602,7 +602,7 @@ function InstalledPanel({
         <EmptyState
           icon={<Package />}
           title={installedEmptyMessage(text.trim(), status)}
-          className="set-card border-dashed py-10 shadow-none"
+          className="set-card py-10"
         />
       ) : (
         groups.map((g) => (
@@ -635,7 +635,7 @@ function SkillIcon({ skill }: { skill: RawSkill }) {
   if (isPartner(publisher)) return <PartnerMark partner={publisher} />
   return (
     <span
-      className="grid size-9 shrink-0 place-items-center rounded-control bg-surface-2 text-base shadow-highlight"
+      className="grid size-9 shrink-0 place-items-center rounded-xl bg-soft text-base"
       aria-hidden
     >
       {skill.emoji ? skill.emoji : <Package className="size-4 text-text-muted" />}
@@ -650,7 +650,7 @@ function SkillRow({ skill, onOpen }: { skill: RawSkill; onOpen: () => void }) {
       onClick={onOpen}
       // Named by its visible content (name, status, description): an aria-label
       // that drops the visible text fails WCAG 2.5.3, label in name.
-      className="group target flex w-full items-center gap-3 px-4 py-3 text-left transition-colors duration-[var(--duration-fast)] ease-[var(--ease-out)] hover:bg-surface-2 focus-visible:bg-surface-2"
+      className="group target flex w-full items-center gap-3 px-box py-3 text-left transition-colors duration-[var(--duration-fast)] ease-[var(--ease-out)] hover:bg-well focus-visible:bg-well"
     >
       <SkillIcon skill={skill} />
       <span className="min-w-0 flex-1">
@@ -873,7 +873,7 @@ function SkillDetails({
       {removeBlocked ? (
         <p className="text-small text-text-muted">{t('webSetCapabilities.skillsRemoveBlocked')}</p>
       ) : skill.file_path ? (
-        <p className="rounded-control bg-surface-inset px-3 py-2 font-mono text-small break-all text-text-muted shadow-inset">
+        <p className="well px-3 py-2 font-mono text-small break-all text-text-muted">
           {skill.file_path}
         </p>
       ) : null}
@@ -1101,7 +1101,7 @@ function CatalogPanel({
         <EmptyState
           icon={<SearchX />}
           title={registryEmptyMessage(source, text)}
-          className="set-card border-dashed py-10 shadow-none"
+          className="set-card py-10"
         />
       ) : (
         <ul role="list" aria-label={label} className="set-list">
@@ -1125,7 +1125,7 @@ function PartnerIntro({ partner, count }: { partner: Partner; count?: number }) 
         className="pointer-events-none absolute inset-0 bg-[radial-gradient(50%_100%_at_0%_0%,var(--accent-tint),transparent_70%)]"
       />
       <div className="relative flex items-start gap-3.5">
-        <PartnerMark partner={partner} className="size-11 rounded-card shadow-card" />
+        <PartnerMark partner={partner} className="size-11 rounded-xl" />
         <div className="min-w-0 flex-1">
           <h2 className="set-card-title">{copy.title}</h2>
           <p className="mt-0.5 text-text-muted">{copy.description}</p>
@@ -1162,12 +1162,12 @@ function CatalogRow({
   const category = item.category && item.category !== 'other' ? item.category : ''
 
   return (
-    <div className="flex items-start gap-3 px-4 py-3">
+    <div className="flex items-start gap-3 px-box py-3">
       {isPartner(source) ? (
         <PartnerMark partner={source} />
       ) : (
         <span
-          className="grid size-9 shrink-0 place-items-center rounded-control bg-surface-2 text-base shadow-highlight"
+          className="grid size-9 shrink-0 place-items-center rounded-xl bg-soft text-base"
           aria-hidden
         >
           {item.emoji ? item.emoji : <Package className="size-4 text-text-muted" />}

@@ -28,47 +28,26 @@
     background: color-mix(in oklab, var(--ov-tone) 13%, transparent);
   }
 
-  /* ---- The list: one raised card per group, rows split by hairlines ------ */
+  /* ---- The list: one box per group, rows split by hairlines --------------- */
 
   .ib-list {
     overflow: hidden;
-    border: 1px solid var(--border);
-    border-radius: var(--radius-card);
-    background: var(--surface-1);
-    box-shadow: var(--elevation-card);
   }
   .ib-list > .ib-presence + .ib-presence > * {
     border-top: 1px solid var(--border);
   }
 
-  /* A row: a tone stripe on its leading edge while open. */
+  /* A row: its tone is in the icon, the badge and the dot. */
   .ib-row {
     position: relative;
     transition: background-color var(--duration-base) var(--ease-out);
-  }
-  .ib-row::before {
-    content: '';
-    position: absolute;
-    inset-block: 0;
-    inset-inline-start: 0;
-    width: 2px;
-    pointer-events: none;
-    background: var(--ov-tone);
-    opacity: 0;
-    transition: opacity var(--duration-base) var(--ease-out);
-  }
-  .ib-row[data-open] {
-    background: color-mix(in oklab, var(--surface-2) 45%, transparent);
-  }
-  .ib-row[data-open]::before {
-    opacity: 1;
   }
   .ib-row-head {
     border-radius: 0;
     transition: background-color var(--duration-fast) var(--ease-out);
   }
   .ib-row-head:hover {
-    background: var(--surface-2);
+    background: var(--well);
   }
   .ib-row-head:focus-visible {
     outline-offset: -2px;
@@ -181,9 +160,6 @@
 }
 
 @media (forced-colors: active) {
-  .ib-row::before {
-    display: none;
-  }
   .ib-group-dot,
   .ib-count {
     forced-color-adjust: none;

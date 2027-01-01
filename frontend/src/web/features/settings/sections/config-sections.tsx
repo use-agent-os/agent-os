@@ -69,7 +69,7 @@ function Logins() {
       ) : entries.length === 0 ? (
         <p className="mt-2 text-small text-text-muted">{t('webSetConfig.loginsNone')}</p>
       ) : (
-        <ul className="set-list mt-3 shadow-none">
+        <ul className="set-list mt-3">
           {entries.map(([name, value]) => (
             <li key={name} className="flex items-center justify-between gap-3 px-3.5 py-2.5">
               <span className="font-mono text-small">{name}</span>
@@ -207,7 +207,7 @@ function XaiLogin({ snapshot }: { snapshot: SettingsSnapshot }) {
       .catch((e: unknown) => setError(errorMessage(e)))
   }
   return (
-    <div className="mb-1 flex flex-col gap-2.5 rounded-control bg-surface-2 px-3 py-2.5">
+    <div className="well mb-1 flex flex-col gap-2.5 px-3 py-2.5">
       <p className="text-small text-text-muted" data-testid="x-search-credential">
         {xSearchCredentialText(auth.data ?? {}, snapshot.config ?? {})}
       </p>

@@ -505,7 +505,11 @@ function CodeCard({ proposal }: { proposal: SetupProposal }) {
           {channels.length > 1 ? (
             <label className="sp-code-field">
               <span className="text-small text-text-muted">{t('webSetup.codeChannel')}</span>
-              <select value={channel} onChange={(e) => setChannel(e.target.value)}>
+              <select
+                className="field"
+                value={channel}
+                onChange={(e) => setChannel(e.target.value)}
+              >
                 {channels.map((c) => (
                   <option key={c.channel}>{c.channel}</option>
                 ))}
@@ -515,7 +519,11 @@ function CodeCard({ proposal }: { proposal: SetupProposal }) {
           {approvers.length > 1 ? (
             <label className="sp-code-field">
               <span className="text-small text-text-muted">{t('webSetup.codeApprover')}</span>
-              <select value={chosen} onChange={(e) => setApprover(e.target.value)}>
+              <select
+                className="field"
+                value={chosen}
+                onChange={(e) => setApprover(e.target.value)}
+              >
                 {approvers.map((a) => (
                   <option key={a}>{a}</option>
                 ))}

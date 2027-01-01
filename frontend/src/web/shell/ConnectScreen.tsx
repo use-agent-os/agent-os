@@ -83,12 +83,12 @@ export function ConnectScreen({ reason }: { reason: ConnectReason }) {
       <form
         onSubmit={onSubmit}
         aria-labelledby="connect-title"
-        className="anim-enter relative flex w-full max-w-[420px] flex-col gap-5 rounded-2xl border border-border bg-surface-1 p-7 shadow-overlay max-sm:p-5"
+        className="box anim-enter relative flex w-full max-w-[420px] flex-col gap-5 p-7 max-sm:p-5"
       >
         <div className="flex flex-col items-start gap-4">
           <span
             aria-hidden
-            className="anim-scale-in grid size-11 place-items-center rounded-xl border border-border-strong bg-surface-2 shadow-[var(--highlight),0_0_0_6px_var(--accent-tint),0_8px_24px_-8px_var(--accent-glow)]"
+            className="anim-scale-in grid size-11 place-items-center rounded-xl bg-soft"
           >
             <span className="shell-brand-mark size-6" />
           </span>
@@ -102,7 +102,7 @@ export function ConnectScreen({ reason }: { reason: ConnectReason }) {
                 : t('webConnection.connectBody')}
             </p>
           </div>
-          <p className="inline-flex max-w-full items-center gap-2 rounded-full border border-border bg-surface-2 py-0.5 pr-2.5 pl-2 text-small text-text-muted">
+          <p className="inline-flex max-w-full items-center gap-2 rounded-full bg-soft py-0.5 pr-2.5 pl-2 text-small text-text-muted">
             <span
               aria-hidden
               data-live={inFlight || undefined}
@@ -116,7 +116,7 @@ export function ConnectScreen({ reason }: { reason: ConnectReason }) {
         {error ? (
           <p
             role="alert"
-            className="anim-fade-in flex items-start gap-2.5 rounded-card border border-danger/30 bg-danger/[0.07] px-3 py-2.5"
+            className="anim-fade-in flex items-start gap-2.5 rounded-well border border-transparent bg-danger/[0.07] px-3 py-2.5"
           >
             <AlertTriangle
               className="mt-0.5 size-4 shrink-0 text-danger"

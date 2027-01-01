@@ -1,52 +1,23 @@
 import { Slot } from '@radix-ui/react-slot'
-import { cva, type VariantProps } from 'class-variance-authority'
 import { ArrowDownRight, ArrowUpRight, Minus } from 'lucide-react'
 import * as React from 'react'
 import { cn } from '@/lib/utils'
 import { LoadingRegion, Skeleton } from './states'
 import { useCountUp } from './use-count-up'
 
-// Cards read as cards through their surface step, a hairline and (raised) a
-// soft shadow plus the dark-theme top highlight, not through a heavy outline.
+/** The inner margin of a box. */
+const PADDING = { none: '', md: 'px-box py-5 max-sm:py-4' } as const
 
-export const cardVariants = cva('min-w-0 rounded-card border border-border text-text', {
-  variants: {
-    variant: {
-      /** A flat panel on the page: sections, lists, tables. */
-      plain: 'bg-surface-1',
-      /** The default tile: figures, summaries, anything that sits above the page. */
-      raised: 'bg-surface-1 shadow-card',
-      /** A clickable card (render a Link/button via asChild): lifts on hover. */
-      interactive:
-        'lift block cursor-pointer bg-surface-1 shadow-card hover:bg-[color-mix(in_oklab,var(--surface-1),var(--text)_2%)]',
-      /** A sunk well inside a card: logs, code, previews. */
-      inset: 'bg-surface-inset shadow-inset',
-    },
-    padding: {
-      none: '',
-      sm: 'p-3',
-      md: 'p-4',
-      lg: 'p-6',
-    },
-  },
-  defaultVariants: { variant: 'raised', padding: 'md' },
-})
-
-export interface CardProps extends React.ComponentProps<'div'>, VariantProps<typeof cardVariants> {
+export interface CardProps extends React.ComponentProps<'div'> {
+  padding?: keyof typeof PADDING
   /** Render the child element (a `section`, `Link`, `button`) with card styling. */
   asChild?: boolean
 }
 
-export function Card({ className, variant, padding, asChild = false, ...props }: CardProps) {
+/** A box (`.box` in base.css): a figure, a summary, a list, a table. */
+export function Card({ className, padding = 'md', asChild = false, ...props }: CardProps) {
   const Comp = asChild ? Slot : 'div'
-  return (
-    <Comp
-      data-slot="card"
-      data-variant={variant ?? 'raised'}
-      className={cn(cardVariants({ variant, padding }), className)}
-      {...props}
-    />
-  )
+  return <Comp data-slot="card" className={cn('box', PADDING[padding], className)} {...props} />
 }
 
 /** The small label row at the top of a card: icon, muted title, optional action. */
@@ -95,7 +66,7 @@ const TONE_TEXT = {
 /**
  * A figure tile: label, big tabular figure, hint, and optionally an icon, a
  * header action (e.g. a "Details" link), a trend chip and a value tone.
- * Renders a raised Card as a `section` named by its label. A numeric `value`
+ * Renders a Card as a `section` named by its label. A numeric `value`
  * counts up on arrival (reduced-motion aware) and is shown through `format`.
  */
 export function StatCard({

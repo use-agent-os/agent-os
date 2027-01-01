@@ -156,7 +156,7 @@ function TaskItem({
   const titleId = useId()
   return (
     <Row aria-labelledby={titleId} data-task-id={row.taskId} data-status={row.status}>
-      <div className="flex flex-col gap-2 px-4 py-3 sm:flex-row sm:items-center sm:gap-4 sm:px-5">
+      <div className="flex flex-col gap-2 px-box py-3 sm:flex-row sm:items-center sm:gap-4">
         <div className="flex min-w-0 flex-1 items-start gap-3">
           <StatusGlyph state={state} label={status} title={status} className="mt-1.5 shrink-0" />
           <div className="min-w-0 flex-1">
@@ -279,7 +279,7 @@ function TaskList({
       <ul
         role="list"
         aria-label={t('webTasks.listLabel', { section: title, count: rows.length })}
-        className="divide-y divide-border overflow-hidden rounded-card border border-border bg-surface-1 shadow-card"
+        className="box divide-y divide-border overflow-hidden"
       >
         <Rows>
           {rows.map((row) => (

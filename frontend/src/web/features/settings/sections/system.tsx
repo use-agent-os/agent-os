@@ -127,7 +127,7 @@ export function UpdatesSection() {
             <p className="relative flex items-center gap-3 text-section">
               <span
                 data-tone={outdated ? 'accent' : 'ok'}
-                className="set-notice-icon set-mark size-10 rounded-card [&_svg]:size-5"
+                className="set-notice-icon set-mark size-10 rounded-xl [&_svg]:size-5"
                 aria-hidden
               >
                 {outdated ? <ArrowUpCircle data-status-icon /> : <CheckCircle2 data-status-icon />}
@@ -201,7 +201,7 @@ export function AboutSection() {
       <section className="set-card flex items-center gap-4">
         <span
           aria-hidden
-          className="grid size-12 shrink-0 place-items-center rounded-card bg-accent text-accent-fg"
+          className="grid size-12 shrink-0 place-items-center rounded-xl bg-accent text-accent-fg"
         >
           <Sparkles className="size-6" />
         </span>
@@ -237,7 +237,7 @@ export function AboutSection() {
           <pre
             tabIndex={0}
             aria-label={t('webSetSystem.licenses')}
-            className="set-log max-h-[32rem] overflow-auto p-4 whitespace-pre-wrap"
+            className="box set-log max-h-[32rem] overflow-auto p-4 whitespace-pre-wrap"
           >
             {licenses.data}
           </pre>

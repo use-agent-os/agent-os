@@ -139,7 +139,7 @@ export function ErrorState({
     <div data-slot="error-state" className={className}>
       <div
         role="alert"
-        className="error-strip anim-fade-in flex items-center gap-3 rounded-card py-2.5 pr-2.5 pl-3"
+        className="error-strip anim-fade-in flex items-center gap-3 rounded-well py-2.5 pr-2.5 pl-3"
       >
         <span className="grid size-7 shrink-0 place-items-center self-start rounded-full bg-danger/12 text-danger">
           <AlertTriangle className="size-3.5" aria-hidden data-status-icon />

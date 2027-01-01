@@ -1,8 +1,10 @@
 import '@/test/web'
 import { screen, within } from '@testing-library/react'
 import { beforeEach, describe, expect, it } from 'vitest'
+import { renderWeb } from '@/test/render-web'
 import { NOW, renderShell, resetShellState, shellRpc } from '@/test/web-shell'
 import { runRow } from '@/views/cron/logic'
+import { QuotaCard } from './QuotaCard'
 import { formatSpan, quotaAccounts, quotaTone, resetText, type QuotaReport } from './quota'
 
 const now = NOW / 1000
@@ -86,6 +88,18 @@ describe('Usage page quota card', () => {
     expect(card.getByText('resets in 2h 05m')).toBeInTheDocument()
     expect(card.getByRole('meter', { name: '5-hour' })).toHaveAttribute('aria-valuenow', '93')
     expect(card.getByText('Scheduled runs wait for the reset at 90% used.')).toBeInTheDocument()
+  })
+
+  it('has the look of the page it is in: the desktop app shares it', async () => {
+    const region = () => screen.findByRole('region', { name: 'Subscription windows' })
+    const { unmount } = renderWeb(<QuotaCard />, {
+      rpc: shellRpc().handle('usage.quota', report()),
+    })
+    expect(await region()).toHaveClass('bg-card', 'border')
+    unmount()
+    renderShell('/usage', shellRpc().handle('usage.quota', report()))
+    expect(await region()).toHaveClass('box')
+    expect(await region()).not.toHaveClass('bg-card')
   })
 
   it('says when nothing was recorded and when deferral is off', async () => {

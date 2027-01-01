@@ -115,7 +115,7 @@ export function OverviewView({
       {portfolio.wallets.length > 0 ? (
         <Card asChild padding="none">
           <section aria-label={t('webTrading.wallets')}>
-            <CardHeader title={t('webTrading.wallets')} className="px-4 pt-4 pb-2" />
+            <CardHeader title={t('webTrading.wallets')} className="px-box pt-5 pb-2" />
             <ul className="trd-rows">
               {portfolio.wallets.map(({ wallet, totals: wt }) => {
                 const name = clampText(walletLabel(wallet), 32)

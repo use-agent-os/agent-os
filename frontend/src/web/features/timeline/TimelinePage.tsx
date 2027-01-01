@@ -530,7 +530,7 @@ export function TimelinePage() {
       />
       {sessionKey ? (
         <div
-          className="flex flex-wrap items-center gap-2 rounded-card border border-border bg-surface-1 px-3 py-2 text-small"
+          className="well flex flex-wrap items-center gap-2 px-3 py-2 text-small"
           data-session-filter
         >
           <span className="text-text-muted">{t('webTimeline.sessionFilter')}</span>
@@ -577,11 +577,7 @@ function DaySection({
       >
         {heading}
       </h2>
-      <ol
-        role="list"
-        aria-labelledby={id}
-        className="rounded-card border border-border bg-surface-1 px-3 shadow-card sm:px-4"
-      >
+      <ol role="list" aria-labelledby={id} className="box px-box">
         {events.map((event) => (
           <EventRow key={event.id} event={event} now={now} runtime={runtime} />
         ))}

@@ -98,7 +98,7 @@
   .hm-need,
   .hm-needs-gap,
   .hm-needs-foot {
-    padding-inline: 1rem;
+    padding-inline: var(--box-pad);
   }
   .hm-needs-head {
     display: flex;
@@ -186,13 +186,6 @@
     transform: translateX(2px);
   }
   @container hm-needs (min-width: 34rem) {
-    .hm-needs-head,
-    .hm-needs-label,
-    .hm-need,
-    .hm-needs-gap,
-    .hm-needs-foot {
-      padding-inline: 1.5rem;
-    }
     /* One line each: what it is, then how it ended. */
     .hm-need[data-quiet] .hm-need-text {
       flex-direction: row;
@@ -573,16 +566,14 @@
     position: relative;
     display: block;
     height: 1.25rem;
-    border: 1px solid var(--border);
-    border-radius: var(--radius-control);
+    border-radius: 9999px;
     background:
       repeating-linear-gradient(
         to right,
         transparent 0 calc(100% / 6 - 1px),
         var(--border) calc(100% / 6 - 1px) calc(100% / 6)
       ),
-      var(--surface-inset);
-    box-shadow: var(--inset-shadow);
+      var(--well);
   }
   .hm-day > span {
     position: absolute;

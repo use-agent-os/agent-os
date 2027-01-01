@@ -1,23 +1,9 @@
 /* Trading (read-only): figures, allocation bar, wallet rows, tables, chips
  * and the chart frame. Imported by the Trading feature only, so it ships with
- * its lazy chunk. Cards here take the chat stage's glass (a translucent
- * surface lit from the top) at the console's 20px card / 14px row radii.
- * Colours come from the tokens; the global reduced-motion rule in base.css
+ * its lazy chunk. Colours come from the tokens; the global reduced-motion rule in base.css
  * makes every transition instant. */
 
 @layer components {
-  [data-testid='trading-page'] [data-slot='card'] {
-    border-color: color-mix(in oklab, var(--border-control), transparent 50%);
-    border-radius: 20px;
-    background-color: color-mix(in oklab, var(--surface-1), transparent 12%);
-    background-image: linear-gradient(
-      180deg,
-      color-mix(in oklab, var(--surface-2), transparent 30%),
-      transparent 70%
-    );
-    backdrop-filter: blur(18px) saturate(1.2);
-  }
-
   /* ---- Series colours (allocation) -------------------------------------- */
   .trd-alloc__seg,
   .trd-swatch {
@@ -66,10 +52,7 @@
   .trd-select {
     height: 32px;
     max-width: min(18rem, 100%);
-    padding: 0 30px 0 12px;
-    border: 1px solid var(--border-control);
-    border-radius: 9999px;
-    background: color-mix(in oklab, var(--surface-1), transparent 25%);
+    padding: 0 2.25rem 0 14px;
     color: var(--text);
     font: inherit;
     font-size: var(--text-ui, 0.875rem);
@@ -229,7 +212,7 @@
   .trd-rows {
     display: flex;
     flex-direction: column;
-    padding: 4px 8px 8px;
+    padding: 4px calc(var(--box-pad) - 8px) 12px;
   }
   .trd-row {
     display: flex;
@@ -309,8 +292,8 @@
   .trd-chain {
     flex-shrink: 0;
     padding: 0 6px;
-    border: 1px solid var(--border-strong);
     border-radius: 9999px;
+    background: var(--btn-soft);
     color: var(--text-muted);
     font-size: 0.6875rem;
     line-height: 1.125rem;
@@ -354,11 +337,11 @@
   }
   .trd-table td:first-child,
   .trd-table th:first-child {
-    padding-left: 16px;
+    padding-left: var(--box-pad);
   }
   .trd-table td:last-child,
   .trd-table th:last-child {
-    padding-right: 12px;
+    padding-right: var(--box-pad);
   }
   .trd-table tbody tr:hover td {
     background: color-mix(in oklab, var(--text) 3%, transparent);
@@ -424,8 +407,7 @@
   }
   .trd-callout {
     padding: 10px 14px;
-    border: 1px solid color-mix(in oklab, var(--warn), transparent 70%);
-    border-radius: 14px;
+    border-radius: var(--radius-well);
     background: color-mix(in oklab, var(--warn) 10%, transparent);
     font-size: var(--text-small, 0.8125rem);
   }
@@ -538,16 +520,16 @@
     align-items: center;
     gap: 10px;
     padding: 8px 12px;
-    border: 1px solid var(--border-control);
-    border-radius: 14px;
-    background: color-mix(in oklab, var(--surface-1), transparent 25%);
+    border: 1px solid transparent;
+    border-radius: var(--radius-well);
+    background: var(--well);
     color: var(--text);
     font: inherit;
     text-align: left;
     cursor: pointer;
   }
   .trd-candidate:hover {
-    background: color-mix(in oklab, var(--accent) 8%, var(--surface-2));
+    background: var(--btn-soft);
   }
   .trd-candidate__address {
     margin-left: auto;

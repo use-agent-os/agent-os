@@ -190,7 +190,7 @@ function Stepper({ snapshot }: { snapshot: SettingsSnapshot }) {
                 className="pointer-events-none absolute inset-0 bg-[radial-gradient(70%_100%_at_100%_0%,var(--accent-tint),transparent_70%)]"
               />
             )}
-            <dl className="set-list relative mt-3 shadow-none">
+            <dl className="set-list relative mt-3">
               {Object.entries(summary).map(([k, v]) => (
                 <div
                   key={k}

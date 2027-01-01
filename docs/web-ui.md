@@ -156,6 +156,21 @@ non-root mounts such as `/console/` work without rebuilding. Root, `/api`, and
   (`useSteady`), and until it is answered no part, row or attachment in that chat
   moves: one that was on its way arrives. Only a new message and new text still come
   in, by opacity and `transform`, which move nothing beside them.
+- **One look for boxes and fields.** A page is made of boxes (`box`, or `Card`): the
+  ground of the Sessions pane and a 24 px corner, without an edge, a shadow or a
+  lift. Its inner margin is `px-box`, 24 px and 18 px on a phone. What lies inside a
+  box or a dialog is a `well`, a soft ground with a 16 px corner; a list there keeps
+  its hairlines, and an empty state has no ground. Where one types is a `field`: a
+  ground one step stronger than a button, a pill, or an 18 px corner when it has
+  several lines. Focus is its ring, an error its red edge, and a locked one has a
+  dashed edge and no ground. With more contrast a field has its edge again, and forced
+  colours draw that of boxes, wells and fields. What is a box itself and has the focus
+  shows the ring.
+  All of it is in `styles/base.css` and `styles/tokens.css`; `styles/boxes.test.ts`
+  fails when a stylesheet or the classes of one element give an edge to a surface, or a
+  stylesheet a shadow, and names who may; `styles/tokens.test.ts` holds the contrast.
+  Only what floats over the page (menus, dialogs, toasts, the approval tray) has a
+  shadow. The chat and its side panel have a look of their own.
 - **Every RPC method the console calls is listed** in
   `frontend/src/lib/required-methods.ts` (the desktop's extra ones in
   `desktop/src/renderer/src/lib/required-methods.ts`). A vitest fails when a
