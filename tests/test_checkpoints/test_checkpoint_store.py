@@ -325,3 +325,48 @@ def test_missing_git_is_reported_not_raised_by_the_service(
     monkeypatch.setattr("agentos.checkpoints.store.shutil.which", lambda _name: None)
     with pytest.raises(CheckpointError, match="git is not installed"):
         _snap(store)
+
+
+def test_a_new_repository_inside_the_workspace_does_not_stop_checkpoints(
+    workspace: Path, make_store
+) -> None:
+    (workspace / "a.txt").write_text("one")
+    nested = workspace / "new app"
+    nested.mkdir()
+    (nested / "inner.txt").write_text("inner")
+    run_git(nested, "init", "-q")
+    store = make_store()
+
+    cp = _snap(store)  # git refuses to add a repository without a commit
+    assert cp is not None
+    assert _tracked(store) == ["a.txt"]
+
+    (workspace / "a.txt").write_text("two")
+    (nested / "inner.txt").write_text("changed")
+    store.restore(cp)
+    assert (workspace / "a.txt").read_text() == "one"
+    assert (nested / "inner.txt").read_text() == "changed"  # has its own history
+
+    # The same once it has a commit.
+    run_git(nested, "add", "-A")
+    run_git(nested, "commit", "-qm", "init")
+    assert store.current_tree() == cp.tree
+    store.restore(cp)
+    assert (nested / "inner.txt").read_text() == "changed"
+
+
+def test_a_repository_recorded_by_an_older_version_is_dropped(workspace: Path, make_store) -> None:
+    (workspace / "a.txt").write_text("one")
+    nested = workspace / "lib"
+    nested.mkdir()
+    run_git(nested, "init", "-q")
+    run_git(nested, "commit", "-q", "--allow-empty", "-m", "init")
+    store = make_store()
+    store._ensure_repo()  # noqa: SLF001
+    store._git("add", "-A")  # noqa: SLF001 - what a snapshot used to do
+    assert _tracked(store) == ["a.txt", "lib"]
+
+    (nested / ".git").rename(workspace.parent / "old.git")  # read-only files on Windows
+    run_git(nested, "init", "-q")
+    assert _snap(store) is not None
+    assert _tracked(store) == ["a.txt"]
