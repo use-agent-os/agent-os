@@ -260,7 +260,7 @@ function PendingRequests({ write }: { write: Gate }) {
           description={t('webSetAccess.apEmptyBody')}
         />
       ) : (
-        <div className="req-panel">
+        <div className="req-panel anim-fade-in">
           {pending.map((item) => {
             const full = approvalCardDetail(item)
             return (

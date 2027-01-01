@@ -77,9 +77,17 @@ export const ENTRANCES = {
     keyframes: { opacity: [0.35, 1], transform: ['translateY(16px)', 'translateY(0px)'] },
     options: { duration: TIME.enter, ease: EASE.enter },
   },
-  /** A conversation when it is there: the column above the composer, never the composer. */
+  /** A row that passed others, where they made room for it: not before they have. */
+  row: {
+    keyframes: { opacity: [0, 1] },
+    options: { duration: TIME.base, delay: TIME.base, ease: EASE.out },
+  },
+  /**
+   * A conversation when it is there: the column above the composer, never the composer.
+   * It can hold a request too (a change of the settings), so it only fades.
+   */
   transcript: {
-    keyframes: { opacity: [0, 1], transform: ['translateY(8px)', 'translateY(0px)'] },
-    options: { duration: TIME.enter, ease: EASE.enter },
+    keyframes: { opacity: [0, 1] },
+    options: { duration: TIME.enter, ease: EASE.out },
   },
 }

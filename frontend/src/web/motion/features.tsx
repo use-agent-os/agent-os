@@ -27,8 +27,7 @@ export function play(el: HTMLElement, what: keyof typeof ENTRANCES): void {
   // The library leaves the last frame on the element: nothing of it is needed there,
   // and an opacity or a transform of its own would keep a layer.
   void animate(el, keyframes, options).then(() => {
-    el.style.removeProperty('opacity')
-    el.style.removeProperty('transform')
+    for (const property of Object.keys(keyframes)) el.style.removeProperty(property)
   })
 }
 

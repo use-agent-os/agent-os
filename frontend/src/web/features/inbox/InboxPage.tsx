@@ -101,7 +101,7 @@ import '@/web/styles/page-inbox.css'
 // pairing requests are approved or denied (after a confirmation) in place;
 // runtime issues carry their own actions (an MCP server waiting for a
 // sign-in offers Sign in). GitHub tickets are dealt with on the GitHub page, so
-// their rows are links. A resolved row folds away.
+// their rows are links. A resolved row fades out.
 
 /** Platform names for the pairing channel types (product names: not translated). */
 const PAIRING_PLATFORMS: Record<string, string> = {
@@ -1218,7 +1218,7 @@ export function InboxPage() {
               .filter((e) => !e.leaving)
               .reduce((n, e) => n + e.item.members.length, 0)
             let shown = 0
-            // A group whose last row is leaving folds away with it.
+            // A group whose last row is leaving fades out with it.
             const leaving = group.entries.every((e) => e.leaving)
             return (
               <div

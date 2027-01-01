@@ -111,22 +111,35 @@ non-root mounts such as `/console/` work without rebuilding. Root, `/api`, and
   `DisabledReason` wrapper. A transient busy state is not a reason; a
   spinner already says that.
 - **Motion has a job and a budget.** Animation shows where something came
-  from, confirms an action, shows live status or guides the eye on arrival;
-  only live-status indicators loop. Interface transitions (hover, press,
-  state changes, overlays and panels) take at most 300 ms; entrance
+  from, where it went, confirms an action, shows live status or guides the eye
+  on arrival; only live-status indicators loop. Interface transitions (hover,
+  press, state changes, overlays and panels) take at most 300 ms; entrance
   choreography (a page or section arriving, spring-eased pops, a staggered
   list) at most 450 ms in total, duration plus stagger. Exits are never
   slower than their entrances. Durations and easings are tokens in
-  `frontend/src/web/styles/tokens.css`, never literals, and
-  `styles/motion.test.tsx` enforces all of this. Under reduced motion
-  everything is instant (no delays either) except a slow opacity pulse on
-  running indicators, and page transitions (the View Transitions API, main
-  area only) are switched off.
+  `frontend/src/web/styles/tokens.css`, never literals in a component. CSS
+  moves most of the console, and `styles/motion.test.tsx` enforces the budget
+  there. Motion for React moves what CSS cannot: the mark that glides from
+  item to item of a menu (`Mark`), the rows of the Sessions list that come,
+  go and change places (`Rows`), and the entrance of a page, a conversation and
+  what the phone's bar opens (`useEntrance`). All of that is in
+  `frontend/src/web/motion/`, with every number in `presets.ts`
+  (`presets.test.ts` holds those to the tokens), and an eslint rule stops any
+  other file of `src/web` from importing the library. It loads after the first
+  paint. Until then, and under reduced motion, the mark, a row and a page are
+  at once where they belong, and a row that goes is gone at once. A row on its
+  way out cannot be clicked or focused. Under reduced motion everything else
+  is instant too (no delays either), except a slow opacity pulse on running
+  indicators.
 - **One mark to a menu.** What shows the current item of a menu (tabs, a
   segmented control, a list of links, the palette) is a `Mark` drawn inside that
   item, with `Marks` around the menu (`frontend/src/web/motion/Mark.tsx`). It
   glides to the next item and never to another menu. Its colour is `--mark`; an
   item of the menu is positioned and makes no stacking context.
+- **The answers of a request never move by an animation.** What holds them (the
+  composer's panel, the approval tray, the Inbox, a page) only fades, and when
+  a row of the Inbox or a notice above the page comes, opens or goes, what is
+  below it moves in one step. `motion/requests.test.ts` checks the styles for it.
 - **Every RPC method the console calls is listed** in
   `frontend/src/lib/required-methods.ts` (the desktop's extra ones in
   `desktop/src/renderer/src/lib/required-methods.ts`). A vitest fails when a
@@ -623,7 +636,7 @@ connected.
 The inbox groups items by kind, with a count in each group's header. Each item
 is a compact row (its title, a one-line preview and when it started waiting)
 that opens in place to the decision; the first row of each group, and the
-approval a notification points at, start open. A resolved item folds away.
+approval a notification points at, start open. A resolved item fades out.
 
 Finished work and scheduled runs come from the gateway's inbox
 (`activity.inbox`, read on every connect and again when the gateway sends
