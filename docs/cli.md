@@ -1335,6 +1335,10 @@ the part before a `/reset`. The backup file a reset wrote under
 session taught the agent stays in memory; `agentos memory forget --session`
 removes that.
 
+`sessions resume`, `delete` and `export` exit 1 when the gateway cannot be
+reached and 2 when it does not know the session. `delete` also exits 1 when the
+session could not be removed, `export` when the file could not be written.
+
 Sessions are auto-named. `rename` gives one a human-readable label that shows
 up in `sessions list`, in the chat toolbar, and in the Web UI Sessions list, and
 that `--search`, `resume`, and `show` all accept in place of the key. Inside a
