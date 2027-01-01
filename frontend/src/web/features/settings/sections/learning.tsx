@@ -419,10 +419,7 @@ function StatusCard({
             ['webSetLearning.tileAgents', agents],
           ] as const
         ).map(([label, value]) => (
-          <div
-            key={label}
-            className="flex min-w-0 flex-col rounded-control border border-border bg-surface-1 px-3 py-2"
-          >
+          <div key={label} className="well flex min-w-0 flex-col px-3 py-2">
             <dt className="truncate text-small text-text-muted">{t(label)}</dt>
             <dd className="text-lg font-semibold tabular-nums">{value}</dd>
           </div>
@@ -571,11 +568,7 @@ function ItemCard({
         </Meta>
       </dl>
 
-      {item.reason ? (
-        <p className="rounded-control border-l-2 border-accent/40 bg-surface-1 px-3 py-2 text-small text-pretty">
-          {item.reason}
-        </p>
-      ) : null}
+      {item.reason ? <p className="well px-4 py-3 text-small text-pretty">{item.reason}</p> : null}
 
       {isWorkflow ? (
         <div className="flex flex-col gap-2">
@@ -585,7 +578,7 @@ function ItemCard({
             <Disclosure summary={t('webSetLearning.draft')} className="text-small">
               <pre
                 tabIndex={0}
-                className="max-h-80 overflow-auto rounded-control border border-border bg-surface-inset p-3 font-mono text-small whitespace-pre-wrap shadow-inset"
+                className="well max-h-80 overflow-auto p-3 font-mono text-small whitespace-pre-wrap"
               >
                 {item.draft}
               </pre>
@@ -707,9 +700,7 @@ function ItemList({
         className="mb-0"
       />
       {items.length === 0 ? (
-        <p className="rounded-card border border-dashed border-border px-4 py-5 text-center text-small text-text-muted">
-          {empty}
-        </p>
+        <p className="px-4 py-5 text-center text-small text-text-muted">{empty}</p>
       ) : (
         <div className="-mb-3 grid grid-cols-1 gap-x-3 xl:grid-cols-2">
           <Rows>
@@ -745,9 +736,7 @@ function ItemList({
 
 function Quote({ children }: { children: React.ReactNode }) {
   return (
-    <blockquote className="rounded-control border border-border bg-surface-inset px-3 py-2 text-pretty whitespace-pre-wrap shadow-inset">
-      {children}
-    </blockquote>
+    <blockquote className="well px-3 py-2 text-pretty whitespace-pre-wrap">{children}</blockquote>
   )
 }
 
@@ -904,10 +893,10 @@ function EditForm({
           <label
             key={option}
             className={cn(
-              'press flex cursor-pointer items-center gap-3 rounded-control border px-3 py-2 has-focus-visible:ring-2 has-focus-visible:ring-ring',
+              'press flex cursor-pointer items-center gap-3 border px-3.5 py-2 has-focus-visible:ring-2 has-focus-visible:ring-ring',
               option === variant
-                ? 'border-accent/60 bg-accent-tint'
-                : 'border-border bg-surface-1 hover:bg-surface-2',
+                ? 'rounded-well border-accent/60 bg-accent-tint'
+                : 'well border-transparent hover:bg-soft',
             )}
           >
             <input
@@ -1018,7 +1007,7 @@ function Suppressed({ suppressed }: { suppressed: Record<string, string[]> }) {
               <ul className="flex flex-wrap gap-1.5">
                 {suppressed[agent]!.map((code) => (
                   <li key={code}>
-                    <code className="rounded-control border border-border bg-surface-1 px-1.5 py-0.5 font-mono text-small break-all">
+                    <code className="rounded-md bg-soft px-1.5 py-0.5 font-mono text-small break-all">
                       {code}
                     </code>
                   </li>

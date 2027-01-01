@@ -289,8 +289,7 @@ function RowHead({
   )
 }
 
-const ROW_HEAD =
-  'ib-row-head target flex w-full min-w-0 items-center gap-3 px-4 py-3 text-left sm:px-5'
+const ROW_HEAD = 'ib-row-head target flex w-full min-w-0 items-center gap-3 px-box py-3 text-left'
 
 /**
  * One waiting item as a compact row. The row's head toggles its body, which
@@ -329,7 +328,7 @@ function ItemRow({
       </button>
       <div id={bodyId} className="collapsible" data-open={open}>
         <div>
-          <div className="flex min-w-0 flex-col gap-3 px-4 pb-4 sm:pr-5 sm:pl-[4.25rem]">
+          <div className="flex min-w-0 flex-col gap-3 px-box pb-5 sm:pl-[calc(var(--box-pad)+3rem)]">
             {children}
           </div>
         </div>
@@ -842,14 +841,14 @@ function IssueItem({
     >
       {issue.detail ? <p className="text-text-muted break-words">{issue.detail}</p> : null}
       {issue.findingId ? (
-        <code className="self-start rounded-sm bg-surface-2 px-1.5 py-0.5 font-mono text-small text-text-muted">
+        <code className="self-start rounded-md bg-soft px-1.5 py-0.5 font-mono text-small text-text-muted">
           {issue.findingId}
         </code>
       ) : null}
       {stepsOpen && issue.fixSteps.length > 0 ? (
         <ol
           aria-label={t('webPagesOverview.inboxFixSteps')}
-          className="anim-fade-in flex flex-col gap-3 rounded-control border border-border bg-surface-inset p-3 shadow-inset"
+          className="well anim-fade-in flex flex-col gap-3 p-3"
         >
           {issue.fixSteps.map((step, i) => (
             <li key={`${i}:${step.label ?? ''}`} className="flex gap-2.5">
@@ -859,7 +858,7 @@ function IssueItem({
               <div className="min-w-0 flex-1">
                 {step.label ? <p className="font-medium">{step.label}</p> : null}
                 {step.command ? (
-                  <div className="mt-1 flex max-w-full items-center gap-1 rounded-control border border-border bg-surface-1 pl-3">
+                  <div className="well mt-1 flex max-w-full items-center gap-1 pl-3">
                     <code
                       tabIndex={0}
                       className="block min-w-0 flex-1 overflow-x-auto py-1 font-mono text-small whitespace-pre"
@@ -978,7 +977,7 @@ function ActivityRowItem({ item, open, onToggle }: RowProps) {
         <figcaption className="text-small text-text-muted">
           {child ? t('webActivity.lastReply') : t('webActivity.agentText')}
         </figcaption>
-        <p className="max-h-40 overflow-auto rounded-control border border-border bg-surface-1/60 px-3 py-2 text-small break-words whitespace-pre-wrap">
+        <p className="well max-h-40 overflow-auto px-3 py-2 text-small break-words whitespace-pre-wrap">
           {activity.preview || t('webActivity.noReply')}
         </p>
       </figure>
@@ -1070,7 +1069,7 @@ function ZeroState({
           {GROUPS.map((group) => (
             <li
               key={group.kind}
-              className="inline-flex items-center gap-1.5 rounded-full border border-border bg-surface-1/60 py-1 pr-3 pl-2 text-small text-text-muted"
+              className="inline-flex items-center gap-1.5 rounded-full bg-soft py-1 pr-3 pl-2 text-small text-text-muted"
             >
               <span aria-hidden className="flex [&_svg]:size-3.5">
                 {group.icon}

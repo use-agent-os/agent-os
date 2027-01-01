@@ -546,7 +546,7 @@ function CuratedPanel({
             aria-valuemin={0}
             aria-valuemax={100}
             aria-valuenow={percent}
-            className="h-1.5 overflow-hidden rounded-full bg-surface-inset shadow-inset"
+            className="h-1.5 overflow-hidden rounded-full bg-soft"
           >
             <div
               className={cn(
@@ -570,12 +570,12 @@ function CuratedPanel({
           onRetry={() => void query.refetch()}
         />
       ) : data && data.entries.length ? (
-        <ul role="list" className="set-list shadow-none">
+        <ul role="list" className="set-list">
           <Rows>
             {data.entries.map((entry, i) => (
               // By its text, or the ones below a removed entry would all be others.
               <Row key={`${entry}:${data.entries.indexOf(entry) === i ? '' : i}`}>
-                <div className="group flex items-start gap-2 bg-surface-1 py-2 pr-1.5 pl-3 transition-colors duration-[var(--duration-fast)] hover:bg-surface-2">
+                <div className="group flex items-start gap-2 py-2 pr-2 pl-4 transition-colors duration-[var(--duration-fast)] hover:bg-well">
                   <p className="min-w-0 flex-1 py-0.5 text-small break-words whitespace-pre-wrap">
                     {entry}
                   </p>
@@ -608,7 +608,7 @@ function CuratedPanel({
       ) : (
         <EmptyState
           size="sm"
-          className="rounded-card border border-dashed border-border py-6"
+          className="py-6"
           icon={target === 'memory' ? <Brain /> : <User />}
           title={t('webSetCapabilities.memCuratedEmpty')}
         />
@@ -751,7 +751,7 @@ function KnowledgeBaseTab({
       {docs.isPending ? (
         <LoadingRegion className="set-list flex flex-col">
           {[0, 1, 2].map((i) => (
-            <div key={i} className="flex items-center gap-3 px-4 py-3">
+            <div key={i} className="flex items-center gap-3 px-box py-3">
               <Skeleton className="size-8 rounded-control" />
               <div className="flex flex-1 flex-col gap-1.5">
                 <Skeleton className="h-3.5 w-1/2" />
@@ -843,10 +843,10 @@ function FileList({
       <Rows quiet={quiet}>
         {files.map((file) => (
           <Row key={file.path}>
-            <div className="flex items-center gap-3 px-4 py-2.5 transition-colors duration-[var(--duration-fast)] hover:bg-surface-2">
+            <div className="flex items-center gap-3 px-box py-2.5 transition-colors duration-[var(--duration-fast)] hover:bg-well">
               <span
                 aria-hidden
-                className="grid size-8 shrink-0 place-items-center rounded-control bg-surface-2 text-text-muted"
+                className="grid size-8 shrink-0 place-items-center rounded-xl bg-soft text-text-muted"
               >
                 <FileText className="size-4" />
               </span>
@@ -924,7 +924,7 @@ function SourcesTab({ blocked, describedBy }: { blocked: Gate; describedBy?: str
       {files.isPending ? (
         <LoadingRegion className="set-list flex flex-col">
           {[0, 1, 2].map((i) => (
-            <div key={i} className="flex items-center gap-3 px-4 py-3">
+            <div key={i} className="flex items-center gap-3 px-box py-3">
               <Skeleton className="size-8 rounded-control" />
               <div className="flex flex-1 flex-col gap-1.5">
                 <Skeleton className="h-3.5 w-1/2" />
@@ -988,7 +988,7 @@ function SourcesTab({ blocked, describedBy }: { blocked: Gate; describedBy?: str
           ) : (
             <pre
               tabIndex={0}
-              className="max-h-[60vh] overflow-auto rounded-control border border-border bg-surface-inset p-3 font-mono text-small whitespace-pre-wrap shadow-inset"
+              className="well max-h-[60vh] overflow-auto p-3 font-mono text-small whitespace-pre-wrap"
             >
               {content.data}
             </pre>
@@ -1106,7 +1106,7 @@ function SearchTab() {
           className="anim-fade-in flex flex-col gap-2"
         >
           {results.data.map((r) => (
-            <li key={r.chunkId || `${r.path}:${r.startLine}`} className="set-card px-4 py-3">
+            <li key={r.chunkId || `${r.path}:${r.startLine}`} className="set-card py-4">
               <div className="flex flex-wrap items-center gap-2 text-small">
                 <FileText className="size-3.5 shrink-0 text-text-muted" aria-hidden />
                 <span className="min-w-0 flex-1 truncate font-mono">{r.path}</span>

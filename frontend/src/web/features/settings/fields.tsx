@@ -322,10 +322,7 @@ export function ConfigField({
       break
     case 'readonly':
       control = (
-        <output
-          id={inputId}
-          className="block rounded-control bg-surface-inset px-3 py-2 font-mono text-small break-all shadow-inset"
-        >
+        <output id={inputId} className="well block px-3 py-2 font-mono text-small break-all">
           {typeof value === 'string' ? value : JSON.stringify(value)}
         </output>
       )

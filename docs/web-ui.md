@@ -151,6 +151,18 @@ non-root mounts such as `/console/` work without rebuilding. Root, `/api`, and
   below it is in its new place at once, and so are the channels in Settings while
   someone waits to be paired with one. `motion/requests.test.ts` and
   `motion/lists.test.tsx` check it.
+- **One look for boxes and fields.** A page is made of boxes (`box`, or `Card`): the
+  ground of the Sessions pane and a 24 px corner, without an edge, a shadow or a
+  lift. Its inner margin is `px-box`, 24 px and 18 px on a phone. What lies inside a
+  box or a dialog is a `well`, a soft ground with a 16 px corner; a list there keeps
+  its hairlines, and an empty state has no ground. Where one types is a `field`: a
+  ground one step stronger than a button, a pill, or an 18 px corner when it has
+  several lines. Focus is its ring, an error its red edge, and a locked one has a
+  dashed edge and no ground. More contrast and forced colours bring the edges back.
+  All of it is in `styles/base.css` and `styles/tokens.css`; `styles/boxes.test.ts`
+  stops a page from drawing its own, and `styles/tokens.test.ts` holds the contrast.
+  Only what floats over the page (menus, dialogs, toasts, the approval tray) has a
+  shadow.
 - **Every RPC method the console calls is listed** in
   `frontend/src/lib/required-methods.ts` (the desktop's extra ones in
   `desktop/src/renderer/src/lib/required-methods.ts`). A vitest fails when a

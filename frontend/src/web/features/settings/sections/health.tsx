@@ -65,7 +65,7 @@ function StatusMark({ kind, size = 'md' }: { kind: GroupKind; size?: 'md' | 'lg'
       data-tone={GROUP_TONE[kind]}
       className={cn(
         'set-notice-icon set-mark',
-        size === 'lg' && 'size-11 rounded-card [&_svg]:size-5',
+        size === 'lg' && 'size-11 rounded-xl [&_svg]:size-5',
       )}
       aria-hidden
     >
@@ -102,7 +102,7 @@ function stepsHeading(kind: GroupKind): string {
 
 function CommandLine({ command }: { command: string }) {
   return (
-    <div className="mt-1.5 flex max-w-full items-center gap-1 rounded-control border border-border bg-surface-inset pl-3 shadow-inset">
+    <div className="well mt-1.5 flex max-w-full items-center gap-1 pl-3">
       <span aria-hidden className="font-mono text-small text-accent select-none">
         $
       </span>
@@ -186,7 +186,7 @@ function FindingCard({ finding, index }: { finding: Finding; index: number }) {
             <ol className="mt-2 flex flex-col gap-3">
               {steps.map((step, i) => (
                 <li key={i} className="flex gap-2.5">
-                  <span className="grid size-5 shrink-0 place-items-center rounded-full border border-border-strong bg-surface-2 text-small font-semibold tabular-nums">
+                  <span className="grid size-5 shrink-0 place-items-center rounded-full bg-soft text-small font-semibold tabular-nums">
                     {i + 1}
                   </span>
                   <div className="min-w-0 flex-1">
@@ -280,10 +280,7 @@ function Readiness({ report }: { report: HealthReport }) {
       </div>
       <ul role="list" className="grid grid-cols-2 gap-2 sm:grid-cols-4">
         {counts.map((c) => (
-          <li
-            key={c.label}
-            className="rounded-control border border-border bg-surface-2 px-3 py-2 shadow-highlight"
-          >
+          <li key={c.label} className="well px-3 py-2">
             <span className="block text-label text-text-muted">{c.label}</span>
             <strong
               className={cn(

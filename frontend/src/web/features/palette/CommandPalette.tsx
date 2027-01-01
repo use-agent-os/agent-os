@@ -41,7 +41,7 @@ const itemClass =
 const groupClass =
   '[&_[cmdk-group-heading]]:px-2 [&_[cmdk-group-heading]]:pt-2 [&_[cmdk-group-heading]]:pb-1 [&_[cmdk-group-heading]]:text-label [&_[cmdk-group-heading]]:text-text-muted'
 const tileClass =
-  'relative grid size-7 shrink-0 place-items-center rounded-md border border-border bg-surface-2 text-text-muted [&_svg]:size-3.5'
+  'relative grid size-7 shrink-0 place-items-center rounded-lg bg-soft text-text-muted [&_svg]:size-3.5'
 
 /** The Enter hint that slides in on the highlighted row (shell.css). */
 function EnterHint() {

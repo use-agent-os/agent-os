@@ -103,7 +103,7 @@ export function CardHeader({
     >
       {icon ? (
         <span
-          className="grid size-8 shrink-0 place-items-center rounded-control bg-surface-2 text-text-muted shadow-highlight [&_svg]:size-4"
+          className="grid size-8 shrink-0 place-items-center rounded-xl bg-soft text-text-muted [&_svg]:size-4"
           aria-hidden
         >
           {icon}

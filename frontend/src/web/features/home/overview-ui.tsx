@@ -27,11 +27,11 @@ export const STAT_LABEL = 'line-clamp-2 min-w-0 flex-1 text-label text-text-mute
 /** A figure card's number. */
 export const STAT_FIGURE = 'truncate text-stat tabular-nums'
 /**
- * Brings a `StatCard` (components/ui) into the family: the shared padding
- * and gaps, and a label that wraps instead of truncating.
+ * Brings a `StatCard` (components/ui) into the family: the shared
+ * gaps, and a label that wraps instead of truncating.
  */
 export const STAT_CARD =
-  'gap-2 p-4 sm:p-5 [&>header]:gap-2.5 [&>header>:is(h2,h3,h4,p)]:line-clamp-2 [&>header>:is(h2,h3,h4,p)]:whitespace-normal'
+  'gap-2 [&>header]:gap-2.5 [&>header>:is(h2,h3,h4,p)]:line-clamp-2 [&>header>:is(h2,h3,h4,p)]:whitespace-normal'
 /** The same in a narrow column (a settings section): the tighter padding. */
 export const STAT_CARD_DENSE =
   'gap-2 p-4 [&>header]:gap-2.5 [&>header>:is(h2,h3,h4,p)]:line-clamp-2 [&>header>:is(h2,h3,h4,p)]:whitespace-normal'

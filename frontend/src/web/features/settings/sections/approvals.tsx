@@ -86,10 +86,10 @@ function ChoiceGroup({
           <label
             key={choice.value}
             className={cn(
-              'press flex cursor-pointer items-start gap-3 rounded-card border p-3.5 has-focus-visible:ring-2 has-focus-visible:ring-ring has-disabled:cursor-not-allowed has-disabled:opacity-60',
+              'press flex cursor-pointer items-start gap-3 border p-4 has-focus-visible:ring-2 has-focus-visible:ring-ring has-disabled:cursor-not-allowed has-disabled:opacity-60',
               checked
-                ? cn(TONE_BORDER[tone(choice.value)], 'shadow-card')
-                : 'border-border bg-surface-1 hover:border-border-strong hover:bg-surface-2',
+                ? cn('rounded-well', TONE_BORDER[tone(choice.value)])
+                : 'well border-transparent hover:bg-soft',
             )}
           >
             <input
@@ -286,7 +286,7 @@ function PendingRequests({ write }: { write: Gate }) {
                   >
                     <pre
                       tabIndex={0}
-                      className="max-h-96 overflow-auto rounded-control border border-border bg-surface-inset p-3 font-mono text-small whitespace-pre-wrap shadow-inset"
+                      className="well max-h-96 overflow-auto p-3 font-mono text-small whitespace-pre-wrap"
                     >
                       {full}
                     </pre>

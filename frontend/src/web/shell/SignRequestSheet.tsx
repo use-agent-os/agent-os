@@ -43,10 +43,7 @@ export function SignRequestSheet() {
           {prompt.lines ? (
             // The terms in words: every address whole, every leg, nothing an
             // agent wrote rendered as anything but characters.
-            <ul
-              data-testid="sign-terms"
-              className="max-h-[40vh] overflow-auto rounded-control border border-border bg-surface-1 px-3 py-2"
-            >
+            <ul data-testid="sign-terms" className="well max-h-[40vh] overflow-auto px-3 py-2">
               {prompt.lines.map((line, i) => (
                 <li key={i} className="min-h-4 py-0.5 font-mono break-all whitespace-pre-wrap">
                   {line}
@@ -64,8 +61,7 @@ export function SignRequestSheet() {
               <dl
                 data-testid="sign-rows"
                 className={
-                  (prompt.lines ? 'max-h-[16vh]' : 'max-h-[40vh]') +
-                  ' overflow-auto rounded-control border border-border bg-surface-1 px-3 py-2'
+                  (prompt.lines ? 'max-h-[16vh]' : 'max-h-[40vh]') + 'well overflow-auto px-3 py-2'
                 }
               >
                 {prompt.rows.map((row, i) => (

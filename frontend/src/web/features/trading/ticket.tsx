@@ -101,7 +101,7 @@ export function WalletField({
       <span className="trd-note">{t('webTrading.swapFrom')}</span>
       <select
         id={id}
-        className="trd-select"
+        className="field trd-select"
         value={payer.from}
         onChange={(e) => {
           payer.pick(e.target.value)
@@ -139,7 +139,7 @@ export function HoldingField({
       <span className="trd-note">{label}</span>
       <select
         id={id}
-        className="trd-select"
+        className="field trd-select"
         value={value ? holdingKey(value) : ''}
         onChange={(e) => onChange(e.target.value)}
       >
