@@ -28,14 +28,19 @@ interface Hold {
   /** It stands. What it loads later can start it again. */
   rests(): void
   ends(): void
+  /** The same, for the next press: with the page in its place, where that one finds it. */
+  hands(): void
 }
+
+/** The last press holds the page: one hold for what scrolls. */
+const latest = new WeakMap<HTMLElement, Hold>()
 
 /**
  * While a part opens, its beginning stays where it was pressed, as far as the page can
  * scroll: one above it may close, and what it loads may come. The browser would keep
  * something else in place, perhaps what is below. It belongs to the press: the first
  * scroll that is not its own ends it for good, however that came about, and from then on
- * the browser keeps what one reads.
+ * the browser keeps what one reads. So does the next press on the same page.
  */
 function holds(part: HTMLElement): Hold {
   let content = part
@@ -44,8 +49,11 @@ function holds(part: HTMLElement): Hold {
     content = page
     page = page.parentElement
   }
-  if (!page) return { starts: () => true, rests() {}, ends() {} }
+  if (!page) return { starts: () => true, rests() {}, ends() {}, hands() {} }
   const scroller = page
+  // Now, and not when the part before closes: that may come later, and would take from this
+  // one what it has set.
+  latest.get(scroller)?.hands()
   let over = false
   let moves = false
   let at = part.getBoundingClientRect().top
@@ -86,7 +94,7 @@ function holds(part: HTMLElement): Hold {
       return true
     },
     rests() {
-      // Only what it set itself: another part of the page may be opening.
+      // Only what it set itself: another part may hold the page by now.
       if (moves) scroller.style.removeProperty('overflow-anchor')
       moves = false
       watch?.disconnect()
@@ -97,7 +105,13 @@ function holds(part: HTMLElement): Hold {
       over = true
       scroller.removeEventListener('scroll', look)
     },
+    hands() {
+      // What closes above has gone on since the last frame.
+      if (moves) keep()
+      hold.ends()
+    },
   }
+  latest.set(scroller, hold)
   return hold
 }
 
@@ -157,10 +171,10 @@ export function Fold({
     stands.current = open
     const from = part.hidden || !shown.current ? NOTHING : seen(part)
     shown.current = true
+    held.current?.hands()
+    held.current = null
     going.current?.cancel()
     going.current = null
-    held.current?.ends()
-    held.current = null
     part.hidden = false
     part.inert = !open
     // Now it has its whole size, which says whether the end stays in sight.

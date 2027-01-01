@@ -411,6 +411,15 @@ describe('a part that is there only while it is open', () => {
       expect(scroller.style.overflowAnchor).toBe('')
     })
 
+    it('sees that the reader has scrolled when it loads something, told or not', async () => {
+      const { scroller, scrolls, loads } = await opens()
+      await arrive()
+      scrolls(350, false)
+      loads(140)
+      expect(scroller.scrollTop).toBe(350)
+      expect(moves()).toEqual([])
+    })
+
     it('takes back what the browser did for what it loaded', async () => {
       const { scroller, scrolls, loads } = await opens()
       await arrive()
@@ -435,6 +444,122 @@ describe('a part that is there only while it is open', () => {
       cleanup()
       expect(scroller.style.overflowAnchor).toBe('none')
     })
+  })
+
+  describe('two of them on one page', () => {
+    let rect: MockInstance<() => DOMRect>
+    afterEach(() => rect.mockRestore())
+    /** Both begin at 400 on a page scrolled to 300; the one at `first` was just opened. */
+    async function two(first: 0 | 1, still = false) {
+      rect = vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect')
+      rect.mockReturnValue({ top: 400 } as DOMRect)
+      const page = (upper: boolean, lower: boolean) =>
+        withMotion(
+          <Steady still={still}>
+            <div data-testid="page" style={{ overflowY: 'auto' }}>
+              <Unfold open={upper}>upper</Unfold>
+              <Unfold open={lower}>lower</Unfold>
+            </div>
+          </Steady>,
+        )
+      const { rerender, unmount } = render(page(false, false))
+      await ready()
+      const scroller = screen.getByTestId('page')
+      Object.defineProperties(scroller, {
+        scrollHeight: { get: () => 1000 },
+        clientHeight: { get: () => 400 },
+      })
+      scroller.scrollTop = 300
+      const draw = (upper: boolean, lower: boolean) => act(async () => rerender(page(upper, lower)))
+      await draw(first === 0, first === 1)
+      return {
+        ...{ scroller, unmount, draw },
+        /** In one drawing: the other is opened, and the first closes. */
+        next: () => draw(first === 1, first === 0),
+        gone: (by: number) => rect.mockReturnValue({ top: 400 - by } as DOMRect),
+        tell: () => act(() => resized.forEach((told) => told())),
+      }
+    }
+
+    it.each([
+      ['above', 1],
+      ['below', 0],
+    ] as const)('the one pressed last, %s the other, has the page', async (_, first) => {
+      const { scroller, next, gone, tell } = await two(first)
+      await next()
+      expect(scroller.style.overflowAnchor).toBe('none')
+      gone(60)
+      tell()
+      expect(scroller.scrollTop).toBe(240)
+      expect(scroller.style.overflowAnchor).toBe('none')
+      await arrive()
+      expect(scroller.style.overflowAnchor).toBe('')
+    })
+
+    it.each([
+      ['above', 1],
+      ['below', 0],
+    ] as const)('finds the page in its place, %s', async (_, first) => {
+      const { scroller, next, gone, tell } = await two(first)
+      // What closes above went on since the last frame, and nobody was told yet.
+      gone(50)
+      await next()
+      expect(scroller.scrollTop).toBe(250)
+      tell()
+      expect(scroller.scrollTop).toBe(250)
+    })
+
+    it('leaves nothing on the page: a scroll, the page that goes, a request', async () => {
+      const scrolled = await two(1)
+      await scrolled.next()
+      scrolled.scroller.scrollTop = 200
+      fireEvent.scroll(scrolled.scroller)
+      expect(scrolled.scroller.style.overflowAnchor).toBe('')
+      await arrive()
+      expect(scrolled.scroller.style.overflowAnchor).toBe('')
+      scrolled.unmount()
+      rect.mockRestore()
+      const left = await two(1)
+      await left.next()
+      left.unmount()
+      expect(left.scroller.style.overflowAnchor).toBe('')
+      rect.mockRestore()
+      const still = await two(1, true)
+      await still.next()
+      expect(still.scroller.style.overflowAnchor).toBe('')
+    })
+
+    it('does not give it back to the first for what that loads later', async () => {
+      const { scroller, draw, gone, tell } = await two(1)
+      await draw(true, true)
+      await arrive()
+      const before = scroller.scrollTop
+      // Both load. Only the last one pressed makes its room bit by bit.
+      whole = 340
+      tell()
+      expect(moves().filter((one) => one.startsWith('height'))).toHaveLength(1)
+      gone(30)
+      tell()
+      expect(scroller.scrollTop).toBe(before - 30)
+    })
+
+    it('holds nothing any more while it closes', async () => {
+      const { scroller, draw, gone, tell } = await two(1)
+      await draw(false, false)
+      expect(scroller.style.overflowAnchor).toBe('')
+      gone(60)
+      tell()
+      expect(scroller.scrollTop).toBe(300)
+    })
+  })
+
+  it('keeps its content while it closes', async () => {
+    const then = await draw()
+    await then(true)
+    await arrive()
+    fireEvent.change(input()!, { target: { value: 'typed' } })
+    await then(false)
+    expect(input()).toHaveValue('typed')
   })
 
   it('takes text that wraps in a narrower window for no news', async () => {
