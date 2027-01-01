@@ -366,7 +366,7 @@ def test_a_repository_recorded_by_an_older_version_is_dropped(workspace: Path, m
     store._git("add", "-A")  # noqa: SLF001 - what a snapshot used to do
     assert _tracked(store) == ["a.txt", "lib"]
 
-    shutil.rmtree(nested / ".git")
+    (nested / ".git").rename(workspace.parent / "old.git")  # read-only files on Windows
     run_git(nested, "init", "-q")
     assert _snap(store) is not None
     assert _tracked(store) == ["a.txt"]
