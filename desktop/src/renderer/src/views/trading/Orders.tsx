@@ -78,34 +78,37 @@ export function UnwrapNote({
   return (
     <span className="inline-flex items-center gap-2">
       {!compact ? <span>{t('trading.unwrap.note')}</span> : null}
-      <Button
-        disabled={unwrap.isPending}
-        data-testid="unwrap"
-        aria-label={compact ? t('trading.unwrap.cta') : undefined}
-        title={t('trading.unwrap.cta')}
-        size={compact ? 'icon' : 'md'}
-        variant={compact ? 'ghost' : 'secondary'}
-        onClick={(e) => {
-          e.stopPropagation()
-          unwrap.mutate(
-            { chainId, wallet, ...(amount ? { amount } : {}) },
-            {
-              onSuccess: () => toast.success(t('trading.unwrap.sent'), { id: 'trd-unwrap' }),
-              onError: (err) =>
-                toast.error(`${t('trading.unwrap.failed')}: ${errorText(err)}`, {
-                  id: 'trd-unwrap',
-                }),
-            },
-          )
-        }}
-      >
-        <PackageOpen
-          className={compact ? 'size-3.5 text-muted-foreground' : 'size-3.5'}
-          strokeWidth={1.75}
-          aria-hidden
-        />
-        {!compact ? t('trading.unwrap.cta') : null}
-      </Button>
+      {/* Enabled again as soon as the answer is there (lib/answer-press.ts). */}
+      <span key={String(unwrap.isPending)} ref={answerRow} className="contents">
+        <Button
+          disabled={unwrap.isPending}
+          data-testid="unwrap"
+          aria-label={compact ? t('trading.unwrap.cta') : undefined}
+          title={t('trading.unwrap.cta')}
+          size={compact ? 'icon' : 'md'}
+          variant={compact ? 'ghost' : 'secondary'}
+          onClick={(e) => {
+            e.stopPropagation()
+            unwrap.mutate(
+              { chainId, wallet, ...(amount ? { amount } : {}) },
+              {
+                onSuccess: () => toast.success(t('trading.unwrap.sent'), { id: 'trd-unwrap' }),
+                onError: (err) =>
+                  toast.error(`${t('trading.unwrap.failed')}: ${errorText(err)}`, {
+                    id: 'trd-unwrap',
+                  }),
+              },
+            )
+          }}
+        >
+          <PackageOpen
+            className={compact ? 'size-3.5 text-muted-foreground' : 'size-3.5'}
+            strokeWidth={1.75}
+            aria-hidden
+          />
+          {!compact ? t('trading.unwrap.cta') : null}
+        </Button>
+      </span>
     </span>
   )
 }
