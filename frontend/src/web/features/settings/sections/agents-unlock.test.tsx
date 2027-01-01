@@ -62,9 +62,7 @@ describe('Agents while the gateway is away', () => {
     renderShell('/settings/agents', rpc)
     await screen.findByRole('button', { name: 'Unlock' })
     act(() => useConnection.getState().setState('disconnected'))
-    await waitFor(() => expect(screen.queryByRole('button', { name: 'Unlock' })).toBeNull(), {
-      timeout: 5000,
-    })
+    await waitFor(() => expect(screen.queryByRole('button', { name: 'Unlock' })).toBeNull())
     expect(screen.getByRole('button', { name: 'New agent' })).toBeDisabled()
   })
 })

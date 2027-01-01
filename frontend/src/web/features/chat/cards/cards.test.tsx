@@ -135,7 +135,7 @@ describe('data cards', () => {
     gateway.install(rpc)
     await openChat(rpc)
     expect(
-      await screen.findByText("Couldn't load this card: artifact not found", {}, { timeout: 3000 }),
+      await screen.findByText("Couldn't load this card: artifact not found"),
     ).toBeInTheDocument()
     expect(gateway.requests).toEqual([])
   })

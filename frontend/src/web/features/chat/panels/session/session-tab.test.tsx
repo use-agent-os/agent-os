@@ -380,9 +380,7 @@ describe('Session tab: subagents', () => {
       },
     })
     renderTab(rpc)
-    expect(
-      await screen.findByText('Couldn’t load the subagents', undefined, { timeout: 4000 }),
-    ).toBeInTheDocument()
+    expect(await screen.findByText('Couldn’t load the subagents')).toBeInTheDocument()
     fail = false
     await userEvent.click(screen.getByRole('button', { name: 'Retry' }))
     await waitFor(() => expect(rows()).toHaveLength(1))
@@ -1435,7 +1433,7 @@ describe('Session tab: rows that come and go', () => {
     const first = row('b')
     list = [child('b'), child('c', { status: 'running', task_status: 'running' })]
     act(() => rpc.emit('sessions.changed', { key: list[1]!.key, parent_session_key: PARENT }))
-    await waitFor(() => expect(row('c')).toBeInTheDocument(), { timeout: 3000 })
+    await waitFor(() => expect(row('c')).toBeInTheDocument())
     expect(row('c').style.overflow).toBe('hidden')
     expect(row('a')).toHaveAttribute('inert')
     expect(row('b')).toBe(first)

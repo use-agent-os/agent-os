@@ -38,7 +38,7 @@ it('a second try after a read that failed', async () => {
     return status()
   })
   const { result } = renderHook(() => useWorkStatus(), { wrapper: providersFor(rpc).wrapper })
-  await waitFor(() => expect(result.current.data?.repo).toBe('acme/site'), { timeout: 4_000 })
+  await waitFor(() => expect(result.current.data?.repo).toBe('acme/site'))
   expect(asked).toBe(2)
 })
 

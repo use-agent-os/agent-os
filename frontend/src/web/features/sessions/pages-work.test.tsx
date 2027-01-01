@@ -269,14 +269,14 @@ describe('Sessions page: status, totals and failures', () => {
     expect(line.getByText('0 failed')).toHaveAttribute('title', 'Failed or timed out')
   })
 
-  it('says the list is the newest 500 of the real total', { timeout: 15_000 }, async () => {
+  it('says the list is the newest 500 of the real total', async () => {
     const many = Array.from({ length: 500 }, (_, i) =>
       sessionRow(`agent:main:webchat:s${i}`, { display_name: `Chat ${i}` }),
     )
     const rpc = shellRpc().handle('sessions.list', { sessions: many, total: 812 })
     renderShell('/sessions', rpc)
-    await within(main()).findByRole('region', { name: 'Sessions table' }, { timeout: 5000 })
-    expect(await within(main()).findByRole('note', {}, { timeout: 5000 })).toHaveTextContent(
+    await within(main()).findByRole('region', { name: 'Sessions table' })
+    expect(await within(main()).findByRole('note')).toHaveTextContent(
       'Showing the newest 500 of 812 sessions.',
     )
     expect(summary()).toHaveTextContent('812 sessions')

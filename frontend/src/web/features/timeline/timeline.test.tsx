@@ -268,9 +268,7 @@ describe('Activity timeline', () => {
       })
     })
     const second = renderShell('/timeline', refused)
-    expect(
-      await screen.findByText(/This connection is an agent’s/, {}, { timeout: 4000 }),
-    ).toBeVisible()
+    expect(await screen.findByText(/This connection is an agent’s/)).toBeVisible()
     second.unmount()
 
     resetShellState()

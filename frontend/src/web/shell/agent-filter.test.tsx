@@ -147,9 +147,10 @@ describe('the filter by agent', () => {
     })
     renderShell('/home', rpc)
     await user.click(await button('Filter by agent: research'))
-    expect(
-      await screen.findByRole('menuitem', { name: "Couldn't load agents" }, { timeout: 5000 }),
-    ).toHaveAttribute('aria-disabled', 'true')
+    expect(await screen.findByRole('menuitem', { name: "Couldn't load agents" })).toHaveAttribute(
+      'aria-disabled',
+      'true',
+    )
     await user.click(screen.getByRole('menuitemradio', { name: 'All agents' }))
     expect(await screen.findByText('Main chat')).toBeInTheDocument()
   })

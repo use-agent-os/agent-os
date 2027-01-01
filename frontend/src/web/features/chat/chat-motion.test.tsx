@@ -42,7 +42,7 @@ async function open(rpc: FakeRpc = chatRpc(), path = CHAT_PATH) {
 }
 async function openChat(rpc?: FakeRpc) {
   const view = await open(rpc)
-  await screen.findByRole('textbox', { name: 'Message' }, { timeout: 5000 })
+  await screen.findByRole('textbox', { name: 'Message' })
   await waitFor(() => expect(log()).not.toHaveAttribute('aria-busy'))
   // The page and the conversation have come in.
   act(finishAll)
@@ -160,7 +160,7 @@ describe('what one opened', () => {
     )
     for (const sends of [2, 3]) {
       done(rpc)
-      await waitFor(() => expect(rpc.callsTo('chat.send')).toHaveLength(sends), { timeout: 3000 })
+      await waitFor(() => expect(rpc.callsTo('chat.send')).toHaveLength(sends))
     }
     await waitFor(() => expect(answers.length).toBeGreaterThan(0))
     const rows = [userRow('u1', 'Go on'), worked('a1', 'Done', ['a', 'b'])]
@@ -255,7 +255,7 @@ describe('the queue', () => {
     const watch = new MutationObserver(look)
     watch.observe(document.body, { childList: true, subtree: true })
     done(rpc)
-    await waitFor(() => expect(rpc.callsTo('chat.send')).toHaveLength(2), { timeout: 3000 })
+    await waitFor(() => expect(rpc.callsTo('chat.send')).toHaveLength(2))
     await act(() => new Promise((next) => setTimeout(next, 400)))
     watch.disconnect()
     // Never in both, never in neither.
@@ -283,7 +283,7 @@ describe('a reader who scrolled up', () => {
       view.dispatchEvent(new Event('scroll'))
     })
     done(rpc)
-    await waitFor(() => expect(rpc.callsTo('chat.send')).toHaveLength(1), { timeout: 3000 })
+    await waitFor(() => expect(rpc.callsTo('chat.send')).toHaveLength(1))
     await act(async () => {})
     expect(view.scrollTop).toBe(500)
     expect(screen.getByRole('button', { name: 'Latest' })).toBeVisible()
@@ -314,7 +314,7 @@ describe('the first message', () => {
     })
     watch.observe(document.body, { childList: true, subtree: true })
     await user.click(screen.getByRole('button', { name: 'Start' }))
-    await screen.findByRole('log', {}, { timeout: 5000 })
+    await screen.findByRole('log')
     await act(async () => {})
     watch.disconnect()
     return { ...view, seen, answer: (page: unknown) => act(async () => answer(page)) }
@@ -429,7 +429,7 @@ describe('while a request waits', () => {
     }
     expect(await press()).toContain('height')
     await act(async () => comes(rpc))
-    await waitFor(() => expect(card()).not.toBeNull(), { timeout: 3000 })
+    await waitFor(() => expect(card()).not.toBeNull())
     expect(await press()).toBe('')
     expect(await press()).toBe('')
     await answered()

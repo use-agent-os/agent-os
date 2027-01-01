@@ -76,7 +76,7 @@ const AUTOMATIONS = {
     params: { bracketId: 'brk_1' },
   },
 }
-const card = () => screen.findByTestId('trade-approval-card', {}, { timeout: 5000 })
+const card = () => screen.findByTestId('trade-approval-card')
 
 beforeEach(() => {
   resetChatState()
@@ -234,7 +234,7 @@ describe('above the composer', () => {
       })
     const one = waiting({ orderId: 's1', kind: 'send', recipient: to, createdAt: 1 })
     await openChat(withOrders(chatRpc(), [one, leg('l1')]))
-    const cards = await screen.findAllByTestId('trade-approval-card', {}, { timeout: 5000 })
+    const cards = await screen.findAllByTestId('trade-approval-card')
     const [single, batch, ...rest] = cards
     expect(rest).toEqual([])
     expect(single).toHaveTextContent(to)
@@ -301,7 +301,7 @@ describe('in the Inbox', () => {
   it('lists an order from any chat, with a way to it', async () => {
     const rpc = withOrders(shellRpc(), [waiting()]).handle('trading.orders.approve', {})
     renderShell('/inbox', rpc)
-    const row = await screen.findByRole('article', { name: 'Trading: Swap' }, { timeout: 5000 })
+    const row = await screen.findByRole('article', { name: 'Trading: Swap' })
     expect(row).toHaveTextContent('0.35 USDC → ETH')
     expect(within(row).getByRole('link', { name: /Open session/ })).toHaveAttribute(
       'href',
@@ -318,9 +318,7 @@ describe('in the Inbox', () => {
     ]
     renderShell('/inbox', withApprovals(shellRpc(), approvals))
     for (const name of ['Add liquidity', 'DCA plan', 'Price trigger', 'Bracket'])
-      expect(
-        await screen.findByRole('article', { name: `Trading: ${name}` }, { timeout: 5000 }),
-      ).toBeInTheDocument()
+      expect(await screen.findByRole('article', { name: `Trading: ${name}` })).toBeInTheDocument()
     expect(screen.getByRole('article', { name: 'Trading: Add liquidity' })).toHaveTextContent(
       'WETH / USDC · 1% · New position',
     )
