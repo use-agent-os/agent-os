@@ -79,6 +79,14 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
   of the thread that writes the history failed, for example because the log's output had
   been closed, the thread could end and no call was recorded any more until a restart. Now
   it goes on with the rows that wait.
+- **Web console: the chat and its side panel are flat, too.** Cards, live and opened
+  work, code, attachments and the side panel have a ground and no outline or shadow;
+  your own message has a flat tint, and a table or a quotation in a reply only its
+  lines. In the dark theme a request or a question stands out from the cards around it
+  by its ground. In the light theme what lies inside a box has a warmer ground, on every
+  page. With "increase contrast" the composer has an outline. What each control does,
+  the text and the size of the controls have not changed. The macOS app does not
+  change. See [`docs/web-ui.md`](docs/web-ui.md).
 - **Web console: the sheet that asks for your passkey can be used by key.** It takes the
   focus when it opens, and no button in it does, so an Enter that was on its way neither
   signs nor cancels. Tab stays in the sheet. What gets signed can be reached with Tab and

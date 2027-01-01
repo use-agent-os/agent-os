@@ -169,8 +169,13 @@ non-root mounts such as `/console/` work without rebuilding. Root, `/api`, and
   All of it is in `styles/base.css` and `styles/tokens.css`; `styles/boxes.test.ts`
   fails when a stylesheet or the classes of one element give an edge to a surface, or a
   stylesheet a shadow, and names who may; `styles/tokens.test.ts` holds the contrast.
-  Only what floats over the page (menus, dialogs, toasts, the approval tray) has a
-  shadow. The chat and its side panel have a look of their own.
+  Only what floats over the page (menus, dialogs, toasts, the approval tray, the side
+  panel when it lies over the conversation) has a shadow.
+  The chat is made of the same boxes and wells. In a conversation the boxes have a
+  quieter ground (`--quiet-box`): in the dark theme that of the composer's panel is for
+  what waits for an answer. Your message has a tint; a table and a quotation in a reply
+  have only their lines. The line numbers of a file stay in place over long lines, so
+  the ground there is opaque (`--well-solid`).
 - **Every RPC method the console calls is listed** in
   `frontend/src/lib/required-methods.ts` (the desktop's extra ones in
   `desktop/src/renderer/src/lib/required-methods.ts`). A vitest fails when a
