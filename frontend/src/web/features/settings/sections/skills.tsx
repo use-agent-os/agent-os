@@ -90,6 +90,7 @@ import { EmptyState, ErrorState, LoadingRegion, Skeleton } from '@/web/component
 import { Row, Rows } from '@/web/motion/Rows'
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/web/components/ui/tabs'
 import { Mark, Marks } from '@/web/motion/Mark'
+import { answerRow } from '@/web/shell/answer-press'
 import { useDisplayedConnection } from '@/web/shell/use-displayed-connection'
 import { SecretInput, useRegisterFields, useReveal } from '../fields'
 import { Notice, SectionActions, SettingsCard } from '../ui'
@@ -1204,31 +1205,34 @@ function CatalogRow({
           {t('webSetCapabilities.skillsInstalledBadge')}
         </Badge>
       ) : (
-        <Button
-          size="sm"
-          variant={action === 'force' ? 'danger' : 'primary'}
-          disabled={blocked.disabled || busy}
-          aria-describedby={blocked.reason ? reasonId : undefined}
-          aria-label={
-            action === 'force'
-              ? t('webSetCapabilities.skillsForceInstallNamed', { name: String(item.name) })
-              : t('webSetCapabilities.skillsInstallNamed', { name: String(item.name) })
-          }
-          onClick={() => void actions.install(key, installSource(item), action === 'force')}
-        >
-          {busy ? (
-            <Loader2 aria-hidden className="animate-spin" />
-          ) : action === 'force' ? (
-            <TriangleAlert aria-hidden />
-          ) : (
-            <Download aria-hidden />
-          )}
-          {busy
-            ? t('webSetCapabilities.skillsInstalling')
-            : action === 'force'
-              ? t('webSetCapabilities.skillsForceInstall')
-              : t('webSetCapabilities.skillsInstall')}
-        </Button>
+        // It turns into "Install anyway" where it stands (shell/answer-press.ts).
+        <div ref={answerRow} className="contents">
+          <Button
+            size="sm"
+            variant={action === 'force' ? 'danger' : 'primary'}
+            disabled={blocked.disabled || busy}
+            aria-describedby={blocked.reason ? reasonId : undefined}
+            aria-label={
+              action === 'force'
+                ? t('webSetCapabilities.skillsForceInstallNamed', { name: String(item.name) })
+                : t('webSetCapabilities.skillsInstallNamed', { name: String(item.name) })
+            }
+            onClick={() => void actions.install(key, installSource(item), action === 'force')}
+          >
+            {busy ? (
+              <Loader2 aria-hidden className="animate-spin" />
+            ) : action === 'force' ? (
+              <TriangleAlert aria-hidden />
+            ) : (
+              <Download aria-hidden />
+            )}
+            {busy
+              ? t('webSetCapabilities.skillsInstalling')
+              : action === 'force'
+                ? t('webSetCapabilities.skillsForceInstall')
+                : t('webSetCapabilities.skillsInstall')}
+          </Button>
+        </div>
       )}
     </div>
   )

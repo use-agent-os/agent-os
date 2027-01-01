@@ -77,6 +77,7 @@ import { Input, Select } from '@/web/components/ui/input'
 import { EmptyState, ErrorState, LoadingRegion, Skeleton } from '@/web/components/ui/states'
 import { Row, Rows } from '@/web/motion/Rows'
 import { Switch } from '@/web/components/ui/switch'
+import { answerRow } from '@/web/shell/answer-press'
 import { ChannelIcon } from '@/web/shell/channel-icon'
 import { useDisplayedConnection } from '@/web/shell/use-displayed-connection'
 import { useRestartNotice } from '../config-editor'
@@ -174,7 +175,8 @@ function PersonRow({
             <p className="truncate text-small text-text-muted">{senderMeta(item)}</p>
           </div>
           {pending ? (
-            <>
+            // The next one who waits comes to the same place (shell/answer-press.ts).
+            <div ref={answerRow} className="contents">
               <Button
                 size="sm"
                 variant="primary"
@@ -193,7 +195,7 @@ function PersonRow({
                 <X />
                 {t('webSetAccess.chDeny')}
               </Button>
-            </>
+            </div>
           ) : (
             <Button
               size="sm"

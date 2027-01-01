@@ -85,6 +85,7 @@ import { useMask } from '@/web/features/trading/safety'
 import { approvalLine, approvalTitle } from '@/web/features/trading/approval-words'
 import { TradeApprovalCard } from '@/web/features/trading/TradeApprovalCard'
 import { ApprovalCard } from '@/web/shell/ApprovalTray'
+import { answerRow } from '@/web/shell/answer-press'
 import { SetupProposalCard } from '@/web/features/setup/SetupProposalCard'
 import { sessionKeyToPath } from '@/web/shell/session-url'
 import { StatusGlyph, activityStateLabel, type ActivityState } from '@/views/activity/StatusGlyph'
@@ -574,24 +575,27 @@ function PairingItem({
         </p>
       ) : null}
       <div className="flex flex-wrap items-center gap-2">
-        <Button
-          size="sm"
-          variant="primary"
-          disabled={answer.disabled || busy !== null}
-          onClick={() => void decide(true)}
-        >
-          {busy === 'approve' ? <Loader2 className="animate-spin" /> : <Check />}
-          {t('webActivity.pairingApprove')}
-        </Button>
-        <Button
-          size="sm"
-          variant="danger-soft"
-          disabled={answer.disabled || busy !== null}
-          onClick={() => setConfirming(true)}
-        >
-          <X />
-          {t('webActivity.pairingDeny')}
-        </Button>
+        {/* Without a box of its own: only these two are answers (shell/answer-press.ts). */}
+        <div ref={answerRow} className="contents">
+          <Button
+            size="sm"
+            variant="primary"
+            disabled={answer.disabled || busy !== null}
+            onClick={() => void decide(true)}
+          >
+            {busy === 'approve' ? <Loader2 className="animate-spin" /> : <Check />}
+            {t('webActivity.pairingApprove')}
+          </Button>
+          <Button
+            size="sm"
+            variant="danger-soft"
+            disabled={answer.disabled || busy !== null}
+            onClick={() => setConfirming(true)}
+          >
+            <X />
+            {t('webActivity.pairingDeny')}
+          </Button>
+        </div>
         {answer.reason ? <span className="text-small text-text-muted">{answer.reason}</span> : null}
         <Link
           to="/settings/channels"
