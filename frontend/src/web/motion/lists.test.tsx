@@ -2,13 +2,13 @@
 // what is there when a page opens comes in with the page. What holds the answers of a
 // request only fades.
 import '@/test/web'
-import { act, configure, fireEvent, screen, waitFor } from '@testing-library/react'
+import { act, fireEvent, screen, waitFor } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { readdirSync, readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { use } from 'react'
 import { Outlet, type RouteObject } from 'react-router'
-import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { beforeEach, describe, expect, it } from 'vitest'
 import { useDeviceGate } from '@/lib/device-gate'
 import { useApprovals, type Approval } from '@/services/approval-monitor'
 import type { FakeRpc } from '@/test/fake-rpc'
@@ -23,10 +23,6 @@ Object.defineProperty(HTMLElement.prototype, 'animate', {
   configurable: true,
   value: () => ({ cancel() {} }),
 })
-
-// Each page loads its own chunk, and a movement takes its time.
-vi.setConfig({ testTimeout: 20_000 })
-configure({ asyncUtilTimeout: 5_000 })
 
 /** In the page once the library that moves things has loaded. */
 const Ready = () => (use(MotionContext).loaded ? <i data-testid="ready" /> : null)

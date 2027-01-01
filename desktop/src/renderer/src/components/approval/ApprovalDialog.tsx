@@ -1,6 +1,6 @@
 import './approval-dialog.css'
 import { HelpCircle, ShieldAlert } from 'lucide-react'
-import { useId, useState } from 'react'
+import { useCallback, useId, useRef, useState, type ReactNode } from 'react'
 import { ModalShell } from '@/components/ModalShell'
 import {
   gateWarningOf,
@@ -20,6 +20,7 @@ import {
   initialHarnessAnswers,
   type HarnessAnswers,
 } from '@/services/harness-question'
+import { answerRow } from '@/lib/answer-press'
 import { Button } from '~/components/ui/button'
 import { t } from '~/i18n'
 import { HarnessQuestionFields } from './HarnessQuestionFields'
@@ -129,16 +130,21 @@ export function ApprovalDialog() {
         </div>
         {/* Laid out reversed like the approval's row: the answer on the right. */}
         <div className="approval-dialog__buttons">
-          <Button variant="primary" disabled={busy || !ready} onClick={() => void answer(true)}>
-            {ask.kind === 'url' ? t('approval.question.continue') : t('approval.question.send')}
-          </Button>
-          <Button
-            disabled={busy}
-            title={t('approval.question.decline.title')}
-            onClick={() => void answer(false)}
-          >
-            {t('approval.question.decline')}
-          </Button>
+          <Answers request={item.id}>
+            <div ref={answerRow} className="contents">
+              <Button variant="primary" disabled={busy || !ready} onClick={() => void answer(true)}>
+                {ask.kind === 'url' ? t('approval.question.continue') : t('approval.question.send')}
+              </Button>
+            </div>
+            <Button
+              data-deny
+              disabled={busy}
+              title={t('approval.question.decline.title')}
+              onClick={() => void answer(false)}
+            >
+              {t('approval.question.decline')}
+            </Button>
+          </Answers>
         </div>
       </ModalShell>
     )
@@ -219,42 +225,49 @@ export function ApprovalDialog() {
           default button); the row is laid out reversed so it still sits on
           the right, where a macOS alert keeps its default. */}
       <div className="approval-dialog__buttons">
-        <Button
-          variant="primary"
-          disabled={busy}
-          title={t('approval.deny.title')}
-          onClick={() => void resolve('deny')}
-        >
-          {t('approval.deny')}
-        </Button>
-        <Button
-          disabled={busy}
-          title={t('approval.once.title')}
-          onClick={() => void resolve('once')}
-        >
-          {t('approval.once')}
-        </Button>
-        {canAlwaysAllow(item) ? (
+        <Answers request={item.id}>
           <Button
+            data-deny
+            variant="primary"
             disabled={busy}
-            title={t('approval.always.title')}
-            onClick={() => void resolve('always')}
+            title={t('approval.deny.title')}
+            onClick={() => void resolve('deny')}
           >
-            {t('approval.always')}
+            {t('approval.deny')}
           </Button>
-        ) : null}
-        {/* An agent's spend (an Image Flow run) is approved once or denied:
-            no "Always Allow", no "Switch to Auto". */}
-        {canBypass(item) ? (
-          <Button
-            variant="ghost"
-            disabled={busy}
-            title={t('approval.bypass.title')}
-            onClick={() => void resolve('bypass')}
-          >
-            {t('approval.bypass')}
-          </Button>
-        ) : null}
+          {/* The next request comes to the same place (lib/answer-press.ts). Deny has the
+              focus by itself, for a Return at once, so it stands outside. */}
+          <div ref={answerRow} className="contents">
+            <Button
+              disabled={busy}
+              title={t('approval.once.title')}
+              onClick={() => void resolve('once')}
+            >
+              {t('approval.once')}
+            </Button>
+            {canAlwaysAllow(item) ? (
+              <Button
+                disabled={busy}
+                title={t('approval.always.title')}
+                onClick={() => void resolve('always')}
+              >
+                {t('approval.always')}
+              </Button>
+            ) : null}
+            {/* An agent's spend (an Image Flow run) is approved once or denied:
+              no "Always Allow", no "Switch to Auto". */}
+            {canBypass(item) ? (
+              <Button
+                variant="ghost"
+                disabled={busy}
+                title={t('approval.bypass.title')}
+                onClick={() => void resolve('bypass')}
+              >
+                {t('approval.bypass')}
+              </Button>
+            ) : null}
+          </div>
+        </Answers>
         {item.namespace !== 'plugin' && !reasonOpen ? (
           <Button
             variant="ghost"
@@ -278,6 +291,8 @@ export function ApprovalDialog() {
           placeholder={t('approval.reason.placeholder')}
           onChange={(e) => setReason(e.target.value)}
           onKeyDown={(e) => {
+            // Enter that accepts an input method's word is not the answer yet.
+            if (e.nativeEvent.isComposing || e.keyCode === 229) return
             if (e.key === 'Enter') void resolve('deny')
           }}
         />
@@ -292,4 +307,28 @@ function targetPaths(item: Approval): string[] {
   const raw = args?.outside_paths
   if (!Array.isArray(raw)) return []
   return raw.filter((p): p is string => typeof p === 'string' && p.length > 0)
+}
+
+/**
+ * The answers, new for each request. The dialog stays when the next one comes; kept as
+ * they are, they would have stood in their place all the time, and the rule
+ * (lib/answer-press.ts) would take a press on a request that has just appeared. When one
+ * had the focus as its request went, the button that denies the next has it, as when the
+ * dialog opens.
+ */
+function Answers({ request, children }: { request: string; children: ReactNode }) {
+  const hadFocusRef = useRef(false)
+  const ref = useCallback((row: HTMLDivElement) => {
+    // Right after an answer given here it is still disabled and takes no focus.
+    if (hadFocusRef.current) row.querySelector<HTMLElement>('[data-deny]')?.focus()
+    // Runs before they leave the document.
+    return () => {
+      hadFocusRef.current = row.contains(document.activeElement)
+    }
+  }, [])
+  return (
+    <div key={request} ref={ref} className="contents">
+      {children}
+    </div>
+  )
 }

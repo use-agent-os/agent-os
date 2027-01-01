@@ -121,7 +121,7 @@ describe('approving and rejecting on a paired browser', () => {
     renderWeb(<TradingPage />, { rpc })
     await openOrders()
     const row = await screen.findByTestId('trd-order')
-    // Not at once: the row has just come (shell/answer-press.ts).
+    // Not at once: the row has just come (lib/answer-press.ts).
     fireEvent.click(within(row).getByRole('button', { name: 'Reject' }))
     await answersFree()
     expect(rpc.callsTo('trading.orders.reject')).toEqual([])

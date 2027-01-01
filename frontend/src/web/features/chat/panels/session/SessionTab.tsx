@@ -3,6 +3,7 @@ import { lazy, Suspense, useEffect, useId, useRef, useState, type KeyboardEvent 
 import { t, tPlural } from '@/i18n'
 import '@/i18n/en/webSession'
 import { EmptyState, ErrorState, Skeleton } from '@/web/components/ui/states'
+import { Row, Rows } from '@/web/motion/Rows'
 import '@/web/styles/session-panel.css'
 import '@/web/styles/workspace-panel.css'
 import type { ToolTabProps } from '../registry'
@@ -195,11 +196,13 @@ function SubagentsBody({
         onKeyDown={onListKeyDown}
         className="ws-session-list scroll-contained"
       >
-        {list.children.map((child) => (
-          <li key={child.key}>
-            <SubagentRow child={child} now={now} />
-          </li>
-        ))}
+        <Rows>
+          {list.children.map((child) => (
+            <Row key={child.key}>
+              <SubagentRow child={child} now={now} />
+            </Row>
+          ))}
+        </Rows>
         {hasMore ? (
           <li>
             <button

@@ -160,6 +160,30 @@ describe('FlowEditor', () => {
     await screen.findByText('· Saved')
   })
 
+  it('asks about every dropped image that carries a flow, not only the last', async () => {
+    const { container } = mount()
+    await screen.findByText('Prompt Writer', { selector: '.flw-node__title' })
+    const base = rpcCall.getMockImplementation()!
+    let imported = 0
+    rpcCall.mockImplementation(async (method: string, params: Record<string, unknown>) => {
+      if (method !== 'flows.import_png') return base(method, params)
+      imported += 1
+      return { image: { ...IMG, sha256: String(imported).repeat(64) }, flow: DOC }
+    })
+    const before = container.querySelectorAll('.flw-node').length
+    const files = ['a.png', 'b.png'].map((name) => new File(['x'], name, { type: 'image/png' }))
+    fireEvent.drop(container.querySelector('.flw-canvas')!, { dataTransfer: { files } })
+    await waitFor(() => expect(imported).toBe(2))
+
+    for (const added of [1, 2]) {
+      fireEvent.click(await screen.findByRole('button', { name: 'Just add image' }))
+      await waitFor(() =>
+        expect(container.querySelectorAll('.flw-node')).toHaveLength(before + added),
+      )
+    }
+    await waitFor(() => expect(screen.queryByRole('alertdialog')).toBeNull())
+  })
+
   it('on a save conflict reloads the gateway copy', async () => {
     mount()
     const text = await screen.findByLabelText('text')

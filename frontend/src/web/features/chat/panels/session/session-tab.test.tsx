@@ -6,6 +6,7 @@ import { useState } from 'react'
 import { useLocation } from 'react-router'
 import { FakeRpc } from '@/test/fake-rpc'
 import { renderRoutes } from '@/test/render-web'
+import { letThingsMove, withMotion } from '@/test/web-motion'
 import { RpcError } from '@/lib/ws-rpc'
 import type { ChildRowWire } from '@/lib/session-panel/children'
 import type { ChangesSummaryWire } from '@/lib/session-panel/changes'
@@ -379,9 +380,7 @@ describe('Session tab: subagents', () => {
       },
     })
     renderTab(rpc)
-    expect(
-      await screen.findByText('Couldn’t load the subagents', undefined, { timeout: 4000 }),
-    ).toBeInTheDocument()
+    expect(await screen.findByText('Couldn’t load the subagents')).toBeInTheDocument()
     fail = false
     await userEvent.click(screen.getByRole('button', { name: 'Retry' }))
     await waitFor(() => expect(rows()).toHaveLength(1))
@@ -1416,6 +1415,30 @@ describe('Session tab: avatars', () => {
     expect(card()!.outerHTML).toBe(before)
     // The card asked the gateway for nothing: the one call is the tab's.
     expect(rpc.callsTo('sessions.children')).toHaveLength(1)
+  })
+})
+
+describe('Session tab: rows that come and go', () => {
+  it('makes room for a new one and lets one go, and says a new state in its place', async () => {
+    letThingsMove()
+    let list = [child('a'), child('b', { status: 'running', task_status: 'running' })]
+    const rpc = sessionRpc({
+      children: () => ({ key: PARENT, children: list, total: list.length, offset: 0 }),
+    })
+    const tab = <SessionTab sessionKey={PARENT} agentId="main" active />
+    renderRoutes([{ path: '/', element: withMotion(tab) }], { rpc })
+    await screen.findByTestId('motion-ready')
+    await waitFor(() => expect(rows()).toHaveLength(2))
+    const row = (id: string) => screen.getByText(`Child ${id}`).closest('li')!
+    const first = row('b')
+    list = [child('b'), child('c', { status: 'running', task_status: 'running' })]
+    act(() => rpc.emit('sessions.changed', { key: list[1]!.key, parent_session_key: PARENT }))
+    await waitFor(() => expect(row('c')).toBeInTheDocument())
+    expect(row('c').style.overflow).toBe('hidden')
+    expect(row('a')).toHaveAttribute('inert')
+    expect(row('b')).toBe(first)
+    expect(row('b').querySelector('.ws-subagent-badge svg')).toHaveClass('anim-fade-in')
+    await waitFor(() => expect(screen.queryByText('Child a')).toBeNull())
   })
 })
 

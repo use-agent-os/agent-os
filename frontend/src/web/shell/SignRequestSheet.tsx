@@ -12,7 +12,7 @@ import {
 } from '@/web/components/ui/alert-dialog'
 import { Button } from '@/web/components/ui/button'
 import { cn } from '@/lib/utils'
-import { HOLD_MS } from '@/web/shell/answer-press'
+import { HOLD_MS } from '@/lib/answer-press'
 
 /**
  * A part of what is signed. When it is longer than its place it scrolls, and is a stop

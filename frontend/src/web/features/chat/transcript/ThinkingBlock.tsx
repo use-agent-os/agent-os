@@ -5,6 +5,7 @@ import { t } from '@/i18n'
 import '@/i18n/en/webChat'
 import { cn } from '@/lib/utils'
 import { usePreferences } from '@/stores/preferences'
+import { Fold } from '@/web/motion/Fold'
 import type { Item } from '../model/types'
 import { useChatActions } from './context'
 
@@ -20,8 +21,6 @@ export function ThinkingBlock({ item, live }: { item: ThinkingItem; live?: boole
   const rpc = useRpc()
   const { sessionKey } = useChatActions()
   const [open, setOpen] = useState(false)
-  // Mounted on first expand, then kept so collapsing animates too.
-  const [mounted, setMounted] = useState(false)
   const [loaded, setLoaded] = useState<string | null>(null)
   const [state, setState] = useState<'idle' | 'loading' | 'error'>('idle')
   const [error, setError] = useState('')
@@ -31,7 +30,6 @@ export function ThinkingBlock({ item, live }: { item: ThinkingItem; live?: boole
   const toggle = () => {
     const next = !open
     setOpen(next)
-    setMounted(true)
     if (next && text === null && item.messageId && state === 'idle') {
       setState('loading')
       rpc
@@ -67,25 +65,21 @@ export function ThinkingBlock({ item, live }: { item: ThinkingItem; live?: boole
         <span className="flex-1" />
         <ChevronRight className="chat-chevron" aria-hidden />
       </button>
-      {mounted ? (
-        <div className="collapsible chat-collapse" data-open={open}>
-          <div>
-            <div className="chat-thought" aria-live="polite">
-              {state === 'loading' ? (
-                <span role="status" className="chat-shimmer">
-                  {t('webChat.thinkingLoading')}
-                </span>
-              ) : state === 'error' ? (
-                <span role="alert" className="text-danger">
-                  {t('webChat.thinkingFailed', { message: error })}
-                </span>
-              ) : (
-                text
-              )}
-            </div>
-          </div>
+      <Fold open={open}>
+        <div className="chat-thought" aria-live="polite">
+          {state === 'loading' ? (
+            <span role="status" className="chat-shimmer">
+              {t('webChat.thinkingLoading')}
+            </span>
+          ) : state === 'error' ? (
+            <span role="alert" className="text-danger">
+              {t('webChat.thinkingFailed', { message: error })}
+            </span>
+          ) : (
+            text
+          )}
         </div>
-      ) : null}
+      </Fold>
     </div>
   )
 }

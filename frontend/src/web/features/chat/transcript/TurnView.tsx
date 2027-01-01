@@ -17,6 +17,7 @@ import { cn } from '@/lib/utils'
 import { modelDisplayName } from '@/views/chat/transcript/routerFx'
 import { toolDisplayName, toolIconName } from '@/views/chat/transcript/tools'
 import { Button } from '@/web/components/ui/button'
+import { Fold } from '@/web/motion/Fold'
 import '@/web/styles/chat-thread.css'
 import { WorkingDots } from '../WorkingDots'
 import { AgentAvatar } from '../AgentAvatar'
@@ -101,9 +102,17 @@ function MessageActions({
   )
 }
 
-export function UserBubble({ turn, live = false }: { turn: Turn; live?: boolean }) {
+export function UserBubble({
+  turn,
+  live = false,
+  there = false,
+}: {
+  turn: Turn
+  live?: boolean
+  there?: boolean
+}) {
   const message = turn.userMessage!
-  const arrived = useArrived(live || message.delivery === 'sending')
+  const arrived = useArrived(!there && (live || message.delivery === 'sending'))
   return (
     <div
       data-role="user"
@@ -157,19 +166,22 @@ function ItemView({
 
 type Group = { key: string; activity: boolean; items: Item[] }
 
-/** Consecutive reasoning and tool calls read as one activity block. */
+/**
+ * Consecutive reasoning and tool calls read as one activity block. It goes by its place:
+ * the history copy of a turn has other item ids, and what one opened in it stays open.
+ */
 function groupItems(items: Item[]): Group[] {
   const groups: Group[] = []
   for (const item of items) {
     const activity = item.kind === 'toolCall' || item.kind === 'thinkingRef'
     const last = groups.at(-1)
     if (activity && last?.activity) last.items.push(item)
-    else groups.push({ key: item.id, activity, items: [item] })
+    else groups.push({ key: activity ? `work:${groups.length}` : item.id, activity, items: [item] })
   }
   return groups
 }
 
-/** An item that arrived live rises into place; history renders still. */
+/** An item that arrived live fades in where it stands; history renders still. */
 function Arrival({
   live,
   className,
@@ -198,7 +210,11 @@ function Items({
     group.activity ? (
       <div key={group.key} className="chat-activity">
         {group.items.map((item) => (
-          <Arrival key={item.id} live={live} className="chat-step">
+          <Arrival
+            key={item.kind === 'toolCall' ? item.toolUseId : item.id}
+            live={live}
+            className="chat-step"
+          >
             <ItemView item={item} live={live} answered={answered} />
           </Arrival>
         ))}
@@ -262,10 +278,6 @@ function WorkedFor({
   live?: boolean
 }) {
   const [open, setOpen] = useState(false)
-  // Mounted on first open, then kept so closing animates too. A turn that
-  // just settled mounts it closed, starting from open (chat-thread.css), so
-  // the work it was showing collapses into the summary line.
-  const [mounted, setMounted] = useState(settled)
   const duration = formatWorkDuration(durationMs)
   const label = live
     ? tPlural('webChat.workingTools', toolCount)
@@ -279,10 +291,7 @@ function WorkedFor({
       <button
         type="button"
         aria-expanded={open}
-        onClick={() => {
-          setMounted(true)
-          setOpen((v) => !v)
-        }}
+        onClick={() => setOpen((v) => !v)}
         className="press btn-soft chat-fold-summary target"
       >
         {icons.length ? (
@@ -307,15 +316,11 @@ function WorkedFor({
         ) : null}
         <ChevronRight className="chat-chevron" aria-hidden />
       </button>
-      {mounted ? (
-        <div className={cn('collapsible chat-collapse', settled && 'chat-settle')} data-open={open}>
-          <div>
-            <div className="chat-fold-body">
-              <Items items={work} live={live} answered={false} />
-            </div>
-          </div>
+      <Fold open={open} was={settled}>
+        <div className="chat-fold-body">
+          <Items items={work} live={live} answered={false} />
         </div>
-      ) : null}
+      </Fold>
     </div>
   )
 }
@@ -361,18 +366,28 @@ function FailedTurn({ turn }: { turn: Turn }) {
  * Nothing to show yet but the run is on: a thinking indicator (send → first
  * output), or the stop that is pending.
  */
-function LiveStatus({ turn, visible }: { turn: Turn; visible: Item[] }) {
+function LiveStatus({ turn, visible, there }: { turn: Turn; visible: Item[]; there: boolean }) {
+  // Its first line, when it was there with the turn; a later one arrives.
+  const [first, setFirst] = useState(there)
   const stopping = Boolean(turn.abortRequested)
   const quiet =
-    !visible.some((i) => i.kind === 'text' && i.text.trim()) &&
     !visible.some((i) => i.kind === 'toolCall' && i.state === 'running') &&
     !visible.some((i) => i.kind === 'thinkingRef')
-  if (!stopping && !quiet) return null
+  const shown = stopping || quiet
+  if (first && !shown) setFirst(false)
+  const writes = visible.some((i) => i.kind === 'text' && i.text.trim())
+  if (!stopping && writes) return null
+  // Its line is kept until the answer takes it, also while a tool's row says what goes
+  // on: with every call the whole conversation would go up by a line and down again.
   return (
-    <p role="status" className="chat-thinking chat-enter">
-      <WorkingDots />
-      <span>{stopping ? t('webChat.stopping') : t('webChat.working')}</span>
-    </p>
+    <div className="chat-thinking">
+      {shown ? (
+        <p role="status" className={first ? undefined : 'chat-enter'}>
+          <WorkingDots />
+          <span>{stopping ? t('webChat.stopping') : t('webChat.working')}</span>
+        </p>
+      ) : null}
+    </div>
   )
 }
 
@@ -400,9 +415,9 @@ function turnModel(turn: Turn): { model: string; tier: string | null } | null {
 }
 
 /** Avatar, agent name and (when known) the model, above the reply. */
-function ReplyIdentity({ turn, live }: { turn: Turn; live: boolean }) {
+function ReplyIdentity({ turn, live, there }: { turn: Turn; live: boolean; there: boolean }) {
   const agent = useContext(AgentNameContext)
-  const arrived = useArrived(live)
+  const arrived = useArrived(live && !there)
   const model = turnModel(turn)
   return (
     <div className={cn('chat-ident', arrived && 'chat-enter')}>
@@ -428,6 +443,7 @@ export const TurnView = memo(function TurnView({
   waitingApproval,
   last = false,
   settled = false,
+  there = false,
 }: {
   turn: Turn
   /** A later user message exists (ask cards lock). */
@@ -441,6 +457,8 @@ export const TurnView = memo(function TurnView({
   last?: boolean
   /** It finished while on screen (live → done), not loaded from history. */
   settled?: boolean
+  /** It was there when the conversation was, also when it runs. */
+  there?: boolean
 }) {
   const fold = foldTurn(turn)
   const live = turn.status === 'live'
@@ -488,20 +506,22 @@ export const TurnView = memo(function TurnView({
     <article
       data-turn-status={turn.status}
       className={cn(
-        'chat-turn',
-        !live && !last && '[content-visibility:auto] [contain-intrinsic-size:auto_200px]',
+        // The browser notes the height of a turn that says how high it would be while it
+        // is skipped, so the newest one keeps its own when another comes after it.
+        'chat-turn [contain-intrinsic-size:auto_200px]',
+        !live && !last && '[content-visibility:auto]',
       )}
     >
-      {turn.userMessage ? <UserBubble turn={turn} live={live} /> : null}
+      {turn.userMessage ? <UserBubble turn={turn} live={live} there={there} /> : null}
       {turn.textTruncated ? (
         <p className="text-small text-text-muted">{t('webChat.textTruncated')}</p>
       ) : null}
       {reply || turn.status === 'failed' ? (
         <div data-role="assistant" data-last={last || undefined} className="chat-reply">
-          {reply ? <ReplyIdentity turn={turn} live={live} /> : null}
+          {reply ? <ReplyIdentity turn={turn} live={live} there={there} /> : null}
           {body}
           {live && (!waitingApproval || turn.abortRequested) ? (
-            <LiveStatus turn={turn} visible={[...fold.work, ...visible]} />
+            <LiveStatus turn={turn} visible={[...fold.work, ...visible]} there={there} />
           ) : null}
           {live && waitingApproval ? (
             <p role="status" className="chat-waiting chat-enter">

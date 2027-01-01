@@ -22,6 +22,7 @@ import { cn } from '@/lib/utils'
 import { isBrowserTool, toolFilePaths } from '@/lib/workspace-paths'
 import { fmtToolDuration, toolDisplayName, toolIconName } from '@/views/chat/transcript/tools'
 import { Button } from '@/web/components/ui/button'
+import { Fold } from '@/web/motion/Fold'
 import type { Item } from '../model/types'
 import { useChatActions } from './context'
 
@@ -62,6 +63,101 @@ function pretty(value: unknown): string {
   }
 }
 
+/** Arguments and result. Drawn with the first opening: a long result costs nothing before. */
+function ToolDetails({ item, id, label }: { item: ToolItem; id: string; label: string }) {
+  const actions = useChatActions()
+  const result = item.result ?? ''
+  const long = result.length > INLINE_RESULT_LIMIT
+  const paths = item.state === 'running' ? [] : toolFilePaths(item)
+  const browser = isBrowserTool(item.name)
+  return (
+    <div
+      id={id}
+      role="region"
+      aria-label={t('webChat.toolDetails', { tool: label })}
+      className="chat-details"
+    >
+      {item.args !== undefined ? (
+        <div>
+          <p className="chat-details-label">{t('webChat.toolArguments')}</p>
+          <pre tabIndex={0} className="chat-well scroll-contained max-h-48">
+            {pretty(item.args)}
+          </pre>
+        </div>
+      ) : null}
+      {item.result !== undefined ? (
+        <div>
+          <p className="chat-details-label">{t('webChat.toolResult')}</p>
+          <pre
+            data-testid="tool-result"
+            tabIndex={0}
+            className={cn(
+              'chat-well scroll-contained max-h-64',
+              item.state === 'failed' && 'border-danger/30',
+            )}
+          >
+            {long ? `${result.slice(0, INLINE_RESULT_LIMIT)}…` : result}
+          </pre>
+          {long ? (
+            <Button
+              size="sm"
+              variant="secondary"
+              className="mt-2"
+              onClick={(e) =>
+                actions.openPanel(
+                  { kind: 'tool-output', id: item.id, title: label },
+                  e.currentTarget,
+                )
+              }
+            >
+              <PanelRightOpen />
+              {t('webChat.toolOpenPanel')}
+            </Button>
+          ) : null}
+        </div>
+      ) : null}
+      {paths.length || browser ? (
+        <div className="flex flex-wrap gap-2">
+          {paths.length === 1 ? (
+            <Button
+              size="sm"
+              variant="secondary"
+              onClick={(e) => actions.openInFiles(paths[0]!, e.currentTarget)}
+            >
+              <FolderSearch />
+              {t('webPanel.openInFiles')}
+            </Button>
+          ) : (
+            paths.map((path) => (
+              <Button
+                key={path}
+                size="sm"
+                variant="secondary"
+                title={path}
+                aria-label={`${t('webPanel.openInFiles')}: ${path}`}
+                onClick={(e) => actions.openInFiles(path, e.currentTarget)}
+              >
+                <FolderSearch />
+                <span className="max-w-48 truncate">{path.split('/').at(-1)}</span>
+              </Button>
+            ))
+          )}
+          {browser ? (
+            <Button
+              size="sm"
+              variant="secondary"
+              onClick={(e) => actions.showBrowser(e.currentTarget)}
+            >
+              <Globe />
+              {t('webPanel.showBrowser')}
+            </Button>
+          ) : null}
+        </div>
+      ) : null}
+    </div>
+  )
+}
+
 /**
  * One tool call: a step on the turn's activity thread that expands to its
  * arguments and result. `live`: it mounted while the turn ran, so its state
@@ -69,10 +165,6 @@ function pretty(value: unknown): string {
  */
 export function ToolRow({ item, live = false }: { item: ToolItem; live?: boolean }) {
   const [open, setOpen] = useState(false)
-  // The details mount on first expand (a long result costs nothing until
-  // then) and stay, so collapsing animates too.
-  const [mounted, setMounted] = useState(false)
-  const actions = useChatActions()
   const regionId = useId()
   const Icon = TOOL_ICONS[toolIconName(item.name)] ?? Zap
   const label = toolDisplayName(item.name, item.args)
@@ -81,12 +173,8 @@ export function ToolRow({ item, live = false }: { item: ToolItem; live?: boolean
     item.startedAt !== undefined && item.endedAt !== undefined
       ? fmtToolDuration(item.endedAt - item.startedAt)
       : ''
-  const result = item.result ?? ''
-  const long = result.length > INLINE_RESULT_LIMIT
   const running = item.state === 'running'
   const settle = live ? 'chat-pop' : undefined
-  const paths = running ? [] : toolFilePaths(item)
-  const browser = isBrowserTool(item.name)
 
   return (
     <div data-tool-state={item.state} className="text-[length:var(--text-prose)]">
@@ -94,10 +182,7 @@ export function ToolRow({ item, live = false }: { item: ToolItem; live?: boolean
         type="button"
         aria-expanded={open}
         aria-controls={regionId}
-        onClick={() => {
-          setMounted(true)
-          setOpen((v) => !v)
-        }}
+        onClick={() => setOpen((v) => !v)}
         className="chat-step-row target text-ui"
       >
         <span className="chat-node" aria-hidden>
@@ -132,96 +217,9 @@ export function ToolRow({ item, live = false }: { item: ToolItem; live?: boolean
         ) : null}
         <ChevronRight className="chat-chevron" aria-hidden />
       </button>
-      {mounted ? (
-        <div className="collapsible chat-collapse" data-open={open}>
-          <div>
-            <div
-              id={regionId}
-              role="region"
-              aria-label={t('webChat.toolDetails', { tool: label })}
-              className="chat-details"
-            >
-              {item.args !== undefined ? (
-                <div>
-                  <p className="chat-details-label">{t('webChat.toolArguments')}</p>
-                  <pre tabIndex={0} className="chat-well scroll-contained max-h-48">
-                    {pretty(item.args)}
-                  </pre>
-                </div>
-              ) : null}
-              {item.result !== undefined ? (
-                <div>
-                  <p className="chat-details-label">{t('webChat.toolResult')}</p>
-                  <pre
-                    data-testid="tool-result"
-                    tabIndex={0}
-                    className={cn(
-                      'chat-well scroll-contained max-h-64',
-                      item.state === 'failed' && 'border-danger/30',
-                    )}
-                  >
-                    {long ? `${result.slice(0, INLINE_RESULT_LIMIT)}…` : result}
-                  </pre>
-                  {long ? (
-                    <Button
-                      size="sm"
-                      variant="secondary"
-                      className="mt-2"
-                      onClick={(e) =>
-                        actions.openPanel(
-                          { kind: 'tool-output', id: item.id, title: label },
-                          e.currentTarget,
-                        )
-                      }
-                    >
-                      <PanelRightOpen />
-                      {t('webChat.toolOpenPanel')}
-                    </Button>
-                  ) : null}
-                </div>
-              ) : null}
-              {paths.length || browser ? (
-                <div className="flex flex-wrap gap-2">
-                  {paths.length === 1 ? (
-                    <Button
-                      size="sm"
-                      variant="secondary"
-                      onClick={(e) => actions.openInFiles(paths[0]!, e.currentTarget)}
-                    >
-                      <FolderSearch />
-                      {t('webPanel.openInFiles')}
-                    </Button>
-                  ) : (
-                    paths.map((path) => (
-                      <Button
-                        key={path}
-                        size="sm"
-                        variant="secondary"
-                        title={path}
-                        aria-label={`${t('webPanel.openInFiles')}: ${path}`}
-                        onClick={(e) => actions.openInFiles(path, e.currentTarget)}
-                      >
-                        <FolderSearch />
-                        <span className="max-w-48 truncate">{path.split('/').at(-1)}</span>
-                      </Button>
-                    ))
-                  )}
-                  {browser ? (
-                    <Button
-                      size="sm"
-                      variant="secondary"
-                      onClick={(e) => actions.showBrowser(e.currentTarget)}
-                    >
-                      <Globe />
-                      {t('webPanel.showBrowser')}
-                    </Button>
-                  ) : null}
-                </div>
-              ) : null}
-            </div>
-          </div>
-        </div>
-      ) : null}
+      <Fold open={open}>
+        <ToolDetails item={item} id={regionId} label={label} />
+      </Fold>
     </div>
   )
 }

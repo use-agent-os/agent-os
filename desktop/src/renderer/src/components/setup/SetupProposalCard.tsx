@@ -44,6 +44,7 @@ import {
   type CodeChannel,
 } from '@/lib/setup-sync'
 import { useNow } from '@/lib/useNow'
+import { answerRow } from '@/lib/answer-press'
 import { useGatewayStatus } from '~/lib/use-gateway-status'
 import { Button } from '~/components/ui/button'
 import { t, type MessageKey } from '~/i18n'
@@ -316,7 +317,7 @@ function Actions({ proposal }: { proposal: SetupProposal }) {
             onChange={(e) => setReason(e.target.value)}
             autoFocus
           />
-          <div className="sp__buttons">
+          <div ref={answerRow} className="sp__buttons">
             <Button variant="danger" disabled={busy !== null} onClick={() => void run('deny')}>
               {t('proposal.deny.confirm')}
             </Button>
@@ -326,7 +327,7 @@ function Actions({ proposal }: { proposal: SetupProposal }) {
           </div>
         </div>
       ) : (
-        <div className="sp__buttons">
+        <div ref={answerRow} className="sp__buttons">
           <Button
             variant="primary"
             disabled={!proved || busy !== null}
@@ -763,7 +764,7 @@ function AppliedCard({ proposal }: { proposal: SetupProposal }) {
               <p>{t('proposal.undo.locked')}</p>
             </div>
           ) : null}
-          <div className="sp__buttons">
+          <div ref={answerRow} className="sp__buttons">
             <Button disabled={!proved || busy} onClick={() => void undo()}>
               {busy ? t('proposal.undo.busy') : t('proposal.undo')}
             </Button>

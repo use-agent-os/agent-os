@@ -72,9 +72,7 @@ describe('GitHub tickets in the Inbox', () => {
       expect(document.activeElement).not.toBe(document.body)
     }
     await user.keyboard('{Enter}')
-    expect(
-      await screen.findByRole('heading', { name: /^Change for #7/ }, { timeout: 5000 }),
-    ).toBeInTheDocument()
+    expect(await screen.findByRole('heading', { name: /^Change for #7/ })).toBeInTheDocument()
   })
 
   it('open the ticket with the keyboard, and the page goes on there', async () => {
@@ -110,9 +108,7 @@ describe('GitHub tickets in the Inbox', () => {
     renderShell('/inbox')
     await group()
     list([FAILED])
-    await waitFor(() => expect(screen.queryByRole('article', { name: /#7/ })).toBeNull(), {
-      timeout: 3000,
-    })
+    await waitFor(() => expect(screen.queryByRole('article', { name: /#7/ })).toBeNull())
     list([])
     expect(await screen.findByRole('heading', { name: 'All caught up' })).toBeInTheDocument()
   })

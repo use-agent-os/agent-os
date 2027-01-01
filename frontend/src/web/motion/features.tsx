@@ -3,12 +3,18 @@
 // imports may import this library: its smallest part is larger than what the entry
 // has left.
 import { animate } from 'motion/mini'
-import { domMax, MotionConfig, MotionGlobalConfig, type FeatureBundle } from 'motion/react'
+import {
+  domMax,
+  MotionConfig,
+  MotionGlobalConfig,
+  visualElementStore,
+  type FeatureBundle,
+} from 'motion/react'
 import * as m from 'motion/react-m'
 import { memo, useCallback, useRef } from 'react'
 import { Motion } from './Motion'
 import type { Pace } from './Mark'
-import { ENTRANCES, GLIDE, LED } from './presets'
+import { ENTRANCES, FOLD, GLIDE, LED } from './presets'
 
 export const features: FeatureBundle = domMax
 
@@ -29,6 +35,54 @@ export function play(el: HTMLElement, what: keyof typeof ENTRANCES): void {
   void animate(el, keyframes, options).then(() => {
     for (const property of Object.keys(keyframes)) el.style.removeProperty(property)
   })
+}
+
+/**
+ * Opens or closes a part (Fold.tsx), from how it was last seen. It has its whole size when
+ * this is called, and has it again at the end.
+ */
+export function fold(
+  el: HTMLElement,
+  axis: 'x' | 'y',
+  from: { width: number; height: number; opacity: number },
+  open: boolean,
+  arrived: () => void,
+) {
+  const side = axis === 'x' ? 'width' : 'height'
+  const whole = axis === 'x' ? el.offsetWidth : el.offsetHeight
+  const clean = () => ['overflow', side, 'opacity'].forEach((name) => el.style.removeProperty(name))
+  el.style.overflow = 'hidden'
+  const going = animate(
+    el,
+    {
+      [side]: [`${from[side]}px`, `${open ? whole : 0}px`],
+      opacity: [from.opacity, open ? 1 : 0],
+    },
+    FOLD[axis][open ? 'open' : 'shut'],
+  )
+  void going.then(() => {
+    arrived()
+    clean()
+  })
+  return {
+    complete: () => going.complete(),
+    cancel() {
+      going.cancel()
+      clean()
+    },
+  }
+}
+
+/** What is on its way there is there, now. */
+export function arrive(el: HTMLElement): void {
+  visualElementStore.get(el)?.values.forEach((value) => value.animation?.complete())
+}
+
+/** Takes something to where it is from `by` beside it (line.ts). */
+export function glide(el: HTMLElement, by: number) {
+  const going = animate(el, { transform: [`translateX(${by}px)`, 'translateX(0px)'] }, GLIDE)
+  void going.then(() => el.style.removeProperty('transform'))
+  return going
 }
 
 /**

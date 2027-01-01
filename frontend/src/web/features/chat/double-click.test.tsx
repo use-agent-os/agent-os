@@ -1,5 +1,5 @@
 // Whatever goes away in the composer moves the answers above it. The second click of a
-// double click on it must not answer (shell/answer-press.ts).
+// double click on it must not answer (lib/answer-press.ts).
 import '@/test/web'
 import { act, screen, within } from '@testing-library/react'
 import userEvent, { type UserEvent } from '@testing-library/user-event'

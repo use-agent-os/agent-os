@@ -177,6 +177,11 @@ class TelegramApiError(RuntimeError):
     #: Set when Telegram refused the bot token: no retry can fix that.
     terminal_reason: str | None = None
 
+    @property
+    def reason(self) -> str:
+        """Telegram's own words when it gave any, else the error message."""
+        return self.description or str(self)
+
 
 class TelegramFloodError(TelegramApiError):
     """Raised when Telegram rate-limits a call (HTTP 429 / ``retry_after``).
@@ -1538,6 +1543,8 @@ class TelegramChannel(ConnectionReporter):
         try:
             await self._api("getChat", {"chat_id": chat_id})
         except TelegramApiError as exc:
+            if exc.description:
+                return False, exc.description
             message = str(exc)
             if any(marker in message for marker in _TRANSPORT_FAILURE_MARKERS):
                 raise
@@ -1586,9 +1593,9 @@ class TelegramChannel(ConnectionReporter):
             try:
                 result = await self._api("sendMessage", chunk_payload)
             except TelegramApiError as exc:
-                if not auto_rendered or "parse entities" not in str(exc).lower():
+                if not auto_rendered or "parse entities" not in exc.reason.lower():
                     raise
-                log.warning("telegram.markdown_fallback", error=str(exc))
+                log.warning("telegram.markdown_fallback", error=exc.reason)
                 chunk_payload["text"] = segment
                 chunk_payload.pop("parse_mode", None)
                 result = await self._api("sendMessage", chunk_payload)
@@ -1670,9 +1677,9 @@ class TelegramChannel(ConnectionReporter):
         try:
             result = await self._api("sendMessage", payload)
         except TelegramApiError as exc:
-            if "parse entities" not in str(exc).lower():
+            if "parse entities" not in exc.reason.lower():
                 raise
-            log.warning("telegram.markdown_fallback", error=str(exc))
+            log.warning("telegram.markdown_fallback", error=exc.reason)
             payload["text"] = text
             payload.pop("parse_mode", None)
             result = await self._api("sendMessage", payload)
@@ -1691,12 +1698,12 @@ class TelegramChannel(ConnectionReporter):
         try:
             await self._api("editMessageText", payload)
         except TelegramApiError as exc:
-            reason = str(exc).lower()
+            reason = exc.reason.lower()
             if _EDIT_IS_A_NO_OP in reason:
                 return
             if "parse entities" not in reason:
                 raise
-            log.warning("telegram.markdown_fallback", error=str(exc))
+            log.warning("telegram.markdown_fallback", error=exc.reason)
             payload["text"] = text
             payload.pop("parse_mode", None)
             try:
@@ -1705,7 +1712,7 @@ class TelegramChannel(ConnectionReporter):
                 # The plain-text retry can be the no-op just as easily: it is
                 # the *rendered* text Telegram compares, and dropping the
                 # parse mode does not change that it may be unchanged.
-                if _EDIT_IS_A_NO_OP not in str(fallback_exc).lower():
+                if _EDIT_IS_A_NO_OP not in fallback_exc.reason.lower():
                     raise
 
     async def send_streaming(

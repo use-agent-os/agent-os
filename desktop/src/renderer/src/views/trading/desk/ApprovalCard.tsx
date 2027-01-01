@@ -1,6 +1,7 @@
 import { ExternalLink, ShieldAlert, X } from 'lucide-react'
 import { useEffect, useRef, useState } from 'react'
 import { copyLpText } from '@/views/chat/transcript/lp'
+import { answerRow } from '@/lib/answer-press'
 import { Button } from '~/components/ui/button'
 import { t } from '~/i18n'
 import { useTouchIdPrompt } from '~/lib/biometric-gate'
@@ -225,7 +226,7 @@ export function ApprovalCard({
   // ⌘↵ while focus is in this card (it lands on Reject when the card
   // arrives) presses Approve, arming first where a click would.
   const cardRef = useRef<HTMLElement>(null)
-  useCmdEnter(() => cardRef.current)
+  useCmdEnter(() => cardRef.current, undefined, approve)
   return (
     <article
       ref={cardRef}
@@ -351,22 +352,26 @@ export function ApprovalCard({
               ? t('trading.card.rejectSend')
               : t('trading.approvals.reject')}
           </Button>
-          <Button
-            variant="primary"
-            disabled={deciding}
-            onClick={approve}
-            data-armed={armed || undefined}
-            data-touch-id={prompting || undefined}
-            aria-busy={prompting || undefined}
-            data-testid="card-approve"
-            data-cmd-enter={rejecting ? undefined : true}
-          >
-            {prompting
-              ? t('trading.touchId.prompting')
-              : armed
-                ? t('trading.card.approveAgain')
-                : t('trading.approvals.approve')}
-          </Button>
+          {/* The next ask comes to the same place (lib/answer-press.ts). Reject has the focus by
+              itself, for a Return at once, so it stands outside. */}
+          <div ref={answerRow} className="contents">
+            <Button
+              variant="primary"
+              disabled={deciding}
+              onClick={approve}
+              data-armed={armed || undefined}
+              data-touch-id={prompting || undefined}
+              aria-busy={prompting || undefined}
+              data-testid="card-approve"
+              data-cmd-enter={rejecting ? undefined : true}
+            >
+              {prompting
+                ? t('trading.touchId.prompting')
+                : armed
+                  ? t('trading.card.approveAgain')
+                  : t('trading.approvals.approve')}
+            </Button>
+          </div>
         </div>
       ) : kind === 'bridge' && order.bridge?.destinationTxHash && order.txHash ? (
         // A settled bridge has two receipts: the deposit on the origin chain

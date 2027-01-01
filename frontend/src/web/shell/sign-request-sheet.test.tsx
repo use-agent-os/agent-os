@@ -4,7 +4,7 @@ import userEvent from '@testing-library/user-event'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { useSignPrompt, type SignPrompt } from '@/lib/sign-prompt'
 import { renderShell, resetShellState } from '@/test/web-shell'
-import { answerRow } from './answer-press'
+import { answerRow } from '@/lib/answer-press'
 import { SignRequestSheet } from './SignRequestSheet'
 
 function ask(change: Partial<SignPrompt> = {}) {
