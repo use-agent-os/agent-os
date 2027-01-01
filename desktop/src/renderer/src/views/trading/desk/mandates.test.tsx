@@ -3,6 +3,7 @@ import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { act, fireEvent, renderHook, screen, waitFor, within } from '@testing-library/react'
 import type { ReactNode } from 'react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { pressClock } from '~/test/press-clock'
 import { useConnection } from '@/stores/connection'
 import { order, renderDesk, WALLET } from '../test-utils'
 import type { Mandate, MandatePayload } from '../types'
@@ -339,6 +340,7 @@ describe('mandates among the missions', () => {
   }
 
   it('shows an active mandate with its countdown, spent of cap, and Pause · Buy now · Edit · Stop', () => {
+    const hand = pressClock()
     const h = controls([mandate()])
     const row = screen.getByTestId('mandate-row')
     expect(row).toHaveAttribute('data-state', 'active')
@@ -350,6 +352,7 @@ describe('mandates among the missions', () => {
     expect(screen.queryByTestId('mandate-resume')).toBeNull()
     fireEvent.click(screen.getByTestId('mandate-pause'))
     expect(h.onMandatePause).toHaveBeenCalledTimes(1)
+    hand.pause()
     fireEvent.click(screen.getByTestId('mandate-run'))
     expect(h.onMandateRun).toHaveBeenCalledTimes(1)
     fireEvent.click(screen.getByTestId('mandate-edit'))
