@@ -18,6 +18,28 @@ from agentos.mcp.types import MCPServerConfig, MCPToolDef, MCPToolResult
 log = structlog.get_logger(__name__)
 
 
+def describe_binary(block: Any) -> str | None:
+    """One line in place of the base64 data of *block*, or ``None`` when it has none.
+
+    A tool result reaches the model as text, where the data of one screenshot
+    is a hundred thousand characters it can neither see nor use.
+    """
+    if not isinstance(block, dict):
+        return None
+    kind = block.get("type")
+    if kind in ("image", "audio"):
+        data, label = block.get("data"), str(kind)
+    elif kind == "resource" and isinstance(block.get("resource"), dict):
+        block = block["resource"]
+        data, label = block.get("blob"), f"binary resource {block.get('uri', '')}"
+    else:
+        return None
+    if not isinstance(data, str):
+        return None
+    mime = block.get("mimeType") or "application/octet-stream"
+    return f"[{label}: {mime}, {len(data)} base64 characters not shown]"
+
+
 class MCPClient(ABC):
     """Abstract base class for MCP transport clients."""
 
@@ -385,7 +407,8 @@ class MCPSessionClient(MCPClient):
                 chunks.append(text)
                 continue
             if hasattr(block, "model_dump_json"):
-                chunks.append(block.model_dump_json())
+                note = describe_binary(block.model_dump(by_alias=True, mode="json"))
+                chunks.append(note or block.model_dump_json())
         structured = getattr(result, "structuredContent", None)
         if not chunks and structured is not None:
             chunks.append(json.dumps(structured, ensure_ascii=False))
