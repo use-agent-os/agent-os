@@ -898,7 +898,7 @@ def test_a_writer_killed_mid_batch_leaves_flush_idle_and_the_next_row_restarts_i
 
 def _rows_behind_a_stalled_write(
     tracker: UsageTracker, rows: int, dies: Callable[[str, int], bool]
-) -> tuple[_UsageRecordWriter, list[str]]:
+) -> tuple[_UsageRecordWriter, threading.Thread, list[str]]:
     """One row is being written, *rows* more wait, two to a batch, and the writer goes on.
 
     ``dies(step, n)`` says whether the writer's n-th ``_write`` or ``_save_missed`` raises
@@ -929,8 +929,10 @@ def _rows_behind_a_stalled_write(
     assert taken.wait(30)
     for _ in range(rows):
         _add(tracker)
+    thread = writer._thread
+    assert thread is not None
     release.set()
-    return writer, steps
+    return writer, thread, steps
 
 
 @pytest.mark.parametrize("ends", ["flush", "close"])
@@ -938,7 +940,7 @@ def test_rows_behind_a_killed_write_are_written_without_another_row(
     tmp_path: Path, ends: str
 ) -> None:
     tracker = UsageTracker(db_path=str(tmp_path / "usage.db"))
-    writer, _ = _rows_behind_a_stalled_write(
+    writer, _, _ = _rows_behind_a_stalled_write(
         tracker, 5, lambda step, n: step == "_write" and n == 2
     )
     assert writer.flush(30) if ends == "flush" else writer.close(30)
@@ -949,9 +951,7 @@ def test_rows_behind_a_killed_write_are_written_without_another_row(
 @pytest.mark.filterwarnings("ignore::pytest.PytestUnhandledThreadExceptionWarning")
 def test_a_writer_killed_at_every_batch_comes_to_an_end(tmp_path: Path) -> None:
     tracker = UsageTracker(db_path=str(tmp_path / "usage.db"))
-    writer, steps = _rows_behind_a_stalled_write(tracker, 5, lambda step, n: True)
-    first = writer._thread
-    assert first is not None
+    writer, first, steps = _rows_behind_a_stalled_write(tracker, 5, lambda step, n: True)
     assert writer.flush(30)
     first.join(30)
     assert writer._thread is None
@@ -963,17 +963,168 @@ def test_a_writer_killed_at_every_batch_comes_to_an_end(tmp_path: Path) -> None:
 def test_a_writer_killed_after_a_write_goes_on_and_starts_again(tmp_path: Path) -> None:
     db = tmp_path / "usage.db"
     tracker = UsageTracker(db_path=str(db))
-    writer, _ = _rows_behind_a_stalled_write(
+    writer, first, _ = _rows_behind_a_stalled_write(
         tracker, 5, lambda step, n: step == "_save_missed" and n in (1, 4)
     )
-    first = writer._thread
-    assert first is not None
     assert writer.flush(30)
     assert _count(db) == 6
     first.join(30)
     _add(tracker)
     assert writer.flush(30)
     assert _count(db) == 7
+
+
+class _BrokenLog:
+    """A log whose every line, or only the first, fails (stderr is a closed pipe, say)."""
+
+    def __init__(self, error: type[BaseException], times: int) -> None:
+        self._error, self._left = error, times
+
+    def _line(self, *args: Any, **kwargs: Any) -> None:
+        if self._left > 0:
+            self._left -= 1
+            raise self._error
+
+    debug = info = warning = _line
+
+
+_EVERY_TIME = 1_000
+
+
+@pytest.mark.parametrize("ends", ["flush", "close"])
+@pytest.mark.parametrize("error", [BrokenPipeError, SystemExit])
+@pytest.mark.parametrize("times", [1, _EVERY_TIME])
+def test_a_log_line_that_fails_holds_up_no_row(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    ends: str,
+    error: type[BaseException],
+    times: int,
+) -> None:
+    tracker = UsageTracker(db_path=str(tmp_path / "usage.db"))
+    monkeypatch.setattr(usage_module, "log", _BrokenLog(error, times))
+    writer, _, _ = _rows_behind_a_stalled_write(
+        tracker, 5, lambda step, n: step == "_write" and n == 2
+    )
+    assert writer.flush(30) if ends == "flush" else writer.close(30)
+    assert _count(tmp_path / "usage.db") == 4  # the killed batch of two is lost
+
+
+@pytest.mark.filterwarnings("ignore::pytest.PytestUnhandledThreadExceptionWarning")
+def test_a_log_that_fails_with_every_write_leaves_a_writer_that_starts_again(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    db = tmp_path / "usage.db"
+    tracker = UsageTracker(db_path=str(db))
+    monkeypatch.setattr(usage_module, "log", _BrokenLog(BrokenPipeError, _EVERY_TIME))
+    writes = _fail_writes(monkeypatch)
+    writer, first, steps = _rows_behind_a_stalled_write(tracker, 5, lambda step, n: False)
+    assert writer.flush(30)
+    first.join(30)
+    assert (writer._thread, steps.count("_write")) == (None, 4)
+    writes["down"] = False
+    _add(tracker)
+    assert writer.flush(30)
+    assert _count(db) == 1
+
+
+@pytest.mark.filterwarnings("ignore::pytest.PytestUnhandledThreadExceptionWarning")
+def test_a_prune_whose_log_line_fails_holds_up_no_row(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    db = tmp_path / "usage.db"
+    tracker = UsageTracker(db_path=str(db), retention_days=30)
+    _insert(db, (SESSION, "m", 1, 1, 0.0, _ago_ms(60)))
+    monkeypatch.setattr(usage_module, "log", _BrokenLog(BrokenPipeError, _EVERY_TIME))
+    writer, _, _ = _rows_behind_a_stalled_write(tracker, 5, lambda step, n: False)
+    assert writer.flush(30)
+    assert _count(db) == 6  # the old one is gone
+    _add(tracker)
+    assert writer.flush(30)
+    assert _count(db) == 7
+
+
+@pytest.mark.filterwarnings("ignore::pytest.PytestUnhandledThreadExceptionWarning")
+def test_a_writer_that_ends_with_rows_waiting_all_the_same_is_replaced(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    tracker = UsageTracker(db_path=str(tmp_path / "usage.db"))
+
+    def no_memory(*args: Any) -> None:
+        raise MemoryError
+
+    with monkeypatch.context() as patch:
+        patch.setattr(usage_module, "suppress", no_memory)
+        writer, first, _ = _rows_behind_a_stalled_write(
+            tracker, 5, lambda step, n: step == "_write" and n == 1
+        )
+        first.join(30)
+        assert not first.is_alive()
+    assert writer._thread is None
+    assert not writer.flush(0.05)
+    _add(tracker)
+    assert writer.flush(30)
+    assert _count(tmp_path / "usage.db") == 6
+
+
+@pytest.mark.filterwarnings("ignore::pytest.PytestUnhandledThreadExceptionWarning")
+def test_a_row_that_comes_as_the_writer_ends_is_written(tmp_path: Path) -> None:
+    tracker = UsageTracker(db_path=str(tmp_path / "usage.db"))
+    writer = tracker._records
+    assert writer is not None
+    real_lock, real_write = writer._lock, writer._write
+    killed, queued = threading.Event(), threading.Event()
+
+    class Lock:
+        """Queues a row as soon as the writer lets go of it after its write was killed."""
+
+        def __enter__(self) -> None:
+            real_lock.acquire()
+
+        def __exit__(self, *exc: object) -> None:
+            real_lock.release()
+            if killed.is_set() and threading.current_thread() is first:
+                killed.clear()
+                _add(tracker)
+                queued.set()
+
+    first: threading.Thread | None = None
+
+    def dies(batch: list[tuple[Any, ...]]) -> None:
+        nonlocal first
+        first = threading.current_thread()
+        writer._write = real_write  # type: ignore[method-assign]
+        killed.set()
+        raise SystemExit
+
+    writer._write = dies  # type: ignore[method-assign]
+    writer._lock = Lock()  # type: ignore[assignment]
+    _add(tracker)
+    assert queued.wait(30)
+    assert writer.flush(30)
+    assert _count(tmp_path / "usage.db") == 1
+
+
+def test_the_file_is_waited_for_once(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """At the insert, not at the change to WAL too: 5 seconds in all."""
+    real_connect = sqlite3.connect
+    waits: list[Any] = []
+
+    def connect(*args: Any, **kwargs: Any) -> sqlite3.Connection:
+        conn = real_connect(*args, **kwargs)
+        if threading.current_thread().name == "usage-records-writer":
+            waits.append(kwargs.get("timeout"))
+            conn.set_trace_callback(waits.append)
+        return conn
+
+    tracker = UsageTracker(db_path=str(tmp_path / "usage.db"))
+    monkeypatch.setattr(usage_module.sqlite3, "connect", connect)
+    _add(tracker)
+    assert tracker.flush_records(timeout=30)
+    assert waits[0] == 0.0
+    steps = ["journal_mode=WAL", "busy_timeout=5000", "INSERT INTO usage_records"]
+    found = [step for sql in waits[1:] for step in steps if step in sql]
+    assert found == steps
 
 
 def test_the_first_row_of_a_new_file_waits_for_another_write(tmp_path: Path) -> None:
