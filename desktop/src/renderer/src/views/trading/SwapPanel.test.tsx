@@ -1,5 +1,6 @@
 import { act, fireEvent, screen, waitFor, within } from '@testing-library/react'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { pressClock } from '~/test/press-clock'
 import { ConfirmSwap } from './ConfirmSwap'
 import { SwapPanel } from './SwapPanel'
 import { ETH, quote, renderDesk, USDC, WALLET } from './test-utils'
@@ -204,6 +205,7 @@ describe('SwapPanel', () => {
   })
 
   it('opens the confirm sheet from Review and asks for "confirm" to be typed above 1,000 USD', async () => {
+    const hand = pressClock()
     rpcCall.mockImplementation(async (method: string) =>
       method === 'trading.quote'
         ? quote({ valueUsd: 2500, amountIn: '1', amountOut: '2500' })
@@ -239,6 +241,7 @@ describe('SwapPanel', () => {
     expect(send).toBeDisabled()
     fireEvent.change(screen.getByTestId('confirm-retype'), { target: { value: 'confirm' } })
     expect(send).not.toBeDisabled()
+    hand.pause()
     fireEvent.click(send)
 
     await waitFor(() => expect(onSent).toHaveBeenCalled())

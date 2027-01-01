@@ -1,11 +1,12 @@
 import { ArrowDown, RefreshCw, TriangleAlert } from 'lucide-react'
-import { useId, useState } from 'react'
+import { useId, useLayoutEffect, useRef, useState } from 'react'
 import { toast } from 'sonner'
 import { answerRow } from '@/lib/answer-press'
 import { Button } from '~/components/ui/button'
 import { t } from '~/i18n'
 import { isTouchIdDeclined } from '~/lib/biometric-gate'
 import { useNow } from '~/lib/use-now'
+import { useStood } from '~/lib/use-stood'
 import { useBridge } from '~/stores/trading'
 import { formatEta } from './bridge-logic'
 import { ChainBadge } from './ChainMark'
@@ -66,6 +67,11 @@ export function ConfirmBridge({
   const [frozen, setFrozen] = useState({ quote: liveQuote, fetchedAt: liveFetchedAt })
   // `asked`: the live price of that moment. Nothing is confirmed until the next one is there.
   const [asked, setAsked] = useState<number | null>(null)
+  // The one of now, for the engine's refusal: the ticket may have fetched one since the press.
+  const live = useRef(liveFetchedAt)
+  useLayoutEffect(() => {
+    live.current = liveFetchedAt
+  })
   const [typed, setTyped] = useState('')
   if (asked !== null && liveFetchedAt !== asked) {
     setFrozen({ quote: liveQuote, fetchedAt: liveFetchedAt })
@@ -75,7 +81,7 @@ export function ConfirmBridge({
       setTyped('')
   }
   function refresh() {
-    setAsked(liveFetchedAt)
+    setAsked(live.current)
     onRefresh()
   }
   const quote = frozen.quote
@@ -87,7 +93,10 @@ export function ConfirmBridge({
   const retypeId = useId()
   const eta = formatEta(quote.timeEstimateSeconds)
 
+  const stood = useStood(`${fetchedAt}:${bridge.isPending}`)
+
   function send() {
+    if (!stood()) return
     bridge.mutate(
       {
         chainId: quote.originChainId,
@@ -134,7 +143,7 @@ export function ConfirmBridge({
     <Sheet
       title={t('trading.bridge.confirm.title')}
       role="alertdialog"
-      onCmdEnter={stale ? undefined : send}
+      onCmdEnter={stale ? refresh : send}
       onClose={bridge.isPending ? () => {} : onClose}
       note={
         <>
@@ -146,29 +155,22 @@ export function ConfirmBridge({
           <Button disabled={bridge.isPending} onClick={onClose}>
             {t('trading.confirm.cancel')}
           </Button>
-          {stale ? (
+          {/* One button, for a new price and for what it answers to. A press takes a price only
+              when it was there to be read (lib/answer-press.ts). */}
+          <span ref={answerRow} className="contents">
             <Button
               variant="primary"
-              disabled={refreshing}
-              onClick={refresh}
-              data-testid="confirm-refresh"
+              disabled={stale ? refreshing : bridge.isPending || asked !== null || !retypeOk}
+              onClick={stale ? refresh : send}
+              data-testid={stale ? 'confirm-refresh' : 'confirm-send'}
             >
-              {t('trading.swap.requote')}
+              {stale
+                ? t('trading.swap.requote')
+                : bridge.isPending
+                  ? t('trading.confirm.sending')
+                  : t('trading.bridge.confirm.cta')}
             </Button>
-          ) : (
-            // A new answer for each price, and after one the engine refused: a press takes it
-            // only when it was there to be read (lib/answer-press.ts).
-            <span key={`${fetchedAt}:${bridge.isPending}`} ref={answerRow} className="contents">
-              <Button
-                variant="primary"
-                disabled={bridge.isPending || asked !== null || !retypeOk}
-                onClick={send}
-                data-testid="confirm-send"
-              >
-                {bridge.isPending ? t('trading.confirm.sending') : t('trading.bridge.confirm.cta')}
-              </Button>
-            </span>
-          )}
+          </span>
         </>
       }
     >

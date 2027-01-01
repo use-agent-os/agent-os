@@ -1,5 +1,6 @@
 import { fireEvent, screen, waitFor, within } from '@testing-library/react'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { pressClock } from '~/test/press-clock'
 import { BridgePanel } from './BridgePanel'
 import { bridgeOrder, ETH, quote, renderDesk, USDC, WALLET } from './test-utils'
 import { Ticket } from './Ticket'
@@ -237,6 +238,7 @@ describe('BridgePanel', () => {
   })
 
   it('sends only from the confirm sheet, then hands the order on', async () => {
+    const hand = pressClock()
     const onSent = vi.fn()
     mount({ onSent })
     fireEvent.change(amountInput(), { target: { value: '0.1' } })
@@ -247,6 +249,7 @@ describe('BridgePanel', () => {
     const sheet = screen.getByRole('alertdialog')
     expect(sheet).toHaveTextContent('Confirm bridge')
     expect(sheet).toHaveTextContent('at least 0.0987 ETH')
+    hand.pause()
     fireEvent.click(screen.getByTestId('confirm-send'))
 
     await waitFor(() => expect(onSent).toHaveBeenCalledTimes(1))

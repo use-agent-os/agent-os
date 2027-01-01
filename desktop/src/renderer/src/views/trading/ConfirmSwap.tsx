@@ -1,11 +1,12 @@
 import { ArrowDown, RefreshCw, TriangleAlert } from 'lucide-react'
-import { useId, useState } from 'react'
+import { useId, useLayoutEffect, useRef, useState } from 'react'
 import { toast } from 'sonner'
 import { answerRow } from '@/lib/answer-press'
 import { Button } from '~/components/ui/button'
 import { t } from '~/i18n'
 import { isTouchIdDeclined } from '~/lib/biometric-gate'
 import { useNow } from '~/lib/use-now'
+import { useStood } from '~/lib/use-stood'
 import { useSwap } from '~/stores/trading'
 import {
   compareAmounts,
@@ -77,6 +78,11 @@ export function ConfirmSwap({
   // (state adjusted during render, as React prescribes for derived state).
   // `asked`: the live price of that moment. Nothing is confirmed until the next one is there.
   const [asked, setAsked] = useState<number | null>(null)
+  // The one of now, for the engine's refusal: the ticket may have fetched one since the press.
+  const live = useRef(liveFetchedAt)
+  useLayoutEffect(() => {
+    live.current = liveFetchedAt
+  })
   const [typed, setTyped] = useState('')
   if (asked !== null && liveFetchedAt !== asked) {
     setFrozen({ quote: liveQuote, fetchedAt: liveFetchedAt })
@@ -86,7 +92,7 @@ export function ConfirmSwap({
       setTyped('')
   }
   function refresh() {
-    setAsked(liveFetchedAt)
+    setAsked(live.current)
     onRefresh()
   }
   const quote = frozen.quote
@@ -98,7 +104,10 @@ export function ConfirmSwap({
   const retypeId = useId()
   const impact = impactTone(quote.priceImpactPct)
 
+  const stood = useStood(`${fetchedAt}:${swap.isPending}`)
+
   function send() {
+    if (!stood()) return
     // The numbers the person read and confirmed are the ones the
     // engine is held to: it re-quotes on send and refuses to fill at a
     // worse price than this frozen quote promised.
@@ -156,7 +165,7 @@ export function ConfirmSwap({
     <Sheet
       title={t('trading.confirm.title')}
       role="alertdialog"
-      onCmdEnter={stale ? undefined : send}
+      onCmdEnter={stale ? refresh : send}
       onClose={swap.isPending ? () => {} : onClose}
       note={
         <>
@@ -168,29 +177,22 @@ export function ConfirmSwap({
           <Button disabled={swap.isPending} onClick={onClose}>
             {t('trading.confirm.cancel')}
           </Button>
-          {stale ? (
+          {/* One button, for a new price and for what it answers to. A press takes a price only
+              when it was there to be read (lib/answer-press.ts). */}
+          <span ref={answerRow} className="contents">
             <Button
               variant="primary"
-              disabled={refreshing}
-              onClick={refresh}
-              data-testid="confirm-refresh"
+              disabled={stale ? refreshing : swap.isPending || asked !== null || !retypeOk}
+              onClick={stale ? refresh : send}
+              data-testid={stale ? 'confirm-refresh' : 'confirm-send'}
             >
-              {t('trading.swap.requote')}
+              {stale
+                ? t('trading.swap.requote')
+                : swap.isPending
+                  ? t('trading.confirm.sending')
+                  : t('trading.confirm.cta')}
             </Button>
-          ) : (
-            // A new answer for each price, and after one the engine refused: a press takes it
-            // only when it was there to be read (lib/answer-press.ts).
-            <span key={`${fetchedAt}:${swap.isPending}`} ref={answerRow} className="contents">
-              <Button
-                variant="primary"
-                disabled={swap.isPending || asked !== null || !retypeOk}
-                onClick={send}
-                data-testid="confirm-send"
-              >
-                {swap.isPending ? t('trading.confirm.sending') : t('trading.confirm.cta')}
-              </Button>
-            </span>
-          )}
+          </span>
         </>
       }
     >

@@ -1,7 +1,7 @@
 // Confirm swap and Confirm bridge: a press takes only a price that was there to be read
 // (lib/answer-press.ts). The engine answers `trading.price_moved` when it will not fill at
 // the price that was confirmed, and the sheet stays open and asks for another.
-import { act, fireEvent, screen } from '@testing-library/react'
+import { act, fireEvent, screen, waitFor } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { useState } from 'react'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
@@ -144,6 +144,61 @@ describe.each(['swap', 'bridge'])('Confirm %s', (kind) => {
     act(() => ticket({ asking: true }))
     lands('199')
     expect(screen.getByRole('alertdialog')).toHaveTextContent('199')
+  })
+
+  it('waits for the price asked for, though another came between the press and the refusal', async () => {
+    const hand = open()
+    hand.pause()
+    fireEvent.click(confirm())
+    await act(async () => {})
+    hand.pass(5_000)
+    lands('240')
+    hand.pass(500)
+    await refused()
+    expect(screen.getByRole('alertdialog')).not.toHaveTextContent('240')
+    expect(confirm()).toBeDisabled()
+    hand.pass(750)
+    fireEvent.click(confirm())
+    await act(async () => {})
+    expect(sent()).toBe(1)
+    lands('199')
+    expect(screen.getByRole('alertdialog')).toHaveTextContent('199')
+    expect(confirm()).toBeEnabled()
+  })
+
+  it('is not sent again by a press right after it failed', async () => {
+    let fail = () => {}
+    rpcCall.mockImplementation(() => new Promise((_, no) => (fail = () => no(new Error('no')))))
+    const hand = open()
+    hand.pause()
+    fireEvent.click(confirm())
+    await waitFor(() => expect(confirm()).toBeDisabled())
+    hand.pass(900)
+    fail()
+    await waitFor(() => expect(confirm()).toBeEnabled())
+    hand.pass(50)
+    fireEvent.click(confirm())
+    await act(async () => {})
+    expect(sent()).toBe(1)
+    hand.pause()
+    fireEvent.click(confirm())
+    await act(async () => {})
+    expect(sent()).toBe(2)
+  })
+
+  it('is one button all along, for the next Tab of a hand that pressed it', async () => {
+    const hand = open({ age: 60_000 })
+    const button = screen.getByTestId('confirm-refresh')
+    hand.pause()
+    fireEvent.click(button)
+    lands('251')
+    expect(confirm()).toBe(button)
+    hand.pause()
+    fireEvent.click(confirm())
+    await act(async () => {})
+    await refused()
+    lands('199')
+    expect(confirm()).toBe(button)
   })
 
   it('leaves a way on when no new price comes', () => {
