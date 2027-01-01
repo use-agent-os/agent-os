@@ -196,6 +196,13 @@ _CLI_CODE_KINDS: dict[str, ProviderFailureKind] = {
 }
 _STREAM_SURFACED_CODES = frozenset({"incomplete_tool_stream", "stream_interrupted_after_output"})
 
+#: A provider's own 5xx, reported inside a stream that had already answered 200:
+#: there is no status then, only the error's name (OpenAI ``server_error``,
+#: Anthropic ``api_error``). Classified like the HTTP 500 it stands for.
+_STREAMED_SERVER_ERROR_CODES = frozenset(
+    {"api_error", "internal_server_error", "server_error", "service_unavailable"}
+)
+
 
 def classify_provider_error(
     provider_name: str,
@@ -290,7 +297,11 @@ def classify_provider_error(
     # alone because providers also use it for policy and region refusals.
     if status_code == 401:
         return ProviderFailureKind.AUTH_INVALID
-    if status_code in _GATEWAY_TRANSIENT_STATUS_CODES or _is_gateway_transient(text):
+    if (
+        status_code in _GATEWAY_TRANSIENT_STATUS_CODES
+        or normalized_code in _STREAMED_SERVER_ERROR_CODES
+        or _is_gateway_transient(text)
+    ):
         return ProviderFailureKind.PROVIDER_OVERLOADED
     if "malformed" in text or "invalid json" in text:
         return ProviderFailureKind.MALFORMED_RESPONSE

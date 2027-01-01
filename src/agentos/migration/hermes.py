@@ -186,6 +186,75 @@ def _load_env_file(path: Path) -> dict[str, str]:
     return values
 
 
+# The Hermes server settings _mcp_entry maps; the rest is reported.
+_MCP_FIELDS = {
+    "command",
+    "args",
+    "env",
+    "url",
+    "headers",
+    "transport",
+    "enabled",
+    "timeout",
+    "connect_timeout",
+    "tools",
+    "auth",
+    "trust",
+}
+
+
+def _mcp_untrusted(raw: dict[str, Any]) -> bool:
+    """Hermes asks before every call to such a server, and reads an unknown tier this way."""
+    return bool(raw.get("trust", "full") != "full")
+
+
+def _mcp_entry(name: str, raw: dict[str, Any], *, remote: bool, native: bool) -> MCPServerEntry:
+    """Translate one Hermes MCP server.
+
+    YAML reads an unquoted port or flag as a number or a bool, so ``args`` and
+    ``env`` values are written as text, the way Hermes passes them on.
+    """
+    payload: dict[str, Any] = {"name": name}
+    for key in ("command", "url"):
+        if raw.get(key):
+            payload[key] = str(raw[key])
+    args = raw.get("args")
+    if isinstance(args, list):
+        payload["args"] = [str(item) for item in args if item is not None]
+    env = raw.get("env")
+    if isinstance(env, dict):
+        payload["env"] = {str(k): str(v) for k, v in env.items() if v is not None}
+    if remote:
+        # Hermes speaks streamable HTTP to a url unless it says ``sse``.
+        named = "transport" in raw or not native
+        payload["transport"] = remote_transport(raw) if named else "streamable_http"
+        payload["headers"] = mcp_headers(raw)
+        payload["oauth"] = raw.get("auth") == "oauth"
+    enabled = raw.get("enabled")
+    if isinstance(enabled, bool):
+        payload["enabled"] = enabled
+    if _mcp_untrusted(raw):
+        payload["enabled"] = False
+    for key, target in (
+        ("timeout", "tool_timeout_seconds"),
+        ("connect_timeout", "connect_timeout_seconds"),
+    ):
+        seconds = raw.get(key)
+        if isinstance(seconds, (int, float)) and not isinstance(seconds, bool) and seconds > 0:
+            payload[target] = float(seconds)
+    tools = raw.get("tools")
+    if isinstance(tools, dict):
+        # In Hermes ``include`` alone decides when it is set; here ``exclude``
+        # would win over it.
+        for key in ("include", "exclude"):
+            value = tools.get(key)
+            names = [value] if isinstance(value, str) else value
+            if isinstance(names, list) and names:
+                payload["tool_filter"] = {key: [str(item) for item in names if item]}
+                break
+    return MCPServerEntry.model_validate(payload)
+
+
 REBRAND_SKIP_REASON_MIXED = "mentions-agentos"
 _AGENTOS_MENTION_RE = re.compile(r"agentos", re.IGNORECASE)
 
@@ -837,11 +906,17 @@ class HermesMigrator:
             )
 
     def _migrate_mcp_servers(self, raw_config: dict[str, Any]) -> None:
-        raw_mcp = raw_config.get("mcp")
-        raw_servers = raw_mcp.get("servers") if isinstance(raw_mcp, dict) else None
-        # Hermes config.yaml supports both shapes:
-        #   mcp.servers: {name: {command: ...}}        (dict-of-dicts)
-        #   mcp.servers: [{name: x, command: y}, ...]  (list-of-dicts)
+        # Hermes keeps its servers in the top-level ``mcp_servers`` map. The
+        # nested ``mcp.servers`` is read too, for a config written by hand in
+        # that shape.
+        raw_servers = raw_config.get("mcp_servers")
+        native = bool(raw_servers)
+        if not native:
+            raw_mcp = raw_config.get("mcp")
+            raw_servers = raw_mcp.get("servers") if isinstance(raw_mcp, dict) else None
+        # Both shapes come as a dict or a list:
+        #   {name: {command: ...}}        (dict-of-dicts)
+        #   [{name: x, command: y}, ...]  (list-of-dicts)
         # The earlier implementation only accepted the dict form and
         # silently dropped the list form along with every server in it.
         servers: dict[str, dict[str, Any]] = {}
@@ -882,17 +957,19 @@ class HermesMigrator:
         # ``cfg.mcp.servers`` wholesale, silently destroying any
         # pre-existing agentos MCP servers the user had configured.
         imported: list[MCPServerEntry] = []
+        unsupported_fields: dict[str, list[str]] = {}
+        env_references: list[str] = []
+        untrusted: list[str] = []
         for name, raw in servers.items():
-            payload: dict[str, Any] = {"name": name}
-            for key in ("command", "args", "env", "url"):
-                if key in raw:
-                    payload[key] = raw[key]
-            if payload.get("url") and not payload.get("command"):
-                payload["transport"] = remote_transport(raw)
-                payload["headers"] = mcp_headers(raw)
-            elif payload.get("command"):
-                payload["transport"] = "stdio"
-            imported.append(MCPServerEntry.model_validate(payload))
+            remote = bool(raw.get("url")) and not raw.get("command")
+            imported.append(_mcp_entry(name, raw, remote=remote, native=native))
+            extra = sorted(str(key) for key in raw if key not in _MCP_FIELDS)
+            if extra:
+                unsupported_fields[name] = extra
+            if "${" in json.dumps(raw, default=str):
+                env_references.append(name)
+            if _mcp_untrusted(raw):
+                untrusted.append(name)
         cfg = self._config()
         existing_servers = list(cfg.mcp.servers)
         existing_by_name = {s.name: idx for idx, s in enumerate(existing_servers)}
@@ -933,13 +1010,30 @@ class HermesMigrator:
                 s.name for s in existing_servers if s.name not in {e.name for e in imported}
             ],
         }
+        manual_steps: list[str] = []
         if mcp_enabled_left_disabled:
             details["mcp_enabled_left_disabled"] = True
-            details["manual_steps"] = [
+            manual_steps.append(
                 "MCP is disabled in your AgentOS config but you have "
                 "configured servers. Set `mcp.enabled = true` via "
                 "`agentos config set mcp.enabled true` to activate them."
-            ]
+            )
+        if env_references:
+            manual_steps.append(
+                "AgentOS does not expand ${VAR} in an MCP server's settings. "
+                f"Write the value in {self.config_path or 'the config'} for: "
+                f"{', '.join(env_references)}."
+            )
+        if untrusted:
+            manual_steps.append(
+                "Hermes asks before every call to these untrusted MCP servers and "
+                "AgentOS has no such setting per server, so they were imported "
+                f"switched off: {', '.join(untrusted)}."
+            )
+        if manual_steps:
+            details["manual_steps"] = manual_steps
+        if unsupported_fields:
+            details["unsupported_fields"] = unsupported_fields
         if dropped:
             details["dropped_entries"] = dropped
         self._record(

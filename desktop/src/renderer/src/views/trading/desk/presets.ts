@@ -12,6 +12,7 @@ import {
 } from 'lucide-react'
 import type { MessageKey } from '~/i18n'
 import type { Interval, MissionForm, StopRule } from './desk-logic'
+import { plainNumber } from './typed-number'
 
 /**
  * Ready-made missions: pick one, change two or three numbers, start. The
@@ -72,9 +73,8 @@ const every = (seconds: number): Interval => ({ kind: 'every', seconds })
 
 /** Knob values, plainly: an empty or junk number must not silently become "0". */
 function num(p: Readonly<Record<string, string>>, key: string, fallback: string): string {
-  const raw = (p[key] ?? '').replace(/,/g, '').trim()
-  const n = Number(raw)
-  return Number.isFinite(n) && n > 0 ? raw : fallback
+  const raw = plainNumber(p[key] ?? '')
+  return raw !== null && Number(raw) > 0 ? raw : fallback
 }
 
 function sym(p: Readonly<Record<string, string>>, key: string, fallback: string): string {

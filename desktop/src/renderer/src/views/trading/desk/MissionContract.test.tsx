@@ -267,6 +267,10 @@ describe('MissionContract · a DCA is a mandate the engine runs', () => {
     fireEvent.change(screen.getByTestId('dca-usd'), { target: { value: '25' } })
     fireEvent.click(screen.getByTestId('dca-every-6h'))
     fireEvent.change(screen.getByTestId('dca-runs'), { target: { value: '12' } })
+    // A comma for the decimals is not dropped: "12,5" is not 125.
+    fireEvent.change(screen.getByTestId('dca-usd'), { target: { value: '12,5' } })
+    expect(screen.getByTestId('dca-summary')).toHaveTextContent('Buys $12.50 of CBBTC')
+    fireEvent.change(screen.getByTestId('dca-usd'), { target: { value: '25' } })
     fireEvent.change(screen.getByTestId('dca-max-price'), { target: { value: '90000' } })
     fireEvent.click(screen.getByTestId('dca-start-now'))
     // The name follows the token until it is typed by hand.
