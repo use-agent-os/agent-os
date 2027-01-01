@@ -76,6 +76,7 @@ import {
 import { Input, Select, Textarea } from '@/web/components/ui/input'
 import { SectionHeader } from '@/web/components/ui/section-header'
 import { EmptyState, ErrorState, LoadingRegion, Skeleton } from '@/web/components/ui/states'
+import { Row, Rows } from '@/web/motion/Rows'
 import { Switch } from '@/web/components/ui/switch'
 import { useDisplayedConnection } from '@/web/shell/use-displayed-connection'
 import { useConfigEditor, useConfigSnapshot, type ConfigEditor } from '../config-editor'
@@ -336,7 +337,7 @@ export function McpSection() {
         <Notice
           role={outcome.ok ? 'status' : 'alert'}
           tone={outcome.ok ? 'ok' : 'danger'}
-          className="anim-enter"
+          className="anim-fade-in"
           icon={outcome.ok ? <CheckCircle2 data-status-icon /> : <XCircle data-status-icon />}
           actions={
             <Button size="sm" variant="ghost" onClick={() => setOutcomeDismissed(true)}>
@@ -418,34 +419,36 @@ export function McpSection() {
             className="set-card border-dashed py-10 shadow-none"
           />
         ) : (
-          <ul role="list" className="set-list anim-stagger">
-            {servers.map((server) => (
-              <li key={server.name}>
-                <ServerRow
-                  server={server}
-                  status={statusByName[server.name]}
-                  runtimeOn={savedEnabled}
-                  statusAvailable={statusAvailable}
-                  unsaved={
-                    !same(
-                      server,
-                      saved.find((s) => s.name === server.name),
-                    )
-                  }
-                  online={online}
-                  offline={offline}
-                  reasonId={reasonId}
-                  busy={busy}
-                  error={rowErrors[server.name]}
-                  onConnect={() => void connect(server.name)}
-                  onAuthorize={() => void authorize(server.name)}
-                  onDisconnect={() => void disconnect(server.name)}
-                  onSignOut={() => void signOut(server.name)}
-                  onEdit={() => openEdit(server)}
-                  onRemove={() => setRemoving(server.name)}
-                />
-              </li>
-            ))}
+          <ul role="list" className="set-list">
+            <Rows>
+              {servers.map((server) => (
+                <Row key={server.name}>
+                  <ServerRow
+                    server={server}
+                    status={statusByName[server.name]}
+                    runtimeOn={savedEnabled}
+                    statusAvailable={statusAvailable}
+                    unsaved={
+                      !same(
+                        server,
+                        saved.find((s) => s.name === server.name),
+                      )
+                    }
+                    online={online}
+                    offline={offline}
+                    reasonId={reasonId}
+                    busy={busy}
+                    error={rowErrors[server.name]}
+                    onConnect={() => void connect(server.name)}
+                    onAuthorize={() => void authorize(server.name)}
+                    onDisconnect={() => void disconnect(server.name)}
+                    onSignOut={() => void signOut(server.name)}
+                    onEdit={() => openEdit(server)}
+                    onRemove={() => setRemoving(server.name)}
+                  />
+                </Row>
+              ))}
+            </Rows>
           </ul>
         )}
         {!same(enabled, savedEnabled) || !same(servers, saved) ? (

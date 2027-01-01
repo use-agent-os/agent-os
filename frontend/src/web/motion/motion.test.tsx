@@ -269,4 +269,28 @@ describe('rows that change places', () => {
     expect(played).not.toHaveBeenCalled()
     expect(row('row 3').style.transform).toBe('none')
   })
+  it('spares the browser the rows out of sight, and not with "reduce motion"', async () => {
+    const heard = new Set<() => void>()
+    let reduced = false
+    window.matchMedia = (media: string) =>
+      ({
+        get matches() {
+          return reduced && media.includes('prefers-reduced-motion')
+        },
+        media,
+        addEventListener: (_: string, fn: () => void) => heard.add(fn),
+        removeEventListener: (_: string, fn: () => void) => heard.delete(fn),
+      }) as unknown as MediaQueryList
+    render(wrap([<Ready key="r" />, <List key="l" rows={many} />]))
+    await screen.findByTestId('ready')
+    await act(async () => {})
+    expect(row('row 9')).not.toHaveAttribute('data-far')
+    expect(row('row 10')).toHaveAttribute('data-far')
+    // Switched on while the console is open: no row stays cut, its focus ring with it.
+    act(() => {
+      reduced = true
+      heard.forEach((fn) => fn())
+    })
+    expect(document.querySelector('[data-far]')).toBeNull()
+  })
 })

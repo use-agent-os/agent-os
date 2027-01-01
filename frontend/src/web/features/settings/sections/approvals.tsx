@@ -22,6 +22,7 @@ import { StatusDot } from '@/web/components/ui/badge'
 import { Button } from '@/web/components/ui/button'
 import { SectionHeader } from '@/web/components/ui/section-header'
 import { EmptyState } from '@/web/components/ui/states'
+import { usePresence } from '@/web/features/home/overview-ui'
 import { ApprovalCard } from '@/web/shell/ApprovalTray'
 import { useDisplayedConnection } from '@/web/shell/use-displayed-connection'
 import { useConfigEditor } from '../config-editor'
@@ -220,6 +221,7 @@ function AutoApplySetting({ editor, disabled }: { editor: ConfigEditor; disabled
 
 function PendingRequests({ write }: { write: Gate }) {
   const pending = useApprovals((s) => s.pending)
+  const { entries, done } = usePresence(pending, (item) => item.id)
   const [refreshing, setRefreshing] = useState(false)
 
   // Events keep the list live; this re-reads the queue on demand.
@@ -251,7 +253,7 @@ function PendingRequests({ write }: { write: Gate }) {
         }
       />
       <GateReason gate={write} />
-      {pending.length === 0 ? (
+      {entries.length === 0 ? (
         <EmptyState
           className="set-card py-8"
           icon={<CheckCheck />}
@@ -260,11 +262,19 @@ function PendingRequests({ write }: { write: Gate }) {
           description={t('webSetAccess.apEmptyBody')}
         />
       ) : (
-        <div className="req-panel anim-fade-in">
-          {pending.map((item) => {
+        <div className="req-panel">
+          {entries.map(({ item, leaving, late }) => {
             const full = approvalCardDetail(item)
             return (
-              <div key={item.id}>
+              <div
+                key={item.id}
+                className={leaving ? 'anim-leave' : late ? 'anim-fade-in' : undefined}
+                aria-hidden={leaving || undefined}
+                inert={leaving}
+                onAnimationEnd={(e) => {
+                  if (leaving && e.target === e.currentTarget) done(item.id)
+                }}
+              >
                 <ul role="list">
                   <ApprovalCard item={item} />
                 </ul>

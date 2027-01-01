@@ -11,6 +11,7 @@ import {
 } from '@/lib/operator-remember'
 import { reauthenticate } from '@/lib/operator-proof'
 import { Button } from '@/web/components/ui/button'
+import { Row, Rows } from '@/web/motion/Rows'
 import '@/web/styles/setup-proposal.css'
 import { UnlockApprovalsButton, useUnlock } from './unlock'
 
@@ -103,35 +104,39 @@ export function RememberedBrowsers() {
         <p className="text-small">{t('webSetup.rememberedNone')}</p>
       ) : (
         <ul role="list" className="sp-remembered-list">
-          {list.sessions.map((b) => (
-            <li key={b.id} data-current={b.current || undefined}>
-              <div className="min-w-0 flex-1">
-                <p className="font-medium">
-                  {b.label}
-                  {b.current ? (
-                    <span className="sp-this"> · {t('webSetup.rememberedThis')}</span>
-                  ) : null}
-                </p>
-                <p className="text-small text-text-muted">
-                  {t('webSetup.rememberedLastUsed', {
-                    time: when(b.lastUsedAt, { dateStyle: 'medium', timeStyle: 'short' }),
-                  })}
-                  {' · '}
-                  {t('webSetup.rememberedExpires', {
-                    date: when(b.expiresAt, { dateStyle: 'medium' }),
-                  })}
-                </p>
-              </div>
-              <Button
-                size="sm"
-                variant="outline"
-                disabled={busy !== null}
-                onClick={() => void forget(b)}
-              >
-                {busy === b.id ? t('webSetup.forgetting') : t('webSetup.forget')}
-              </Button>
-            </li>
-          ))}
+          <Rows>
+            {list.sessions.map((b) => (
+              <Row key={b.id}>
+                <div className="sp-remembered-one" data-current={b.current || undefined}>
+                  <div className="min-w-0 flex-1">
+                    <p className="font-medium">
+                      {b.label}
+                      {b.current ? (
+                        <span className="sp-this"> · {t('webSetup.rememberedThis')}</span>
+                      ) : null}
+                    </p>
+                    <p className="text-small text-text-muted">
+                      {t('webSetup.rememberedLastUsed', {
+                        time: when(b.lastUsedAt, { dateStyle: 'medium', timeStyle: 'short' }),
+                      })}
+                      {' · '}
+                      {t('webSetup.rememberedExpires', {
+                        date: when(b.expiresAt, { dateStyle: 'medium' }),
+                      })}
+                    </p>
+                  </div>
+                  <Button
+                    size="sm"
+                    variant="outline"
+                    disabled={busy !== null}
+                    onClick={() => void forget(b)}
+                  >
+                    {busy === b.id ? t('webSetup.forgetting') : t('webSetup.forget')}
+                  </Button>
+                </div>
+              </Row>
+            ))}
+          </Rows>
         </ul>
       )}
       {error ? (

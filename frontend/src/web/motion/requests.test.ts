@@ -67,8 +67,7 @@ it.each([
   '.anim-fade-in',
   '.approval-tray',
   ".ib-row > .collapsible[data-open='true'] > *",
-  '.ib-presence > *',
-  '.ib-presence[data-leaving]',
+  '.anim-leave',
   '.chat-enter:has([data-setup-card])',
 ])('%s only fades', (selector) => {
   expect(new Set(animates(selector))).toEqual(new Set(['opacity']))
@@ -79,6 +78,7 @@ it('a notice above the page takes its room at once', () => {
 })
 
 it('a row of the Inbox opens and closes at once', () => {
+  expect(ruled('.ib-presence').flatMap(moves)).toEqual([])
   for (const selector of ['.ib-row > .collapsible', '.ib-row > .collapsible > *']) {
     const still = ruled(selector).filter((rule) => rule.styles.get('transition') === 'none')
     expect(still, selector).toHaveLength(1)
@@ -113,10 +113,12 @@ it.each([
   ['features/chat/TradeDock.tsx', 1],
   ['shell/ApprovalTray.tsx', 2],
   ['shell/RequestCard.tsx', 0],
-  ['features/settings/sections/approvals.tsx', 1],
+  ['features/settings/sections/approvals.tsx', 2],
+  ['features/inbox/InboxPage.tsx', 7],
 ])('%s has no animation but a fade', (file, fades) => {
   const used = readFileSync(join('src/web', file), 'utf8').match(/\banim-[\w-]+/g) ?? []
-  expect(used).toEqual(Array.from({ length: fades }, () => 'anim-fade-in'))
+  expect(used).toHaveLength(fades)
+  for (const name of used) expect(['anim-fade-in', 'anim-leave']).toContain(name)
 })
 
 // A row that is skipped is not in the accessibility tree, and its height is a guess.

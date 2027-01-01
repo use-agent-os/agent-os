@@ -87,12 +87,6 @@
     }
   }
 
-  /* Entrance: each block rises in its own turn (style="--stagger-i: n"). */
-  .hm-rise {
-    animation: agentos-rise var(--duration-enter) var(--ease-enter) both;
-    animation-delay: calc(var(--stagger-i, 0) * var(--stagger-step));
-  }
-
   /* ---- Needs you --------------------------------------------------------- */
 
   /* The page's one raised surface. Its rows follow its own width. */
@@ -438,7 +432,6 @@
        value changes (backwards fill: the element's own value wins once the
        animation ends). */
     animation: hm-ring-draw var(--duration-spring) var(--ease-enter) backwards;
-    animation-delay: calc(var(--stagger-i, 0) * var(--stagger-step));
   }
   .hm-ring[data-empty] .hm-ring-fill {
     opacity: 0;

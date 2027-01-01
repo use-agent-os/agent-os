@@ -356,7 +356,6 @@
     isolation: isolate;
     overflow: hidden;
     padding: 1rem 1rem 0.5rem;
-    animation: agentos-rise var(--duration-enter) var(--ease-enter) both;
   }
   .gh-needs::before {
     content: '';

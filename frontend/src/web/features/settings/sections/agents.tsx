@@ -52,6 +52,7 @@ import {
 } from '@/web/components/ui/dialog'
 import { Input } from '@/web/components/ui/input'
 import { EmptyState, ErrorState, LoadingRegion, Skeleton } from '@/web/components/ui/states'
+import { Row, Rows } from '@/web/motion/Rows'
 import { Switch } from '@/web/components/ui/switch'
 import { UnlockApprovalsButton, useUnlock } from '@/web/features/setup/unlock'
 import { afterConfigWrite } from '../config-editor'
@@ -457,101 +458,112 @@ function AgentCard({
 }) {
   const d = agentDisplay(agent)
   return (
-    <li>
-      <Card asChild className="flex h-full flex-col gap-3">
-        <article aria-label={t('webSetAccess.agCardLabel', { id: d.id })}>
-          <header className="flex items-start gap-3">
-            <span
-              aria-hidden
-              className={cn(
-                'grid size-9 shrink-0 place-items-center rounded-control shadow-highlight',
-                d.isBuiltin ? 'bg-surface-2 text-text-muted' : 'bg-accent-tint text-accent',
-              )}
-            >
-              <Bot className="size-4" />
-            </span>
-            <div className="min-w-0 flex-1">
-              <p className="truncate font-medium">{d.name}</p>
-              <p className="truncate font-mono text-small text-text-muted">{d.id}</p>
-            </div>
-            <Badge tone={d.isBuiltin ? 'neutral' : 'info'}>
-              {d.isBuiltin ? <Lock aria-hidden data-status-icon /> : null}
-              {d.isBuiltin ? t('webSetAccess.agBuiltin') : t('webSetAccess.agCustom')}
-            </Badge>
-          </header>
-          {d.description ? (
-            <p className="line-clamp-3 text-small text-pretty text-text-muted">{d.description}</p>
-          ) : null}
-          <dl className="flex flex-wrap gap-x-4 gap-y-1 text-small">
-            {d.model ? (
-              <div className="flex gap-1">
-                <dt className="text-text-muted">{t('webSetAccess.agModel')}</dt>
-                <dd className="font-mono">{d.model}</dd>
+    <Row>
+      <div className="h-full pb-3">
+        <Card asChild className="flex h-full flex-col gap-3">
+          <article aria-label={t('webSetAccess.agCardLabel', { id: d.id })}>
+            <header className="flex items-start gap-3">
+              <span
+                aria-hidden
+                className={cn(
+                  'grid size-9 shrink-0 place-items-center rounded-control shadow-highlight',
+                  d.isBuiltin ? 'bg-surface-2 text-text-muted' : 'bg-accent-tint text-accent',
+                )}
+              >
+                <Bot className="size-4" />
+              </span>
+              <div className="min-w-0 flex-1">
+                <p className="truncate font-medium">{d.name}</p>
+                <p className="truncate font-mono text-small text-text-muted">{d.id}</p>
               </div>
+              <Badge tone={d.isBuiltin ? 'neutral' : 'info'}>
+                {d.isBuiltin ? <Lock aria-hidden data-status-icon /> : null}
+                {d.isBuiltin ? t('webSetAccess.agBuiltin') : t('webSetAccess.agCustom')}
+              </Badge>
+            </header>
+            {d.description ? (
+              <p className="line-clamp-3 text-small text-pretty text-text-muted">{d.description}</p>
             ) : null}
-            <div className="flex gap-1">
-              <dt className="text-text-muted">{t('webSetAccess.agTools')}</dt>
-              <dd className="font-mono tabular-nums">{d.toolCount}</dd>
-            </div>
-            <div className="flex gap-1">
-              <dt className="text-text-muted">{t('webSetAccess.agSkills')}</dt>
-              <dd className="font-mono tabular-nums">{d.skillCount}</dd>
-            </div>
-          </dl>
-          {d.toolChips.length ? (
-            <ul role="list" aria-label={t('webSetAccess.agTools')} className="flex flex-wrap gap-1">
-              {d.toolChips.map((tool) => (
-                <li key={tool} className="set-key">
-                  {tool}
-                </li>
-              ))}
-              {d.overflow ? (
-                <li className="px-1.5 py-0.5 text-small text-text-muted tabular-nums">
-                  +{d.overflow}
-                </li>
+            <dl className="flex flex-wrap gap-x-4 gap-y-1 text-small">
+              {d.model ? (
+                <div className="flex gap-1">
+                  <dt className="text-text-muted">{t('webSetAccess.agModel')}</dt>
+                  <dd className="font-mono">{d.model}</dd>
+                </div>
               ) : null}
-            </ul>
-          ) : null}
-          <footer className="mt-auto flex flex-wrap items-center gap-1.5 border-t border-border pt-3">
-            <Link
-              to={`/new?agent=${encodeURIComponent(d.id)}`}
-              className={buttonVariants({ size: 'sm', variant: 'outline' })}
-            >
-              <MessageSquare />
-              {t('webSetAccess.agChat')}
-            </Link>
-            {d.isBuiltin ? (
-              <>
-                <Button size="sm" variant="outline" disabled={write.disabled} onClick={onCustomize}>
-                  <Copy />
-                  {t('webSetAccess.agCustomize')}
-                </Button>
-                <span className="ml-auto text-small text-text-muted">
-                  {t('webSetAccess.agLocked')}
-                </span>
-              </>
-            ) : (
-              <>
-                <Button size="sm" variant="outline" disabled={write.disabled} onClick={onEdit}>
-                  <Pencil />
-                  {t('webSetAccess.agEdit')}
-                </Button>
-                <Button
-                  size="sm"
-                  variant="danger-soft"
-                  className="ml-auto"
-                  disabled={write.disabled}
-                  onClick={onDelete}
-                >
-                  <Trash2 />
-                  {t('webSetAccess.agDelete')}
-                </Button>
-              </>
-            )}
-          </footer>
-        </article>
-      </Card>
-    </li>
+              <div className="flex gap-1">
+                <dt className="text-text-muted">{t('webSetAccess.agTools')}</dt>
+                <dd className="font-mono tabular-nums">{d.toolCount}</dd>
+              </div>
+              <div className="flex gap-1">
+                <dt className="text-text-muted">{t('webSetAccess.agSkills')}</dt>
+                <dd className="font-mono tabular-nums">{d.skillCount}</dd>
+              </div>
+            </dl>
+            {d.toolChips.length ? (
+              <ul
+                role="list"
+                aria-label={t('webSetAccess.agTools')}
+                className="flex flex-wrap gap-1"
+              >
+                {d.toolChips.map((tool) => (
+                  <li key={tool} className="set-key">
+                    {tool}
+                  </li>
+                ))}
+                {d.overflow ? (
+                  <li className="px-1.5 py-0.5 text-small text-text-muted tabular-nums">
+                    +{d.overflow}
+                  </li>
+                ) : null}
+              </ul>
+            ) : null}
+            <footer className="mt-auto flex flex-wrap items-center gap-1.5 border-t border-border pt-3">
+              <Link
+                to={`/new?agent=${encodeURIComponent(d.id)}`}
+                className={buttonVariants({ size: 'sm', variant: 'outline' })}
+              >
+                <MessageSquare />
+                {t('webSetAccess.agChat')}
+              </Link>
+              {d.isBuiltin ? (
+                <>
+                  <Button
+                    size="sm"
+                    variant="outline"
+                    disabled={write.disabled}
+                    onClick={onCustomize}
+                  >
+                    <Copy />
+                    {t('webSetAccess.agCustomize')}
+                  </Button>
+                  <span className="ml-auto text-small text-text-muted">
+                    {t('webSetAccess.agLocked')}
+                  </span>
+                </>
+              ) : (
+                <>
+                  <Button size="sm" variant="outline" disabled={write.disabled} onClick={onEdit}>
+                    <Pencil />
+                    {t('webSetAccess.agEdit')}
+                  </Button>
+                  <Button
+                    size="sm"
+                    variant="danger-soft"
+                    className="ml-auto"
+                    disabled={write.disabled}
+                    onClick={onDelete}
+                  >
+                    <Trash2 />
+                    {t('webSetAccess.agDelete')}
+                  </Button>
+                </>
+              )}
+            </footer>
+          </article>
+        </Card>
+      </div>
+    </Row>
   )
 }
 
@@ -704,20 +716,22 @@ export function AgentsSection() {
           description={t('webSetAccess.agEmptyBody')}
         />
       ) : (
-        <ul role="list" className="anim-stagger grid gap-3 sm:grid-cols-2">
-          {agents.map((agent, i) => {
-            const id = agentDisplay(agent).id
-            return (
-              <AgentCard
-                key={String(agent.id || agent.name || i)}
-                agent={agent}
-                write={write}
-                onEdit={() => setDialog({ kind: 'edit', seed: agentToForm(agent) })}
-                onCustomize={() => setDialog({ kind: 'create', seed: copySeed(agent, agents) })}
-                onDelete={() => setDeleting(id)}
-              />
-            )
-          })}
+        <ul role="list" className="-mb-3 grid gap-x-3 sm:grid-cols-2">
+          <Rows>
+            {agents.map((agent, i) => {
+              const id = agentDisplay(agent).id
+              return (
+                <AgentCard
+                  key={String(agent.id || agent.name || i)}
+                  agent={agent}
+                  write={write}
+                  onEdit={() => setDialog({ kind: 'edit', seed: agentToForm(agent) })}
+                  onCustomize={() => setDialog({ kind: 'create', seed: copySeed(agent, agents) })}
+                  onDelete={() => setDeleting(id)}
+                />
+              )
+            })}
+          </Rows>
         </ul>
       )}
 

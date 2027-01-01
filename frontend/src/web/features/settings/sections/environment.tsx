@@ -70,6 +70,7 @@ import {
 import { Input } from '@/web/components/ui/input'
 import { SegmentedControl } from '@/web/components/ui/segmented-control'
 import { EmptyState, ErrorState, LoadingRegion, Skeleton } from '@/web/components/ui/states'
+import { Row, Rows } from '@/web/motion/Rows'
 import { useDisplayedConnection } from '@/web/shell/use-displayed-connection'
 import { SecretInput, useRegisterFields, useReveal } from '../fields'
 import { Notice, SectionActions } from '../ui'
@@ -190,202 +191,201 @@ function EnvRow({ row, write }: { row: EnvVarRow; write: Gate }) {
   const revealing = action.isPending && action.variables === 'reveal'
 
   return (
-    <li
-      className="flex flex-col gap-2.5 px-4 py-3 transition-colors duration-[var(--duration-fast)] hover:bg-surface-2/40"
-      data-env-row={row.name}
-    >
-      <div className="grid gap-x-4 gap-y-2 @xl:grid-cols-[minmax(0,1fr)_minmax(0,15rem)] @xl:items-start">
-        <div className="min-w-0">
-          <div className="flex flex-wrap items-center gap-1.5">
-            <code className="set-key font-medium">{row.name}</code>
-            <Badge
-              tone={row.isSet ? 'ok' : row.missing ? 'warn' : 'neutral'}
-              dot={row.isSet || row.missing}
-            >
-              {status}
-            </Badge>
-            {row.writable ? null : (
-              <Badge tone="neutral" variant="outline" title={t('webSetAccess.envReadOnlyTitle')}>
-                <Lock className="size-3" aria-hidden />
-                {t('webSetAccess.envReadOnly')}
+    <Row data-env-row={row.name}>
+      <div className="flex flex-col gap-2.5 px-4 py-3 transition-colors duration-[var(--duration-fast)] hover:bg-surface-2/40">
+        <div className="grid gap-x-4 gap-y-2 @xl:grid-cols-[minmax(0,1fr)_minmax(0,15rem)] @xl:items-start">
+          <div className="min-w-0">
+            <div className="flex flex-wrap items-center gap-1.5">
+              <code className="set-key font-medium">{row.name}</code>
+              <Badge
+                tone={row.isSet ? 'ok' : row.missing ? 'warn' : 'neutral'}
+                dot={row.isSet || row.missing}
+              >
+                {status}
               </Badge>
-            )}
-            {row.isSet && sourceLabel(row.source) ? (
-              <span className="text-small text-text-muted">
-                {t('webSetAccess.envSource', { source: sourceLabel(row.source) })}
-              </span>
+              {row.writable ? null : (
+                <Badge tone="neutral" variant="outline" title={t('webSetAccess.envReadOnlyTitle')}>
+                  <Lock className="size-3" aria-hidden />
+                  {t('webSetAccess.envReadOnly')}
+                </Badge>
+              )}
+              {row.isSet && sourceLabel(row.source) ? (
+                <span className="text-small text-text-muted">
+                  {t('webSetAccess.envSource', { source: sourceLabel(row.source) })}
+                </span>
+              ) : null}
+            </div>
+            {row.description ? (
+              <p className="mt-1 text-small text-pretty text-text-muted">{row.description}</p>
+            ) : null}
+            {row.owner ? (
+              <p className="text-small text-text-muted">
+                {t('webSetAccess.envOwner', { owner: row.owner })}
+              </p>
+            ) : null}
+            {isShadowed(row) ? (
+              <p className="mt-1 flex items-center gap-1 text-small text-warn">
+                <AlertTriangle className="size-3.5" aria-hidden data-status-icon />
+                {t('webSetAccess.envShadowed')}
+              </p>
+            ) : null}
+            {row.url ? (
+              <a
+                href={row.url}
+                target="_blank"
+                rel="noreferrer noopener"
+                className="mt-1 inline-flex items-center gap-1 text-small text-accent underline-offset-2 hover:underline"
+              >
+                {t('webSetAccess.envGetKey')}
+                <ExternalLink className="size-3" aria-hidden />
+              </a>
             ) : null}
           </div>
-          {row.description ? (
-            <p className="mt-1 text-small text-pretty text-text-muted">{row.description}</p>
-          ) : null}
-          {row.owner ? (
-            <p className="text-small text-text-muted">
-              {t('webSetAccess.envOwner', { owner: row.owner })}
-            </p>
-          ) : null}
-          {isShadowed(row) ? (
-            <p className="mt-1 flex items-center gap-1 text-small text-warn">
-              <AlertTriangle className="size-3.5" aria-hidden data-status-icon />
-              {t('webSetAccess.envShadowed')}
-            </p>
-          ) : null}
-          {row.url ? (
-            <a
-              href={row.url}
-              target="_blank"
-              rel="noreferrer noopener"
-              className="mt-1 inline-flex items-center gap-1 text-small text-accent underline-offset-2 hover:underline"
+          <div className="flex min-w-0 items-center gap-1 rounded-control border border-border bg-surface-inset py-0.5 pr-0.5 pl-2.5 shadow-inset">
+            <code
+              className={cn(
+                'min-w-0 flex-1 py-1 font-mono text-small break-all',
+                shown ? 'text-text' : 'text-text-muted',
+              )}
+              data-testid={`env-value-${row.name}`}
             >
-              {t('webSetAccess.envGetKey')}
-              <ExternalLink className="size-3" aria-hidden />
-            </a>
-          ) : null}
+              {shown ? revealed : (row.masked ?? '—')}
+            </code>
+            {row.writable && row.isSet && row.secret ? (
+              <Button
+                size="icon-sm"
+                variant="ghost"
+                className="text-text-muted hover:text-text"
+                disabled={!shown && (write.disabled || busy)}
+                aria-label={
+                  shown
+                    ? t('webSetAccess.envHideLabel', { name: row.name })
+                    : t('webSetAccess.envRevealLabel', { name: row.name })
+                }
+                title={shown ? t('webSetAccess.hide') : t('webSetAccess.reveal')}
+                onClick={() => (shown ? setRevealed(null) : setConfirmReveal(true))}
+              >
+                {revealing ? <Loader2 className="animate-spin" /> : shown ? <EyeOff /> : <Eye />}
+              </Button>
+            ) : null}
+          </div>
         </div>
-        <div className="flex min-w-0 items-center gap-1 rounded-control border border-border bg-surface-inset py-0.5 pr-0.5 pl-2.5 shadow-inset">
-          <code
-            className={cn(
-              'min-w-0 flex-1 py-1 font-mono text-small break-all',
-              shown ? 'text-text' : 'text-text-muted',
-            )}
-            data-testid={`env-value-${row.name}`}
-          >
-            {shown ? revealed : (row.masked ?? '—')}
-          </code>
-          {row.writable && row.isSet && row.secret ? (
-            <Button
-              size="icon-sm"
-              variant="ghost"
-              className="text-text-muted hover:text-text"
-              disabled={!shown && (write.disabled || busy)}
-              aria-label={
-                shown
-                  ? t('webSetAccess.envHideLabel', { name: row.name })
-                  : t('webSetAccess.envRevealLabel', { name: row.name })
-              }
-              title={shown ? t('webSetAccess.hide') : t('webSetAccess.reveal')}
-              onClick={() => (shown ? setRevealed(null) : setConfirmReveal(true))}
-            >
-              {revealing ? <Loader2 className="animate-spin" /> : shown ? <EyeOff /> : <Eye />}
-            </Button>
-          ) : null}
-        </div>
-      </div>
 
-      {row.writable ? (
-        <div className="flex flex-wrap items-center gap-1.5">
-          <Button
-            size="sm"
-            variant="outline"
-            disabled={write.disabled || busy}
-            aria-expanded={editing}
-            aria-label={
-              row.isSet
-                ? t('webSetAccess.envEditLabel', { name: row.name })
-                : t('webSetAccess.envSetLabel', { name: row.name })
-            }
-            onClick={() => {
-              setEditing((v) => !v)
-              setDraft('')
-            }}
-          >
-            {row.isSet ? <Pencil /> : <Plus />}
-            {row.isSet ? t('webSetAccess.envEdit') : t('webSetAccess.envSet')}
-          </Button>
-          {!row.isSet && row.availableFrom ? (
+        {row.writable ? (
+          <div className="flex flex-wrap items-center gap-1.5">
             <Button
               size="sm"
               variant="outline"
               disabled={write.disabled || busy}
-              onClick={() => action.mutate('import')}
+              aria-expanded={editing}
+              aria-label={
+                row.isSet
+                  ? t('webSetAccess.envEditLabel', { name: row.name })
+                  : t('webSetAccess.envSetLabel', { name: row.name })
+              }
+              onClick={() => {
+                setEditing((v) => !v)
+                setDraft('')
+              }}
             >
-              <Download />
-              {t('webSetAccess.envImport', { source: row.availableFrom.label })}
+              {row.isSet ? <Pencil /> : <Plus />}
+              {row.isSet ? t('webSetAccess.envEdit') : t('webSetAccess.envSet')}
             </Button>
-          ) : null}
-          {row.isSet ? (
-            <Button
+            {!row.isSet && row.availableFrom ? (
+              <Button
+                size="sm"
+                variant="outline"
+                disabled={write.disabled || busy}
+                onClick={() => action.mutate('import')}
+              >
+                <Download />
+                {t('webSetAccess.envImport', { source: row.availableFrom.label })}
+              </Button>
+            ) : null}
+            {row.isSet ? (
+              <Button
+                size="sm"
+                variant="danger-soft"
+                disabled={write.disabled || busy}
+                aria-label={t('webSetAccess.envRemoveLabel', { name: row.name })}
+                onClick={() => setConfirmUnset(true)}
+              >
+                <Trash2 />
+                {t('webSetAccess.envRemove')}
+              </Button>
+            ) : null}
+            <GateReason gate={write} />
+          </div>
+        ) : null}
+
+        {editing ? (
+          <form onSubmit={save} className="anim-fade-in flex flex-wrap items-center gap-2">
+            <label htmlFor={inputId} className="sr-only">
+              {t('webSetAccess.envValueLabel', { name: row.name })}
+            </label>
+            <Input
+              id={inputId}
+              type={row.secret ? 'password' : 'text'}
+              autoComplete="off"
               size="sm"
-              variant="danger-soft"
-              disabled={write.disabled || busy}
-              aria-label={t('webSetAccess.envRemoveLabel', { name: row.name })}
-              onClick={() => setConfirmUnset(true)}
-            >
-              <Trash2 />
-              {t('webSetAccess.envRemove')}
+              className="max-w-md flex-1 font-mono"
+              wrapperClassName="max-w-md flex-1"
+              icon={row.secret ? <KeyRound /> : undefined}
+              value={draft}
+              autoFocus
+              onChange={(e) => setDraft(e.target.value)}
+            />
+            <Button type="submit" size="sm" variant="primary" disabled={write.disabled || busy}>
+              {set.isPending ? <Loader2 className="animate-spin" /> : <Check />}
+              {t('webSetAccess.envSave')}
             </Button>
-          ) : null}
-          <GateReason gate={write} />
-        </div>
-      ) : null}
+            <Button size="sm" variant="ghost" onClick={() => setEditing(false)}>
+              {t('webCommon.cancel')}
+            </Button>
+          </form>
+        ) : null}
 
-      {editing ? (
-        <form onSubmit={save} className="anim-enter flex flex-wrap items-center gap-2">
-          <label htmlFor={inputId} className="sr-only">
-            {t('webSetAccess.envValueLabel', { name: row.name })}
-          </label>
-          <Input
-            id={inputId}
-            type={row.secret ? 'password' : 'text'}
-            autoComplete="off"
-            size="sm"
-            className="max-w-md flex-1 font-mono"
-            wrapperClassName="max-w-md flex-1"
-            icon={row.secret ? <KeyRound /> : undefined}
-            value={draft}
-            autoFocus
-            onChange={(e) => setDraft(e.target.value)}
-          />
-          <Button type="submit" size="sm" variant="primary" disabled={write.disabled || busy}>
-            {set.isPending ? <Loader2 className="animate-spin" /> : <Check />}
-            {t('webSetAccess.envSave')}
-          </Button>
-          <Button size="sm" variant="ghost" onClick={() => setEditing(false)}>
-            {t('webCommon.cancel')}
-          </Button>
-        </form>
-      ) : null}
+        {error ? (
+          <p role="alert" className="flex items-center gap-1.5 text-small text-danger">
+            <CircleAlert className="size-3.5 shrink-0" aria-hidden data-status-icon />
+            {error}
+          </p>
+        ) : null}
 
-      {error ? (
-        <p role="alert" className="flex items-center gap-1.5 text-small text-danger">
-          <CircleAlert className="size-3.5 shrink-0" aria-hidden data-status-icon />
-          {error}
-        </p>
-      ) : null}
-
-      <AlertDialog open={confirmReveal} onOpenChange={setConfirmReveal}>
-        <AlertDialogContent>
-          <AlertDialogHeader>
-            <AlertDialogTitle>
-              {t('webSetAccess.envRevealTitle', { name: row.name })}
-            </AlertDialogTitle>
-            <AlertDialogDescription>{t('webSetAccess.envRevealBody')}</AlertDialogDescription>
-          </AlertDialogHeader>
-          <AlertDialogFooter>
-            <AlertDialogCancel>{t('webCommon.cancel')}</AlertDialogCancel>
-            <AlertDialogAction onClick={() => action.mutate('reveal')}>
-              {t('webSetAccess.reveal')}
-            </AlertDialogAction>
-          </AlertDialogFooter>
-        </AlertDialogContent>
-      </AlertDialog>
-      <AlertDialog open={confirmUnset} onOpenChange={setConfirmUnset}>
-        <AlertDialogContent>
-          <AlertDialogHeader>
-            <AlertDialogTitle>
-              {t('webSetAccess.envRemoveTitle', { name: row.name })}
-            </AlertDialogTitle>
-            <AlertDialogDescription>{t('webSetAccess.envRemoveBody')}</AlertDialogDescription>
-          </AlertDialogHeader>
-          <AlertDialogFooter>
-            <AlertDialogCancel>{t('webCommon.cancel')}</AlertDialogCancel>
-            <AlertDialogAction destructive onClick={() => action.mutate('unset')}>
-              {t('webSetAccess.envRemove')}
-            </AlertDialogAction>
-          </AlertDialogFooter>
-        </AlertDialogContent>
-      </AlertDialog>
-    </li>
+        <AlertDialog open={confirmReveal} onOpenChange={setConfirmReveal}>
+          <AlertDialogContent>
+            <AlertDialogHeader>
+              <AlertDialogTitle>
+                {t('webSetAccess.envRevealTitle', { name: row.name })}
+              </AlertDialogTitle>
+              <AlertDialogDescription>{t('webSetAccess.envRevealBody')}</AlertDialogDescription>
+            </AlertDialogHeader>
+            <AlertDialogFooter>
+              <AlertDialogCancel>{t('webCommon.cancel')}</AlertDialogCancel>
+              <AlertDialogAction onClick={() => action.mutate('reveal')}>
+                {t('webSetAccess.reveal')}
+              </AlertDialogAction>
+            </AlertDialogFooter>
+          </AlertDialogContent>
+        </AlertDialog>
+        <AlertDialog open={confirmUnset} onOpenChange={setConfirmUnset}>
+          <AlertDialogContent>
+            <AlertDialogHeader>
+              <AlertDialogTitle>
+                {t('webSetAccess.envRemoveTitle', { name: row.name })}
+              </AlertDialogTitle>
+              <AlertDialogDescription>{t('webSetAccess.envRemoveBody')}</AlertDialogDescription>
+            </AlertDialogHeader>
+            <AlertDialogFooter>
+              <AlertDialogCancel>{t('webCommon.cancel')}</AlertDialogCancel>
+              <AlertDialogAction destructive onClick={() => action.mutate('unset')}>
+                {t('webSetAccess.envRemove')}
+              </AlertDialogAction>
+            </AlertDialogFooter>
+          </AlertDialogContent>
+        </AlertDialog>
+      </div>
+    </Row>
   )
 }
 
@@ -576,7 +576,7 @@ export function EnvironmentSection() {
       </SectionActions>
       <GateReason gate={write} className="empty:hidden" />
 
-      <div className="anim-stagger grid grid-cols-1 gap-3 sm:grid-cols-3">
+      <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
         <StatCard
           className={STAT_CARD_DENSE}
           headingAs="p"
@@ -683,9 +683,11 @@ export function EnvironmentSection() {
               </h2>
               {visible.length ? (
                 <ul role="list" className="flex flex-col divide-y divide-border">
-                  {visible.map((row) => (
-                    <EnvRow key={row.name} row={row} write={write} />
-                  ))}
+                  <Rows quiet={JSON.stringify([query, filter, tailOpen])}>
+                    {visible.map((row) => (
+                      <EnvRow key={row.name} row={row} write={write} />
+                    ))}
+                  </Rows>
                 </ul>
               ) : null}
               {rest.length > 0 ? (

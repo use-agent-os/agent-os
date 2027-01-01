@@ -37,6 +37,7 @@ import {
 import { Badge, StatusDot } from '@/web/components/ui/badge'
 import { Button } from '@/web/components/ui/button'
 import { Input } from '@/web/components/ui/input'
+import { Row, Rows } from '@/web/motion/Rows'
 import { connectGateway, useConnectAttempt } from '@/web/shell/connection-gate'
 import { useDisplayedConnection } from '@/web/shell/use-displayed-connection'
 import { useRegisterFields, useReveal } from '../fields'
@@ -515,46 +516,50 @@ function PairedDevices() {
         </p>
       ) : null}
       <ul className="divide-y divide-border border-t border-border">
-        {(data?.devices ?? []).map((device) => (
-          <li
-            key={device.deviceId}
-            data-device-id={device.deviceId}
-            className="flex flex-wrap items-center gap-x-3 gap-y-2 px-5 py-2.5"
-          >
-            <div className="min-w-0 flex-1">
-              <p className="flex flex-wrap items-center gap-2">
-                <span className="truncate font-medium">{device.label}</span>
-                {device.current ? <Badge tone="ok">{t('webConnection.devicesThis')}</Badge> : null}
-              </p>
-              <p className="text-small text-text-muted">
-                {deviceKind(device)} · <span className="font-mono">{device.deviceId}</span> ·{' '}
-                {device.lastUsedAt
-                  ? t('webConnection.devicesLastUsed', {
-                      when: new Date(device.lastUsedAt).toLocaleString(),
-                    })
-                  : t('webConnection.devicesNeverUsed')}
-              </p>
-            </div>
-            <Button
-              variant={confirming === device.deviceId ? 'danger' : 'secondary'}
-              size="sm"
-              disabled={
-                revoke.isPending ||
-                via === 'device_session' ||
-                (via === 'device' && !device.current)
-              }
-              onClick={() => {
-                if (confirming === device.deviceId) revoke.mutate(device.deviceId)
-                else setConfirming(device.deviceId)
-              }}
-              onBlur={() => setConfirming((id) => (id === device.deviceId ? null : id))}
-            >
-              {confirming === device.deviceId
-                ? t('webConnection.devicesRevokeConfirm', { label: device.label })
-                : t('webConnection.devicesRevoke')}
-            </Button>
-          </li>
-        ))}
+        {data ? (
+          <Rows>
+            {data.devices.map((device) => (
+              <Row key={device.deviceId} data-device-id={device.deviceId}>
+                <div className="flex flex-wrap items-center gap-x-3 gap-y-2 px-5 py-2.5">
+                  <div className="min-w-0 flex-1">
+                    <p className="flex flex-wrap items-center gap-2">
+                      <span className="truncate font-medium">{device.label}</span>
+                      {device.current ? (
+                        <Badge tone="ok">{t('webConnection.devicesThis')}</Badge>
+                      ) : null}
+                    </p>
+                    <p className="text-small text-text-muted">
+                      {deviceKind(device)} · <span className="font-mono">{device.deviceId}</span> ·{' '}
+                      {device.lastUsedAt
+                        ? t('webConnection.devicesLastUsed', {
+                            when: new Date(device.lastUsedAt).toLocaleString(),
+                          })
+                        : t('webConnection.devicesNeverUsed')}
+                    </p>
+                  </div>
+                  <Button
+                    variant={confirming === device.deviceId ? 'danger' : 'secondary'}
+                    size="sm"
+                    disabled={
+                      revoke.isPending ||
+                      via === 'device_session' ||
+                      (via === 'device' && !device.current)
+                    }
+                    onClick={() => {
+                      if (confirming === device.deviceId) revoke.mutate(device.deviceId)
+                      else setConfirming(device.deviceId)
+                    }}
+                    onBlur={() => setConfirming((id) => (id === device.deviceId ? null : id))}
+                  >
+                    {confirming === device.deviceId
+                      ? t('webConnection.devicesRevokeConfirm', { label: device.label })
+                      : t('webConnection.devicesRevoke')}
+                  </Button>
+                </div>
+              </Row>
+            ))}
+          </Rows>
+        ) : null}
       </ul>
       {message ? (
         <p
@@ -584,7 +589,7 @@ export function GatewaySection() {
   ])
 
   return (
-    <div className="anim-stagger flex flex-col gap-4">
+    <div className="flex flex-col gap-4">
       <ConnectionDetails url={url} />
       <Credentials url={url} defaultUrl={defaultUrl} />
       <PairedDevices />

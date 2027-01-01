@@ -97,7 +97,7 @@ export function EmptyState({
       data-slot="empty-state"
       data-size={size}
       className={cn(
-        'empty-state anim-enter mx-auto flex max-w-md flex-col items-center text-center',
+        'empty-state anim-fade-in mx-auto flex max-w-md flex-col items-center text-center',
         size === 'sm' ? 'px-4 py-8' : 'px-6 py-16',
         className,
       )}
