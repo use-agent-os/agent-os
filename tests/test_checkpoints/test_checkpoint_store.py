@@ -370,3 +370,65 @@ def test_a_repository_recorded_by_an_older_version_is_dropped(workspace: Path, m
     run_git(nested, "init", "-q")
     assert _snap(store) is not None
     assert _tracked(store) == ["a.txt"]
+
+
+@pytest.mark.parametrize("path", [None, "conf"])
+def test_restore_keeps_a_file_the_checkpoint_ignored(
+    workspace: Path, make_store, path: str | None
+) -> None:
+    (workspace / ".gitignore").write_text(".env\nlocal/\n!keep.env\n")
+    (workspace / "conf" / "local").mkdir(parents=True)
+    (workspace / "conf" / ".env").write_text("KEY=1")
+    (workspace / "conf" / "local" / "é.txt").write_text("mine")
+    store = make_store()
+    cp = _snap(store)
+    assert cp is not None
+    assert _tracked(store) == [".gitignore"]
+
+    (workspace / ".gitignore").write_text("")
+    (workspace / "conf" / "new.txt").write_text("new")
+    result = store.restore(cp, path)
+
+    assert result.deleted == ("conf/new.txt",)
+    assert (workspace / "conf" / ".env").read_text() == "KEY=1"
+    assert (workspace / "conf" / "local" / "é.txt").read_text() == "mine"
+    assert (workspace / ".gitignore").read_text() == ("" if path else ".env\nlocal/\n!keep.env\n")
+
+
+def test_restore_keeps_a_file_that_was_over_the_cap(workspace: Path, make_store) -> None:
+    (workspace / "a.txt").write_text("one")
+    store = make_store(max_file_bytes=100)
+    before = _snap(store)
+    assert before is not None
+    (workspace / "dätä.log").write_text("x" * 500)
+    cp = _snap(store, turn=2)  # the same tree, but there is a file it does not hold
+    assert cp is not None and cp.tree == before.tree
+    assert _snap(store, turn=3) is None
+
+    (workspace / "dätä.log").write_text("short")
+    (workspace / "new.txt").write_text("new")
+    result = store.restore(cp)
+
+    assert result.deleted == ("new.txt",)
+    assert (workspace / "dätä.log").read_text() == "short"
+
+
+def test_restore_keeps_the_files_of_a_folder_that_was_a_repository(
+    workspace: Path, make_store
+) -> None:
+    (workspace / "a.txt").write_text("one")
+    nested = workspace / "app"
+    nested.mkdir()
+    (nested / "inner.txt").write_text("inner")
+    run_git(nested, "init", "-q")
+    store = make_store()
+    cp = _snap(store)
+    assert cp is not None
+
+    (nested / ".git").rename(workspace.parent / "old.git")  # read-only files on Windows
+    (workspace / "app2").mkdir()
+    (workspace / "app2" / "new.txt").write_text("new")
+    result = store.restore(cp)
+
+    assert result.deleted == ("app2/new.txt",)
+    assert (nested / "inner.txt").read_text() == "inner"
