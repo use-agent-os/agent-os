@@ -73,6 +73,11 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
   macOS app does not change.
 
 ### Fixed
+- **Usage history: two rare ways to lose or hold up rows are closed.** The first model call
+  written to a new `usage.db` was lost when something else was writing to that file at that
+  moment; it waits up to 5 seconds now, as every later one does. And when the thread that
+  writes the history was ended by something other than an ordinary error, rows that were
+  still waiting stayed unwritten until the next model call; they are written at once now.
 - **Web console: a double press on Approve no longer lets in the next person too.** When
   two people waited to be let in to a channel, the second came to the place of the first
   as soon as that one was answered, and the second press of a double click approved them.

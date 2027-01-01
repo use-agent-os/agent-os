@@ -5,6 +5,7 @@ from __future__ import annotations
 import shutil
 import sqlite3
 import threading
+from collections.abc import Callable
 from datetime import UTC, date, datetime, timedelta, timezone
 from pathlib import Path
 from types import SimpleNamespace
@@ -893,6 +894,108 @@ def test_a_writer_killed_mid_batch_leaves_flush_idle_and_the_next_row_restarts_i
     # This flush includes SQLite setup on the restarted thread.
     assert tracker.flush_records(timeout=30)
     assert _count(db) == 1
+
+
+def _rows_behind_a_stalled_write(
+    tracker: UsageTracker, rows: int, dies: Callable[[str, int], bool]
+) -> tuple[_UsageRecordWriter, list[str]]:
+    """One row is being written, *rows* more wait, two to a batch, and the writer goes on.
+
+    ``dies(step, n)`` says whether the writer's n-th ``_write`` or ``_save_missed`` raises
+    something past ``Exception``.
+    """
+    writer = tracker._records
+    assert writer is not None
+    writer._BATCH = 2  # type: ignore[misc]
+    taken, release = threading.Event(), threading.Event()
+    steps: list[str] = []
+
+    def wrap(step: str) -> None:
+        real = getattr(writer, step)
+
+        def wrapped(*args: Any) -> None:
+            steps.append(step)
+            taken.set()
+            release.wait(30)
+            if dies(step, steps.count(step)):
+                raise SystemExit
+            real(*args)
+
+        setattr(writer, step, wrapped)
+
+    wrap("_write")
+    wrap("_save_missed")
+    _add(tracker)
+    assert taken.wait(30)
+    for _ in range(rows):
+        _add(tracker)
+    release.set()
+    return writer, steps
+
+
+@pytest.mark.parametrize("ends", ["flush", "close"])
+def test_rows_behind_a_killed_write_are_written_without_another_row(
+    tmp_path: Path, ends: str
+) -> None:
+    tracker = UsageTracker(db_path=str(tmp_path / "usage.db"))
+    writer, _ = _rows_behind_a_stalled_write(
+        tracker, 5, lambda step, n: step == "_write" and n == 2
+    )
+    assert writer.flush(30) if ends == "flush" else writer.close(30)
+    assert _count(tmp_path / "usage.db") == 4  # the killed batch of two is lost
+    assert _day_of(tracker)["missedCalls"] is True
+
+
+@pytest.mark.filterwarnings("ignore::pytest.PytestUnhandledThreadExceptionWarning")
+def test_a_writer_killed_at_every_batch_comes_to_an_end(tmp_path: Path) -> None:
+    tracker = UsageTracker(db_path=str(tmp_path / "usage.db"))
+    writer, steps = _rows_behind_a_stalled_write(tracker, 5, lambda step, n: True)
+    first = writer._thread
+    assert first is not None
+    assert writer.flush(30)
+    first.join(30)
+    assert writer._thread is None
+    assert steps == ["_write"] * 4
+    assert _day_of(tracker)["missedCalls"] is True
+
+
+@pytest.mark.filterwarnings("ignore::pytest.PytestUnhandledThreadExceptionWarning")
+def test_a_writer_killed_after_a_write_goes_on_and_starts_again(tmp_path: Path) -> None:
+    db = tmp_path / "usage.db"
+    tracker = UsageTracker(db_path=str(db))
+    writer, _ = _rows_behind_a_stalled_write(
+        tracker, 5, lambda step, n: step == "_save_missed" and n in (1, 4)
+    )
+    first = writer._thread
+    assert first is not None
+    assert writer.flush(30)
+    assert _count(db) == 6
+    first.join(30)
+    _add(tracker)
+    assert writer.flush(30)
+    assert _count(db) == 7
+
+
+def test_the_first_row_of_a_new_file_waits_for_another_write(tmp_path: Path) -> None:
+    """SQLite does not wait to put a file in WAL mode while another write is under way."""
+    db = tmp_path / "usage.db"
+    tracker = UsageTracker(db_path=str(db))
+    other = sqlite3.connect(db, isolation_level=None)
+    try:
+        other.execute("BEGIN IMMEDIATE")
+        _add(tracker)
+        assert not tracker.flush_records(timeout=0.2)
+        other.execute("COMMIT")
+        assert tracker.flush_records(timeout=30)
+        assert _count(db) == 1
+        assert _day_of(tracker)["missedCalls"] is False
+        # The next batch puts it in WAL mode.
+        _add(tracker)
+        assert tracker.flush_records(timeout=30)
+        assert other.execute("PRAGMA journal_mode").fetchone() == ("wal",)
+    finally:
+        other.close()
+    assert _count(db) == 2
 
 
 def test_recorded_since_is_the_first_row_and_raises_on_an_unreadable_file(
