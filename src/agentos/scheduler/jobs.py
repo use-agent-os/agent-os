@@ -470,6 +470,22 @@ def _schedule_base(job: CronJob, now: datetime) -> datetime:
     return max(now, reserved)
 
 
+def _ran_ahead_of_its_time(job: CronJob, now: datetime) -> bool:
+    """Whether a manual run of a one-shot job ended before the job's own time.
+
+    A time that passed while the run was active counts as served by it, as a
+    recurring job's slot does.
+    """
+    if job.schedule_kind != ScheduleKind.AT or job.reservation_source != "manual":
+        return False
+    due = job.next_run_at
+    if due is None:
+        return False
+    if due.tzinfo is None:
+        due = due.replace(tzinfo=UTC)
+    return due > now
+
+
 def _apply_result_state(job: CronJob, execution: JobExecution, now: datetime) -> bool:
     """Post-execution state machine: update job state based on execution outcome.
 
@@ -480,6 +496,20 @@ def _apply_result_state(job: CronJob, execution: JobExecution, now: datetime) ->
 
     Returns True when the job should be deleted.
     """
+    if _ran_ahead_of_its_time(job, now):
+        # "Run now" on a one-shot job whose time is still to come. Finishing or
+        # failing the job here would take the run it was made for.
+        job.run_count += 1
+        if execution.success:
+            job.last_error = None
+        else:
+            job.error_count += 1
+            job.last_error = execution.error
+        job.updated_at = now
+        job.status = JobStatus.PENDING
+        clear_reservation(job)
+        return False
+
     if execution.success:
         job.consecutive_errors = 0
         job.backoff_until = None
