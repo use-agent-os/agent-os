@@ -105,7 +105,8 @@ export function ConfirmBridge({
   const stood = useStood(`${fetchedAt}:${bridge.isPending}`)
 
   function send() {
-    if (!stood()) return
+    // Nor from a sheet that is about to close: nobody would be told what came of it.
+    if (live.current.gone || !stood()) return
     bridge.mutate(
       {
         chainId: quote.originChainId,

@@ -142,6 +142,18 @@ describe.each(['swap', 'bridge'])('a %s on its way', (kind) => {
     await expectClosedForGood()
   })
 
+  it('is told of, also when the wallet changes in the moment of the press', async () => {
+    const { pays } = await open()
+    // No time in between: the call has not been noted as under way yet.
+    fireEvent.click(button())
+    pays()
+    await waitFor(() => expect(sent()).toHaveLength(1))
+    expectStays()
+    await act(async () => answer(filled()))
+    expect(toast.success).toHaveBeenCalledOnce()
+    expect(onSent).toHaveBeenCalledOnce()
+  })
+
   it('has its sheet on the screen for as long as Touch ID asks', async () => {
     withTouchId('all')
     let finger: (result: unknown) => void = () => {}

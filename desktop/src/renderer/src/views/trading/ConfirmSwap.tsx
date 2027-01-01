@@ -116,7 +116,8 @@ export function ConfirmSwap({
   const stood = useStood(`${fetchedAt}:${swap.isPending}`)
 
   function send() {
-    if (!stood()) return
+    // Nor from a sheet that is about to close: nobody would be told what came of it.
+    if (live.current.gone || !stood()) return
     // The numbers the person read and confirmed are the ones the
     // engine is held to: it re-quotes on send and refuses to fill at a
     // worse price than this frozen quote promised.

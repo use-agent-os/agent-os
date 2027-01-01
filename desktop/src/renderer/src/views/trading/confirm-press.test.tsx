@@ -170,10 +170,14 @@ describe.each(['swap', 'bridge'])('Confirm %s', (kind) => {
     expect(confirm()).toBeEnabled()
   })
 
-  it('closes when its ticket goes over to another wallet', () => {
-    open()
+  it('closes when its ticket goes over to another wallet, and sends nothing any more', async () => {
+    const hand = open()
+    hand.pause()
     act(() => leave())
     expect(onClose).toHaveBeenCalled()
+    fireEvent.click(confirm())
+    await act(async () => {})
+    expect(sent()).toBe(0)
   })
 
   it('stays for a send that is on its way, and closes after it', async () => {
