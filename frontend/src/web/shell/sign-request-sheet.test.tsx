@@ -1,11 +1,12 @@
 import '@/test/web'
-import { cleanup, render, screen } from '@testing-library/react'
+import { act, cleanup, render, screen, waitFor } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { useSignPrompt, type SignPrompt } from '@/lib/sign-prompt'
+import { renderShell, resetShellState } from '@/test/web-shell'
 import { SignRequestSheet } from './SignRequestSheet'
 
-function open(change: Partial<SignPrompt> = {}) {
+function ask(change: Partial<SignPrompt> = {}) {
   const prompt: SignPrompt = {
     method: 'config.patch',
     lines: null,
@@ -18,6 +19,10 @@ function open(change: Partial<SignPrompt> = {}) {
     ...change,
   }
   useSignPrompt.setState({ prompt })
+  return prompt
+}
+function open(change?: Partial<SignPrompt>) {
+  const prompt = ask(change)
   render(<SignRequestSheet />)
   return prompt
 }
@@ -95,5 +100,137 @@ describe('SignRequestSheet', () => {
     await user.click(screen.getByRole('button', { name: 'Cancel' }))
     expect(prompt.cancel).toHaveBeenCalledTimes(1)
     expect(prompt.confirm).not.toHaveBeenCalled()
+  })
+})
+
+describe('the focus and the keys of the sheet', () => {
+  const confirm = () => screen.getByRole('button', { name: 'Confirm with passkey' })
+  const cancel = () => screen.getByRole('button', { name: 'Cancel' })
+  const sheet = () => screen.getByRole('alertdialog')
+  /** jsdom has no layout: how much there is to read, in a place 100 high. */
+  const isLong = (height: number) => {
+    vi.spyOn(HTMLElement.prototype, 'clientHeight', 'get').mockReturnValue(100)
+    vi.spyOn(HTMLElement.prototype, 'scrollHeight', 'get').mockReturnValue(height)
+  }
+  afterEach(() => vi.restoreAllMocks())
+
+  it('takes the focus itself, so a key on its way signs nothing and cancels nothing', async () => {
+    const user = userEvent.setup()
+    const prompt = open()
+    expect(sheet()).toHaveFocus()
+    await user.keyboard('{Enter} {Enter}')
+    expect(prompt.confirm).not.toHaveBeenCalled()
+    expect(prompt.cancel).not.toHaveBeenCalled()
+    expect(sheet()).toHaveFocus()
+  })
+
+  it('has what is signed as stops for Tab, by name, when it is longer than its place', async () => {
+    isLong(900)
+    const user = userEvent.setup()
+    open({ lines: ['Approve this order:'] })
+    const stops = [
+      screen.getByRole('group', { name: 'What gets signed, in words' }),
+      screen.getByRole('group', { name: 'The values that get signed' }),
+      cancel(),
+      confirm(),
+    ]
+    for (const stop of [...stops, stops[0]!]) {
+      await user.tab()
+      expect(stop).toHaveFocus()
+    }
+  })
+
+  it('has no stop there when all of it is in sight', async () => {
+    isLong(100)
+    const user = userEvent.setup()
+    open({ lines: ['Approve this order:'] })
+    await user.tab()
+    expect(cancel()).toHaveFocus()
+    await user.tab()
+    expect(confirm()).toHaveFocus()
+    await user.tab()
+    expect(cancel()).toHaveFocus()
+  })
+
+  it('goes back from itself to its last button, not into the page behind it', async () => {
+    const user = userEvent.setup()
+    open()
+    await user.tab({ shift: true })
+    expect(confirm()).toHaveFocus()
+    cleanup()
+    open({ phase: 'preparing' })
+    await user.tab({ shift: true })
+    expect(cancel()).toHaveFocus()
+  })
+
+  it('keeps the focus while the passkey is asked, and off Confirm after that', async () => {
+    const prompt = open()
+    act(() => confirm().focus())
+    act(() => useSignPrompt.setState({ prompt: { ...prompt, phase: 'asking' } }))
+    expect(sheet()).toHaveFocus()
+    act(() => useSignPrompt.setState({ prompt: { ...prompt, problem: 'dismissed' } }))
+    expect(sheet()).toHaveFocus()
+  })
+
+  describe('when it closes', () => {
+    /** A button of the page with the focus. */
+    const button = (name: string) => {
+      const el = document.body.appendChild(document.createElement('button'))
+      el.textContent = name
+      act(() => el.focus())
+      return el
+    }
+    /** And the sheet has given the focus back, which it does a moment after it is gone. */
+    const closes = () =>
+      act(async () => {
+        useSignPrompt.setState({ prompt: null })
+        await new Promise((next) => setTimeout(next, 10))
+      })
+    afterEach(() => document.querySelectorAll('body > button').forEach((el) => el.remove()))
+
+    it('gives the focus back to the button that wrote, once that is enabled again', async () => {
+      resetShellState()
+      renderShell()
+      await screen.findByRole('main')
+      const save = button('Save')
+      // As a page does while it saves, and a browser with it.
+      save.disabled = true
+      act(() => save.blur())
+      act(() => void ask())
+      await screen.findByRole('alertdialog')
+      await closes()
+      expect(document.body).toHaveFocus()
+      save.disabled = false
+      await waitFor(() => expect(save).toHaveFocus())
+    })
+
+    it('gives it back to what had it before a dialog that is gone', async () => {
+      resetShellState()
+      renderShell()
+      await screen.findByRole('main')
+      const remove = button('Remove')
+      const yes = button('Yes, remove it')
+      act(() => void ask())
+      await screen.findByRole('alertdialog')
+      yes.remove()
+      await closes()
+      await waitFor(() => expect(remove).toHaveFocus())
+    })
+
+    it('leaves it where it went in the meantime', async () => {
+      resetShellState()
+      renderShell()
+      await screen.findByRole('main')
+      const save = button('Save')
+      save.disabled = true
+      act(() => save.blur())
+      act(() => void ask())
+      await screen.findByRole('alertdialog')
+      await closes()
+      const other = button('Other')
+      save.disabled = false
+      await act(async () => {})
+      expect(other).toHaveFocus()
+    })
   })
 })
