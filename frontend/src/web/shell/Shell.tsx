@@ -34,7 +34,7 @@ const ConnectionNotices = lazy(async () => ({
 }))
 const ApprovalTray = lazy(async () => ({ default: (await import('./ApprovalTray')).ApprovalTray }))
 
-// The dialog that unlocks approvals; its form loads when it is asked for.
+// The dialog that unlocks this browser; its form loads when it is asked for.
 const UnlockDialogHost = lazy(async () => ({
   default: (await import('@/web/features/setup/UnlockDialogHost')).UnlockDialogHost,
 }))

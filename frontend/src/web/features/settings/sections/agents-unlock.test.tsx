@@ -34,7 +34,7 @@ describe('Agents without operator proof', () => {
     renderShell('/settings/agents', agents())
     expect(await screen.findByRole('button', { name: 'New agent' })).toBeDisabled()
     const main = screen.getByRole('main')
-    const notice = within(main).getByText(/Unlock approvals to edit agents/)
+    const notice = within(main).getByText(/Unlock this browser to edit agents/)
     // In the section's own column, beside its cards, and no form until it is asked for.
     const card = await screen.findByRole('link', { name: 'Chat' })
     expect(card.closest('ul')!.parentElement).toContainElement(notice)

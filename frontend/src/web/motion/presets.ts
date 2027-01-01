@@ -13,7 +13,6 @@ export const TIME = { fast: 0.12, exit: 0.14, base: 0.2, slow: 0.3, enter: 0.3 }
 /** `--ease-*` as control points. */
 export const EASE = {
   out: [0.2, 0, 0, 1],
-  in: [0.4, 0, 1, 1],
   inOut: [0.65, 0, 0.35, 1],
   enter: [0.16, 1, 0.3, 1],
 } as const satisfies Record<string, [number, number, number, number]>
@@ -35,7 +34,7 @@ export const GLIDE: Transition = { duration: TIME.slow, ease: EASE.inOut }
 /** The mark where the arrow keys lead it: most of the way is done before the next press. */
 export const LED: Transition = { duration: TIME.fast, ease: EASE.out }
 
-/** This many rows of a list may come or go one by one; more change at once. */
+/** This many rows of a list may come, go or change places one by one; more at once. */
 export const FEW_ROWS = 4
 
 /** On the way a box is clipped and as low as it says; then its stylesheet has it again. */

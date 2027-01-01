@@ -152,7 +152,7 @@ non-root mounts such as `/console/` work without rebuilding. Root, `/api`, and
 
 The console is chat-first. On screens 768 px wide and wider it has three columns:
 
-- **Menu** (the rail at the left edge): the agent filter,
+- **Menu** (the rail at the left edge): the AgentOS mark, the agent filter,
   **New session**, **Sessions** and one item for every page: **Home**,
   **Inbox** (with a badge counting approvals, trades, agent questions and
   runtime issues), **Task Manager**, **GitHub**, **Scheduled jobs**, **Usage**,
@@ -161,8 +161,8 @@ The console is chat-first. On screens 768 px wide and wider it has three columns
   item's name appears beside it on hover and on keyboard focus. One item is
   marked in the accent colour: the page you are on. In a chat, on New session
   and on the Sessions page that is **Sessions**. In a low window the items stand closer
-  together, and when they still do not fit, the pages scroll between New
-  session and Search.
+  together, in a lower one the mark is left out, and when they still do not fit, the
+  pages scroll between New session and Search.
 - **List pane**: the Sessions list. **Sessions** in the menu, or Ctrl+B (⌘B on
   macOS), hides and shows it. **View all** at its head opens the Sessions page.
   Drag its edge (or focus the edge and use the arrow keys) to resize it; the
@@ -244,8 +244,8 @@ Below 768 px a bar at the bottom takes the place of the menu and the pane:
 **More**. It is part of the layout, so it covers nothing of the page.
 
 - **Sessions** opens the list as a page above the bar; so does a rightward swipe
-  from the left edge. **More** opens the agent filter, **Search**, the pages the
-  bar does not hold (**Sessions** there is the Sessions page, with the number of
+  from the left edge. **More** has the AgentOS mark beside its title and opens the
+  agent filter, **Search**, the pages the bar does not hold (**Sessions** there is the Sessions page, with the number of
   sessions and a live dot while one runs), **Settings** and the status menu.
 - The same item again, `Escape` and the browser's Back close such a page.
   Choosing a session or a page closes it too and leaves nothing behind in the
@@ -693,17 +693,17 @@ visible and on every reconnect.
 
 ![The Inbox's Setup requests group with a pending card](assets/setup-approvals/web-pending-list-dark.png)
 
-![A setup request in the Inbox of a locked browser: the card says that approvals are locked here, with Unlock beside it, and its buttons are disabled](assets/setup-approvals/web-card-locked-unlock-prompt-dark.png)
+![A setup request in the Inbox of a locked browser: the card says that this browser is locked and the request cannot be decided yet, with Unlock beside it, and its buttons are disabled](assets/setup-approvals/web-card-locked-unlock-prompt-dark.png)
 
-![The Unlock approvals dialog: a command to copy for a link, and a field for the owner secret](assets/setup-approvals/web-unlock-dialog-dark.png)
+![The Unlock this browser dialog: a command to copy for a link, and a field for the owner secret](assets/setup-approvals/web-unlock-dialog-dark.png)
 
-**Unlock approvals.** The loopback console proves nothing by default, so it can
-read proposals but not decide them, and Settings › Agents is read-only ("Unlock
-approvals to edit agents"; so is creating an agent from the new-session dialog,
-which says so too).
-**One** dialog, **Unlock approvals**, unlocks all of it. These open it: **Unlock** in
+**Unlock this browser.** The loopback console proves nothing by default, so it can
+read proposals but not decide them, and Settings › Agents is read-only ("Unlock this
+browser to edit agents"; so is creating an agent from the new-session dialog,
+which says so too). Your answer to an agent's command approval needs no such unlock.
+**One** dialog, **Unlock this browser**, unlocks all of it. These open it: **Unlock** in
 Settings › Agents and Settings › Approvals, on a setup request and beside **Undo**, and
-**Unlock this browser** in [GitHub](#github). The dialog closes by itself once the gateway knows this browser is
+the button of the dialog's own name in [GitHub](#github). The dialog closes by itself once the gateway knows this browser is
 yours, and the keyboard goes on where you opened it. Two ways in:
 
 - Run `agentos console --unlock` in your own terminal and copy the link it prints
