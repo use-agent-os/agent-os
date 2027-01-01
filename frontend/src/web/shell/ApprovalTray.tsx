@@ -505,9 +505,9 @@ export function ApprovalTray() {
         </Button>
       </div>
       {collapsed ? null : (
-        <ul ref={trackScrollEdges} role="list" className="req-list anim-fade-in scroll-contained">
+        <ul ref={trackScrollEdges} role="list" className="req-list scroll-contained">
           {items.map((item) => (
-            <ApprovalCard key={item.id} item={item} className="anim-enter" />
+            <ApprovalCard key={item.id} item={item} className="anim-fade-in" />
           ))}
         </ul>
       )}

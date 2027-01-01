@@ -632,7 +632,7 @@ export function SettingsPage() {
       >
         <div
           key={section ?? ''}
-          className="anim-enter mx-auto w-full max-w-[52rem] px-4 pt-4 pb-10 md:px-8 md:pt-8"
+          className="anim-fade-in mx-auto w-full max-w-[52rem] px-4 pt-4 pb-10 md:px-8 md:pt-8"
         >
           {section ? (
             <Link

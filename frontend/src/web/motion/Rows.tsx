@@ -4,12 +4,15 @@ import {
   createContext,
   isValidElement,
   use,
+  useEffect,
+  useLayoutEffect,
+  useRef,
   useState,
   type ReactElement,
   type ReactNode,
 } from 'react'
 import { Motion } from './Motion'
-import { useFrom } from './motion-state'
+import { MotionContext, useFrom } from './motion-state'
 import { box, FEW_ROWS, GLIDE } from './presets'
 
 interface Shown {
@@ -20,28 +23,30 @@ interface Shown {
 }
 
 interface InList {
-  /** Goes up when rows that stay changed places: only then is anything measured. */
+  /** Goes up when rows changed places. */
   order: number
+  /** It is one of those that passed the others. */
+  passed: boolean
   /** The last change is not shown as one: a filter was typed, or half of the list went. */
   still: boolean
   leaving: boolean
   gone(): void
 }
-const RowContext = createContext<InList>({ order: 0, still: true, leaving: false, gone() {} })
+const RowContext = createContext<InList | null>(null)
 
-/** What changed between two drawings of a list. */
-export function compare(
-  before: readonly string[],
-  after: readonly string[],
-): { moved: boolean; count: number } {
-  const had = new Set(before)
-  const has = new Set(after)
-  const stayed = before.filter((key) => has.has(key))
-  const stays = after.filter((key) => had.has(key))
-  return {
-    moved: stayed.some((key, i) => key !== stays[i]),
-    count: before.length - stayed.length + (after.length - stays.length),
-  }
+/**
+ * What changed between two drawings of a list: how many rows came and went, and which
+ * passed the others, up or down, whichever are fewer. The others keep their order.
+ */
+export function compare(before: readonly string[], after: readonly string[]) {
+  const was = new Map(before.map((key, i) => [key, i]))
+  const stays = after.filter((key) => was.has(key))
+  const at = stays.map((key) => was.get(key)!)
+  const count = before.length + after.length - 2 * stays.length
+  if (at.every((place, i) => i === 0 || place > at[i - 1]!)) return { passed: [], count }
+  const up = stays.filter((_, i) => at.slice(i).some((place) => place < at[i]!))
+  const down = stays.filter((_, i) => at.slice(0, i).some((place) => place > at[i]!))
+  return { passed: down.length < up.length ? down : up, count }
 }
 
 /**
@@ -61,17 +66,19 @@ export function withLeaving(before: readonly Shown[], rows: readonly Shown[]): S
   return shown
 }
 
-function rowsOf(children: ReactNode): Shown[] {
-  return (Array.isArray(children) ? children.flat() : [children]).flatMap((child) =>
-    isValidElement(child) && child.key !== null ? [{ key: child.key, child, leaving: false }] : [],
-  )
-}
+const rowsOf = (children: ReactNode): Shown[] =>
+  [children]
+    .flat(2)
+    .flatMap((child) =>
+      isValidElement(child) && child.key !== null ? { key: child.key, child, leaving: false } : [],
+    )
+const keysOf = (rows: readonly Shown[]) => rows.map((row) => row.key)
 
 /**
  * The rows of a list that comes and goes: a row that is gone leaves and the ones below
- * close the gap, a new one makes its room, and rows that change places glide there.
- * The first rows are simply there. `quiet`: when this changes, the change is not shown
- * (the text of a filter).
+ * close the gap, a new one makes its room. One that passes others does not cross them:
+ * they make room, and it fades in there. The first rows are simply there.
+ * `quiet`: when this changes, the change is not shown (the text of a filter).
  *
  * Not the library's AnimatePresence: it puts a leaving row back by its number, so one
  * that comes above it at the same moment sends it across its neighbour.
@@ -80,24 +87,25 @@ export function Rows({ quiet = null, children }: { quiet?: string | null; childr
   const moves = useFrom('away') !== false
   const [last, setLast] = useState(() => {
     const rows = rowsOf(children)
-    return { children, quiet, rows, shown: rows, order: 0, still: true }
+    return { children, quiet, rows, shown: rows, order: 0, passed: [] as string[], still: true }
   })
   // At every drawing, not only when a row goes: what leaves is what was last seen.
   if (last.children !== children || last.quiet !== quiet) {
     const rows = rowsOf(children)
-    const { moved, count } = compare(
-      last.rows.map((row) => row.key),
-      rows.map((row) => row.key),
-    )
-    const still = !moves || last.quiet !== quiet || count > FEW_ROWS
-    const kept = still ? rows : withLeaving(last.shown, rows)
-    // One goes while others change places: what is below the list would be up at once
-    // and rows on their way be drawn over it. Then all of it is simply as it is now.
-    const both = moved && kept.some((row) => row.leaving)
-    const order = moved && !still && !both ? last.order + 1 : last.order
-    setLast({ children, quiet, rows, shown: both ? rows : kept, order, still: still || both })
+    const { passed, count } = compare(keysOf(last.rows), keysOf(rows))
+    const quick = !moves || last.quiet !== quiet || Math.max(count, passed.length) > FEW_ROWS
+    const kept = quick ? rows : withLeaving(last.shown, rows)
+    // Rows come or go while others change places: on two ways at once they would run
+    // into each other. Then all of it is simply as it is now.
+    const both = passed.length > 0 && (count > 0 || kept.some((row) => row.leaving))
+    const still = quick || both
+    const glide = passed.length > 0 && !still
+    setLast({
+      ...{ children, quiet, rows, still, shown: both ? rows : kept },
+      ...(glide ? { passed, order: last.order + 1 } : { passed: [], order: last.order }),
+    })
   }
-  const { order, still } = last
+  const { order, passed, still } = last
   const gone = (key: string) =>
     setLast((now) => ({
       ...now,
@@ -106,7 +114,10 @@ export function Rows({ quiet = null, children }: { quiet?: string | null; childr
   return (
     <Motion>
       {last.shown.map(({ key, child, leaving }) => (
-        <RowContext key={key} value={{ order, still, leaving, gone: () => gone(key) }}>
+        <RowContext
+          key={key}
+          value={{ order, passed: passed.includes(key), still, leaving, gone: () => gone(key) }}
+        >
           {child}
         </RowContext>
       ))}
@@ -123,12 +134,37 @@ export function Row({
 }: Omit<HTMLMotionProps<'li'>, 'initial' | 'animate' | 'variants' | 'layout'> & {
   as?: keyof typeof TAGS
 }) {
-  const { order, still, leaving, gone } = use(RowContext)
+  const { order, passed, still, leaving, gone } = use(RowContext)!
+  const { loaded } = use(MotionContext)
   const from = useFrom('away')
+  const own = useRef<HTMLLIElement>(null)
+  // In sight, or so near that a change can bring it there: in a long list few are.
+  const [near, setNear] = useState<boolean>()
+  // The order it last glided to. Until it takes the next one the library does not
+  // measure it, and it is simply in its new place.
+  const [glided, setGlided] = useState(order)
+  if (near && !passed && glided !== order) setGlided(order)
+
+  useEffect(() => {
+    if (!from || typeof IntersectionObserver === 'undefined') return
+    const root = own.current!.closest('.scroll-contained')
+    const watch = new IntersectionObserver(([now]) => setNear(now!.isIntersecting), {
+      root,
+      rootMargin: '200px',
+    })
+    watch.observe(own.current!)
+    return () => watch.disconnect()
+  }, [from])
+  useLayoutEffect(() => {
+    if (order && passed && from) loaded?.play(own.current!, 'row')
+  }, [order, passed, from, loaded])
+
   const Tag = TAGS[as] as typeof m.li
   return (
     <Tag
       {...props}
+      ref={own}
+      data-far={near === false || undefined}
       inert={leaving}
       variants={box}
       initial={still ? false : from}
@@ -136,9 +172,8 @@ export function Row({
       onAnimationComplete={(now) => {
         if (now === 'away') gone()
       }}
-      // Its new place is measured only where it can glide there.
       layout={from ? 'position' : false}
-      layoutDependency={order}
+      layoutDependency={glided}
       transition={{ layout: GLIDE }}
     />
   )

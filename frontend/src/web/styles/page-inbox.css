@@ -80,7 +80,19 @@
     rotate: 180deg;
   }
 
+  /* A row opens in one step and its content fades in: one below may hold answers. */
+  .ib-row > .collapsible,
+  .ib-row > .collapsible > * {
+    transition: none;
+  }
+  .ib-row > .collapsible[data-open='true'] > * {
+    animation: agentos-fade-in var(--duration-base) var(--ease-out);
+  }
+
   /* ---- Rows (and whole groups) enter and leave ---------------------------- */
+
+  /* They fade where they stand, and a gap closes in one step: most rows hold answers,
+     which never move by an animation. */
 
   /* minmax(0, 1fr): a row's one-line preview must not widen the list. */
   .ib-presence {
@@ -91,16 +103,12 @@
   .ib-presence > * {
     min-width: 0;
     min-height: 0;
-    animation: agentos-rise var(--duration-enter) var(--ease-enter) both;
+    animation: agentos-fade-in var(--duration-enter) var(--ease-out) both;
     animation-delay: calc(var(--stagger-i, 0) * var(--stagger-step));
   }
   .ib-presence[data-leaving] {
     pointer-events: none;
-    animation: ib-collapse var(--duration-base) var(--ease-in) both;
-  }
-  .ib-presence[data-leaving] > * {
-    overflow: hidden;
-    animation: ib-leave var(--duration-exit) var(--ease-in) both;
+    animation: agentos-fade-out var(--duration-exit) var(--ease-in) both;
   }
 
   /* ---- All caught up ----------------------------------------------------- */
@@ -176,17 +184,6 @@
   }
   to {
     stroke-dashoffset: 0;
-  }
-}
-@keyframes ib-collapse {
-  to {
-    grid-template-rows: 0fr;
-  }
-}
-@keyframes ib-leave {
-  to {
-    opacity: 0;
-    transform: scale(0.98);
   }
 }
 

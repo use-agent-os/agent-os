@@ -13,7 +13,7 @@ import { ENTRANCES } from './presets'
 import { compare, Row, Rows, withLeaving } from './Rows'
 
 /** What an entrance plays on an element; jsdom has no animations of its own. */
-const played = vi.fn(() => ({ onfinish: null, cancel() {} }))
+const played = vi.fn<(keyframes: unknown) => object>(() => ({ onfinish: null, cancel() {} }))
 Object.defineProperty(HTMLElement.prototype, 'animate', { value: played, configurable: true })
 
 const reduceMotion = (on: boolean) =>
@@ -153,11 +153,17 @@ describe('once it has loaded', () => {
 })
 
 describe('compare', () => {
-  it('tells a changed order from rows that come and go', () => {
-    expect(compare(['a', 'b', 'c'], ['a', 'c'])).toEqual({ moved: false, count: 1 })
-    expect(compare(['a', 'b'], ['n', 'a', 'b'])).toEqual({ moved: false, count: 1 })
-    expect(compare(['a', 'b', 'c'], ['c', 'a', 'b'])).toEqual({ moved: true, count: 0 })
-    expect(compare(['a', 'b', 'c'], ['c', 'n', 'a'])).toEqual({ moved: true, count: 2 })
+  it('tells rows that passed others from rows that come and go', () => {
+    const list = (before: string, after: string) => {
+      const { passed, count } = compare([...before], [...after])
+      return [passed.join(''), count]
+    }
+    expect(list('abc', 'ac')).toEqual(['', 1])
+    expect(list('ab', 'nab')).toEqual(['', 1])
+    expect(list('abcd', 'dabc')).toEqual(['d', 0])
+    expect(list('abcd', 'bcda')).toEqual(['a', 0])
+    expect(list('abc', 'bac')).toEqual(['b', 0])
+    expect(list('abc', 'cna')).toEqual(['c', 2])
   })
 })
 
@@ -184,5 +190,68 @@ describe('a list while a row leaves', () => {
     expect(items()).toEqual(['a', 'b', 'c', 'd'])
     rerender(ui(['d', 'a', 'c']))
     expect(items()).toEqual(['d', 'a', 'c'])
+    expect(played).not.toHaveBeenCalled()
+  })
+})
+
+describe('rows that change places', () => {
+  const many = Array.from({ length: 200 }, (_, i) => `row ${i}`)
+  const row = (text: string) => screen.getByText(text)
+  beforeEach(() => {
+    // jsdom has no layout: each row is 40 high, under the one before, in a window of 400.
+    vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockImplementation(function (
+      this: HTMLElement,
+    ) {
+      const at = [...(this.parentElement?.children ?? [])].indexOf(this)
+      return this.tagName === 'LI' ? new DOMRect(0, at * 40, 200, 40) : new DOMRect(0, 0, 200, 400)
+    })
+    vi.stubGlobal(
+      'IntersectionObserver',
+      class {
+        tell: (now: { isIntersecting: boolean }[]) => void
+        constructor(tell: (now: { isIntersecting: boolean }[]) => void) {
+          this.tell = tell
+        }
+        observe(el: HTMLElement) {
+          this.tell([{ isIntersecting: el.getBoundingClientRect().top < 400 }])
+        }
+        disconnect() {}
+      },
+    )
+  })
+  afterEach(() => {
+    vi.restoreAllMocks()
+    vi.unstubAllGlobals()
+  })
+
+  it('fade in where the others made room, and only those in sight glide', async () => {
+    const ui = (rows: string[]) => wrap([<Ready key="r" />, <List key="l" rows={rows} />])
+    const { rerender } = render(ui(many))
+    await screen.findByTestId('ready')
+    await act(async () => {})
+    rerender(ui(['row 199', ...many.slice(0, -1)]))
+    expect(played.mock.calls.map(([keyframes]) => keyframes)).toEqual([ENTRANCES.row.keyframes])
+    expect(played.mock.contexts).toEqual([row('row 199')])
+    await waitFor(() => expect(row('row 3').style.transform).toMatch(/translate/))
+    expect(row('row 9').style.transform).toMatch(/translate/)
+    for (const there of ['row 199', 'row 20', 'row 150'])
+      expect(row(there).style.transform || 'none').toBe('none')
+    await waitFor(() => expect(row('row 3').style.transform).toBe('none'))
+
+    // One in sight does not glide either, across the others.
+    played.mockClear()
+    const rows = ['row 5', 'row 199', ...many.slice(0, 5), ...many.slice(6, -1)]
+    rerender(ui(rows))
+    expect(played.mock.contexts).toEqual([row('row 5')])
+    await waitFor(() => expect(row('row 3').style.transform).toMatch(/translate/))
+    expect(row('row 5').style.transform || 'none').toBe('none')
+    await waitFor(() => expect(row('row 3').style.transform).toBe('none'))
+
+    // More than a few at once are simply there.
+    played.mockClear()
+    rerender(ui([...rows.slice(0, 20).reverse(), ...rows.slice(20)]))
+    await act(() => new Promise((done) => setTimeout(done, 50)))
+    expect(played).not.toHaveBeenCalled()
+    expect(row('row 3').style.transform).toBe('none')
   })
 })
