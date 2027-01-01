@@ -267,6 +267,9 @@ describe.each(['swap', 'bridge'])('Confirm %s', (kind) => {
       const press = async (held: number) => {
         down(confirm(), of)
         hand.pass(held)
+        // Another key does not end it.
+        fireEvent.keyUp(confirm(), { key: 'Shift' })
+        await new Promise((done) => setTimeout(done))
         up(confirm(), of)
         fireEvent.click(confirm(), { detail: 'key' in of ? 0 : 1 })
         await act(async () => {})

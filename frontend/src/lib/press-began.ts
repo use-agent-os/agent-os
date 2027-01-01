@@ -7,12 +7,18 @@
  */
 export function watchPresses(): { began: () => number; stop: () => void } {
   let began: number | null = null
+  const other = (e: Event) => e instanceof KeyboardEvent && (e.key !== ' ' || e.repeat)
   const down = (e: Event) => {
-    if (e instanceof KeyboardEvent && (e.key !== ' ' || e.repeat)) return
-    began = e.timeStamp
+    if (!other(e)) began = e.timeStamp
   }
   // Wherever it ends, or is taken away. Its click comes right after.
-  const over = () => setTimeout(() => (began = null))
+  const over = (e: Event) => {
+    const ended = began
+    if (!other(e))
+      setTimeout(() => {
+        if (began === ended) began = null
+      })
+  }
   const listeners = [
     ['pointerdown', down],
     ['keydown', down],

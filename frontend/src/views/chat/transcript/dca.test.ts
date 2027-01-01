@@ -1379,21 +1379,24 @@ describe('control → RPC → payload swap', () => {
       hand.pause()
       const buy = button(host, 'run')
       while (document.activeElement !== buy) await user.tab()
-      const press = (held: number) => {
+      const press = async (held: number) => {
         down(buy, of)
         hand.pass(held)
+        // Another key does not end it.
+        fireEvent.keyUp(buy, { key: 'Shift' })
+        await new Promise((done) => setTimeout(done))
         up(buy, of)
         fireEvent.click(buy, { detail: 'key' in of ? 0 : 1 })
       }
       hand.pause()
-      press(50)
+      await press(50)
       expect(runs(call)).toBe(1)
       hand.pass(900)
       answer.resolve(Promise.reject(new Error('no')))
       await flush()
       buy.focus()
       hand.pass(20)
-      press(600)
+      await press(600)
       expect(runs(call)).toBe(1)
       hand.pause()
       await new Promise((done) => setTimeout(done))
