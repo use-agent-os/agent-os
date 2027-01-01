@@ -3,6 +3,7 @@
 import { act, fireEvent, screen, waitFor } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import type { ReactElement } from 'react'
+import { toast } from 'sonner'
 import { beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest'
 import { pressClock } from '~/test/press-clock'
 import { BurnSheet } from './desk/BurnSheet'
@@ -24,6 +25,7 @@ const OTHER = '0x5555555555555555555555555555555555555555'
 const held = { chainId: 8453, token: USDC, raw: '5000000', amount: '5', priceUsd: 1, valueUsd: 5 }
 beforeEach(() => {
   rpcCall.mockReset()
+  vi.mocked(toast.error).mockClear()
   // The send stays on its way: one is enough to see.
   rpcCall.mockImplementation((method) =>
     method === 'trading.send' ? new Promise(() => {}) : Promise.resolve({ balances: [held] }),
@@ -89,6 +91,21 @@ describe.each(Object.entries(SHEETS))('%s', (_, { ui, fill, id }) => {
     await waitFor(() => expect(sent()).toBe(1))
   })
 
+  it('asks again after a send that failed', async () => {
+    const usual = rpcCall.getMockImplementation()!
+    rpcCall.mockImplementation((method, params) =>
+      method === 'trading.send' ? Promise.reject(new Error('no')) : usual(method, params),
+    )
+    const hand = await open()
+    fireEvent.click(button())
+    hand.pause()
+    fireEvent.click(button())
+    await waitFor(() => expect(toast.error).toHaveBeenCalled())
+    await waitFor(() => expect(button()).toBeEnabled())
+    expect(button()).not.toHaveAttribute('data-armed')
+    expect(sent()).toBe(1)
+  })
+
   it('takes Enter twice by the same rule, and keeps the focus for it', async () => {
     const hand = await open()
     const user = userEvent.setup()
@@ -103,6 +120,23 @@ describe.each(Object.entries(SHEETS))('%s', (_, { ui, fill, id }) => {
     await user.keyboard('{Enter}')
     await waitFor(() => expect(sent()).toBe(1))
   })
+})
+
+it.each([
+  ['a holding', 'holding-send-amount', '0.01'],
+  ['the send sheet', 'send-amount', '1'],
+  ['the burn sheet', 'burn-amount', '1'],
+])('%s: a change and back again does not bring the first press back', async (sheet, field, was) => {
+  const { ui, fill, id } = SHEETS[sheet]!
+  const hand = pressClock()
+  renderDesk(ui)
+  await fill()
+  hand.pause()
+  fireEvent.click(screen.getByTestId(id))
+  expect(screen.getByTestId(id)).toHaveAttribute('data-armed', 'true')
+  type(field, '2')
+  type(field, was)
+  expect(screen.getByTestId(id)).not.toHaveAttribute('data-armed')
 })
 
 it('takes the first press back after a few seconds', async () => {
@@ -141,6 +175,8 @@ describe('what was on the screen changes between the two presses', () => {
     sheet: string
     change: string
     ui?: ReactElement
+    /** On the sheet before the first press. */
+    first?: () => void
     to: ReactElement | (() => void)
   }[] = [
     {
@@ -152,6 +188,12 @@ describe('what was on the screen changes between the two presses', () => {
       ...{ sheet: 'a holding', change: 'the token' },
       to: <SendHolding holding={holding({ token: ETH })} wallets={[WALLET]} onClose={() => {}} />,
     },
+    {
+      ...{ sheet: 'a holding', change: 'the chain' },
+      to: (
+        <SendHolding holding={holding({ chainId: 4663 })} wallets={[WALLET]} onClose={() => {}} />
+      ),
+    },
     { sheet: 'a holding', change: 'the amount', to: () => type('holding-send-amount', '0.02') },
     { sheet: 'a holding', change: 'the recipient', to: () => type('holding-send-to', OTHER) },
     { sheet: 'the send sheet', change: 'the wallet', to: <SendSheet {...other} /> },
@@ -159,15 +201,22 @@ describe('what was on the screen changes between the two presses', () => {
     { sheet: 'the send sheet', change: 'the token', to: () => type('send-token', DAI.address) },
     { sheet: 'the send sheet', change: 'the recipient', to: () => type('send-recipients', OTHER) },
     { sheet: 'the send sheet', change: 'the chain', to: () => type('send-chain', '4663') },
+    {
+      ...{ sheet: 'the send sheet', change: 'the value in USD' },
+      first: () => type('send-usd', '2'),
+      to: () => type('send-usd', '3'),
+    },
+    { sheet: 'the send sheet', change: 'the note', to: () => type('send-note', 'rent') },
     { sheet: 'the burn sheet', change: 'the wallet', to: <BurnSheet {...other} /> },
     { sheet: 'the burn sheet', change: 'the amount', to: () => type('burn-amount', '2') },
   ]
 
-  it.each(CHANGES)('$sheet: $change', async ({ sheet, ui, to }) => {
+  it.each(CHANGES)('$sheet: $change', async ({ sheet, ui, first, to }) => {
     const { ui: own, fill, id } = SHEETS[sheet]!
     const hand = pressClock()
     const { rerender } = renderDesk(ui ?? own)
     await fill()
+    first?.()
     hand.pause()
     fireEvent.click(screen.getByTestId(id))
     expect(screen.getByTestId(id)).toHaveAttribute('data-armed', 'true')
