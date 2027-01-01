@@ -274,6 +274,57 @@ describe('the focus and the keys of the sheet', () => {
       expect(remove).toHaveFocus()
     })
 
+    describe('after a click that gives the button no focus, as in Safari', () => {
+      /** The field had the focus, and the click leaves it on the page. */
+      const page = () => {
+        const save = button('Save')
+        const field = button('Message')
+        act(() => field.blur())
+        return { save, field }
+      }
+
+      it('gives it back to that button', async () => {
+        const { save } = page()
+        fireEvent.click(save.appendChild(document.createElement('span')), { detail: 1 })
+        await opens()
+        await closes()
+        expect(save).toHaveFocus()
+      })
+
+      it('gives it to nothing when that button is gone', async () => {
+        const { save } = page()
+        fireEvent.click(save, { detail: 1 })
+        await opens()
+        save.remove()
+        await closes()
+        expect(document.body).toHaveFocus()
+      })
+
+      it('does not count a click by a script, on no button, or that left the focus in a field', async () => {
+        const { save, field } = page()
+        act(() => field.focus())
+        fireEvent.click(save, { detail: 1 })
+        act(() => field.blur())
+        fireEvent.click(save, { detail: 0 })
+        fireEvent.click(document.body, { detail: 1 })
+        await opens()
+        await closes()
+        expect(field).toHaveFocus()
+      })
+
+      it('counts a button that has the focus too only once', async () => {
+        const remove = button('Remove')
+        const dialog = document.body.appendChild(document.createElement('div'))
+        dialog.setAttribute('role', 'alertdialog')
+        const yes = button('Yes, remove it', dialog)
+        for (let i = 0; i < 9; i++) fireEvent.click(yes, { detail: 1 })
+        await opens()
+        dialog.remove()
+        await closes()
+        expect(remove).toHaveFocus()
+      })
+    })
+
     it('gives it to nothing when the button that wrote is gone', async () => {
       button('Older')
       const save = button('Save')
