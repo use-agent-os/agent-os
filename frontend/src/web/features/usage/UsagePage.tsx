@@ -1460,7 +1460,7 @@ export function UsagePage() {
         }
       />
 
-      <QuotaCard pollMs={visibleTab ? USAGE_POLL_MS : 0} />
+      <QuotaCard pollMs={visibleTab ? USAGE_POLL_MS : 0} className="box px-box py-5" />
 
       {query.isError ? (
         <ErrorState
