@@ -146,8 +146,10 @@ describe('AlertDialog while it closes', () => {
     const removed = vi.fn()
     function Page() {
       const [removing, setRemoving] = useState<string | null>(null)
+      const [refused, setRefused] = useState(false)
       return (
         <>
+          <Button onClick={() => setRefused(!refused)}>refuse</Button>
           {['weather', 'calendar'].map((name) => (
             <Button key={name} onClick={() => setRemoving(name)}>
               {name}
@@ -159,6 +161,7 @@ describe('AlertDialog while it closes', () => {
           >
             <AlertDialogContent aria-describedby={undefined}>
               <AlertDialogTitle>Remove {String(removing)}?</AlertDialogTitle>
+              {refused ? <p>Refused</p> : null}
               <AlertDialogAction onClick={() => removed(removing)}>Remove</AlertDialogAction>
             </AlertDialogContent>
           </AlertDialog>
@@ -171,9 +174,12 @@ describe('AlertDialog while it closes', () => {
         act(() => screen.getByRole('button', { name, hidden: true }).click())
       const dialog = () => screen.getByRole('alertdialog', { hidden: true })
       click('weather')
+      // What it said last, not what it said when it opened.
+      click('refuse')
       click('Remove')
+      click('refuse')
       expect(dialog()).toHaveAttribute('data-state', 'closed')
-      expect(dialog()).toHaveTextContent('Remove weather?')
+      expect(dialog()).toHaveTextContent('Remove weather?Refused')
       click('Remove')
       expect(removed.mock.calls).toEqual([['weather']])
       // The next one asks about the next one.

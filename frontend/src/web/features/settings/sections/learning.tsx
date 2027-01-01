@@ -528,7 +528,7 @@ function ItemCard({
     <article
       aria-labelledby={titleId}
       aria-busy={busy || undefined}
-      className="set-card flex flex-col gap-3"
+      className="set-card flex h-full flex-col gap-3"
     >
       <header className="flex flex-col gap-1.5">
         <div className="flex flex-wrap items-center gap-1.5">

@@ -227,6 +227,35 @@ describe('a list', () => {
     expect(rows('.am-list > li')).toEqual(['gamma', 'beta', 'alpha'])
   })
 
+  it('shows the rest of the sessions at once', async () => {
+    const names = Array.from({ length: 52 }, (_, i) => `session ${i}`)
+    await openPage('/sessions', LISTS.Sessions!.rpc(names))
+    const all = () => [...document.querySelectorAll<HTMLElement>(LISTS.Sessions!.rows)]
+    await waitFor(() => expect(all()).toHaveLength(50))
+    fireEvent.click(screen.getByRole('button', { name: 'Show more' }))
+    expect(all()).toHaveLength(52)
+    expect(all().filter((row) => row.style.opacity === '0')).toEqual([])
+  })
+
+  it('a session on a phone closes what is around its content, too', () => {
+    // There a row is a card: what Rows closes is only what stands inside it.
+    const css = readFileSync(join('src/web', 'styles', 'page-sessions.css'), 'utf8')
+    const body = /\.sx-table tbody tr\[inert\] \{([^}]*)\}/.exec(css)?.[1]
+    expect(body).toMatch(/margin-bottom: -0\.5rem;\s*padding-block: 0;\s*border-block-width: 0;/)
+    expect(body).toMatch(/transition:\s*margin [^;]*padding [^;]*border-width [^;]*;/)
+  })
+
+  it.each(['Agents', 'Learning'])('%s: two cards side by side are of one height', async (name) => {
+    const { path, rpc } = LISTS[name]!
+    await openPage(path, rpc(['alpha', 'beta']))
+    await waitFor(() => expect(document.querySelectorAll('#main-content article')).toHaveLength(2))
+    // The grid stretches the row; the card fills it.
+    for (const card of document.querySelectorAll('#main-content article')) {
+      expect(card).toHaveClass('h-full')
+      expect(card.parentElement).toHaveClass('h-full')
+    }
+  })
+
   it('does not push the answers to someone who waits to be let in', async () => {
     const names = ['alpha', 'beta', 'gamma']
     const rpc = LISTS.Channels!.rpc(names).handle('channels.pairing.list', {
@@ -253,10 +282,17 @@ describe('what holds the answers of a request', () => {
     ({ id, namespace: 'exec', toolName: 'exec_command', command: id }) as Approval
   const show = (...ids: string[]) => act(() => useApprovals.setState({ pending: ids.map(ask) }))
 
-  it.each([
-    ['the Inbox', '/inbox', '.ib-presence .ib-presence'],
+  const INBOX = '.ib-presence .ib-presence'
+  const WHERE = [
+    ['the Inbox', '/inbox', INBOX],
     ['Settings › Approvals', '/settings/approvals', '.req-panel > div'],
-  ])('%s: fades where it stands, then is gone', async (_, path, selector) => {
+  ] as const
+  const names = (selector: string) =>
+    [...document.querySelectorAll(selector)].map(
+      (el) => /alpha|beta|gamma/.exec(el.textContent ?? '')?.[0],
+    )
+
+  it.each(WHERE)('%s: fades where it stands, then is gone', async (_, path, selector) => {
     show('alpha', 'beta')
     await openPage(path)
     const shown = () =>
@@ -277,6 +313,59 @@ describe('what holds the answers of a request', () => {
     expect(leaving.querySelector('[data-open="false"]')).toBeNull()
     fireEvent.animationEnd(leaving)
     expect(shown()).toEqual(['beta ', 'gamma anim-fade-in'])
+  })
+
+  it.each(WHERE)('%s: two that go one after the other keep their order', async (_, path, rows) => {
+    show('alpha', 'beta', 'gamma')
+    await openPage(path)
+    await waitFor(() => expect(names(rows)).toEqual(['alpha', 'beta', 'gamma']))
+    show('beta', 'gamma')
+    show('gamma')
+    expect(names(rows)).toEqual(['alpha', 'beta', 'gamma'])
+    fireEvent.animationEnd(document.querySelector(rows)!)
+    expect(names(rows)).toEqual(['beta', 'gamma'])
+  })
+
+  it('the Inbox: the next one opens when the answered one is gone, not below it', async () => {
+    show('alpha', 'beta')
+    await openPage('/inbox')
+    const open = () =>
+      [...document.querySelectorAll<HTMLElement>(`${INBOX} .collapsible`)].map(
+        (el) => el.dataset.open,
+      )
+    await waitFor(() => expect(open()).toEqual(['true', 'false']))
+    show('beta')
+    expect(names(INBOX)).toEqual(['alpha', 'beta'])
+    expect(open()).toEqual(['true', 'false'])
+    // The count is of those that still wait.
+    await waitFor(() => expect(document.querySelector('.ib-count')).toHaveTextContent('1'))
+    fireEvent.animationEnd(document.querySelector(INBOX)!)
+    expect(names(INBOX)).toEqual(['beta'])
+    expect(open()).toEqual(['true'])
+  })
+
+  it('the Inbox: a group that comes late fades in once, and so does a row that joins it', async () => {
+    await openPage('/inbox')
+    await screen.findByText('All caught up')
+    const fading = () =>
+      [...document.querySelectorAll<HTMLElement>('.ib-presence.anim-fade-in')].map((el) =>
+        el.matches(INBOX) ? 'row' : 'group',
+      )
+    show('alpha')
+    expect(fading()).toEqual(['group'])
+    show('alpha', 'beta')
+    expect(fading()).toEqual(['group', 'row'])
+  })
+
+  it('the Inbox: a group that was there does not fade in when its first row goes', async () => {
+    show('alpha')
+    await openPage('/inbox')
+    await waitFor(() => expect(names(INBOX)).toEqual(['alpha']))
+    show('alpha', 'beta')
+    show('beta')
+    fireEvent.animationEnd(document.querySelector(INBOX)!)
+    expect(names(INBOX)).toEqual(['beta'])
+    expect(document.querySelector('.ib-presence')).not.toHaveClass('anim-fade-in')
   })
 })
 
