@@ -10,6 +10,7 @@ import pytest
 from acp_s_fakes import FakeRuntime, Script
 from acp_s_harness import PARENT_KEY, acp_rig
 
+from agentos.acp.types import AcpSessionHandle, AcpSessionSpec
 from agentos.session.keys import (
     allows_private_memory_prompt_injection,
     build_acp_session_key,
@@ -196,6 +197,8 @@ async def test_subagents_list_kill_and_steer_for_acp(tmp_path) -> None:
     async with acp_rig(tmp_path, runtime) as rig:
         out = await _spawn(task="long", acp_agent="claude", mode="persistent")
         key = out["session_key"]
+        # A kill closes only a harness that is open: wait until this one is.
+        await asyncio.wait_for(runtime.turn_started.wait(), timeout=5)
         listed = json.loads(await agents_tool.subagents(action="list"))["subagents"]
         assert listed[0]["runtime"] == "acp" and listed[0]["acp_agent"] == "claude"
 
@@ -213,7 +216,44 @@ async def test_subagents_list_kill_and_steer_for_acp(tmp_path) -> None:
         }
         row = await rig.sessions.get_session(key)
         assert row.status == "killed" and row.origin["closed"] is True
-        assert runtime.closed  # harness closed
+        assert runtime.closed == [("rec-1", False)]  # the one harness that was open
+
+
+class _SlowToOpen(FakeRuntime):
+    """A harness that opens only once the test lets it (``may_open``)."""
+
+    def __init__(self) -> None:
+        super().__init__([Script(block=True), Script(block=True)])
+        self.opening = asyncio.Event()
+        self.may_open = asyncio.Event()
+
+    async def ensure_session(self, spec: AcpSessionSpec, *, session_key: str) -> AcpSessionHandle:
+        self.opening.set()
+        await self.may_open.wait()
+        return await super().ensure_session(spec, session_key=session_key)
+
+
+async def test_kill_while_the_harness_is_still_opening_opens_none(tmp_path) -> None:
+    """Nothing is open yet, so there is nothing to close: the kill ends the
+    opening, and the message queued behind it does not open a harness either."""
+    runtime = _SlowToOpen()
+    async with acp_rig(tmp_path, runtime) as rig:
+        out = await _spawn(task="long", acp_agent="claude", mode="persistent")
+        key = out["session_key"]
+        await asyncio.wait_for(runtime.opening.wait(), timeout=5)
+        queued = json.loads(await sessions_tool.sessions_send(key, "and then this"))
+
+        killed = json.loads(await agents_tool.subagents(action="kill", session_key=key))
+        runtime.may_open.set()  # from here on an opening that survived would finish
+
+        assert killed["status"] == "killed"
+        for task_id in (out["task_id"], queued["task_id"]):
+            record = await rig.task_runtime.wait(task_id, timeout=5)
+            assert str(getattr(record.status, "value", record.status)) == "cancelled"
+        row = await rig.sessions.get_session(key)
+        assert row.status == "killed" and row.origin["closed"] is True
+        assert runtime.handles == []  # no harness ever opened
+        assert rig.manager.live_count == 0
 
 
 async def test_acp_tool_actions(tmp_path) -> None:
