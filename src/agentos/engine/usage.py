@@ -1794,6 +1794,17 @@ class UsageTracker:
         """Return accumulated usage for a session, or None."""
         return self._sessions.get(session_key)
 
+    def start_session_over(self, session_key: str) -> None:
+        """Count the session's totals from zero: it was reset or deleted.
+
+        What it spent still counts toward its ceiling.
+        """
+        spent = self.get_effective_session_cost(session_key)
+        if spent > 0.0:
+            self._session_spend[session_key] = spent
+        self._sessions.discard(session_key)
+        self._scopes.discard_session(session_key)
+
     def session_checkpoint(self, session_key: str) -> SessionUsage | None:
         """Return an immutable-enough copy for later per-turn delta accounting."""
         usage = self._sessions.get(session_key)

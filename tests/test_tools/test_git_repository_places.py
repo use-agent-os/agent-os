@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import errno
 import hashlib
 import os
 import re
@@ -228,6 +229,17 @@ def _planted(ws: Path, name: str, **files: bytes) -> Path:
     return folder
 
 
+def _make_folder_not_utf8(path: bytes) -> bool:
+    """Whether there is one now. macOS refuses such a name (``EILSEQ``)."""
+    try:
+        os.mkdir(path)
+    except OSError as error:
+        if error.errno != errno.EILSEQ:
+            raise
+        return False
+    return True
+
+
 @pytest.mark.parametrize(
     "written",
     [
@@ -248,7 +260,8 @@ async def test_a_common_directory_outside(
     place = os.fsencode((other / ".git").as_posix())
     _planted(ws, "folder", commondir=written(place))
     if b"\xff" in written(place) and os.name == "posix":
-        os.mkdir(os.fsencode(other / ".git") + b"/\xff")
+        # Without it git itself gets nowhere; what is asked for is refused all the same.
+        _make_folder_not_utf8(os.fsencode(other / ".git") + b"/\xff")
 
     result = await _caller(ws, confined=True)(tool, workdir="folder")
     assert "git blocked: the repository is kept outside the workspace" in result.content or (
@@ -690,15 +703,21 @@ def _place_through_a_link(repo: Path) -> None:
     _write_over(repo / "sub" / ".git", b"gitdir: ../.git/modules/sub\n")
 
 
+def _rename_not_utf8(folder: Path, to: bytes) -> None:
+    if not _make_folder_not_utf8(to):
+        pytest.skip("the file system keeps no name that is not UTF-8")
+    os.rename(folder, to)  # over the empty one
+
+
 def _place_not_utf8(repo: Path) -> None:
     _place_elsewhere(repo)
-    os.rename(repo / "kept", os.fsencode(repo) + b"/\xff")
+    _rename_not_utf8(repo / "kept", os.fsencode(repo) + b"/\xff")
     _write_over(repo / "sub" / ".git", b"gitdir: ../\xff\n")
 
 
 def _place_usual_not_utf8(repo: Path) -> None:
     place = os.fsencode(repo / ".git" / "modules") + b"/\xff"
-    os.rename(repo / ".git" / "modules" / "sub", place)
+    _rename_not_utf8(repo / ".git" / "modules" / "sub", place)
     _write_over(repo / "sub" / ".git", b"gitdir: ../.git/modules/\xff\n")
 
 

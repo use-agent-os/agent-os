@@ -405,6 +405,10 @@ def _set_included_filter(repo: Path, program: str) -> None:
 
 def _set_index_hook(repo: Path, program: str) -> None:
     shutil.copy(program, repo / ".git" / "hooks" / "post-index-change")
+    # ``git status`` runs the hook only when it writes the index anew, and here it does so
+    # when the index is no newer than a file it lists. Git compares whole seconds: when one
+    # turned between ``git add`` and the commit's write, neither turn ran the hook.
+    os.utime(repo / ".git" / "index", (1, 1))
 
 
 def _set_signature_check(repo: Path, program: str) -> None:

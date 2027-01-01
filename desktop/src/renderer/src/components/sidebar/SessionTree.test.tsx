@@ -772,6 +772,18 @@ describe('the row’s own actions', () => {
     )
   })
 
+  it('keeps the rename field open while an input method composes the name', () => {
+    mount()
+    fireEvent.contextMenu(link('Launch plan review'))
+    fireEvent.click(screen.getByRole('menuitem', { name: 'Rename…' }))
+    const field = screen.getByRole('textbox', { name: 'Session name' })
+    fireEvent.change(field, { target: { value: '計画' } })
+    fireEvent.keyDown(field, { key: 'Enter', isComposing: true })
+    fireEvent.keyDown(field, { key: 'Escape', isComposing: true })
+    expect(screen.getByRole('textbox', { name: 'Session name' })).toHaveValue('計画')
+    expect(rpcCall.mock.calls.filter(([m]) => m === 'sessions.rename')).toEqual([])
+  })
+
   it('pinning a subagent moves it to Pinned, out from under its parent', () => {
     const rows = family().map((r) => (r.key === C_DONE ? { ...r, pinned: true } : r))
     mount(rows)
