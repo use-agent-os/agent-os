@@ -67,7 +67,7 @@ export function ConfirmBridge({
   // `asked`: the live price of that moment. Nothing is confirmed until the next one is there.
   const [asked, setAsked] = useState<number | null>(null)
   const [typed, setTyped] = useState('')
-  if (asked !== null && !refreshing && liveFetchedAt !== asked) {
+  if (asked !== null && liveFetchedAt !== asked) {
     setFrozen({ quote: liveQuote, fetchedAt: liveFetchedAt })
     setAsked(null)
     // The word was typed for a better price.
