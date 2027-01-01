@@ -31,6 +31,7 @@ import { outgoingAttachment, readPromptFromUrl } from '@/views/chat/logic'
 import { ErrorState } from '@/web/components/ui/states'
 import { createSessionOptimistic, discardEmptySession, useAgents } from '@/web/shell/session-data'
 import { sessionKeyToPath } from '@/web/shell/session-url'
+import { CREATED } from '@/web/shell/use-destination'
 import { useShell } from '@/web/shell/shell-store'
 import { useDisplayedConnection } from '@/web/shell/use-displayed-connection'
 import { useMediaQuery } from '@/web/shell/use-media-query'
@@ -275,7 +276,7 @@ export function NewSessionPage() {
       })
       emptyKey.current = null
       setCreated(null)
-      navigate(sessionKeyToPath(key))
+      navigate(sessionKeyToPath(key), { state: CREATED })
     } catch (e) {
       // Only an answer from the gateway says the message was refused: a send
       // lost with the connection may have arrived, so its session is kept.

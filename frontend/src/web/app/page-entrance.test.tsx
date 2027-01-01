@@ -10,6 +10,7 @@ import { resetShellState, sessionRow, shellRpc } from '@/test/web-shell'
 import { MotionContext } from '@/web/motion/motion-state'
 import { MotionProvider } from '@/web/motion/MotionProvider'
 import { Shell } from '@/web/shell/Shell'
+import { CREATED } from '@/web/shell/use-destination'
 import { PHONE_QUERY } from '@/web/shell/use-media-query'
 import { webRouteChildren } from './routes'
 
@@ -48,7 +49,7 @@ function renderConsole(path: string) {
 }
 
 it('plays once for each page, and not on the main area between two chats', async () => {
-  const { router } = renderConsole('/home')
+  const { router, rpc } = renderConsole('/home')
   await screen.findByRole('heading', { level: 1 })
   await screen.findByTestId('ready')
 
@@ -61,9 +62,32 @@ it('plays once for each page, and not on the main area between two chats', async
     await waitFor(() => expect(played, path).toContain('main-content'), { timeout: 5000 })
     expect(played.filter((id) => id === 'main-content')).toHaveLength(1)
   }
+  // A conversation waits until it is there, and comes in once.
+  let answer = () => {}
+  rpc.handle('chat.history', async () => {
+    await new Promise<void>((done) => (answer = done))
+    return { messages: [], has_more: false }
+  })
   await go('/chat/main/webchat/b')
+  await waitFor(() => expect(rpc.callsTo('chat.history').at(-1)?.sessionKey).toMatch(/:b$/))
+  expect(played).toEqual([])
+  await act(async () => answer())
   await waitFor(() => expect(played).toContain('log'))
   expect(played).not.toContain('main-content')
+})
+
+it('does not play for the chat that New session just made', async () => {
+  const { router } = renderConsole('/new')
+  await screen.findByRole('textbox', { name: 'First message' })
+  await screen.findByTestId('ready')
+  played.length = 0
+  await act(() => router.navigate('/chat/main/webchat/a', { state: CREATED }))
+  await screen.findByRole('log')
+  await act(() => new Promise((done) => setTimeout(done, 50)))
+  expect(played.filter((id) => id === 'main-content' || id === 'log')).toEqual([])
+  // The next one comes in again.
+  await act(() => router.navigate('/chat/main/webchat/b'))
+  await waitFor(() => expect(played).toContain('log'))
 })
 
 it('on a phone, opening a page plays it and closing it plays the page under it', async () => {
