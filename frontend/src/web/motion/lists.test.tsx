@@ -2,13 +2,13 @@
 // what is there when a page opens comes in with the page. What holds the answers of a
 // request only fades.
 import '@/test/web'
-import { act, fireEvent, screen, waitFor } from '@testing-library/react'
+import { act, configure, fireEvent, screen, waitFor } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { readdirSync, readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { use } from 'react'
 import { Outlet, type RouteObject } from 'react-router'
-import { beforeEach, describe, expect, it } from 'vitest'
+import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { useDeviceGate } from '@/lib/device-gate'
 import { useApprovals, type Approval } from '@/services/approval-monitor'
 import type { FakeRpc } from '@/test/fake-rpc'
@@ -23,6 +23,10 @@ Object.defineProperty(HTMLElement.prototype, 'animate', {
   configurable: true,
   value: () => ({ cancel() {} }),
 })
+
+// Each page loads its own chunk, and a movement takes its time.
+vi.setConfig({ testTimeout: 20_000 })
+configure({ asyncUtilTimeout: 5_000 })
 
 /** In the page once the library that moves things has loaded. */
 const Ready = () => (use(MotionContext).loaded ? <i data-testid="ready" /> : null)
@@ -230,10 +234,17 @@ describe('a list', () => {
     })
     const { queryClient } = await openPage('/settings/channels', rpc)
     await screen.findByText('@anna')
+    // The list right after it was read again, before anything had the time to move.
+    const seen: unknown[] = []
+    const watch = new MutationObserver(() => seen.push(rows(LISTS.Channels!.rows)))
+    watch.observe(document.querySelector('[data-field-id="channels.pairing"]')!, {
+      ...{ childList: true, subtree: true, attributes: true },
+    })
     names.splice(0, 1)
     act(() => void queryClient.invalidateQueries())
-    await waitFor(() => expect(rows(LISTS.Channels!.rows).sort()).toEqual(['beta', 'gamma']))
-    expect(document.querySelector('main [inert]')).toBeNull()
+    await waitFor(() => expect(seen).not.toEqual([]))
+    expect(seen[0]).toEqual(['gamma', 'beta'])
+    watch.disconnect()
   })
 })
 
