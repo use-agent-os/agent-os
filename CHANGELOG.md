@@ -119,7 +119,12 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
   price is worse. The sheet also closes when the primary wallet is changed elsewhere,
   and no longer goes on for the new one. Once sent, it stays until the answer is there:
   such a change could take it away before, and the app then never said whether the swap
-  or the bridge had gone through.
+  or the bridge had gone through. Escape also closes a sheet of the trading page when
+  nothing in it has the focus.
+- **macOS app: a wallet sheet stays open while it works.** The X or a click beside the
+  sheet could close it while new wallets were being made, and with it went the only
+  download of their recovery phrases. The same holds for the other wallet sheets, such as
+  the import of many keys, which says at the end which of them did not go in.
 - **macOS app: a bridge is held to the price you confirmed.** The app did not tell the
   gateway which amount was on screen, so a bridge could go out at a worse price than the
   one in the sheet. Now it sends the expected and the least amount along, as the web
