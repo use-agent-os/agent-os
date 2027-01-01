@@ -158,7 +158,7 @@ export function UpdatesSection() {
             job.data?.status === 'failed' ? 'danger' : job.data?.status === 'done' ? 'ok' : 'info'
           }
           icon={running ? <Loader2 className="animate-spin" aria-hidden /> : undefined}
-          className="anim-enter"
+          className="anim-fade-in"
         >
           {jobText}
         </Notice>

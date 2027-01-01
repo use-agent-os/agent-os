@@ -127,11 +127,19 @@ export function Rows({ quiet = null, children }: { quiet?: string | null; childr
   )
 }
 
-const TAGS = { li: m.li, section: m.section, ul: m.ul, p: m.p, aside: m.aside } as const
+const TAGS = {
+  li: m.li,
+  section: m.section,
+  div: m.div,
+  tr: m.tr,
+  ul: m.ul,
+  p: m.p,
+  aside: m.aside,
+} as const
 
 /**
  * One row of `Rows`, or a group of rows, or something else that comes and goes. `way`: how
- * it does. On its way out nothing in it can be reached.
+ * it does. On its way out it is out of reach; a padding of its own stays open.
  */
 export function Row({
   as = 'li',
@@ -145,7 +153,7 @@ export function Row({
   const { loaded } = use(MotionContext)
   const from = useFrom('away')
   const own = useRef<HTMLLIElement>(null)
-  // In sight, or so near that a change can bring it there: in a long list few are.
+  // In sight, or so near that a change can bring it there.
   const [near, setNear] = useState<boolean>()
   // The order it last glided to. Until it takes the next one the library does not
   // measure it, and it is simply in its new place. So not in a change that is not shown.
@@ -174,7 +182,7 @@ export function Row({
     <Tag
       {...props}
       ref={own}
-      data-far={near === false || undefined}
+      data-far={(from && near === false) || undefined}
       inert={leaving}
       variants={WAYS[way]}
       custom={own}

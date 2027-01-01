@@ -49,10 +49,18 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
   In a chat your message rises from the field, what the agent sends gets clearer in its
   place, and **Worked for**, a tool's details and **Thinking** open and close with the line
   you pressed staying where it is. The queue, the side panel with its rows, the commands and
-  **Stop** come and go softly too, and nothing in the chat moves while a request waits there.
+  **Stop** come and go softly too, and while a request waits in the chat all of these do so
+  at once.
   The first message of a new session is in the chat from its first moment.
   Dialogs and menus open without a bounce. With the system's "reduce motion" everything
   is there at once. The macOS app does not change.
+- **Web console: the other lists show what goes and what comes, too.** Scheduled jobs, the
+  Task Manager and the lists of Settings (agents, channels, MCP servers, skills, memory,
+  environment, learned habits, devices) close the gap of what is removed and make room for
+  what is new. On the Sessions page a row fades before its gap closes. A filter and a sort
+  show their result at once. When a page opens, its parts come in together with it instead
+  of one after the other. A dialog that asks about something names it until it is gone.
+  The macOS app does not change.
 
 ### Fixed
 - **Approval prompts: an agent's text can no longer pass for AgentOS's own.** In a chat, a

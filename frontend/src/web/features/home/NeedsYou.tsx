@@ -10,7 +10,6 @@ import { relTimeLabel } from '@/views/sessions/logic'
 import { Card } from '@/web/components/ui/card'
 import { TicketName, TO_TICKET } from '@/web/features/github/waiting'
 import { needsRow, type NeedsList, type NeedsState } from './needs-you'
-import { staggerStyle } from './overview-ui'
 
 // Home's first region: what is stopped until the operator acts, then what
 // only wants a look. Every row is a plain link to where it is dealt with.
@@ -278,13 +277,7 @@ export function NeedsYou({
   )
   if (state !== 'items') {
     return (
-      <section
-        aria-labelledby="home-needs"
-        data-area="needs"
-        data-state={state}
-        className="hm-rise"
-        style={staggerStyle(0)}
-      >
+      <section aria-labelledby="home-needs" data-area="needs" data-state={state}>
         {title}
         {lineFor(state, { findings, total, unloaded, versionMismatch })}
       </section>
@@ -297,8 +290,7 @@ export function NeedsYou({
         data-area="needs"
         data-state={state}
         data-ov-tone={list.waitingCount > 0 ? 'warn' : 'neutral'}
-        className="hm-lead hm-needs hm-rise"
-        style={staggerStyle(0)}
+        className="hm-lead hm-needs"
       >
         <header className="hm-needs-head">
           {title}

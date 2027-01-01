@@ -435,14 +435,15 @@ describe('Approvals', () => {
     expect(screen.queryByText(/Automations permission mode/)).not.toBeInTheDocument()
     await userEvent.setup().click(screen.getByText('Full arguments'))
     expect(screen.getByText(/"cwd": "\/srv\/app"/)).toBeVisible()
-    // Its answers never move by an animation: the section they are in only fades in.
+    // Its answers never move by an animation: what they are in only fades, and the
+    // section opened first comes in with the page.
     const pane = screen.getByRole('region', { name: 'Approvals settings' })
     const around: string[] = []
     for (let el = screen.getByText('Full arguments').parentElement!; el !== pane;) {
       around.push(el.className)
       el = el.parentElement!
     }
-    expect(around.at(-1)).toContain('anim-fade-in')
+    expect(around.at(-1)).toContain('max-w-[52rem]')
     expect(around.join(' ')).not.toMatch(/anim-(?!fade-in)/)
   })
 

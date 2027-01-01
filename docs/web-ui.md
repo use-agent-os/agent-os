@@ -132,6 +132,15 @@ non-root mounts such as `/console/` work without rebuilding. Root, `/api`, and
   way out cannot be clicked or focused. Under reduced motion everything else
   is instant too (no delays either), except a slow opacity pulse on running
   indicators.
+- **A list shows what changed in it.** A row that goes closes its gap, a new one
+  makes its room, and one that moves up fades in where the others made room. In
+  the table of the Sessions page a row fades, and then the gap closes in one
+  step. That holds for both lists of sessions, **Scheduled jobs**, the **Task
+  Manager** and, in Settings, for agents, channels and who is paired with them,
+  MCP servers, skills, memory, the environment, learned habits, paired devices
+  and remembered browsers. The first rows, the result of a filter, a sort or
+  **Show more**, and a change of more than four rows are there at once. When a
+  page opens, its lists and sections come in with it, not one by one.
 - **One mark to a menu.** What shows the current item of a menu (tabs, a
   segmented control, a list of links, the palette) is a `Mark` drawn inside that
   item, with `Marks` around the menu (`frontend/src/web/motion/Mark.tsx`). It
@@ -140,11 +149,13 @@ non-root mounts such as `/console/` work without rebuilding. Root, `/api`, and
 - **The answers of a request never move by an animation.** What holds them (the
   composer's panel, the approval tray, the Inbox, a page) only fades. When a row
   of the Inbox or a notice above the page comes, opens, closes or goes, what is
-  below it is in its new place at once. `motion/requests.test.ts` checks the
-  styles for it. In a chat what waits for an answer says so (`useSteady`), and
-  until it is answered no part, row or attachment in that chat moves: one that was
-  on its way arrives. Only a new message and new text still come in, by opacity and
-  `transform`, which move nothing beside them.
+  below it is in its new place at once, and so are the channels in Settings while
+  someone waits to be paired with one. A resolved request keeps its place while it
+  fades, and the next one opens when it is gone. `motion/requests.test.ts` and
+  `motion/lists.test.tsx` check it. In a chat what waits for an answer says so
+  (`useSteady`), and until it is answered no part, row or attachment in that chat
+  moves: one that was on its way arrives. Only a new message and new text still come
+  in, by opacity and `transform`, which move nothing beside them.
 - **Every RPC method the console calls is listed** in
   `frontend/src/lib/required-methods.ts` (the desktop's extra ones in
   `desktop/src/renderer/src/lib/required-methods.ts`). A vitest fails when a

@@ -46,6 +46,7 @@ import {
 } from '@/web/components/ui/dialog'
 import { SegmentedControl } from '@/web/components/ui/segmented-control'
 import { EmptyState, ErrorState, LoadingRegion, Skeleton } from '@/web/components/ui/states'
+import { Row, Rows } from '@/web/motion/Rows'
 import { Switch } from '@/web/components/ui/switch'
 import { useDisplayedConnection } from '@/web/shell/use-displayed-connection'
 import { CardHeader, Disclosure, Notice, SectionActions } from '../ui'
@@ -530,7 +531,7 @@ function ItemCard({
     <article
       aria-labelledby={titleId}
       aria-busy={busy || undefined}
-      className="set-card flex flex-col gap-3"
+      className="set-card flex h-full flex-col gap-3"
     >
       <header className="flex flex-col gap-1.5">
         <div className="flex flex-wrap items-center gap-1.5">
@@ -710,22 +711,30 @@ function ItemList({
           {empty}
         </p>
       ) : (
-        <div className="anim-stagger grid grid-cols-1 gap-3 xl:grid-cols-2">
-          {items.map((item) => (
-            <ItemCard
-              key={item.id}
-              item={item}
-              replaced={
-                item.supersedes ? (all.find((other) => other.id === item.supersedes) ?? null) : null
-              }
-              correction={
-                item.status === 'accepted'
-                  ? (all.find((o) => o.status === 'pending' && o.supersedes === item.id) ?? null)
-                  : null
-              }
-              {...rest}
-            />
-          ))}
+        <div className="-mb-3 grid grid-cols-1 gap-x-3 xl:grid-cols-2">
+          <Rows>
+            {items.map((item) => (
+              <Row as="div" key={item.id}>
+                <div className="h-full pb-3">
+                  <ItemCard
+                    item={item}
+                    replaced={
+                      item.supersedes
+                        ? (all.find((other) => other.id === item.supersedes) ?? null)
+                        : null
+                    }
+                    correction={
+                      item.status === 'accepted'
+                        ? (all.find((o) => o.status === 'pending' && o.supersedes === item.id) ??
+                          null)
+                        : null
+                    }
+                    {...rest}
+                  />
+                </div>
+              </Row>
+            ))}
+          </Rows>
         </div>
       )}
     </section>

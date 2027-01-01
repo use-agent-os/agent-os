@@ -30,6 +30,7 @@ import {
   searchStatusText,
 } from '@/views/setup/logic'
 import { Button, buttonVariants } from '@/web/components/ui/button'
+import { useChanged } from '@/web/motion/motion-state'
 import {
   audioAdapter,
   imageAdapter,
@@ -78,6 +79,7 @@ function stepHelp(step: Step): string {
 function Stepper({ snapshot }: { snapshot: SettingsSnapshot }) {
   const [params] = useSearchParams()
   const [step, setStep] = useState<Step>(() => initialStep(snapshot, params.get('step')))
+  const another = useChanged(step)
   const index = ORDER.indexOf(step)
   const status = snapshot.status ?? {}
   const config = snapshot.config ?? {}
@@ -116,7 +118,10 @@ function Stepper({ snapshot }: { snapshot: SettingsSnapshot }) {
             </li>
           ))}
         </ol>
-        <div key={`${step}-head`} className="anim-fade-in border-t border-border pt-3.5">
+        <div
+          key={`${step}-head`}
+          className={cn('border-t border-border pt-3.5', another && 'anim-fade-in')}
+        >
           <p className="text-label text-text-muted">
             {t('webSetConfig.stepCount', { current: index + 1, total: ORDER.length })}
           </p>
@@ -125,7 +130,7 @@ function Stepper({ snapshot }: { snapshot: SettingsSnapshot }) {
         </div>
       </div>
 
-      <div key={`${step}-body`} className="anim-enter flex flex-col gap-4">
+      <div key={`${step}-body`} className={cn('flex flex-col gap-4', another && 'anim-fade-in')}>
         {step === 'provider' ? (
           <SpecForm
             title={t('webSetConfig.providerCard')}

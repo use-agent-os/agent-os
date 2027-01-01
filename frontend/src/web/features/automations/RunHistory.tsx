@@ -110,7 +110,7 @@ export function RunHistory({
               <ol
                 role="list"
                 aria-label={t('webPagesWork.historyTable')}
-                className="am-history anim-stagger flex flex-col gap-4"
+                className="am-history flex flex-col gap-4"
               >
                 {list.map((run, i) => {
                   const row = runRow(run, relTimeLabel)
@@ -169,7 +169,7 @@ export function RunHistory({
                           </p>
                         )}
                         {open ? (
-                          <div className="anim-enter">
+                          <div className="anim-fade-in">
                             <RunOutput jobId={jobId} runId={row.runId} preview={row.replyFull} />
                           </div>
                         ) : null}

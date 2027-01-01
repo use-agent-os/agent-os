@@ -87,6 +87,7 @@ import {
 import { Input } from '@/web/components/ui/input'
 import { SectionHeader } from '@/web/components/ui/section-header'
 import { EmptyState, ErrorState, LoadingRegion, Skeleton } from '@/web/components/ui/states'
+import { Row, Rows } from '@/web/motion/Rows'
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/web/components/ui/tabs'
 import { Mark, Marks } from '@/web/motion/Mark'
 import { useDisplayedConnection } from '@/web/shell/use-displayed-connection'
@@ -613,11 +614,13 @@ function InstalledPanel({
               <p className="mt-0.5 text-small text-text-muted">{g.help}</p>
             </div>
             <ul role="list" className="set-list">
-              {g.skills.map((skill) => (
-                <li key={skill.name}>
-                  <SkillRow skill={skill} onOpen={() => onOpen(String(skill.name))} />
-                </li>
-              ))}
+              <Rows quiet={`${status} ${text}`}>
+                {g.skills.map((skill) => (
+                  <Row key={skill.name}>
+                    <SkillRow skill={skill} onOpen={() => onOpen(String(skill.name))} />
+                  </Row>
+                ))}
+              </Rows>
             </ul>
           </section>
         ))

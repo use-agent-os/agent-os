@@ -269,7 +269,7 @@ function FormNotices({
         <Notice
           role="status"
           tone="warn"
-          className="anim-enter mb-3"
+          className="anim-fade-in mb-3"
           actions={
             <Button size="sm" variant="outline" onClick={onReload}>
               {t('webSettings.reload')}

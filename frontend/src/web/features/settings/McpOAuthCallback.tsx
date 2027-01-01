@@ -68,7 +68,7 @@ export function McpOAuthCallback() {
   return (
     <section
       aria-live="polite"
-      className="anim-enter mx-auto my-12 flex max-w-md flex-col items-center gap-3 rounded-card border border-border bg-surface-1 p-10 text-center shadow-card"
+      className="mx-auto my-12 flex max-w-md flex-col items-center gap-3 rounded-card border border-border bg-surface-1 p-10 text-center shadow-card"
     >
       {message ? (
         <XCircle className="size-8 text-danger" aria-hidden data-status-icon />

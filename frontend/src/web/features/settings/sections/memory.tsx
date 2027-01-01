@@ -68,6 +68,7 @@ import {
 import { Input, Textarea } from '@/web/components/ui/input'
 import { SegmentedControl } from '@/web/components/ui/segmented-control'
 import { EmptyState, ErrorState, LoadingRegion, Skeleton } from '@/web/components/ui/states'
+import { Row, Rows } from '@/web/motion/Rows'
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/web/components/ui/tabs'
 import { useDisplayedConnection } from '@/web/shell/use-displayed-connection'
 import { useConfigEditor } from '../config-editor'
@@ -191,7 +192,7 @@ export function MemorySection() {
         </Notice>
       ) : null}
 
-      <div className="anim-stagger grid grid-cols-2 gap-3 sm:grid-cols-4">
+      <div className="grid grid-cols-2 gap-3 sm:grid-cols-4">
         <Tile
           icon={<Brain />}
           label={t('webSetCapabilities.memStatCurated')}
@@ -569,38 +570,40 @@ function CuratedPanel({
           onRetry={() => void query.refetch()}
         />
       ) : data && data.entries.length ? (
-        <ul role="list" className="set-list flex flex-col shadow-none">
-          {data.entries.map((entry, i) => (
-            <li
-              key={`${i}:${entry}`}
-              className="group flex items-start gap-2 bg-surface-1 py-2 pr-1.5 pl-3 transition-colors duration-[var(--duration-fast)] hover:bg-surface-2"
-            >
-              <p className="min-w-0 flex-1 py-0.5 text-small break-words whitespace-pre-wrap">
-                {entry}
-              </p>
-              <Button
-                size="icon-sm"
-                variant="ghost"
-                aria-label={t('webSetCapabilities.memEditEntry')}
-                disabled={blocked.disabled}
-                aria-describedby={describedBy}
-                onClick={() => onEdit(entry)}
-              >
-                <Pencil />
-              </Button>
-              <Button
-                size="icon-sm"
-                variant="ghost"
-                aria-label={t('webSetCapabilities.memRemoveEntry')}
-                className="hover:bg-danger/10 hover:text-danger"
-                disabled={blocked.disabled}
-                aria-describedby={describedBy}
-                onClick={() => onRemove(entry)}
-              >
-                <Trash2 />
-              </Button>
-            </li>
-          ))}
+        <ul role="list" className="set-list shadow-none">
+          <Rows>
+            {data.entries.map((entry, i) => (
+              // By its text, or the ones below a removed entry would all be others.
+              <Row key={`${entry}:${data.entries.indexOf(entry) === i ? '' : i}`}>
+                <div className="group flex items-start gap-2 bg-surface-1 py-2 pr-1.5 pl-3 transition-colors duration-[var(--duration-fast)] hover:bg-surface-2">
+                  <p className="min-w-0 flex-1 py-0.5 text-small break-words whitespace-pre-wrap">
+                    {entry}
+                  </p>
+                  <Button
+                    size="icon-sm"
+                    variant="ghost"
+                    aria-label={t('webSetCapabilities.memEditEntry')}
+                    disabled={blocked.disabled}
+                    aria-describedby={describedBy}
+                    onClick={() => onEdit(entry)}
+                  >
+                    <Pencil />
+                  </Button>
+                  <Button
+                    size="icon-sm"
+                    variant="ghost"
+                    aria-label={t('webSetCapabilities.memRemoveEntry')}
+                    className="hover:bg-danger/10 hover:text-danger"
+                    disabled={blocked.disabled}
+                    aria-describedby={describedBy}
+                    onClick={() => onRemove(entry)}
+                  >
+                    <Trash2 />
+                  </Button>
+                </div>
+              </Row>
+            ))}
+          </Rows>
         </ul>
       ) : (
         <EmptyState
@@ -825,42 +828,46 @@ function FileList({
   files,
   label,
   showSource = false,
+  quiet,
   action,
 }: {
   files: MemoryFileRow[]
   label: string
   showSource?: boolean
+  /** What the files are filtered by. */
+  quiet?: string
   action: (file: MemoryFileRow) => React.ReactNode
 }) {
   return (
-    <ul role="list" aria-label={label} className="set-list anim-stagger flex flex-col">
-      {files.map((file) => (
-        <li
-          key={file.path}
-          className="flex items-center gap-3 px-4 py-2.5 transition-colors duration-[var(--duration-fast)] hover:bg-surface-2"
-        >
-          <span
-            aria-hidden
-            className="grid size-8 shrink-0 place-items-center rounded-control bg-surface-2 text-text-muted"
-          >
-            <FileText className="size-4" />
-          </span>
-          <div className="min-w-0 flex-1">
-            <p className="truncate font-mono text-small" title={file.path}>
-              {file.path}
-            </p>
-            <p className="text-small text-text-muted tabular-nums">
-              {showSource ? `${fileSourceLabel(file.source)} · ` : ''}
-              {t('webSetCapabilities.memFileMeta', {
-                lines: file.lineCount ?? t('webSetCapabilities.dash'),
-                size: formatBytes(file.sizeBytes),
-                modified: formatDate(file.modifiedAt),
-              })}
-            </p>
-          </div>
-          {action(file)}
-        </li>
-      ))}
+    <ul role="list" aria-label={label} className="set-list">
+      <Rows quiet={quiet}>
+        {files.map((file) => (
+          <Row key={file.path}>
+            <div className="flex items-center gap-3 px-4 py-2.5 transition-colors duration-[var(--duration-fast)] hover:bg-surface-2">
+              <span
+                aria-hidden
+                className="grid size-8 shrink-0 place-items-center rounded-control bg-surface-2 text-text-muted"
+              >
+                <FileText className="size-4" />
+              </span>
+              <div className="min-w-0 flex-1">
+                <p className="truncate font-mono text-small" title={file.path}>
+                  {file.path}
+                </p>
+                <p className="text-small text-text-muted tabular-nums">
+                  {showSource ? `${fileSourceLabel(file.source)} · ` : ''}
+                  {t('webSetCapabilities.memFileMeta', {
+                    lines: file.lineCount ?? t('webSetCapabilities.dash'),
+                    size: formatBytes(file.sizeBytes),
+                    modified: formatDate(file.modifiedAt),
+                  })}
+                </p>
+              </div>
+              {action(file)}
+            </div>
+          </Row>
+        ))}
+      </Rows>
     </ul>
   )
 }
@@ -942,6 +949,7 @@ function SourcesTab({ blocked, describedBy }: { blocked: Gate; describedBy?: str
         <FileList
           files={shown}
           showSource
+          quiet={`${source} ${filter}`}
           label={t('webSetCapabilities.memTabSources')}
           action={(file) => (
             <Button
@@ -1095,7 +1103,7 @@ function SearchTab() {
         <ul
           role="list"
           aria-label={t('webSetCapabilities.memSearchResults')}
-          className="anim-stagger flex flex-col gap-2"
+          className="anim-fade-in flex flex-col gap-2"
         >
           {results.data.map((r) => (
             <li key={r.chunkId || `${r.path}:${r.startLine}`} className="set-card px-4 py-3">

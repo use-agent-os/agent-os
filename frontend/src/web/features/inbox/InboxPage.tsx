@@ -77,7 +77,6 @@ import { TicketName, TO_TICKET } from '@/web/features/github/waiting'
 import {
   IconTile,
   PAGE_CLASS,
-  staggerStyle,
   usePresence,
   type OverviewTone,
   type Presence,
@@ -850,7 +849,7 @@ function IssueItem({
       {stepsOpen && issue.fixSteps.length > 0 ? (
         <ol
           aria-label={t('webPagesOverview.inboxFixSteps')}
-          className="anim-enter flex flex-col gap-3 rounded-control border border-border bg-surface-inset p-3 shadow-inset"
+          className="anim-fade-in flex flex-col gap-3 rounded-control border border-border bg-surface-inset p-3 shadow-inset"
         >
           {issue.fixSteps.map((step, i) => (
             <li key={`${i}:${step.label ?? ''}`} className="flex gap-2.5">
@@ -1034,7 +1033,7 @@ function ZeroState({
       aria-label={
         live ? t('webPagesOverview.inboxCaughtUp') : t('webPagesOverview.inboxEmptyUnknown')
       }
-      className="anim-enter flex flex-col items-center gap-5 px-4 pt-10 pb-6 text-center sm:pt-16"
+      className="anim-fade-in flex flex-col items-center gap-5 px-4 pt-10 pb-6 text-center sm:pt-16"
     >
       {live ? (
         <span aria-hidden className="ib-done">
@@ -1087,6 +1086,31 @@ function ZeroState({
         {t('webPagesOverview.inboxRecheck')}
       </Button>
     </section>
+  )
+}
+
+/**
+ * A group of the Inbox: one that comes later fades in as a whole, and a row that comes to
+ * it after that by itself. It fades out with its last row.
+ */
+function GroupPresence({
+  entries,
+  children,
+}: {
+  entries: Presence<AttentionItem>[]
+  children: (isLate: (item: AttentionItem) => boolean) => ReactNode
+}) {
+  const [late] = useState(() => entries.every((e) => e.late))
+  const [first] = useState(() => new Set(entries.map((e) => e.item.id)))
+  const leaving = entries.every((e) => e.leaving)
+  return (
+    <div
+      className={cn('ib-presence', leaving ? 'anim-leave' : late && 'anim-fade-in')}
+      aria-hidden={leaving || undefined}
+      inert={leaving}
+    >
+      {children((item) => !first.has(item.id))}
+    </div>
   )
 }
 
@@ -1213,78 +1237,72 @@ export function InboxPage() {
         <ZeroState live={live} rechecking={rechecking} onRecheck={() => void recheck()} />
       ) : (
         <section aria-label={t('webPagesOverview.inboxList')} className="-mb-7 flex flex-col">
-          {groups.map((group, gi) => {
+          {groups.map((group) => {
             const count = group.entries
               .filter((e) => !e.leaving)
               .reduce((n, e) => n + e.item.members.length, 0)
-            let shown = 0
-            // A group whose last row is leaving fades out with it.
-            const leaving = group.entries.every((e) => e.leaving)
             return (
-              <div
-                key={group.kind}
-                className="ib-presence"
-                data-leaving={leaving || undefined}
-                aria-hidden={leaving || undefined}
-                inert={leaving}
-                style={staggerStyle(gi)}
-              >
-                <section
-                  aria-labelledby={`inbox-group-${group.kind}`}
-                  className="flex flex-col gap-2.5 pb-7"
-                  data-ov-tone={group.tone}
-                >
-                  <header className="flex min-w-0 items-center gap-2.5 px-1">
-                    <span aria-hidden className="ib-group-dot" />
-                    <h2
-                      id={`inbox-group-${group.kind}`}
-                      className="flex items-center gap-2 text-section"
-                    >
-                      {group.title()}
-                      <span className="ib-count tabular-nums">
-                        {more && group.kind === 'github' ? (
-                          <>
-                            <span className="sr-only">
-                              {t('webPagesOverview.countAtLeast', { count })}
-                            </span>
-                            <span aria-hidden>
-                              <Counted value={count} />+
-                            </span>
-                          </>
-                        ) : (
-                          <Counted value={count} />
-                        )}
-                      </span>
-                    </h2>
-                    <p className="ml-auto hidden truncate text-small text-text-muted sm:block">
-                      {group.hint()}
-                    </p>
-                  </header>
-                  <div className="ib-list">
-                    {group.entries.map((entry) => {
-                      const { item, leaving } = entry
-                      const index = leaving ? -1 : shown++
-                      return (
-                        // One wrapper per row: it fades in, and when the item is
-                        // resolved it fades where it stands before it is gone.
-                        <div
-                          key={item.id}
-                          className="ib-presence"
-                          data-leaving={leaving || undefined}
-                          aria-hidden={leaving || undefined}
-                          inert={leaving}
-                          onAnimationEnd={(e) => {
-                            if (leaving && e.target === e.currentTarget) done(item.id)
-                          }}
-                          style={staggerStyle(gi + Math.max(index, 0))}
-                        >
-                          <div>{renderItem(item, !leaving && isOpen(entry, index))}</div>
-                        </div>
-                      )
-                    })}
-                  </div>
-                </section>
-              </div>
+              <GroupPresence key={group.kind} entries={group.entries}>
+                {(isLate) => (
+                  <section
+                    aria-labelledby={`inbox-group-${group.kind}`}
+                    className="flex flex-col gap-2.5 pb-7"
+                    data-ov-tone={group.tone}
+                  >
+                    <header className="flex min-w-0 items-center gap-2.5 px-1">
+                      <span aria-hidden className="ib-group-dot" />
+                      <h2
+                        id={`inbox-group-${group.kind}`}
+                        className="flex items-center gap-2 text-section"
+                      >
+                        {group.title()}
+                        <span className="ib-count tabular-nums">
+                          {more && group.kind === 'github' ? (
+                            <>
+                              <span className="sr-only">
+                                {t('webPagesOverview.countAtLeast', { count })}
+                              </span>
+                              <span aria-hidden>
+                                <Counted value={count} />+
+                              </span>
+                            </>
+                          ) : (
+                            <Counted value={count} />
+                          )}
+                        </span>
+                      </h2>
+                      <p className="ml-auto hidden truncate text-small text-text-muted sm:block">
+                        {group.hint()}
+                      </p>
+                    </header>
+                    <div className="ib-list">
+                      {group.entries.map((entry, i) => {
+                        const { item, leaving } = entry
+                        return (
+                          // One wrapper per row: one that comes later fades in, and a
+                          // resolved one fades where it stands before it is gone.
+                          <div
+                            key={item.id}
+                            className={cn(
+                              'ib-presence',
+                              leaving ? 'anim-leave' : isLate(item) && 'anim-fade-in',
+                            )}
+                            aria-hidden={leaving || undefined}
+                            inert={leaving}
+                            onAnimationEnd={(e) => {
+                              if (leaving && e.target === e.currentTarget) done(item.id)
+                            }}
+                          >
+                            {/* One that leaves keeps its place and stays as open as it was: the
+                              next one opens when it is gone, so what is below moves once. */}
+                            <div>{renderItem(item, isOpen(entry, i))}</div>
+                          </div>
+                        )
+                      })}
+                    </div>
+                  </section>
+                )}
+              </GroupPresence>
             )
           })}
         </section>
