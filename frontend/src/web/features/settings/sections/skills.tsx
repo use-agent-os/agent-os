@@ -834,24 +834,28 @@ function SkillDetails({
                     <span className="text-text-muted"> ({option.bins.join(', ')})</span>
                   ) : null}
                 </span>
-                <Button
-                  size="sm"
-                  disabled={blocked.disabled || busy}
-                  aria-describedby={describedBy}
-                  onClick={async () => {
-                    const left = await actions.installDeps(name, id)
-                    if (left === 0) onClose()
-                  }}
-                >
-                  {busy ? (
-                    <Loader2 aria-hidden className="animate-spin" />
-                  ) : (
-                    <Download aria-hidden />
-                  )}
-                  {busy
-                    ? t('webSetCapabilities.skillsInstalling')
-                    : t('webSetCapabilities.skillsInstallVia', { kind: String(option.kind) })}
-                </Button>
+                {/* What is missing above gets shorter, and the next one may come to the same
+                    place (lib/answer-press.ts). */}
+                <div ref={answerRow} className="contents">
+                  <Button
+                    size="sm"
+                    disabled={blocked.disabled || busy}
+                    aria-describedby={describedBy}
+                    onClick={async () => {
+                      const left = await actions.installDeps(name, id)
+                      if (left === 0) onClose()
+                    }}
+                  >
+                    {busy ? (
+                      <Loader2 aria-hidden className="animate-spin" />
+                    ) : (
+                      <Download aria-hidden />
+                    )}
+                    {busy
+                      ? t('webSetCapabilities.skillsInstalling')
+                      : t('webSetCapabilities.skillsInstallVia', { kind: String(option.kind) })}
+                  </Button>
+                </div>
               </div>
             )
           })}
