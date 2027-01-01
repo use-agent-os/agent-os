@@ -1339,6 +1339,33 @@ describe('control → RPC → payload swap', () => {
       expect(runs(call)).toBe(1)
     })
 
+    it.each([
+      ['mandate-active', new Error('no')],
+      ['mandates', new Error('no')],
+      ['mandate-active', new Error('connection closed')],
+      ['mandates', new Error('connection closed')],
+    ])('%s, after %s: the same button, and the next Tab goes on from it', async (name, error) => {
+      const call = vi.fn(() => Promise.reject(error))
+      const hand = pressClock()
+      const { host } = mountWith(fixture(name), call)
+      await flush()
+      hand.pause()
+      const before = button(host, 'run')
+      const user = userEvent.setup()
+      while (document.activeElement !== before) await user.tab()
+      hand.pause()
+      if (fireEvent.keyDown(before, { key: 'Enter' })) fireEvent.click(before)
+      expect(before.disabled).toBe(true)
+      await flush()
+      expect(before.disabled).toBe(false)
+      expect(button(host, 'run')).toBe(before)
+      await user.tab()
+      expect(button(host, 'run')).not.toHaveFocus()
+      hand.pass(700)
+      await user.keyboard('{Enter}')
+      expect(runs(call)).toBe(1)
+    })
+
     it('leaves nothing that looks when the card is gone', async () => {
       const frames = vi.spyOn(globalThis, 'requestAnimationFrame').mockReturnValue(1)
       const added = vi.spyOn(window, 'addEventListener')
