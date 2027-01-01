@@ -1220,6 +1220,62 @@ describe('control → RPC → payload swap', () => {
     mounter.destroyAll()
   })
 
+  describe('a second press on Buy now', () => {
+    let at = 0
+    beforeEach(() => {
+      at = 10_000
+      vi.spyOn(performance, 'now').mockImplementation(() => at)
+    })
+    afterEach(() => vi.restoreAllMocks())
+
+    // The button is back as soon as the answer is.
+    it.each([
+      [20, 120],
+      [20, 200],
+      [20, 300],
+      [20, 420],
+      [250, 300],
+      [550, 600],
+      [900, 1300],
+    ])('an answer after %i ms, the press after %i ms: buys once', async (takes, gap) => {
+      let answer = deferred<unknown>()
+      const call = vi.fn(() => answer.promise)
+      const { host, mounter } = mountWith(fixture('mandate-active'), call)
+      await flush()
+      button(host, 'run').click()
+      at += takes
+      answer.resolve(fixture('mandate-active'))
+      await flush()
+      at += gap - takes
+      expect(button(host, 'run').disabled).toBe(false)
+      button(host, 'run').click()
+      expect(call).toHaveBeenCalledTimes(1)
+      answer = deferred()
+      at += 500
+      button(host, 'run').click()
+      expect(call).toHaveBeenCalledTimes(2)
+      mounter.destroyAll()
+    })
+
+    it('nor does a held key, and one on another button does not clear the way', async () => {
+      const call = vi.fn(() => Promise.resolve(fixture('mandate-active')))
+      const { host, mounter } = mountWith(fixture('mandate-active'), call)
+      await flush()
+      for (let i = 0; i < 40; i++) {
+        button(host, 'run').click()
+        await flush()
+        at += 30
+      }
+      expect(call).toHaveBeenCalledTimes(1)
+      at += 500
+      button(host, 'stop').click()
+      at += 200
+      button(host, 'run').click()
+      expect(call).toHaveBeenCalledTimes(1)
+      mounter.destroyAll()
+    })
+  })
+
   it('asks for a second click before stopping', async () => {
     vi.useFakeTimers()
     const call = vi.fn(() => Promise.resolve(mandatePayloadFor('stopped')))

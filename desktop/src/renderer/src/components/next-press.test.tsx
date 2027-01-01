@@ -20,6 +20,7 @@ import { RegistryDetail } from '~/views/skills/RegistryDetail'
 import { ChannelsPane } from '~/views/settings/panes/ChannelsPane'
 import { Orders } from '~/views/trading/Orders'
 import { ApprovalsRegion } from '~/views/trading/desk/ApprovalsRegion'
+import { MandateControls } from '~/views/trading/desk/MissionControls'
 import { order, WALLET } from '~/views/trading/test-utils'
 import type { BracketPayload, MandatePayload, TriggerPayload } from '~/views/trading/types'
 import { ApprovalDialog } from './approval/ApprovalDialog'
@@ -430,6 +431,54 @@ describe('⌘↵ on the trading desk', () => {
     hand.pause()
     on('mandate-card')
     expect(granted).toEqual(['the order', 'the buy'])
+  })
+})
+
+/** An answer that takes so long, and a second press so long after the first: no pause between. */
+const ANSWERS = [
+  ...GAPS.map((gap) => [20, gap] as const),
+  [250, 300] as const,
+  [550, 600] as const,
+  [900, 1300] as const,
+]
+
+describe('Buy now of a recurring buy, enabled again when the answer is there', () => {
+  const { mandate } = fixture('dca/mandate.json') as MandatePayload
+  let arrive = () => {}
+  function Buy() {
+    const [busy, setBusy] = useState(false)
+    const run = () => {
+      grant('a buy')
+      setBusy(true)
+      arrive = () => setBusy(false)
+    }
+    return <MandateControls mandate={{ ...mandate, status: 'active' }} busy={busy} onRun={run} />
+  }
+
+  it.each(ANSWERS)('an answer after %i ms, a second click after %i ms', (takes, gap) => {
+    const hand = pressClock()
+    show(<Buy />)
+    hand.pause()
+    fireEvent.click(first('Buy now'))
+    hand.pass(takes)
+    act(() => arrive())
+    hand.pass(gap - takes)
+    fireEvent.click(first('Buy now'))
+    expect(granted).toEqual(['a buy'])
+    hand.pause()
+    fireEvent.click(first('Buy now'))
+    expect(granted).toEqual(['a buy', 'a buy'])
+  })
+
+  it('takes one Enter of a hand that came with Tab', async () => {
+    const hand = pressClock()
+    show(<Buy />)
+    const user = userEvent.setup()
+    hand.pause()
+    while (document.activeElement !== first('Buy now')) await user.tab()
+    hand.pause()
+    await user.keyboard('{Enter}')
+    expect(granted).toEqual(['a buy'])
   })
 })
 

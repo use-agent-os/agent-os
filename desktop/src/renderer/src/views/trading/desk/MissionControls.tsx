@@ -2,6 +2,7 @@ import { useQuery } from '@tanstack/react-query'
 import { ExternalLink, OctagonX, Pause, Pencil, Play, Trash2, Zap } from 'lucide-react'
 import { useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } from 'react'
 import { useRpc } from '@/app/providers'
+import { answerRow } from '@/lib/answer-press'
 import type { RawJob } from '@/views/cron/logic'
 import { Button } from '~/components/ui/button'
 import { t } from '~/i18n'
@@ -823,17 +824,21 @@ export function MandateControls({
           <Play className="size-3.5" strokeWidth={1.75} aria-hidden />
         </Button>
       )}
-      <Button
-        variant="ghost"
-        size="icon"
-        disabled={busy}
-        aria-label={t('trading.dca.runNow')}
-        title={t('trading.dca.runNow')}
-        onClick={() => onRun?.(m)}
-        data-testid="mandate-run"
-      >
-        <Zap className="size-3.5" strokeWidth={1.75} aria-hidden />
-      </Button>
+      {/* Buys at once, and is enabled again as soon as the answer is there: the second press
+          of a double click is not one more buy (lib/answer-press.ts). */}
+      <span key={String(busy)} ref={answerRow} className="contents">
+        <Button
+          variant="ghost"
+          size="icon"
+          disabled={busy}
+          aria-label={t('trading.dca.runNow')}
+          title={t('trading.dca.runNow')}
+          onClick={() => onRun?.(m)}
+          data-testid="mandate-run"
+        >
+          <Zap className="size-3.5" strokeWidth={1.75} aria-hidden />
+        </Button>
+      </span>
       {onEdit ? (
         <Button
           variant="ghost"
