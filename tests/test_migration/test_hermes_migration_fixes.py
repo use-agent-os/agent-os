@@ -953,6 +953,59 @@ def test_empty_skills_dir_emits_skipped_record(
     assert skill_items[0]["reason"] == "no skills to migrate"
 
 
+def _write_skill(folder: Path, name: str) -> None:
+    folder.mkdir(parents=True)
+    (folder / "SKILL.md").write_text(
+        f"---\nname: {name}\ndescription: {name} skill.\n---\nbody\n", encoding="utf-8"
+    )
+
+
+def test_skills_in_category_folders_are_loadable_after_migration(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # Hermes files skills as skills/<category>/<skill>/SKILL.md. The category
+    # folder was copied whole, one level too deep for the AgentOS loader.
+    from agentos.skills.loader import SkillLoader
+
+    source = _make_hermes_home_with_user_data(tmp_path)
+    skills = source / "skills"
+    _write_skill(skills / "flat", "flat")
+    _write_skill(skills / "devops" / "deploy-k8s", "deploy-k8s")
+    _write_skill(skills / "mlops" / "training" / "axolotl", "axolotl")
+    _write_skill(skills / "writing" / "review", "writing-review")
+    _write_skill(skills / "coding" / "review", "coding-review")
+    _write_skill(skills / ".hub" / "quarantine" / "bad", "bad")
+    (skills / "devops" / "deploy-k8s" / "references").mkdir()
+    (skills / "devops" / "deploy-k8s" / "references" / "notes.md").write_text("n\n", "utf-8")
+    (skills / "empty-category").mkdir()
+    home = tmp_path / "agentos-home"
+    monkeypatch.setenv("AGENTOS_STATE_DIR", str(home))
+
+    options = HermesMigrationOptions(source=source, apply=True)
+    report = HermesMigrator(options).migrate()
+
+    imports = home / "skills" / "hermes-imports"
+    loader = SkillLoader(extra_dirs=[imports], snapshot_path=tmp_path / "snapshot.json")
+    assert sorted(skill.name for skill in loader.load_all()) == [
+        "axolotl",
+        "coding-review",
+        "deploy-k8s",
+        "flat",
+        "writing-review",
+    ]
+    assert (imports / "deploy-k8s" / "references" / "notes.md").is_file()
+    assert (imports / "review").is_dir()
+    assert (imports / "writing-review").is_dir()
+    by_source = {Path(i["source"]).name: i for i in report["items"] if i["kind"] == "skills"}
+    assert by_source["empty-category"]["status"] == "skipped"
+    assert by_source["deploy-k8s"]["details"]["compatibility"] == "loadable"
+
+    # A second run finds every one of them in place.
+    again = HermesMigrator(options).migrate()
+    assert {i["status"] for i in again["items"] if i["kind"] == "skills"} == {"skipped"}
+    assert len(list(imports.iterdir())) == 5
+
+
 def test_skills_path_is_file_does_not_crash(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

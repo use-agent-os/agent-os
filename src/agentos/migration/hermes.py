@@ -282,6 +282,40 @@ def _hermes_rebrand_text(text: str) -> tuple[str, bool]:
     return migrated, migrated != text
 
 
+def _find_skills(skills_dir: Path) -> tuple[dict[str, Path], list[Path]]:
+    """Every skill under *skills_dir* by import name, and the top folders without one.
+
+    Hermes files its skills in category folders (``devops/deploy-k8s/SKILL.md``),
+    while the AgentOS loader reads only the direct children of a skills folder,
+    so each skill is imported next to the others. Two of the same folder name
+    are told apart by their category. Hidden folders hold Hermes' own state
+    (``.hub`` with its quarantine, ``.archive``).
+    """
+    found: dict[str, Path] = {}
+    without_skill: list[Path] = []
+    taken: set[str] = set()
+    for top in sorted(skills_dir.iterdir()):
+        if not top.is_dir() or top.name.startswith("."):
+            continue
+        before = len(found)
+        for root, folders, files in os.walk(top):
+            folders[:] = sorted(name for name in folders if not name.startswith("."))
+            if "SKILL.md" not in files:
+                continue
+            folders.clear()
+            skill_dir = Path(root)
+            name = skill_dir.name
+            if name.casefold() in taken:
+                name = "-".join(skill_dir.relative_to(skills_dir).parts)
+            while name.casefold() in taken:
+                name += "-2"
+            taken.add(name.casefold())
+            found[name] = skill_dir
+        if len(found) == before:
+            without_skill.append(top)
+    return found, without_skill
+
+
 class HermesMigrator:
     def __init__(self, options: HermesMigrationOptions) -> None:
         self.options = options
@@ -404,15 +438,17 @@ class HermesMigrator:
             reason = "source missing" if not skills_dir.exists() else "source is not a directory"
             self._record("skills", skills_dir, destination_root, "skipped", reason)
             return
-        skill_subdirs = sorted(path for path in skills_dir.iterdir() if path.is_dir())
-        if not skill_subdirs:
+        planned, without_skill = _find_skills(skills_dir)
+        if not planned and not without_skill:
             # An empty skills/ directory used to produce no record at all,
             # leaving users unable to distinguish "checked but empty" from
             # "skipped/never checked".
             self._record("skills", skills_dir, destination_root, "skipped", "no skills to migrate")
             return
-        for skill_dir in skill_subdirs:
-            target = destination_root / skill_dir.name
+        for folder in without_skill:
+            self._record("skills", folder, None, "skipped", "no SKILL.md in this folder")
+        for name, skill_dir in planned.items():
+            target = destination_root / name
             compat = self._skill_compatibility_details(skill_dir)
             status = "migrated" if self.options.apply else "planned"
             reason = ""
