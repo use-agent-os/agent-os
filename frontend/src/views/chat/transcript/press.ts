@@ -21,8 +21,21 @@ class AnswerPress extends HTMLElement {
 }
 if (!customElements.get(TAG)) customElements.define(TAG, AnswerPress)
 
+/** When the press that is going on began. A click without one comes from assistive technology. */
+const beganAt = new WeakMap<Element, number>()
+
 /** *button* in its place, and a press on it counts only when it was meant. */
 export function asAnswer(button: HTMLButtonElement): HTMLElement {
+  const down = (e: PointerEvent | KeyboardEvent) => {
+    if ('key' in e && (e.repeat || (e.key !== 'Enter' && e.key !== ' '))) return
+    beganAt.set(button, e.timeStamp)
+  }
+  // Its click comes right after.
+  const up = () => setTimeout(() => beganAt.delete(button))
+  button.addEventListener('pointerdown', down)
+  button.addEventListener('keydown', down)
+  button.addEventListener('pointerup', up)
+  button.addEventListener('keyup', up)
   const row = document.createElement(TAG)
   row.append(button)
   return row
@@ -38,7 +51,8 @@ export function enable(button: HTMLButtonElement): void {
   enabledAt.set(button, performance.now())
 }
 
-/** Whether *button* could be pressed for as long as an answer has to stand. */
+/** Whether *button* could be pressed for as long as an answer has to stand when its press began. */
 export function stoodEnabled(button: Element): boolean {
-  return performance.now() - (enabledAt.get(button) ?? -Infinity) >= HOLD_MS
+  const began = beganAt.get(button) ?? performance.now()
+  return began - (enabledAt.get(button) ?? -Infinity) >= HOLD_MS
 }

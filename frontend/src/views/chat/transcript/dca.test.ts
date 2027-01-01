@@ -1366,6 +1366,41 @@ describe('control → RPC → payload swap', () => {
       expect(runs(call)).toBe(1)
     })
 
+    it.each([
+      ['with the mouse', fireEvent.pointerDown, fireEvent.pointerUp, {}],
+      ['with Space', fireEvent.keyDown, fireEvent.keyUp, { key: ' ' }],
+    ])('%s that begins right after a refusal and is held buys nothing', async (_, down, up, of) => {
+      const answer = deferred<unknown>()
+      const call = vi.fn(() => answer.promise)
+      const hand = pressClock()
+      const { host } = mountWith(active(), call)
+      await flush()
+      const user = userEvent.setup()
+      hand.pause()
+      const buy = button(host, 'run')
+      while (document.activeElement !== buy) await user.tab()
+      const press = (held: number) => {
+        down(buy, of)
+        hand.pass(held)
+        up(buy, of)
+        fireEvent.click(buy, { detail: 'key' in of ? 0 : 1 })
+      }
+      hand.pause()
+      press(50)
+      expect(runs(call)).toBe(1)
+      hand.pass(900)
+      answer.resolve(Promise.reject(new Error('no')))
+      await flush()
+      buy.focus()
+      hand.pass(20)
+      press(600)
+      expect(runs(call)).toBe(1)
+      hand.pause()
+      await new Promise((done) => setTimeout(done))
+      buy.click()
+      expect(runs(call)).toBe(2)
+    })
+
     it('does not hold up the buttons that buy nothing', async () => {
       const call = vi.fn(() => Promise.reject(new Error('no')))
       const hand = pressClock()
