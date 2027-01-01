@@ -136,50 +136,44 @@ export function usePresence<T>(
   idOf: (item: T) => string,
 ): { entries: Presence<T>[]; done: (id: string) => void } {
   const [first] = useState(() => new Set(items.map(idOf)))
-  const [state, setState] = useState<{
-    prev: readonly T[]
-    leaving: { item: T; index: number }[]
-  }>({ prev: items, leaving: [] })
+  const staying = () => items.map((item) => ({ item, leaving: false }))
+  const [state, setState] = useState(() => ({ items, rows: staying() }))
 
-  let leaving = state.leaving
-  if (state.prev !== items) {
+  let rows = state.rows
+  if (state.items !== items) {
     // Derived during render (not in an effect) so a removed item never
     // disappears for a frame before its exit starts.
     const ids = new Set(items.map(idOf))
-    const kept = leaving.filter((l) => !ids.has(idOf(l.item)))
-    const gone = reducedMotion()
-      ? []
-      : state.prev.map((item, index) => ({ item, index })).filter((l) => !ids.has(idOf(l.item)))
-    leaving = [...kept, ...gone]
-    setState({ prev: items, leaving })
+    rows = staying()
+    if (!reducedMotion())
+      state.rows.forEach(({ item }, i) => {
+        if (ids.has(idOf(item))) return
+        // Below the one it stood below, which may be leaving too.
+        const above = state.rows[i - 1]
+        const at = above ? rows.findIndex((row) => idOf(row.item) === idOf(above.item)) + 1 : 0
+        rows.splice(at, 0, { item, leaving: true })
+      })
+    setState({ items, rows })
   }
 
   const done = (id: string) =>
-    setState((s) => ({ ...s, leaving: s.leaving.filter((l) => idOf(l.item) !== id) }))
+    setState((s) => ({
+      ...s,
+      rows: s.rows.filter((row) => !row.leaving || idOf(row.item) !== id),
+    }))
 
   // A fallback in case the exit animation never reports its end (a hidden
   // tab, animations disabled by the browser).
-  const pending = leaving.length
+  const pending = rows.filter((row) => row.leaving).length
   useEffect(() => {
     if (pending === 0) return
     const timer = window.setTimeout(
-      () => setState((s) => ({ ...s, leaving: [] })),
+      () => setState((s) => ({ ...s, rows: s.rows.filter((row) => !row.leaving) })),
       LEAVE_FALLBACK_MS,
     )
     return () => window.clearTimeout(timer)
   }, [pending])
 
-  const entries: Presence<T>[] = items.map((item) => ({
-    item,
-    leaving: false,
-    late: !first.has(idOf(item)),
-  }))
-  for (const l of [...leaving].sort((a, b) => a.index - b.index)) {
-    entries.splice(Math.min(l.index, entries.length), 0, {
-      item: l.item,
-      leaving: true,
-      late: false,
-    })
-  }
+  const entries = rows.map((row) => ({ ...row, late: !row.leaving && !first.has(idOf(row.item)) }))
   return { entries, done }
 }
