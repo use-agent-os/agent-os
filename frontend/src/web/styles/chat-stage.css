@@ -725,10 +725,6 @@
       height: 44px;
     }
   }
-  /* The menus the chips open: items with a check on the chosen one. */
-  .chat-pick-item {
-    padding-inline-end: 32px;
-  }
 
   /* A labelled action pill (attach): no chevron. */
   .chat-tool-action {

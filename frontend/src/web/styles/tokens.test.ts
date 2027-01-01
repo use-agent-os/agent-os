@@ -325,7 +325,9 @@ describe('design tokens', () => {
     const quiet =
       value('--quiet-box') === value('--well') ? over('--well', page) : value('--quiet-box')
     const boxes = [quiet, ...value('--pane-bg').match(/#[0-9a-f]{6}/gi)!]
-    const wells = [page, ...boxes].map((ground) => over('--well', ground))
+    // At its strongest the wash at the top of a page.
+    const washed = over(/rgb\([^)]*\)/.exec(value('--canvas-atmosphere'))![0], page)
+    const wells = [page, washed, ...boxes].map((ground) => over('--well', ground))
     const out: string[] = []
     const check = (what: string, ink: string, ground: string, min: number) => {
       const ratio = contrast(value(ink), ground)
