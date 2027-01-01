@@ -11,6 +11,8 @@ import { Steady, useSteady } from '@/web/motion/Steady'
 import { AttachmentTray } from './parts'
 
 const moves: string[] = []
+/** How many of them were ended before their time. */
+let ended = 0
 const originals = new Map<string, PropertyDescriptor | undefined>()
 function stub(name: string, descriptor: PropertyDescriptor) {
   originals.set(name, Object.getOwnPropertyDescriptor(HTMLElement.prototype, name))
@@ -43,7 +45,7 @@ stub('animate', {
   value: vi.fn(function (this: HTMLElement, to: Record<string, unknown[]>) {
     const what = Object.entries(to).map(([name, [first]]) => `${name} from ${String(first)}`)
     moves.push(`${(this.textContent ?? '').slice(0, 1)} ${what.join()}`)
-    return { cancel() {}, finish() {}, commitStyles() {}, playState: 'running' }
+    return { cancel() {}, finish: () => void ended++, commitStyles() {}, playState: 'running' }
   }),
 })
 afterAll(() => {
@@ -101,6 +103,15 @@ it('glides nothing when there is more than one line', async () => {
   rerender(ui('bc'))
   expect(chips()).toEqual(['b', 'c'])
   expect(moves).toEqual([])
+})
+
+it('has arrived when a request comes while it is on its way', async () => {
+  const { rerender } = await start('ab')
+  ended = 0
+  rerender(ui('b'))
+  expect(ended).toBe(0)
+  rerender(ui('b', true))
+  expect(ended).toBe(1)
 })
 
 it('moves nothing under a request', async () => {

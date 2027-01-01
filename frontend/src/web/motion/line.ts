@@ -10,6 +10,10 @@ import { MotionContext } from './motion-state'
 export function useLine(line: RefObject<HTMLElement | null>, change: string) {
   const { loaded, reduced } = use(MotionContext)
   const last = useRef<Map<string, number> | null>(null)
+  const going = useRef<ReturnType<NonNullable<typeof loaded>['glide']>[]>([])
+  useLayoutEffect(() => {
+    if (reduced) going.current.forEach((one) => one.complete())
+  }, [reduced])
   // Before paint: what is new is measured, and starts from where it was seen.
   useLayoutEffect(() => {
     const items = [...line.current!.querySelectorAll<HTMLElement>('[data-id]')]
@@ -19,10 +23,11 @@ export function useLine(line: RefObject<HTMLElement | null>, change: string) {
       ? null
       : new Map(items.map((item) => [item.dataset.id!, item.getBoundingClientRect().left]))
     if (!was || wraps || !loaded || reduced) return
+    going.current = []
     for (const item of items) {
       const from = was.get(item.dataset.id!)
       const by = from === undefined ? 0 : from - last.current!.get(item.dataset.id!)!
-      if (Math.abs(by) >= 1) loaded.glide(item, by)
+      if (Math.abs(by) >= 1) going.current.push(loaded.glide(item, by))
     }
   }, [line, change, loaded, reduced])
 }

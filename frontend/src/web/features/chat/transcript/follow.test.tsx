@@ -466,7 +466,11 @@ describe('useFollowScroll', () => {
         s.grow(by)
         view.rerender(<Harness el={s.el} version={version} onApi={(a) => (api = a)} />)
       }
-      return { s, inner, open, close, arrives, api: () => api }
+      const pressSpace = (on: HTMLElement) =>
+        act(() => {
+          on.dispatchEvent(new KeyboardEvent('keydown', { key: ' ', bubbles: true }))
+        })
+      return { s, fold, inner, open, close, arrives, pressSpace, resize, api: () => api }
     }
 
     it('keeps its line where it was pressed, and offers Latest when the end is out of sight', async () => {
@@ -488,6 +492,78 @@ describe('useFollowScroll', () => {
       // The next words bring the view along again.
       arrives(1, 20)
       expect(s.top).toBe(s.bottom)
+    })
+
+    const high = (el: HTMLElement, height: number) =>
+      Object.defineProperty(el, 'offsetHeight', { configurable: true, value: height })
+
+    it('pauses at its line when it fits at first and grows by what it loads', async () => {
+      const { s, fold, open, close, api, arrives, resize } = await atTheEnd()
+      const before = s.top
+      high(fold, 20)
+      await open(20)
+      expect(api().following).toBe(true)
+      high(fold, 620)
+      act(() => {
+        s.grow(600)
+        resize.resized()
+      })
+      expect(s.top).toBe(before)
+      expect(api()).toMatchObject({ following: false, showLatest: true })
+      arrives(1, 100)
+      expect(s.top).toBe(before)
+      await close(620)
+      expect(api().following).toBe(true)
+      expect(s.top).toBe(s.bottom)
+    })
+
+    it('gives the end back when something else takes the room', async () => {
+      const { s, fold, open, api, resize } = await atTheEnd()
+      high(fold, 20)
+      await open(20)
+      // The panel beside the chat: all text is narrower, and so higher, the fold's too.
+      Object.defineProperty(s.el, 'clientWidth', { configurable: true, value: 500 })
+      high(fold, 40)
+      act(() => {
+        s.grow(117)
+        resize.resized()
+      })
+      expect(s.top).toBe(s.bottom)
+      expect(api()).toMatchObject({ following: true, showLatest: false })
+      // Nor is the fold taken for one that grew when other content does.
+      act(() => {
+        s.grow(200)
+        resize.resized()
+      })
+      expect(s.top).toBe(s.bottom)
+      expect(api().following).toBe(true)
+    })
+
+    it('holds the view only until new text: then the end is kept as before', async () => {
+      const { s, open, arrives, resize } = await atTheEnd()
+      await open(20)
+      arrives(1, 10)
+      await frame()
+      await frame()
+      act(() => {
+        s.grow(30)
+        resize.resized()
+      })
+      expect(s.top).toBe(s.bottom)
+    })
+
+    it('counts Space as reading on, but not where it presses a button', async () => {
+      for (const [tag, back] of [
+        ['div', false],
+        ['button', true],
+      ] as const) {
+        const { s, open, close, pressSpace, api } = await atTheEnd()
+        const on = s.el.appendChild(document.createElement(tag))
+        await open(600)
+        pressSpace(on)
+        await close(200)
+        expect(api().following).toBe(back)
+      }
     })
 
     it('takes the reader back to the end when that fold closes, also while text arrives', async () => {

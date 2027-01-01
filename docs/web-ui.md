@@ -142,7 +142,9 @@ non-root mounts such as `/console/` work without rebuilding. Root, `/api`, and
   of the Inbox or a notice above the page comes, opens, closes or goes, what is
   below it is in its new place at once. `motion/requests.test.ts` checks the
   styles for it. In a chat what waits for an answer says so (`useSteady`), and
-  until it is answered nothing in that chat moves: what was on its way arrives.
+  until it is answered no part, row or attachment in that chat moves: one that was
+  on its way arrives. Only a new message and new text still come in, by opacity and
+  `transform`, which move nothing beside them.
 - **Every RPC method the console calls is listed** in
   `frontend/src/lib/required-methods.ts` (the desktop's extra ones in
   `desktop/src/renderer/src/lib/required-methods.ts`). A vitest fails when a
@@ -1455,9 +1457,16 @@ scroll loads older messages on its own. Older history you loaded stays when a
 turn ends.
 
 A part you open by hand (**Worked for …**, a tool's details, **Thinking**) keeps
-the line you pressed where it is: if the end goes out of sight by it, following
-pauses and **Latest** is offered, and closing that part takes you back to the end
-unless you have scrolled since. What you opened stays open when the turn ends.
+the line you pressed where it is: if the end goes out of sight by it, also later by
+what the part loads, following pauses and **Latest** is offered, and closing that part
+takes you back to the end unless you have scrolled since.
+
+The line that gathers the work of a turn (**Working…**, then **Worked for …**) stays open
+when the turn ends, also when its history comes late. So do the details of a tool in it,
+unless the agent wrote something between its calls: then that text takes its place among
+them, and details opened after it are closed. A turn with fewer than two tools shows its
+work in the open while it runs; when it ends with an answer, that work goes into a
+**Worked for …** that is closed, and what you had opened is out of sight.
 
 A turn the gateway resumed after a restart shows the note "The gateway
 restarted during this reply; the agent picked it up again." above the reply,

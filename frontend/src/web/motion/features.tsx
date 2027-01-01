@@ -79,10 +79,10 @@ export function arrive(el: HTMLElement): void {
 }
 
 /** Takes something to where it is from `by` beside it (line.ts). */
-export function glide(el: HTMLElement, by: number): void {
-  void animate(el, { transform: [`translateX(${by}px)`, 'translateX(0px)'] }, GLIDE).then(() =>
-    el.style.removeProperty('transform'),
-  )
+export function glide(el: HTMLElement, by: number) {
+  const going = animate(el, { transform: [`translateX(${by}px)`, 'translateX(0px)'] }, GLIDE)
+  void going.then(() => el.style.removeProperty('transform'))
+  return going
 }
 
 /**

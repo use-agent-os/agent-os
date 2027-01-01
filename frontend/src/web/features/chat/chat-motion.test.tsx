@@ -3,9 +3,12 @@
 import { act, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { beforeEach, describe, expect, it } from 'vitest'
+import { useSetupProposals } from '@/lib/setup-proposals-store'
+import { useTradeApprovals } from '@/lib/trade-approvals'
 import { useApprovals } from '@/services/approval-monitor'
 import type { FakeRpc } from '@/test/fake-rpc'
 import { renderRoutes } from '@/test/render-web'
+import { makeProposal } from '@/test/setup-proposals'
 import {
   assistantRow,
   CHAT_PATH,
@@ -16,11 +19,16 @@ import {
   userRow,
 } from '@/test/web-chat'
 import { finishAll, letThingsMove, moves, withMotion } from '@/test/web-motion'
+import { order, tradeApproval } from '@/test/web-trading'
 import { webRouteChildren } from '@/web/app/routes'
 import { Shell } from '@/web/shell/Shell'
+import { handOver, openingTranscript } from './first-message'
+import { keysOf } from './transcript/TranscriptView'
 
 beforeEach(() => {
   resetChatState()
+  useTradeApprovals.setState({ items: [] })
+  useSetupProposals.getState().reset()
   letThingsMove()
 })
 
@@ -49,6 +57,13 @@ const ask = () =>
       .getState()
       .upsert({ id: 'ap', namespace: 'exec', toolName: 'bash', sessionKey: KEY, command: 'ls' }),
   )
+const call = (id: string) => [
+  { type: 'tool_use', tool_use_id: id, name: 'bash', input: {} },
+  { type: 'tool_result', tool_use_id: id, name: 'bash', result: 'ok', is_error: false },
+]
+/** A turn with two tools, as the history has it: they are in "Worked for". */
+const worked = (id: string, text: string, tools = [`${id}-1`, `${id}-2`]) =>
+  assistantRow(id, text, { tool_calls: [...tools.flatMap(call), { type: 'text', text }] })
 const queueBox = () => document.querySelector<HTMLElement>('.chat-queue')
 async function queued(rpc: FakeRpc, ...texts: string[]) {
   const view = await openChat(rpc)
@@ -119,6 +134,52 @@ describe('a message', () => {
 })
 
 describe('what one opened', () => {
+  // The queue goes on 50 ms after the end of a turn: history may well answer later than that.
+  it('stays open when the history of the turn comes after the next ones have started', async () => {
+    const rpc = chatRpc()
+    const { user } = await openChat(rpc)
+    await user.type(field(), 'Go on{Enter}')
+    for (const id of ['a', 'b']) {
+      emit(rpc, 'tool_use_start', { tool_use_id: id, tool_name: 'bash' })
+      emit(rpc, 'tool_result', { tool_use_id: id, tool_name: 'bash', result: 'ok' })
+    }
+    emit(rpc, 'text_delta', { text: 'Done' })
+    for (const text of ['And this', 'And that']) {
+      await user.type(field(), text)
+      await user.click(screen.getByRole('button', { name: 'Queue' }))
+    }
+    const summary = within(log()).getByRole('button', { name: /2 tools/ })
+    await user.click(summary)
+    const detail = within(log()).getAllByRole('button', { name: /bash/i })[0]!
+    await user.click(detail)
+    const turn = summary.closest('article')
+    const answers: ((rows: unknown[]) => void)[] = []
+    rpc.handle(
+      'chat.history',
+      () => new Promise((tell) => answers.push((messages) => tell({ messages, has_more: false }))),
+    )
+    for (const sends of [2, 3]) {
+      done(rpc)
+      await waitFor(() => expect(rpc.callsTo('chat.send')).toHaveLength(sends), { timeout: 3000 })
+    }
+    await waitFor(() => expect(answers.length).toBeGreaterThan(0))
+    const rows = [userRow('u1', 'Go on'), worked('a1', 'Done', ['a', 'b'])]
+    await act(async () => answers.forEach((tell) => tell([...rows, userRow('u2', 'And this')])))
+    await within(log()).findByText('And that')
+    expect(log().querySelector('article')).toBe(turn)
+    expect(summary).toBeInTheDocument()
+    expect(summary).toHaveAttribute('aria-expanded', 'true')
+    expect(detail).toBeInTheDocument()
+    expect(detail).toHaveAttribute('aria-expanded', 'true')
+  })
+
+  it('goes by a key that no other turn has', () => {
+    const turns = ['h:1', 'h:2', 'live', 'h:3'].map((id) => ({ id }) as never)
+    expect(keysOf(turns, { 'h:1': 'a', 'h:3': 'live' }, { 'h:1': 'b', 'h:2': 'a' })).toEqual([
+      ...['a', 'h:2', 'live', 'h:3'],
+    ])
+  })
+
   it('stays open when the turn ends', async () => {
     const rpc = chatRpc()
     const { user } = await openChat(rpc)
@@ -131,17 +192,8 @@ describe('what one opened', () => {
     const summary = () => within(log()).getByRole('button', { name: /2 tools/ })
     await user.click(summary())
     expect(moves().join()).toContain('height 0px>')
-    const tool = (id: string) => [
-      { type: 'tool_use', tool_use_id: id, name: 'bash', input: {} },
-      { type: 'tool_result', tool_use_id: id, name: 'bash', result: 'ok', is_error: false },
-    ]
     rpc.handle('chat.history', {
-      messages: [
-        userRow('u1', 'Go on'),
-        assistantRow('a1', 'Done', {
-          tool_calls: [...tool('a'), ...tool('b'), { type: 'text', text: 'Done' }],
-        }),
-      ],
+      messages: [userRow('u1', 'Go on'), worked('a1', 'Done', ['a', 'b'])],
       has_more: false,
     })
     done(rpc)
@@ -282,6 +334,14 @@ describe('the first message', () => {
     expect(within(log()).getAllByText('Plan it')).toHaveLength(1)
   })
 
+  it('is one the gateway has accepted, with the run it started', () => {
+    handOver({ sessionKey: KEY, text: 'Plan it', idempotencyKey: 'k', runId: 'run-1', at: 1 })
+    const [turn] = openingTranscript(KEY).turns
+    handOver(null)
+    expect(turn).toMatchObject({ runId: 'run-1', userMessage: { text: 'Plan it' } })
+    expect(turn!.userMessage!.delivery).toBeUndefined()
+  })
+
   it('is given once: a chat that is opened again shows what the gateway has', async () => {
     const rpc = chatRpc()
     const { router } = await begin(rpc)
@@ -310,6 +370,72 @@ describe('the side panel', () => {
 })
 
 describe('while a request waits', () => {
+  const settle = (rpc: FakeRpc, id: string, name: string, result: unknown) => {
+    emit(rpc, 'tool_use_start', { tool_use_id: id, tool_name: name })
+    emit(rpc, 'tool_result', { tool_use_id: id, tool_name: name, result: JSON.stringify(result) })
+  }
+  const proposal = (status: 'pending' | 'denied') =>
+    useSetupProposals
+      .getState()
+      .upsert(makeProposal({ id: 'sp', status, expiresAt: Date.now() + 1e6 }))
+  it.each<[string, (rpc: FakeRpc) => void | Promise<void>, () => unknown, () => unknown]>([
+    [
+      'an approval',
+      ask,
+      () => document.querySelector('.req-dock li'),
+      () => act(() => useApprovals.getState().clear()),
+    ],
+    [
+      'a trade',
+      () =>
+        useTradeApprovals.setState({
+          items: [tradeApproval('order', order({ sessionKey: KEY, status: 'awaiting_approval' }))],
+        }),
+      () => screen.queryByRole('region', { name: /trading request/ }),
+      () => act(() => useTradeApprovals.setState({ items: [] })),
+    ],
+    [
+      'a setup card',
+      (rpc) => {
+        proposal('pending')
+        settle(rpc, 's', 'propose_setup', { proposal_id: 'sp' })
+      },
+      () => document.querySelector('[data-setup-card]'),
+      () => act(() => proposal('denied')),
+    ],
+    [
+      'a question of the agent',
+      (rpc) =>
+        settle(rpc, 'q', 'ask_user', {
+          status: 'question_presented',
+          questions: [{ question: 'Which day?', options: [{ label: 'Mon' }, { label: 'Tue' }] }],
+        }),
+      () => screen.queryByRole('radio', { name: 'Tue' }),
+      async () => {
+        await userEvent.click(screen.getByRole('radio', { name: 'Tue' }))
+        await userEvent.click(screen.getByRole('button', { name: 'Send answer' }))
+      },
+    ],
+  ])('%s holds a part that is opened, until it is answered', async (_, comes, card, answered) => {
+    const rpc = chatRpc([userRow('u1', 'go'), worked('a1', 'Fine')])
+    const { user } = await openChat(rpc)
+    emit(rpc, 'text_delta', { text: 'On it' })
+    const summary = within(log()).getByRole('button', { name: /2 tools/ })
+    /** What moves when it is pressed. */
+    const press = async () => {
+      act(finishAll)
+      await user.click(summary)
+      return moves().join()
+    }
+    expect(await press()).toContain('height')
+    await act(async () => comes(rpc))
+    await waitFor(() => expect(card()).not.toBeNull(), { timeout: 3000 })
+    expect(await press()).toBe('')
+    expect(await press()).toBe('')
+    await answered()
+    expect(await press()).toContain('height')
+  })
+
   it('the queue, the menu of commands and the panel come and go at once', async () => {
     const { user } = await queued(chatRpc([userRow('u1', 'go')]), 'one', 'two')
     await user.click(screen.getByRole('button', { name: 'Show workspace panel' }))

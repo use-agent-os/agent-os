@@ -110,7 +110,11 @@ function readPlace(el: HTMLElement): { index: number; top: number } | null {
 }
 
 const UP_KEYS = new Set(['PageUp', 'Home', 'ArrowUp'])
-const DOWN_KEYS = new Set(['PageDown', 'End', 'ArrowDown'])
+const DOWN_KEYS = new Set(['PageDown', 'End', 'ArrowDown', ' '])
+const isControl = (target: EventTarget | null) =>
+  target instanceof Element && target.closest('button, input, textarea, select') !== null
+
+const sizeOf = (el: HTMLElement) => `${el.clientWidth}x${el.clientHeight}`
 
 function prefersReducedMotion(): boolean {
   try {
@@ -152,8 +156,16 @@ export function useFollowScroll(contentVersion: unknown): FollowScroll {
   // The fold that took the end out of sight: closing it takes the reader back there.
   const openedAt = useRef<HTMLElement | null>(null)
   // An opened fold left the end almost in place: following goes on, but the view waits for
-  // new content before it moves. The height the view had then.
-  const holds = useRef<number | null>(null)
+  // new content before it moves. The size the view had then.
+  const holds = useRef<string | null>(null)
+  // What was opened while following, with the height it had when the end was last in place:
+  // one that grows by itself (a thought that loads) can take the end out of sight later.
+  const opened = useRef(new Map<HTMLElement, number>())
+  // At least what it had: one that is still opening is not as high as it will be.
+  const remeasure = () =>
+    opened.current.forEach((height, fold) =>
+      opened.current.set(fold, Math.max(height, fold.offsetHeight)),
+    )
 
   // The turns a paused reader has in view, as last laid out.
   const anchors = useRef<Anchor[]>([])
@@ -184,6 +196,8 @@ export function useFollowScroll(contentVersion: unknown): FollowScroll {
   )
 
   const setFollow = useCallback((next: boolean) => {
+    // Back at the end: what was opened before that has the size it has.
+    if (next && !followingRef.current) opened.current.clear()
     followingRef.current = next
     setFollowing(next)
   }, [])
@@ -224,7 +238,9 @@ export function useFollowScroll(contentVersion: unknown): FollowScroll {
   const onKeyDown = useCallback(
     (e: KeyboardEvent) => {
       if (UP_KEYS.has(e.key) || (e.key === ' ' && e.shiftKey)) readerUp()
-      else if (DOWN_KEYS.has(e.key)) openedAt.current = null
+      // Space on a button presses it, and scrolls from everywhere else.
+      else if (DOWN_KEYS.has(e.key) && !(e.key === ' ' && isControl(e.target)))
+        openedAt.current = null
     },
     [readerUp],
   )
@@ -270,17 +286,33 @@ export function useFollowScroll(contentVersion: unknown): FollowScroll {
       resizeObserver.current?.disconnect()
       resizeObserver.current = null
       if (!el || typeof ResizeObserver === 'undefined') return
+      let width = el.clientWidth
       const observer = new ResizeObserver(() => {
-        const held = holds.current === el.clientHeight
-        if (followingRef.current && !held && distanceFromEnd(el) > AT_END_PX) scrollToEnd(false)
-        else measure()
+        const wrapped = el.clientWidth !== width
+        width = el.clientWidth
+        if (!followingRef.current || distanceFromEnd(el) <= AT_END_PX) return measure()
+        if (isNearEnd(el) && holds.current === sizeOf(el)) return measure()
+        // Something took the end out of sight. An opened fold: it is read from its line on,
+        // as when it opened. Anything else, the panel beside the chat: the end comes back.
+        const grown = [...opened.current].find(
+          ([fold, height]) => el.contains(fold) && fold.offsetHeight > height + AT_END_PX,
+        )
+        if (grown && !wrapped && !isNearEnd(el)) {
+          openedAt.current = grown[0]
+          setFollow(false)
+          measure()
+          return
+        }
+        holds.current = null
+        remeasure()
+        scrollToEnd(false)
       })
       const content = el.firstElementChild
       if (content) observer.observe(content)
       observer.observe(el)
       resizeObserver.current = observer
     },
-    [measure, scrollToEnd],
+    [measure, scrollToEnd, setFollow],
   )
 
   // Every handler is stable, so the list (and what gets detached) is too.
@@ -348,6 +380,8 @@ export function useFollowScroll(contentVersion: unknown): FollowScroll {
       return
     }
     holds.current = null
+    // What grew with the new content (work that goes on in an opened fold) is at the end now.
+    remeasure()
     scrollToEnd(false)
     let inner = 0
     const outer = requestAnimationFrame(() => {
@@ -373,6 +407,7 @@ export function useFollowScroll(contentVersion: unknown): FollowScroll {
   const resume = useCallback(() => {
     openedAt.current = null
     holds.current = null
+    opened.current.clear()
     setFollow(true)
     scrollToEnd(true)
   }, [scrollToEnd, setFollow])
@@ -395,8 +430,10 @@ export function useFollowScroll(contentVersion: unknown): FollowScroll {
       opens(fold: HTMLElement) {
         const el = elRef.current
         if (!el?.contains(fold) || !followingRef.current) return
-        if (isNearEnd(el)) holds.current = el.clientHeight
-        else {
+        if (isNearEnd(el)) {
+          holds.current = sizeOf(el)
+          opened.current.set(fold, fold.offsetHeight)
+        } else {
           openedAt.current = fold
           setFollow(false)
         }
@@ -407,6 +444,7 @@ export function useFollowScroll(contentVersion: unknown): FollowScroll {
         return !place.current || isLive(turn) || !turn?.contains(fold)
       },
       closed(fold: HTMLElement) {
+        opened.current.delete(fold)
         // Also with a fold around it: then it is out of sight too.
         if (openedAt.current && fold.contains(openedAt.current)) resume()
       },

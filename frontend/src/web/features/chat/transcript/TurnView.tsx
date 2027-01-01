@@ -166,14 +166,17 @@ function ItemView({
 
 type Group = { key: string; activity: boolean; items: Item[] }
 
-/** Consecutive reasoning and tool calls read as one activity block. */
+/**
+ * Consecutive reasoning and tool calls read as one activity block. It goes by its place:
+ * the history copy of a turn has other item ids, and what one opened in it stays open.
+ */
 function groupItems(items: Item[]): Group[] {
   const groups: Group[] = []
   for (const item of items) {
     const activity = item.kind === 'toolCall' || item.kind === 'thinkingRef'
     const last = groups.at(-1)
     if (activity && last?.activity) last.items.push(item)
-    else groups.push({ key: item.id, activity, items: [item] })
+    else groups.push({ key: activity ? `work:${groups.length}` : item.id, activity, items: [item] })
   }
   return groups
 }
@@ -207,7 +210,11 @@ function Items({
     group.activity ? (
       <div key={group.key} className="chat-activity">
         {group.items.map((item) => (
-          <Arrival key={item.id} live={live} className="chat-step">
+          <Arrival
+            key={item.kind === 'toolCall' ? item.toolUseId : item.id}
+            live={live}
+            className="chat-step"
+          >
             <ItemView item={item} live={live} answered={answered} />
           </Arrival>
         ))}

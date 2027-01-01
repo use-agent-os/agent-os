@@ -38,6 +38,21 @@ export function contentVersion(state: TranscriptState): string {
   ].join(':')
 }
 
+/** The React key of each turn: the id it ran with, and never one that is taken. */
+export function keysOf(
+  turns: readonly Turn[],
+  ...ids: readonly Readonly<Record<string, string>>[]
+): string[] {
+  const own = new Set(turns.map((turn) => turn.id))
+  const used = new Set<string>()
+  return turns.map((turn) => {
+    const free = (key: string | undefined) => key && !used.has(key) && !own.has(key)
+    const key = ids.map((by) => by[turn.id]).find(free) ?? turn.id
+    used.add(key)
+    return key
+  })
+}
+
 /** A local note (a slash command's output), not a turn of the conversation. */
 function isNoteTurn(turn: Turn): boolean {
   return !turn.userMessage && turn.items.every((item) => item.kind === 'note')
@@ -104,10 +119,7 @@ export function TranscriptView(props: TranscriptViewProps) {
 
   // The newest turn finishing on screen (live → done): its work folds away
   // instead of snapping shut, and what the reader had open in it stays open.
-  // Settling swaps the live turn for its history copy, with a new id: it keeps
-  // the key it ran with for good. Drawn anew it would be laid out at a guessed
-  // height, and the text move under a reader. A turn loaded from history is
-  // never marked.
+  // A turn loaded from history is never marked.
   const lastTurn = state.turns.at(-1)
   const lastLive = lastTurn?.status === 'live'
   const [wasLive, setWasLive] = useState(lastLive)
@@ -126,10 +138,16 @@ export function TranscriptView(props: TranscriptViewProps) {
   const [there, setThere] = useState<string | null>()
   if (!loading && there === undefined) setThere(lastTurn?.id ?? null)
 
-  const [keys, setKeys] = useState<Record<string, string>>({})
+  // History brings a finished turn back under another id, perhaps only after the next
+  // one has started. It keeps the key it ran with for good: drawn anew, what one opened
+  // in it would be closed, and it would be laid out at a guessed height while one reads.
+  // The reducer knows which turn it was by its message (`ranAs`); one that was started
+  // elsewhere has no message here, and is known only by being the last.
+  const [lastAs, setLastAs] = useState<Record<string, string>>({})
   const settledId = state.turns[settlingIndex]?.id
-  if (settledId && settleKey && keys[settledId] !== settleKey)
-    setKeys({ ...keys, [settledId]: settleKey })
+  if (settledId && settleKey && lastAs[settledId] !== settleKey)
+    setLastAs({ ...lastAs, [settledId]: settleKey })
+  const keys = keysOf(state.turns, state.ranAs, lastAs)
 
   const lastUserIndex = state.turns.reduce((acc, turn, i) => (turn.userMessage ? i : acc), -1)
 
@@ -172,7 +190,7 @@ export function TranscriptView(props: TranscriptViewProps) {
               ) : (
                 state.turns.map((turn, i) => (
                   <TurnView
-                    key={keys[turn.id] ?? turn.id}
+                    key={keys[i]}
                     turn={turn}
                     answered={i < lastUserIndex}
                     waitingApproval={waitingApproval}
