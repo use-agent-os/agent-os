@@ -17,6 +17,7 @@ import { cn } from '@/lib/utils'
 import { modelDisplayName } from '@/views/chat/transcript/routerFx'
 import { toolDisplayName, toolIconName } from '@/views/chat/transcript/tools'
 import { Button } from '@/web/components/ui/button'
+import { Fold } from '@/web/motion/Fold'
 import '@/web/styles/chat-thread.css'
 import { WorkingDots } from '../WorkingDots'
 import { AgentAvatar } from '../AgentAvatar'
@@ -263,8 +264,8 @@ function WorkedFor({
 }) {
   const [open, setOpen] = useState(false)
   // Mounted on first open, then kept so closing animates too. A turn that
-  // just settled mounts it closed, starting from open (chat-thread.css), so
-  // the work it was showing collapses into the summary line.
+  // just settled mounts it closed, starting from open, so the work it was
+  // showing collapses into the summary line.
   const [mounted, setMounted] = useState(settled)
   const duration = formatWorkDuration(durationMs)
   const label = live
@@ -308,13 +309,11 @@ function WorkedFor({
         <ChevronRight className="chat-chevron" aria-hidden />
       </button>
       {mounted ? (
-        <div className={cn('collapsible chat-collapse', settled && 'chat-settle')} data-open={open}>
-          <div>
-            <div className="chat-fold-body">
-              <Items items={work} live={live} answered={false} />
-            </div>
+        <Fold open={open}>
+          <div className="chat-fold-body">
+            <Items items={work} live={live} answered={false} />
           </div>
-        </div>
+        </Fold>
       ) : null}
     </div>
   )

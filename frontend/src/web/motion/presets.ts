@@ -60,6 +60,25 @@ export const box: Variants = {
   },
 }
 
+/** A part one opens and closes by hand, whatever its height. It stays in the page. */
+export const fold: Variants = {
+  open: {
+    height: 'auto',
+    opacity: 1,
+    visibility: 'visible',
+    transition: { height: opening, opacity: opening },
+    transitionEnd: settled,
+  },
+  shut: {
+    height: 0,
+    opacity: 0,
+    ...onTheWay,
+    transition: { height: closing, opacity: fading },
+    // Out of reach of the Tab key and of assistive technology.
+    transitionEnd: { visibility: 'hidden' },
+  },
+}
+
 /** Played on an element that is there already (`useEntrance`). */
 export const ENTRANCES = {
   /**

@@ -11,6 +11,7 @@ import '@/i18n/en/webPanel'
 import { gate, requireConnection } from '@/lib/disabled-reason'
 import { useApprovals } from '@/services/approval-monitor'
 import { useGatewayMethods } from '@/lib/gateway-methods'
+import { useTradeApprovals } from '@/lib/trade-approvals'
 import { invalidateWorkspace } from '@/lib/workspace-files-queries'
 import { resolveWorkspacePath, writtenFileCount } from '@/lib/workspace-paths'
 import { readPromptFromUrl } from '@/views/chat/logic'
@@ -93,6 +94,7 @@ function ChatWorkspace({ sessionKey }: { sessionKey: string }) {
   const phone = useMediaQuery(PHONE_QUERY)
   const pending = useApprovals((s) => s.pending)
   const waitingApproval = computeHasPendingForSession(pending, sessionKey)
+  const waitingTrade = useTradeApprovals((s) => s.items.some((o) => o.sessionKey === sessionKey))
   const running = isRunning(session.state)
   const openPanel = usePanels((s) => s.open)
   const panelBound = usePanels((s) => s.sessionKey === sessionKey)
@@ -295,6 +297,7 @@ function ChatWorkspace({ sessionKey }: { sessionKey: string }) {
                     <TradeDock sessionKey={sessionKey} />
                   </>
                 }
+                requested={waitingApproval || waitingTrade}
                 sessionKey={sessionKey}
                 running={running}
                 ready={!session.loading}

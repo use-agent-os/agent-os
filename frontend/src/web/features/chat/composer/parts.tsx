@@ -1,12 +1,13 @@
 // Pieces the hero composer (`/new`) and the docked composer share: the
 // attachment tray, the toolbar chip and the round send/stop button.
 import { ArrowUp, ChevronDown, FileText, Loader2, Square, X } from 'lucide-react'
-import type { ComponentProps, ReactNode } from 'react'
+import { useRef, type ComponentProps, type ReactNode } from 'react'
 import { t } from '@/i18n'
 import '@/i18n/en/webChat'
 import { cn } from '@/lib/utils'
 import type { PendingAttachment } from '@/views/chat/logic'
 import { SimpleTooltip } from '@/web/components/ui/tooltip'
+import { useLine } from '@/web/motion/line'
 import '@/web/styles/chat-stage.css'
 
 export function isUploading(att: PendingAttachment): boolean {
@@ -25,24 +26,29 @@ function extension(name: string): string {
   return dot > 0 && dot > name.length - 6 ? name.slice(dot + 1).toUpperCase() : ''
 }
 
-/** Staged files inside the composer card, above its text. */
-export function AttachmentTray({
-  attachments,
-  rejection,
-  onRemove,
-}: {
+interface TrayProps {
   attachments: PendingAttachment[]
   rejection?: string | null
+  steady?: boolean
   onRemove(localId: number): void
-}) {
-  if (!attachments.length && !rejection) return null
+}
+
+/** Staged files inside the composer card, above its text. `steady`: a request is above it. */
+export function AttachmentTray(props: TrayProps) {
+  return props.attachments.length || props.rejection ? <Chips {...props} /> : null
+}
+
+function Chips({ attachments, rejection, steady = false, onRemove }: TrayProps) {
+  const line = useRef<HTMLDivElement>(null)
+  useLine(line, attachments.map((att) => att.local_id).join(), steady)
   return (
-    <div className="chat-tray" aria-label={t('webChat.attach')}>
+    <div ref={line} className="chat-tray" aria-label={t('webChat.attach')}>
       {attachments.map((att) => {
         const meta = [extension(att.name), formatSize(att.size)].filter(Boolean).join(' · ')
         return (
           <span
             key={att.local_id}
+            data-id={att.local_id}
             data-attachment-state={att.kind}
             className="chat-chip anim-scale-in origin-bottom-left"
           >

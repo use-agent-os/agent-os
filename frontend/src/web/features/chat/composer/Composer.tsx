@@ -72,6 +72,8 @@ export interface ComposerProps {
   sessionKey: string
   /** What waits for an answer in this chat: the upper part of the panel. */
   requests?: ReactNode
+  /** There are some: nothing under them opens or closes slowly. */
+  requested?: boolean
   running: boolean
   /** The transcript has loaded, so `running` can be trusted. */
   ready?: boolean
@@ -538,6 +540,7 @@ export function Composer(props: ComposerProps) {
         <AttachmentTray
           attachments={attachments.attachments}
           rejection={attachments.rejection}
+          steady={props.requested}
           onRemove={attachments.remove}
         />
         <textarea

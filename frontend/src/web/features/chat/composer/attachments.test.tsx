@@ -1,0 +1,105 @@
+// The attachments of the composer: one that is removed is gone at once, and the others glide
+// along their line, but only where there is one. Under a request nothing moves at all.
+import { stubMatchMedia } from '@/test/web'
+import { render, screen } from '@testing-library/react'
+import { use } from 'react'
+import { afterAll, beforeEach, expect, it, vi } from 'vitest'
+import type { PendingAttachment } from '@/views/chat/logic'
+import { MotionContext } from '@/web/motion/motion-state'
+import { MotionProvider } from '@/web/motion/MotionProvider'
+import { AttachmentTray } from './parts'
+
+const moves: string[] = []
+const originals = new Map<string, PropertyDescriptor | undefined>()
+function stub(name: string, descriptor: PropertyDescriptor) {
+  originals.set(name, Object.getOwnPropertyDescriptor(HTMLElement.prototype, name))
+  Object.defineProperty(HTMLElement.prototype, name, { configurable: true, ...descriptor })
+}
+/** jsdom has no layout: two chips in a line, each 100 wide, a line 50 high. */
+const index = (el: Element) => [...(el.parentElement?.children ?? [])].indexOf(el)
+const chip = (el: Element) => el.classList.contains('chat-chip')
+stub('offsetLeft', {
+  get(this: HTMLElement) {
+    return chip(this) ? (index(this) % 2) * 100 : 0
+  },
+})
+stub('offsetTop', {
+  get(this: HTMLElement) {
+    return chip(this) ? Math.floor(index(this) / 2) * 50 : 0
+  },
+})
+stub('offsetHeight', {
+  get(this: HTMLElement) {
+    return Math.ceil(this.querySelectorAll('.chat-chip').length / 2) * 50
+  },
+})
+stub('getBoundingClientRect', {
+  value(this: HTMLElement) {
+    return new DOMRect(this.offsetLeft, this.offsetTop, 100, this.offsetHeight)
+  },
+})
+stub('animate', {
+  value: vi.fn(function (this: HTMLElement, to: Record<string, unknown[]>) {
+    const what = Object.entries(to).map(([name, [first]]) => `${name} from ${String(first)}`)
+    moves.push(`${(this.textContent ?? '').slice(0, 1)} ${what.join()}`)
+    return { cancel() {}, finish() {}, commitStyles() {}, playState: 'running' }
+  }),
+})
+afterAll(() => {
+  for (const [name, original] of originals) {
+    if (original) Object.defineProperty(HTMLElement.prototype, name, original)
+    else delete (HTMLElement.prototype as unknown as Record<string, unknown>)[name]
+  }
+})
+
+const file = (name: string, i: number): PendingAttachment =>
+  ({ local_id: i, name, size: 0, mime: 'text/plain', kind: 'text' }) as unknown as PendingAttachment
+const ALL = ['a', 'b', 'c'].map(file)
+const chips = () => [...document.querySelectorAll('.chat-chip')].map((el) => el.textContent)
+const Ready = () => (use(MotionContext).loaded ? <i data-testid="ready" /> : null)
+const ui = (keep: string, steady = false) => (
+  <MotionProvider>
+    <Ready />
+    <AttachmentTray
+      attachments={ALL.filter((att) => keep.includes(att.name))}
+      steady={steady}
+      onRemove={() => {}}
+    />
+  </MotionProvider>
+)
+
+beforeEach(() => {
+  moves.length = 0
+  // The setup of the tests asks for reduced motion.
+  stubMatchMedia(() => false)
+})
+
+async function start(keep: string, steady?: boolean) {
+  const view = render(ui(keep, steady))
+  await screen.findByTestId('ready')
+  moves.length = 0
+  return view
+}
+
+it('takes the removed one away at once and lets the other glide along the line', async () => {
+  const { rerender } = await start('ab')
+  rerender(ui('b'))
+  expect(chips()).toEqual(['b'])
+  expect(moves).toEqual(['b transform from translateX(100px)'])
+})
+
+it('glides nothing when there is more than one line', async () => {
+  const { rerender } = await start('abc')
+  rerender(ui('bc'))
+  expect(chips()).toEqual(['b', 'c'])
+  expect(moves).toEqual([])
+})
+
+it('moves nothing under a request', async () => {
+  const { rerender } = await start('ab', true)
+  rerender(ui('b', true))
+  expect(chips()).toEqual(['b'])
+  rerender(ui('', true))
+  expect(document.querySelector('.chat-tray')).toBeNull()
+  expect(moves).toEqual([])
+})

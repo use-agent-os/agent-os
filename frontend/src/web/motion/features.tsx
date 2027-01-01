@@ -31,6 +31,13 @@ export function play(el: HTMLElement, what: keyof typeof ENTRANCES): void {
   })
 }
 
+/** Takes something to where it is from `by` beside it (line.ts). */
+export function glide(el: HTMLElement, by: number): void {
+  void animate(el, { transform: [`translateX(${by}px)`, 'translateX(0px)'] }, GLIDE).then(() =>
+    el.style.removeProperty('transform'),
+  )
+}
+
 /**
  * The mark that glides (Mark.tsx). Drawn once and never again while its item is the
  * current one: the library measures what is drawn again, and the mark would glide after
