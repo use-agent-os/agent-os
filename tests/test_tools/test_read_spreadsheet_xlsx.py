@@ -686,3 +686,117 @@ async def test_read_spreadsheet_extreme_column_reference_does_not_overflow(
     assert "valid-cell" in out
     assert "extreme-col" not in out
 
+
+
+def _dated_workbook(cells: str, *, formats: dict[int, str], epoch_1904: bool = False) -> bytes:
+    """One row of *cells*. Style 0 is General, 1 to 9 the formats 14 to 22, 10 elapsed time
+    (46), and 11 on the custom *formats*."""
+    ns = "http://schemas.openxmlformats.org/spreadsheetml/2006/main"
+    rows = f'<sheetData><row r="1">{cells}</row></sheetData>'
+    plain = _build_xlsx_bytes({"S": f'<worksheet xmlns="{ns}">{rows}</worksheet>'})
+    custom = "".join(
+        f'<numFmt numFmtId="{i}" formatCode="{code}"/>' for i, code in formats.items()
+    )
+    ids = [0, *range(14, 23), 46, *formats]
+    xfs = "".join(f'<xf numFmtId="{i}"/>' for i in ids)
+    buf = io.BytesIO(plain)
+    with zipfile.ZipFile(buf, "a") as zf:
+        zf.writestr(
+            "xl/styles.xml",
+            f'<styleSheet xmlns="{ns}"><numFmts>{custom}</numFmts>'
+            f'<cellStyleXfs><xf numFmtId="14"/></cellStyleXfs><cellXfs>{xfs}</cellXfs>'
+            "</styleSheet>",
+        )
+    if not epoch_1904:
+        return buf.getvalue()
+    out = io.BytesIO()
+    with zipfile.ZipFile(buf) as src, zipfile.ZipFile(out, "w") as dst:
+        for name in src.namelist():
+            data = src.read(name)
+            if name == "xl/workbook.xml":
+                data = data.replace(b"<sheets>", b'<workbookPr date1904="1"/><sheets>')
+            dst.writestr(name, data)
+    return out.getvalue()
+
+
+def _first_row(tmp_path: Path, data: bytes) -> list[str]:
+    target = tmp_path / "dated.xlsx"
+    target.write_bytes(data)
+    return fs._read_xlsx_sheets(target)[0][1][1]
+
+
+def test_date_cells_read_as_dates(tmp_path: Path) -> None:
+    # Styles: 0 General, 1 date (14), 7 time (20), 9 date and time (22), 10 elapsed (46).
+    cells = (
+        '<c r="A1" s="1"><v>46037</v></c>'
+        '<c r="B1" s="9"><v>46037.5</v></c>'
+        '<c r="C1" s="7"><v>0.75</v></c>'
+        '<c r="D1" s="10"><v>1.5</v></c>'
+        '<c r="E1" s="1"><v>46037.25</v></c>'
+        '<c r="F1"><v>46037</v></c>'
+        '<c r="G1" s="9"><v>46037</v></c>'
+    )
+    assert _first_row(tmp_path, _dated_workbook(cells, formats={})) == [
+        "2026-01-15",
+        "2026-01-15 12:00:00",
+        "18:00:00",
+        "36:00:00",
+        "2026-01-15 06:00:00",  # the format hides the hour, the value has it
+        "46037",
+        "2026-01-15 00:00:00",
+    ]
+
+
+def test_date_cells_follow_the_1904_calendar(tmp_path: Path) -> None:
+    data = _dated_workbook('<c r="A1" s="1"><v>44575</v></c>', formats={}, epoch_1904=True)
+    assert _first_row(tmp_path, data) == ["2026-01-15"]
+
+
+@pytest.mark.parametrize(
+    ("code", "kind"),
+    [
+        ("yyyy-mm-dd", "date"),
+        ("[$-409]d-mmm-yy;@", "date"),
+        ("mmmm", "date"),
+        ("dd/mm/yyyy hh:mm", "datetime"),
+        ("h:mm AM/PM", "time"),
+        ("mm:ss.0", "time"),
+        ("[h]:mm:ss", "elapsed"),
+        ("General", None),
+        ("0.00E+00", None),
+        ("#,##0.00_);[Red]\\(#,##0.00\\)", None),
+        ('0 "days"', None),
+        ('[Yellow]0.0\\d', None),
+        ('0;"my debt"', None),
+        ("@", None),
+    ],
+)
+def test_which_formats_are_dates(code: str, kind: str | None) -> None:
+    assert fs._xlsx_date_kind(code) == kind
+
+
+@pytest.mark.parametrize(
+    ("raw", "text"),
+    [
+        ("1", "1900-01-01"),
+        ("59", "1900-02-28"),
+        ("60", "60"),  # Excel's 29 February 1900
+        ("61", "1900-03-01"),
+        ("0", "0"),
+        ("-3", "-3"),
+        ("1e300", "1e300"),
+        ("nan", "nan"),
+        ("99999999", "99999999"),
+    ],
+)
+def test_serials_at_the_edges(raw: str, text: str) -> None:
+    assert fs._xlsx_date_text(raw, "date", epoch_1904=False) == text
+
+
+def test_a_number_format_that_is_no_date_leaves_the_number(tmp_path: Path) -> None:
+    cells = (
+        '<c r="A1" s="11"><v>46037</v></c><c r="B1" s="12"><v>46037</v></c>'
+        '<c r="C1" s="12" t="str"><v>46037</v></c><c r="D1" s="99"><v>7</v></c>'
+    )
+    data = _dated_workbook(cells, formats={164: "#,##0.00", 165: "dd.mm.yyyy"})
+    assert _first_row(tmp_path, data) == ["46037", "2026-01-15", "46037", "7"]
