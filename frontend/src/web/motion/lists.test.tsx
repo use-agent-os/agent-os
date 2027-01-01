@@ -272,6 +272,9 @@ describe('what holds the answers of a request', () => {
     expect(shown()).toEqual(['alpha anim-leave', 'beta ', 'gamma anim-fade-in'])
     const leaving = document.querySelector<HTMLElement>(`${selector}.anim-leave`)!
     expect(leaving).toHaveAttribute('inert')
+    // As it was, with its answers: what is below goes up once, when it is gone.
+    expect(leaving.querySelector('.req-acts')).not.toBeNull()
+    expect(leaving.querySelector('[data-open="false"]')).toBeNull()
     fireEvent.animationEnd(leaving)
     expect(shown()).toEqual(['beta ', 'gamma anim-fade-in'])
   })

@@ -1261,9 +1261,10 @@ export function InboxPage() {
                     </p>
                   </header>
                   <div className="ib-list">
-                    {group.entries.map((entry) => {
+                    {group.entries.map((entry, i) => {
                       const { item, leaving, late } = entry
-                      const index = leaving ? -1 : shown++
+                      // One that leaves stays as open as it was: its place closes in one step.
+                      const index = leaving ? i : shown++
                       return (
                         // One wrapper per row: one that comes later fades in, and a
                         // resolved one fades where it stands before it is gone.
@@ -1279,7 +1280,7 @@ export function InboxPage() {
                             if (leaving && e.target === e.currentTarget) done(item.id)
                           }}
                         >
-                          <div>{renderItem(item, !leaving && isOpen(entry, index))}</div>
+                          <div>{renderItem(item, isOpen(entry, index))}</div>
                         </div>
                       )
                     })}

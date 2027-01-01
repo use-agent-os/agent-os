@@ -125,13 +125,9 @@ export function Rows({ quiet = null, children }: { quiet?: string | null; childr
   )
 }
 
-// The height of a `tr` is its cells': it fades, and then the gap closes in one step.
 const TAGS = { li: m.li, section: m.section, div: m.div, tr: m.tr } as const
 
-/**
- * One row of `Rows`, or a group of rows. On its way out nothing in it can be reached. What
- * gives it its height is inside it: a padding or a gap of its own would not close.
- */
+/** One row, or a group. On its way out it is out of reach; a padding of its own stays open. */
 export function Row({
   as = 'li',
   ...props
@@ -142,7 +138,7 @@ export function Row({
   const { loaded } = use(MotionContext)
   const from = useFrom('away')
   const own = useRef<HTMLLIElement>(null)
-  // In sight, or so near that a change can bring it there: in a long list few are.
+  // In sight, or so near that a change can bring it there.
   const [near, setNear] = useState<boolean>()
   // The order it last glided to. Until it takes the next one the library does not
   // measure it, and it is simply in its new place. So not in a change that is not shown.
