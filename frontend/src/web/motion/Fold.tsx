@@ -10,33 +10,80 @@ export const seen = (part: HTMLElement) => ({
 })
 export const NOTHING = { width: 0, height: 0, opacity: 0 }
 
+/** A scroll position is rounded to the pixels of the screen, which are not those of CSS. */
+const ROUNDING = 1
+
+interface Hold {
+  /** While the part moves. `by`: what it just loaded. False: the reader has scrolled. */
+  starts(by?: number): boolean
+  /** It stands. What it loads later can start it again. */
+  rests(): void
+  ends(): void
+}
+
 /**
  * While a part opens, its beginning stays where it was pressed, as far as the page can
  * scroll: one above it may close, and what it loads may come. The browser would keep
- * something else in place, perhaps what is below. Returns what ends it; a scroll by hand
- * does too.
+ * something else in place, perhaps what is below. It belongs to the press: the first
+ * scroll that is not its own ends it for good, however that came about, and from then on
+ * the browser keeps what one reads.
  */
-function holds(part: HTMLElement): () => void {
+function holds(part: HTMLElement): Hold {
   let page = part.parentElement
   while (page && !/auto|scroll/.test(getComputedStyle(page).overflowY)) page = page.parentElement
-  if (!page || typeof ResizeObserver === 'undefined') return () => {}
+  if (!page) return { starts: () => true, rests() {}, ends() {} }
   const scroller = page
-  const at = part.getBoundingClientRect().top
-  scroller.style.overflowAnchor = 'none'
-  // It gets higher in each frame, and this is told before that frame is painted.
-  const watch = new ResizeObserver(() => {
+  let over = false
+  let moves = false
+  let at = part.getBoundingClientRect().top
+  // Where it has the page: anything else was scrolled by someone.
+  let mine = scroller.scrollTop
+  const scrolled = () => {
+    const now = scroller.scrollTop
+    // At its end a page that gets shorter goes back by itself.
+    const shorter = now < mine && now >= scroller.scrollHeight - scroller.clientHeight - ROUNDING
+    return Math.abs(now - mine) > ROUNDING && !shorter
+  }
+  const keep = () => {
+    if (scrolled()) return hold.ends()
     const off = part.getBoundingClientRect().top - at
     if (Math.abs(off) >= 0.5) scroller.scrollTop += off
-  })
-  watch.observe(part)
-  const byHand = ['wheel', 'touchmove', 'keydown', 'pointerdown']
-  const end = () => {
-    watch.disconnect()
-    scroller.style.removeProperty('overflow-anchor')
-    byHand.forEach((what) => scroller.removeEventListener(what, end))
+    mine = scroller.scrollTop
   }
-  byHand.forEach((what) => scroller.addEventListener(what, end, { passive: true }))
-  return end
+  const look = () => {
+    if (scrolled()) hold.ends()
+  }
+  // It gets higher in each frame, and this is told before that frame is painted.
+  const watch = typeof ResizeObserver === 'undefined' ? null : new ResizeObserver(keep)
+  scroller.addEventListener('scroll', look)
+  const hold: Hold = {
+    starts(by = 0) {
+      if (over) return false
+      // For what came the browser may have kept what is below it, already.
+      if (by && Math.abs(scroller.scrollTop - mine - by) <= ROUNDING) scroller.scrollTop = mine
+      else if (scrolled()) hold.ends()
+      if (over) return false
+      at = part.getBoundingClientRect().top
+      mine = scroller.scrollTop
+      moves = true
+      scroller.style.overflowAnchor = 'none'
+      watch?.observe(part)
+      return true
+    },
+    rests() {
+      // Only what it set itself: another part of the page may be opening.
+      if (moves) scroller.style.removeProperty('overflow-anchor')
+      moves = false
+      watch?.disconnect()
+      mine = scroller.scrollTop
+    },
+    ends() {
+      hold.rests()
+      over = true
+      scroller.removeEventListener('scroll', look)
+    },
+  }
+  return hold
 }
 
 /**
@@ -46,7 +93,8 @@ function holds(part: HTMLElement): () => void {
  *
  * `was`: how it stood before it was first drawn, when that is not what `open` says.
  * `gone`: it is closed now. `grows`: when its one child gets higher or lower by itself, by
- * what it loads, the fold goes there from where it is, and its beginning stays in place.
+ * what it loads, the fold goes there from where it is, and its beginning stays in place:
+ * until the reader scrolls. Then it has its new height at once.
  */
 export function Fold({
   open,
@@ -70,8 +118,8 @@ export function Fold({
   const el = useRef<HTMLDivElement>(null)
   const stands = useRef(was)
   const going = useRef<ReturnType<NonNullable<typeof loaded>['fold']> | null>(null)
-  const held = useRef<(() => void) | null>(null)
-  useEffect(() => () => held.current?.(), [])
+  const held = useRef<Hold | null>(null)
+  useEffect(() => () => held.current?.ends(), [])
   const end = useRef(gone)
   useLayoutEffect(() => {
     end.current = gone
@@ -92,7 +140,8 @@ export function Fold({
     shown.current = true
     going.current?.cancel()
     going.current = null
-    held.current?.()
+    held.current?.ends()
+    held.current = null
     part.hidden = false
     part.inert = !open
     // Now it has its whole size, which says whether the end stays in sight.
@@ -100,7 +149,7 @@ export function Fold({
     const moves = loaded && !reduced && (open || reader?.closes(part) !== false)
     const arrived = () => {
       going.current = null
-      held.current?.()
+      held.current?.rests()
       part.hidden = !open
       if (open) return
       reader?.closed(part)
@@ -108,7 +157,9 @@ export function Fold({
     }
     if (!moves) return arrived()
     going.current = loaded.fold(part, axis, from, open, arrived)
-    if (open && grows) held.current = holds(part)
+    if (!open || !grows) return
+    held.current = holds(part)
+    held.current.starts()
   }, [open, drawn, axis, grows, loaded, reduced, reader])
 
   useLayoutEffect(() => {
@@ -129,12 +180,12 @@ export function Fold({
       // On its way already, it goes on from where it is. Else it had the old height.
       const from = { ...seen(part!), ...(going.current ? {} : { height }) }
       going.current?.cancel()
-      held.current?.()
+      going.current = null
+      if (!held.current?.starts(was.height - height)) return
       going.current = loaded.fold(part!, 'y', from, true, () => {
         going.current = null
-        held.current?.()
+        held.current?.rests()
       })
-      held.current = holds(part!)
     })
     watch.observe(inner)
     return () => watch.disconnect()
