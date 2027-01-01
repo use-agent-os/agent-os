@@ -198,6 +198,20 @@ describe('AttentionPanel (desktop)', () => {
     )
   })
 
+  it('does not send an answer on the Enter that accepts an input method word', async () => {
+    renderPanel()
+    fireEvent.click(screen.getByRole('button', { name: /Needs you/ }))
+    const box = screen.getByRole('textbox', { name: 'Or type a reply' })
+    fireEvent.change(box, { target: { value: 'はい' } })
+    fireEvent.keyDown(box, { key: 'Enter', isComposing: true })
+    fireEvent.keyDown(box, { key: 'Enter', keyCode: 229 })
+    expect(rpc.call).not.toHaveBeenCalledWith('chat.send', expect.anything())
+    fireEvent.keyDown(box, { key: 'Enter' })
+    await waitFor(() =>
+      expect(rpc.call).toHaveBeenCalledWith('chat.send', { message: 'はい', sessionKey: 's3' }),
+    )
+  })
+
   it('sends the session permission mode under its public name', async () => {
     // The stored token `bypass` is the Auto mode; the token never goes out.
     useApprovals.setState({ elevatedMode: 'bypass' })

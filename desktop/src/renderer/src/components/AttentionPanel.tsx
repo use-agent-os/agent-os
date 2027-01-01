@@ -580,6 +580,8 @@ function QuestionRow({
           disabled={answer.disabled || sending}
           onChange={(e) => setText(e.target.value)}
           onKeyDown={(e) => {
+            // Enter that accepts an input method's word is not the answer yet.
+            if (e.nativeEvent.isComposing || e.keyCode === 229) return
             if (e.key === 'Enter') {
               e.preventDefault()
               void send()

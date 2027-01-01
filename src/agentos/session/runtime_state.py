@@ -100,6 +100,8 @@ def evict_session_runtime_state(session_key: str, *, deleted: bool = True) -> No
     run again, so state kept for its lifetime (its stream position and replay
     buffer) stays until it is deleted.
     """
+    if deleted:
+        start_usage_over(session_key)
     try:
         from agentos.util.bounded_registry import drop_session_state
 
@@ -144,6 +146,21 @@ def evict_session_runtime_state(session_key: str, *, deleted: bool = True) -> No
             get_agent_surface().revoke_session_tokens(session_key)
         except Exception:
             log.debug("session.runtime_state.agent_tokens_revoke_failed", session_key=session_key)
+
+
+def start_usage_over(session_key: str) -> None:
+    """Count *session_key*'s live usage from zero: it was reset or deleted.
+
+    The session row is zeroed with it; ``usage.status`` would otherwise fill
+    the empty row with the old conversation's totals. Never raises.
+    """
+    try:
+        from agentos.engine import usage
+
+        if usage._global_usage_tracker is not None:
+            usage._global_usage_tracker.start_session_over(session_key)
+    except Exception:
+        log.debug("session.runtime_state.usage_start_over_failed", session_key=session_key)
 
 
 def end_chat_unlocks(session_key: str) -> None:

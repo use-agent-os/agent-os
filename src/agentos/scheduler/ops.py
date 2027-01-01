@@ -210,6 +210,27 @@ def _normalize_delivery_for_target(
     return delivery
 
 
+def _restart_stopped_job(job: CronJob, now: datetime, *, rescheduled: bool) -> None:
+    """Put a job that errors stopped back on its schedule.
+
+    Stopping cleared ``next_run_at`` and set a status the timer skips, so the
+    ``enabled`` flag alone would leave the job off.
+    """
+    if not rescheduled:
+        if job.schedule_kind == ScheduleKind.AT:
+            at_dt = parse_iso_at(job.cron_expr)
+            if at_dt < now - timedelta(seconds=5):
+                raise ValueError(
+                    f"AT schedule is in the past ({job.cron_expr}); give the one-shot "
+                    "job a new time to turn it back on."
+                )
+            job.next_run_at = at_dt
+        else:
+            job.next_run_at = _next_run(job, now)
+    job.status = JobStatus.PENDING
+    job.backoff_until = None
+
+
 class SchedulerOps:
     """CRUD + validation layer over the JobStore."""
 
@@ -424,6 +445,7 @@ class SchedulerOps:
                 "pass schedule_kind + schedule_value instead"
             )
 
+        turned_on = bool(patch.get("enabled"))
         for field in ("name", "timeout_seconds", "enabled", "origin_session_key"):
             if field in patch:
                 if field == "timeout_seconds":
@@ -433,6 +455,12 @@ class SchedulerOps:
                             f"timeout_seconds must be 1..{_MAX_JOB_TIMEOUT_SECONDS}, got {value!r}"
                         )
                 setattr(job, field, patch.pop(field))
+        if (
+            job.enabled
+            and job.status in (JobStatus.DISABLED, JobStatus.FAILED)
+            and (turned_on or structured_kind is not None)
+        ):
+            _restart_stopped_job(job, now, rescheduled=structured_kind is not None)
         # Validated after normalize_contract below: a patch that converts the
         # job's kind also moves its handler_key, and the elevation rule is
         # handler-specific. Checking it here would judge the new policy against

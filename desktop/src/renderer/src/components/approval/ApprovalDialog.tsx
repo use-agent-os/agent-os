@@ -291,6 +291,8 @@ export function ApprovalDialog() {
           placeholder={t('approval.reason.placeholder')}
           onChange={(e) => setReason(e.target.value)}
           onKeyDown={(e) => {
+            // Enter that accepts an input method's word is not the answer yet.
+            if (e.nativeEvent.isComposing || e.keyCode === 229) return
             if (e.key === 'Enter') void resolve('deny')
           }}
         />
