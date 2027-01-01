@@ -1553,6 +1553,38 @@ async def test_delete_session_removes_compacted_transcript_archive(manager):
 
 
 @pytest.mark.asyncio
+async def test_delete_session_removes_what_a_reset_left(manager, tmp_path, monkeypatch):
+    monkeypatch.setattr("agentos.session.manager._archive_dir", lambda: tmp_path)
+    key, other = "agent:main:main", "agent:main:other"
+    await manager.create(other)
+    await manager.append_message(other, "user", "the pineapple of another chat")
+    await manager.create(key)
+    for text in ("the first pineapple", "a reply", "the second pineapple"):
+        await manager.append_message(key, "user", text, token_count=5)
+    await manager.persist_compaction_result(
+        key, "a pineapple summary", [{"role": "user", "content": "the second pineapple"}]
+    )
+    await manager.rotate_session_id_archive_only(key)
+    # Until the chat is deleted, what was said before the reset stays searchable.
+    assert await manager.storage.search_transcript("pineapple", session_id=key)
+
+    await manager.delete(key)
+
+    found = await manager.storage.search_transcript("pineapple")
+    assert [hit["session_key"] for hit in found] == [other]
+    for table in (
+        "transcript_entries",
+        "compacted_transcript_entries",
+        "session_summaries",
+        "session_context_states",
+    ):
+        async with manager.storage.conn.execute(
+            f"SELECT COUNT(*) FROM {table} WHERE session_key = ?", (key,)
+        ) as cur:
+            assert (await cur.fetchone())[0] == 0, table
+
+
+@pytest.mark.asyncio
 async def test_persist_compaction_result_without_summary_does_not_rewrite_transcript(manager):
     node = await manager.create("agent:main:main")
     for index in range(5):
