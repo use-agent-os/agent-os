@@ -256,6 +256,11 @@ export interface TranscriptState {
    * message, for turns history holds without an error row.
    */
   failures: Record<string, string>
+  /**
+   * The id a turn had while it ran in this view, by the id of its history copy: the two
+   * are one turn on the screen, whenever history answers.
+   */
+  ranAs: Record<string, string>
   /** Messages queued on the gateway that the transcript does not list yet. */
   pendingInputs: PendingInput[]
   /**

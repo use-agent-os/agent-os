@@ -105,9 +105,7 @@ describe('Home never says "all clear" when it cannot know', () => {
     act(() => useConnection.getState().setState('disconnected'))
     // At once, before the two-second grace of the displayed state is over.
     expect(screen.queryByText(ALL_CLEAR)).toBeNull()
-    expect(
-      await within(await needs()).findByText('Can’t tell what needs you', {}, { timeout: 4000 }),
-    ).toBeInTheDocument()
+    expect(await within(await needs()).findByText('Can’t tell what needs you')).toBeInTheDocument()
     expect(screen.queryByText(ALL_CLEAR)).toBeNull()
   })
 
@@ -414,15 +412,13 @@ describe('Home rows say only what is safe and true', () => {
       useConnection.getState().setState('disconnected')
     })
     const region = await needs()
-    expect(
-      await within(region).findByText(/what was waiting before that/, {}, { timeout: 4000 }),
-    ).toBeInTheDocument()
+    expect(await within(region).findByText(/what was waiting before that/)).toBeInTheDocument()
     expect(linkTo(region, /step 1/)).toBeInTheDocument()
     expect(within(region).getAllByRole('listitem')).toHaveLength(1)
     expect(within(region).queryByText(/cannot reach|unreachable/i)).toBeNull()
     // Nor does a finding of the old report keep its alarm colour.
     expect(dot()).not.toHaveClass('text-danger')
-  }, 10_000)
+  })
 
   it('a version mismatch is not called offline, nor sent to the gateway settings', async () => {
     renderShell('/home', homeRpc())
@@ -444,15 +440,11 @@ describe('Home rows say only what is safe and true', () => {
     })
     const region = await needs()
     expect(
-      await within(region).findByText(
-        'This page is not connected to the gateway.',
-        {},
-        { timeout: 4000 },
-      ),
+      await within(region).findByText('This page is not connected to the gateway.'),
     ).toBeInTheDocument()
     expect(within(region).queryByText(/offline/i)).toBeNull()
     expect(within(region).queryByRole('link')).toBeNull()
-  }, 10_000)
+  })
 
   it('Readiness names a finding that was cut from the rows', async () => {
     const report = {

@@ -55,6 +55,7 @@ import { sendOnce } from '@/web/features/chat/send'
 import { SubagentAvatar } from '@/web/features/chat/panels/session/SubagentAvatar'
 import { sessionKeyToPath } from '@/web/shell/session-url'
 import { answerRow } from '@/lib/answer-press'
+import { useSteady } from '@/web/motion/Steady'
 import '@/web/styles/setup-proposal.css'
 import { UnlockApprovalsButton, useUnlock } from './unlock'
 
@@ -725,6 +726,7 @@ export function SetupProposalCard({
   const sessionKey = proposal.requester.sessionKey
   const urgent = view.state === 'pending' && view.remainingMs < URGENT_MS
   const status = statusLabel(view.state)
+  useSteady(view.state === 'pending')
 
   return (
     <article

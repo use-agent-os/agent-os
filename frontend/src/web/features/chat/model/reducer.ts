@@ -66,6 +66,7 @@ export function initialTranscript(): TranscriptState {
     seq: 0,
     streamFloor: 0,
     failures: {},
+    ranAs: {},
     pendingInputs: [],
     endedRuns: [],
   }
@@ -937,13 +938,15 @@ function isNoteTurn(turn: Turn): boolean {
  * Drop live turns history now holds; keep a still-running one (history hides
  * a turn in progress) and let it supersede history's copy of its user row.
  * A turn that failed live while history kept no error row for it leaves its
- * reason behind in `failures`, keyed by its user row.
+ * reason behind in `failures`, keyed by its user row. `ranAs`: the id a dropped
+ * turn had, by that of its history copy.
  */
 function reconcile(
   liveTurns: Turn[],
   rows: readonly HistoryRow[],
   failures: Record<string, string>,
-): { liveTurns: Turn[]; failures: Record<string, string> } {
+  ranAs: Record<string, string>,
+): Pick<TranscriptState, 'liveTurns' | 'failures' | 'ranAs'> {
   const used = new Set<number>()
   // Reserve every exact key match first, so an earlier turn's text
   // fallback cannot consume a row another live turn owns by key.
@@ -959,6 +962,7 @@ function reconcile(
   }
   const kept: Turn[] = []
   let nextFailures = failures
+  let nextRanAs = ranAs
   for (const turn of liveTurns) {
     if (!turn.userMessage) {
       if (turn.status === 'live' || isNoteTurn(turn)) kept.push(turn)
@@ -988,6 +992,8 @@ function reconcile(
       kept.push({ ...turn, historyRowId: rowIdOf(rows[match]!) || undefined })
       continue
     }
+    const copy = rowIdOf(rows[match]!)
+    if (copy) nextRanAs = { ...nextRanAs, [`h:${copy}`]: turn.id }
     if (turn.status === 'failed' && turn.failure) {
       const nextUser = after.findIndex((r) => r.role === 'user')
       const own = nextUser < 0 ? after : after.slice(0, nextUser)
@@ -997,7 +1003,7 @@ function reconcile(
       }
     }
   }
-  return { liveTurns: kept, failures: nextFailures }
+  return { liveTurns: kept, failures: nextFailures, ranAs: nextRanAs }
 }
 
 /**
@@ -1273,6 +1279,7 @@ function applyHistory(
   const next: TranscriptState = { ...state }
   let liveTurns = state.liveTurns
   let failures = state.failures
+  let ranAs = state.ranAs
   let activeGroups = state.activeGroups
   let pendingInputs = state.pendingInputs
   let streamFloor = state.streamFloor
@@ -1283,9 +1290,10 @@ function applyHistory(
     activeGroups = []
   }
   if (mode !== 'older') {
-    const reconciled = reconcile(liveTurns, rows, failures)
+    const reconciled = reconcile(liveTurns, rows, failures, ranAs)
     liveTurns = reconciled.liveTurns
     failures = reconciled.failures
+    ranAs = reconciled.ranAs
   }
   // Opened mid-run, or the view missed frames: show the run as reported.
   if (runState && page.in_flight_run) {
@@ -1306,6 +1314,7 @@ function applyHistory(
     newestCursor,
     liveTurns,
     failures,
+    ranAs,
     activeGroups,
     pendingInputs,
     streamFloor,

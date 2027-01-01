@@ -46,6 +46,12 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
   room, and when one moves up the others make room before it fades in. A page and a
   conversation fade in, and so do the pages that **Sessions** and **More** open on a phone.
   A request, and what holds it, only fades: its answers never move by an animation.
+  In a chat your message rises from the field, what the agent sends gets clearer in its
+  place, and **Worked for**, a tool's details and **Thinking** open and close with the line
+  you pressed staying where it is. The queue, the side panel with its rows, the commands and
+  **Stop** come and go softly too, and while a request waits in the chat all of these do so
+  at once.
+  The first message of a new session is in the chat from its first moment.
   Dialogs and menus open without a bounce. With the system's "reduce motion" everything
   is there at once. The macOS app does not change.
 - **Web console: the other lists show what goes and what comes, too.** Scheduled jobs, the

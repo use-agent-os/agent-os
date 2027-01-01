@@ -1389,9 +1389,7 @@ describe('while changes are held', () => {
     const work = new FakeChanges(change())
     await open(work)
     act(() => useConnection.getState().setState('disconnected'))
-    await waitFor(() => expect(area('decide')).toHaveTextContent('until the connection is back'), {
-      timeout: 4_000,
-    })
+    await waitFor(() => expect(area('decide')).toHaveTextContent('until the connection is back'))
     for (const name of [APPROVE, 'Ask for changes', 'Discard']) {
       expect(button(name)).toHaveAttribute('aria-disabled', 'true')
     }
@@ -1405,9 +1403,7 @@ describe('while changes are held', () => {
     const dialog = await press('Discard')
     expect(dialog).toHaveTextContent('Nothing of it is public.')
     act(() => useConnection.getState().setState('disconnected'))
-    await waitFor(() => expect(dialog).toHaveTextContent('until the connection is back'), {
-      timeout: 4_000,
-    })
+    await waitFor(() => expect(dialog).toHaveTextContent('until the connection is back'))
     expect(dialog).not.toHaveTextContent('Nothing of it is public.')
     expect(within(dialog).queryByRole('button', { name: 'Discard change' })).toBeNull()
   })
