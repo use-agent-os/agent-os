@@ -9,7 +9,7 @@ import { permissionSourceHint } from '@/services/approval-monitor'
 import { CHAT_HISTORY_PAGE_SIZE } from '@/views/chat/transcript/history'
 import { createSeqGate, DEFAULT_STREAM_IDLE_TIMEOUT_MS } from '@/views/chat/transcript/stream'
 import { SESSIONS_QUERY_KEY } from '@/web/shell/session-data'
-import { initialTranscript, isRunning, reduce, TASK_TERMINALS } from './model/reducer'
+import { isRunning, reduce, TASK_TERMINALS } from './model/reducer'
 import type {
   HistoryMode,
   HistoryPage,
@@ -19,6 +19,7 @@ import type {
   Turn,
 } from './model/types'
 import { sessionUsageQueryKey } from './composer/capabilities'
+import { handOver, hasFirst, openingTranscript } from './first-message'
 import { sendOnce } from './send'
 
 // The chat subscription (overhaul-control-ui D7, task 6.5): chat.history
@@ -107,13 +108,13 @@ function errorMessage(error: unknown): string {
 export function useChatSession(sessionKey: string | null): ChatSession {
   const rpc = useRpc()
   const queryClient = useQueryClient()
-  const [state, dispatchNow] = useReducer(reduce, undefined, initialTranscript)
+  const [state, dispatchNow] = useReducer(reduce, sessionKey, openingTranscript)
   const [status, setStatus] = useReducer(
     (
       _: { loading: boolean; error: string | null },
       next: { loading: boolean; error: string | null },
     ) => next,
-    { loading: Boolean(sessionKey), error: null },
+    { loading: Boolean(sessionKey) && !hasFirst(sessionKey), error: null },
   )
   const gate = useRef(createSeqGate())
   const keyRef = useRef(sessionKey)
@@ -191,13 +192,16 @@ export function useChatSession(sessionKey: string | null): ChatSession {
   // Open / switch / close a session.
   useEffect(() => {
     keyRef.current = sessionKey
-    dispatch({ type: 'reset' })
+    // What New session handed over is in the transcript already.
+    const handed = hasFirst(sessionKey)
+    handOver(null)
+    if (!handed) dispatch({ type: 'reset' })
     if (!sessionKey) {
       setStatus({ loading: false, error: null })
       return
     }
-    setStatus({ loading: true, error: null })
     const key = sessionKey
+    setStatus({ loading: !handed, error: null })
     let active = true
 
     const resetStream = () => {

@@ -2,6 +2,7 @@ import { lazy, Suspense, useMemo } from 'react'
 import { tPlural } from '@/i18n'
 import '@/i18n/en/webChat'
 import { tradeApprovalKey, useTradeApprovals } from '@/lib/trade-approvals'
+import { useSteady } from '@/web/motion/Steady'
 
 // Most chats never trade: the card and the trading styles load with the first one that waits.
 const TradeApprovalCard = lazy(async () => ({
@@ -19,6 +20,7 @@ export function TradeDock({ sessionKey }: { sessionKey: string }) {
     () => waiting.filter((o) => o.sessionKey === sessionKey),
     [waiting, sessionKey],
   )
+  useSteady(approvals.length > 0)
   if (approvals.length === 0) return null
   const title = tPlural('webChat.tradeDockTitle', approvals.length)
   return (

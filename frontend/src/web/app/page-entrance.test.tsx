@@ -59,7 +59,7 @@ it('plays once for each page, and not on the main area between two chats', async
   }
   for (const path of ['/inbox', '/sessions', '/home', '/chat/main/webchat/a']) {
     await go(path)
-    await waitFor(() => expect(played, path).toContain('main-content'), { timeout: 5000 })
+    await waitFor(() => expect(played, path).toContain('main-content'))
     expect(played.filter((id) => id === 'main-content')).toHaveLength(1)
   }
   // A conversation waits until it is there, and comes in once.

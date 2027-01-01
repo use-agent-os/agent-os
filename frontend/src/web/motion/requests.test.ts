@@ -68,7 +68,7 @@ it.each([
   '.approval-tray',
   ".ib-row > .collapsible[data-open='true'] > *",
   '.anim-leave',
-  '.chat-enter:has([data-setup-card])',
+  '.chat-enter',
 ])('%s only fades', (selector) => {
   expect(new Set(animates(selector))).toEqual(new Set(['opacity']))
 })

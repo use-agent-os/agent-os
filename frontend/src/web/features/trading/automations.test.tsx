@@ -247,7 +247,7 @@ describe('the Automations view', () => {
     renderWeb(<TradingPage />, { rpc })
     await openAutomations()
     await screen.findByTestId('trd-automation-dca')
-    expect(await screen.findByRole('note', {}, { timeout: 5000 })).toHaveTextContent('engine busy')
+    expect(await screen.findByRole('note')).toHaveTextContent('engine busy')
   })
 })
 

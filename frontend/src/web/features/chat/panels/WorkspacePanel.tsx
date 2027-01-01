@@ -50,6 +50,7 @@ import {
 import { ErrorState, Skeleton } from '@/web/components/ui/states'
 import { SimpleTooltip, Tooltip, TooltipContent, TooltipTrigger } from '@/web/components/ui/tooltip'
 import { Mark, Marks } from '@/web/motion/Mark'
+import { Row, Rows } from '@/web/motion/Rows'
 import '@/web/styles/chat-thread.css'
 import '@/web/styles/workspace-panel.css'
 import {
@@ -685,6 +686,8 @@ export interface WorkspacePanelProps {
   container: number
 }
 
+const panel = () => document.getElementById(PANEL_ID)
+
 /**
  * The chat's workspace panel: tool tabs (Files, Browser) and transcript item
  * tabs in one tab strip, docked right or bottom, expanded over the chat, or a
@@ -701,7 +704,6 @@ export function WorkspacePanel(props: WorkspacePanelProps) {
   const focusTick = usePanels((s) => s.focusTick)
   const setExpanded = usePanels((s) => s.setExpanded)
   const methods = useGatewayMethods()
-  const ref = useRef<HTMLElement>(null)
   const [announcement, setAnnouncement] = useState('')
 
   const visible = bound === sessionKey && shown
@@ -718,14 +720,12 @@ export function WorkspacePanel(props: WorkspacePanelProps) {
       // With nothing open, the first tool to open (not a control with a tooltip).
       const target =
         tab ??
-        ref.current?.querySelector<HTMLElement>('.ws-launch:not(:disabled)') ??
-        ref.current?.querySelector<HTMLElement>('button:not(:disabled)')
+        panel()?.querySelector<HTMLElement>('.ws-launch:not(:disabled)') ??
+        panel()?.querySelector<HTMLElement>('button:not(:disabled)')
       target?.focus()
     })
     return () => cancelAnimationFrame(frame)
   }, [visible, focusTick, active])
-
-  if (!visible) return null
 
   const hide = () => {
     const target = usePanels.getState().dismiss()
@@ -734,7 +734,7 @@ export function WorkspacePanel(props: WorkspacePanelProps) {
   const onKeyDown = (e: KeyboardEvent<HTMLElement>) => {
     if (e.key !== 'Escape' || e.defaultPrevented) return
     // Menus render in a portal; their Escape closes the menu, not the panel.
-    if (!ref.current?.contains(e.target as Node)) return
+    if (!panel()?.contains(e.target as Node)) return
     e.stopPropagation()
     hide()
   }
@@ -750,89 +750,103 @@ export function WorkspacePanel(props: WorkspacePanelProps) {
         ? { height: props.size }
         : undefined
 
+  const way = overlay
+    ? 'over'
+    : presentation === 'bottom'
+      ? 'bottom'
+      : isRtl(document.documentElement)
+        ? 'left'
+        : 'right'
+
   return (
-    <aside
-      ref={ref}
-      id={PANEL_ID}
-      aria-label={t('webPanel.region')}
-      data-presentation={presentation}
-      onKeyDown={onKeyDown}
-      style={style}
-      className="ws-panel chat-panel-in"
-    >
-      {docked ? (
-        <Resizer
-          axis={presentation === 'right' ? 'x' : 'y'}
-          size={props.size}
-          container={props.container}
-        />
-      ) : null}
-      <header className="ws-panel-head">
-        {tabs.length ? (
-          <TabStrip announce={setAnnouncement} />
-        ) : (
-          <p className="ws-panel-label">{t('webPanel.region')}</p>
-        )}
-        <div className="ws-panel-actions">
-          <AddMenu methods={methods} />
-          {presentation !== 'sheet' ? <LayoutMenu presentation={presentation} /> : null}
-          {presentation === 'expanded' ? (
-            <SimpleTooltip side="bottom" label={t('webPanel.restore')}>
-              <Button
-                size="icon-sm"
-                variant="ghost"
-                aria-label={t('webPanel.restore')}
-                onClick={() => setExpanded(false)}
-                className="chat-head-action"
-              >
-                <Minimize2 />
-              </Button>
-            </SimpleTooltip>
+    <Rows>
+      {visible ? (
+        <Row
+          key="panel"
+          as="aside"
+          way={way}
+          id={PANEL_ID}
+          aria-label={t('webPanel.region')}
+          data-presentation={presentation}
+          onKeyDown={onKeyDown}
+          style={style}
+          className="ws-panel"
+        >
+          {docked ? (
+            <Resizer
+              axis={presentation === 'right' ? 'x' : 'y'}
+              size={props.size}
+              container={props.container}
+            />
           ) : null}
-          <SimpleTooltip side="bottom" label={hideLabel}>
-            <Button
-              size="icon-sm"
-              variant="ghost"
-              aria-label={hideLabel}
-              aria-keyshortcuts="Escape"
-              onClick={hide}
-              className="chat-head-action"
-            >
-              <HideIcon />
-            </Button>
-          </SimpleTooltip>
-        </div>
-      </header>
-      <div className={cn('ws-panel-body', overlay && 'ws-panel-body--wide')}>
-        {tabs.length === 0 ? <Launcher methods={methods} /> : null}
-        {tabs.map((tab) => {
-          const shown = tab.id === active?.id
-          return (
-            <div
-              key={tab.id}
-              role="tabpanel"
-              id={domId('ws-tabpanel', tab.id)}
-              aria-labelledby={domId('ws-tab', tab.id)}
-              hidden={!shown}
-              className="ws-tabpanel"
-            >
-              {isToolKind(tab.kind) ? (
-                <ToolTab
-                  kind={tab.kind}
-                  sessionKey={sessionKey}
-                  agentId={props.agentId}
-                  active={shown}
-                />
-              ) : shown ? (
-                <ItemTab tab={tab} transcript={props.transcript} sessionKey={sessionKey} />
+          <header className="ws-panel-head">
+            {tabs.length ? (
+              <TabStrip announce={setAnnouncement} />
+            ) : (
+              <p className="ws-panel-label">{t('webPanel.region')}</p>
+            )}
+            <div className="ws-panel-actions">
+              <AddMenu methods={methods} />
+              {presentation !== 'sheet' ? <LayoutMenu presentation={presentation} /> : null}
+              {presentation === 'expanded' ? (
+                <SimpleTooltip side="bottom" label={t('webPanel.restore')}>
+                  <Button
+                    size="icon-sm"
+                    variant="ghost"
+                    aria-label={t('webPanel.restore')}
+                    onClick={() => setExpanded(false)}
+                    className="chat-head-action"
+                  >
+                    <Minimize2 />
+                  </Button>
+                </SimpleTooltip>
               ) : null}
+              <SimpleTooltip side="bottom" label={hideLabel}>
+                <Button
+                  size="icon-sm"
+                  variant="ghost"
+                  aria-label={hideLabel}
+                  aria-keyshortcuts="Escape"
+                  onClick={hide}
+                  className="chat-head-action"
+                >
+                  <HideIcon />
+                </Button>
+              </SimpleTooltip>
             </div>
-          )
-        })}
-      </div>
-      <div role="status" aria-live="polite" className="sr-only">
-        {announcement}
-      </div>
-    </aside>
+          </header>
+          <div className={cn('ws-panel-body', overlay && 'ws-panel-body--wide')}>
+            {tabs.length === 0 ? <Launcher methods={methods} /> : null}
+            {tabs.map((tab) => {
+              const shown = tab.id === active?.id
+              return (
+                <div
+                  key={tab.id}
+                  role="tabpanel"
+                  id={domId('ws-tabpanel', tab.id)}
+                  aria-labelledby={domId('ws-tab', tab.id)}
+                  hidden={!shown}
+                  className="ws-tabpanel"
+                >
+                  {isToolKind(tab.kind) ? (
+                    <ToolTab
+                      kind={tab.kind}
+                      sessionKey={sessionKey}
+                      agentId={props.agentId}
+                      active={shown}
+                    />
+                  ) : shown ? (
+                    <ItemTab tab={tab} transcript={props.transcript} sessionKey={sessionKey} />
+                  ) : null}
+                </div>
+              )
+            })}
+          </div>
+          <div role="status" aria-live="polite" className="sr-only">
+            {announcement}
+          </div>
+        </Row>
+      ) : null}
+    </Rows>
   )
 }

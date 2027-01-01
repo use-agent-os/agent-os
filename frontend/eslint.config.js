@@ -146,6 +146,7 @@ const NO_WEB_LOAD = {
 const WEB_TEST_HELPERS = [
   'src/test/render-web.tsx',
   'src/test/web-chat.tsx',
+  'src/test/web-motion.tsx',
   'src/test/web-shell.tsx',
 ]
 /** What the logic in src/lib does without, so that both apps can use it as it is. */
@@ -158,7 +159,7 @@ const LIB_BOUNDARY = [
   },
   { regex: '\\.css$', message: 'Each app styles the shared markup in its own stylesheets.' },
   {
-    regex: '(^@/|/)test/(render-web|web-(chat|change|github|shell))$',
+    regex: '(^@/|/)test/(render-web|web-(chat|change|github|motion|shell))$',
     message: 'This helper loads the web console. Use fake-rpc, github-work or github-change.',
   },
 ]
