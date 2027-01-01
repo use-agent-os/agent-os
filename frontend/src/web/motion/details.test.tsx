@@ -120,6 +120,19 @@ describe('the body of a <details>', () => {
     expect(moves()).toEqual([])
   })
 
+  it('does not count a press that something else has used', async () => {
+    render(ui())
+    await ready()
+    const summary = screen.getByText('More')
+    summary.addEventListener('click', (event) => event.preventDefault(), { once: true })
+    await press()
+    expect(details().open).toBe(false)
+    // A moment later something else opens it.
+    await act(() => new Promise((next) => setTimeout(next, 5)))
+    await act(async () => void (details().open = true))
+    expect(moves()).toEqual([])
+  })
+
   it('is at once with "reduce motion", under a request, and without the library', async () => {
     const both = async () => {
       await press()
@@ -164,7 +177,7 @@ describe('a part that is there only while it is open', () => {
     withMotion(
       <Steady still={still}>
         <Unfold open={open} around={(fold) => <section>{fold}</section>}>
-          <input aria-label="inside" />
+          <input aria-label="inside" autoFocus />
         </Unfold>
       </Steady>,
     )
@@ -210,6 +223,28 @@ describe('a part that is there only while it is open', () => {
     await act(async () => rerender(field(true)))
     expect(hidden).toEqual([null])
     expect(moves()[0]).toBe('height 0px>200px')
+  })
+
+  it('begins anew and in reach also when it still closes, and turns back from there', async () => {
+    const then = await draw()
+    await then(true)
+    await arrive()
+    fireEvent.change(input()!, { target: { value: 'typed' } })
+    await then(false)
+    const fold = document.querySelector<HTMLElement>('[data-fold]')!
+    fold.style.height = '80px'
+    const reach: boolean[] = []
+    const watch = vi.spyOn(HTMLElement.prototype, 'focus').mockImplementation(function (
+      this: HTMLElement,
+    ) {
+      reach.push(!fold.inert)
+    })
+    await then(true)
+    watch.mockRestore()
+    expect(input()).toHaveValue('')
+    expect(reach).toEqual([true])
+    expect(document.querySelector('[data-fold]')).toBe(fold)
+    expect(moves()[0]).toBe('height 80px>200px')
   })
 
   it('is simply there when it is open from the start, and gone at once under a request', async () => {
@@ -376,6 +411,13 @@ describe('a part that is there only while it is open', () => {
       expect(moves()).not.toEqual([])
     })
 
+    it('gives the page back when it is taken away while it moves', async () => {
+      const { scroller } = await opens()
+      expect(scroller.style.overflowAnchor).toBe('none')
+      cleanup()
+      expect(scroller.style.overflowAnchor).toBe('')
+    })
+
     it('leaves the page alone that another part holds', async () => {
       const { scroller } = await opens()
       await arrive()
@@ -383,6 +425,22 @@ describe('a part that is there only while it is open', () => {
       cleanup()
       expect(scroller.style.overflowAnchor).toBe('none')
     })
+  })
+
+  it('takes text that wraps in a narrower window for no news', async () => {
+    const wide = vi.spyOn(HTMLElement.prototype, 'offsetWidth', 'get').mockReturnValue(600)
+    const then = await draw()
+    await then(true)
+    await arrive()
+    whole = 260
+    wide.mockReturnValue(400)
+    act(() => resized.forEach((told) => told()))
+    expect(moves()).toEqual([])
+    // And what comes after that is news again.
+    whole = 300
+    act(() => resized.forEach((told) => told()))
+    expect(moves()[0]).toBe('height 260px>300px')
+    wide.mockRestore()
   })
 
   it('has what it loads at once when nobody opened it', async () => {

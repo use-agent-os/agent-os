@@ -1,4 +1,13 @@
-import { use, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 'react'
+import {
+  Fragment,
+  use,
+  useEffect,
+  useInsertionEffect,
+  useLayoutEffect,
+  useRef,
+  useState,
+  type ReactNode,
+} from 'react'
 import { cn } from '@/lib/utils'
 import { MotionContext, ReaderContext } from './motion-state'
 
@@ -131,6 +140,10 @@ export function Fold({
   const [drawn, setDrawn] = useState(open || was)
   if (open && !drawn) setDrawn(true)
 
+  // Opened again on its way out: in reach before a field in it asks for the focus.
+  useInsertionEffect(() => {
+    if (open && el.current) el.current.inert = false
+  }, [open])
   // Before paint: it starts from where it was seen.
   useLayoutEffect(() => {
     const part = el.current
@@ -218,6 +231,9 @@ export function Unfold({
   const [drawn, setDrawn] = useState(open)
   // Open from the start, it is simply there.
   const [was, setWas] = useState(open)
+  // Each opening has its own content, also one that comes while the last still closes.
+  const [times, setTimes] = useState({ open, count: 0 })
+  if (open !== times.open) setTimes({ open, count: times.count + (open ? 1 : 0) })
   if (open && !drawn) {
     setDrawn(true)
     setWas(false)
@@ -232,7 +248,9 @@ export function Unfold({
           className={cn('flow-root', className)}
         >
           {/* As high as the fold: a margin at its end is in it. */}
-          <div className="flow-root">{children}</div>
+          <div className="flow-root">
+            <Fragment key={times.count}>{children}</Fragment>
+          </div>
         </Fold>,
       )
     : null
