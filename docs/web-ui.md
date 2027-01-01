@@ -132,7 +132,8 @@ non-root mounts such as `/console/` work without rebuilding. Root, `/api`, and
   at once where they belong, and a row that goes is gone at once. A row on its
   way out cannot be clicked or focused. Where one part closes as the next one
   below it opens, the row that was pressed stays in its place, as far as the page
-  can scroll. Under reduced motion everything else
+  can scroll. The first scroll by the reader ends that for good: from then on the
+  browser keeps what one reads, and what a part loads has its height at once. Under reduced motion everything else
   is instant too (no delays either), except a slow opacity pulse on running
   indicators.
 - **A list shows what changed in it.** A row that goes closes its gap, a new one

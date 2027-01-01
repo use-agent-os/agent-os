@@ -1,6 +1,6 @@
 // What a `<details>` shows, and a part that is there only while it is open: they move by a
 // press and by nothing else, and the browser keeps what it does with them.
-import { act, fireEvent, render, screen } from '@testing-library/react'
+import { act, cleanup, fireEvent, render, screen } from '@testing-library/react'
 import { useLayoutEffect, useRef } from 'react'
 import {
   afterAll,
@@ -33,10 +33,10 @@ beforeEach(() => {
   vi.stubGlobal(
     'ResizeObserver',
     class {
-      constructor(private told: () => void) {
-        resized.push(told)
+      constructor(private told: () => void) {}
+      observe() {
+        resized.push(this.told)
       }
-      observe() {}
       disconnect() {
         resized = resized.filter((told) => told !== this.told)
       }
@@ -261,8 +261,8 @@ describe('a part that is there only while it is open', () => {
   })
 
   describe('opened while one above it closes', () => {
-    /** Where it begins on the screen, and how far its page is scrolled. */
     let rect: MockInstance<() => DOMRect>
+    /** A page of 1000 that shows 400 of it, scrolled to 300, with the part opened at 400. */
     async function opens() {
       rect = vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect')
       const top = (at: number) => rect.mockReturnValue({ top: at } as DOMRect)
@@ -274,15 +274,34 @@ describe('a part that is there only while it is open', () => {
       )
       const { rerender } = render(page(false))
       await ready()
-      await act(async () => rerender(page(true)))
       const scroller = screen.getByTestId('page')
+      let long = 1000
+      Object.defineProperties(scroller, {
+        scrollHeight: { get: () => long },
+        clientHeight: { get: () => 400 },
+      })
       scroller.scrollTop = 300
-      /** The one above is this much lower now: all below it is higher on the screen. */
-      const closes = (by: number) => {
-        top(400 - by)
-        act(() => resized.forEach((told) => told()))
+      await act(async () => rerender(page(true)))
+      const tell = () => act(() => resized.forEach((told) => told()))
+      return {
+        scroller,
+        /** The one above is this much lower now: all below it is higher on the screen. */
+        closes(by: number) {
+          top(400 - by)
+          tell()
+        },
+        /** The browser has scrolled it there, and says so or not yet. */
+        scrolls(to: number, says = true) {
+          scroller.scrollTop = to
+          if (says) fireEvent.scroll(scroller)
+        },
+        shorter: (by: number) => (long -= by),
+        /** What it loaded is this much higher. */
+        loads(by: number) {
+          whole += by
+          tell()
+        },
       }
-      return { scroller, closes }
     }
     afterEach(() => rect.mockRestore())
 
@@ -290,20 +309,86 @@ describe('a part that is there only while it is open', () => {
       const { scroller, closes } = await opens()
       closes(60)
       expect(scroller.scrollTop).toBe(240)
+      // Its own scroll, which the browser tells as any other.
+      fireEvent.scroll(scroller)
+      closes(60)
+      expect(scroller.scrollTop).toBe(180)
       // The browser keeps nothing else in place meanwhile, and does again after it.
       expect(scroller.style.overflowAnchor).toBe('none')
       await arrive()
       expect(scroller.style.overflowAnchor).toBe('')
       closes(60)
-      expect(scroller.scrollTop).toBe(240)
+      expect(scroller.scrollTop).toBe(180)
     })
 
-    it.each(['wheel', 'touchmove', 'keydown', 'pointerdown'])('lets go at a %s', async (what) => {
-      const { scroller, closes } = await opens()
-      fireEvent(scroller, new Event(what))
+    it.each([
+      ['as soon as the browser says so', true],
+      ['in the next frame, when it has not said so yet', false],
+    ])('lets go when the reader scrolls, %s', async (_, says) => {
+      const { scroller, closes, scrolls } = await opens()
+      scrolls(260, says)
       closes(60)
+      expect(scroller.scrollTop).toBe(260)
+      expect(scroller.style.overflowAnchor).toBe('')
+      // For good, also when the page comes back to where it was.
+      scrolls(300)
+      closes(90)
       expect(scroller.scrollTop).toBe(300)
+    })
+
+    it('does not take a rounded position for a scroll, nor a page that gets shorter', async () => {
+      const { scroller, closes, scrolls, shorter } = await opens()
+      scrolls(300.8)
+      closes(60)
+      expect(scroller.scrollTop).toBeCloseTo(240.8)
+      shorter(400)
+      scrolls(200)
+      closes(50)
+      expect(scroller.scrollTop).toBe(150)
+    })
+
+    it('begins there as well when it loads something, until the reader has scrolled', async () => {
+      const { scroller, closes, scrolls, loads } = await opens()
+      await arrive()
+      loads(140)
+      expect(moves()[0]).toBe('height 200px>340px')
+      closes(20)
+      expect(scroller.scrollTop).toBe(280)
+      await arrive()
+      // Away, and back to the very place: what they read is theirs now.
+      scrolls(500)
+      scrolls(280)
+      // Its height at once, and nothing but the browser moves the page.
+      loads(100)
+      expect(moves()).toEqual([])
+      closes(70)
+      expect(scroller.scrollTop).toBe(280)
       expect(scroller.style.overflowAnchor).toBe('')
     })
+
+    it('takes back what the browser did for what it loaded', async () => {
+      const { scroller, scrolls, loads } = await opens()
+      await arrive()
+      // It kept what is below the part in its place.
+      scrolls(440, false)
+      loads(140)
+      expect(scroller.scrollTop).toBe(300)
+      expect(moves()).not.toEqual([])
+    })
+
+    it('leaves the page alone that another part holds', async () => {
+      const { scroller } = await opens()
+      await arrive()
+      scroller.style.overflowAnchor = 'none'
+      cleanup()
+      expect(scroller.style.overflowAnchor).toBe('none')
+    })
+  })
+
+  it('has what it loads at once when nobody opened it', async () => {
+    await draw(true)
+    whole = 340
+    act(() => resized.forEach((told) => told()))
+    expect(moves()).toEqual([])
   })
 })

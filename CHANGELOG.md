@@ -66,7 +66,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
   variable, the hidden tokens of Trading and the folded parts of Settings make their room
   and give it back, and what they load once they are open makes its room too. Where only one
   is open at a time, the row you press stays under your finger while the one above it closes,
-  as far as the page can scroll. Beside an
+  as far as the page can scroll and until you scroll yourself. Beside an
   approval, or someone who waits to be let in, they open at once. In a browser that cannot
   show what a closed part held, the folded parts of Settings close at once. The macOS app
   does not change.
