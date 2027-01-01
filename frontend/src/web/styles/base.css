@@ -452,7 +452,9 @@ input[type='search']::-webkit-search-decoration {
   }
 
   /* Pressed state for anything clickable: a quick shrink that confirms the
-     press. Uses the `scale` property so it composes with transforms. */
+     press. Uses the `scale` property so it composes with transforms. Not an item of a
+     menu with a mark: while it has a scale it is a stacking context, and its mark would
+     lie over what the items before it say. */
   .press {
     transition:
       scale var(--duration-press) var(--ease-out),
@@ -461,7 +463,7 @@ input[type='search']::-webkit-search-decoration {
       color var(--duration-fast) var(--ease-out),
       box-shadow var(--duration-fast) var(--ease-out);
   }
-  .press:active:not(:disabled, [aria-disabled='true']) {
+  .press:active:not(:disabled, [aria-disabled='true'], [data-marks] *) {
     scale: 0.97;
   }
 
