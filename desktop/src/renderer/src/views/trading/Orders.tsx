@@ -22,6 +22,7 @@ import { useEffect, useRef, useState, type ReactNode } from 'react'
 import { toast } from 'sonner'
 import { Button } from '~/components/ui/button'
 import { t } from '~/i18n'
+import { useStood } from '~/lib/use-stood'
 import { useTouchIdPrompt } from '~/lib/biometric-gate'
 import { desktopApi } from '~/lib/desktop-api'
 import { shortAge } from '~/lib/relative-time'
@@ -75,11 +76,12 @@ export function UnwrapNote({
   compact?: boolean
 }) {
   const unwrap = useUnwrap()
+  const stood = useStood(unwrap.isPending)
   return (
     <span className="inline-flex items-center gap-2">
       {!compact ? <span>{t('trading.unwrap.note')}</span> : null}
       {/* Enabled again as soon as the answer is there (lib/answer-press.ts). */}
-      <span key={String(unwrap.isPending)} ref={answerRow} className="contents">
+      <span ref={answerRow} className="contents">
         <Button
           disabled={unwrap.isPending}
           data-testid="unwrap"
@@ -89,6 +91,7 @@ export function UnwrapNote({
           variant={compact ? 'ghost' : 'secondary'}
           onClick={(e) => {
             e.stopPropagation()
+            if (!stood()) return
             unwrap.mutate(
               { chainId, wallet, ...(amount ? { amount } : {}) },
               {

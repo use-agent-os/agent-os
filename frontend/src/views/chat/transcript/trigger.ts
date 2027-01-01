@@ -53,6 +53,7 @@ import {
   type LpToken,
   type LpWallet,
 } from './lp'
+import { asAnswer, enable, stoodEnabled } from './press'
 
 /**
  * Every price a trigger card says — the hero, the gauge's labels, the live
@@ -1048,6 +1049,12 @@ const ACTIONS = new Set<TriggerAction>(['approve', 'reject', 'pause', 'resume', 
 /** Actions that take a confirming second click. */
 const CONFIRMED = new Set<TriggerAction>(['fire', 'stop'])
 
+/**
+ * Not taken from the second press of a double click: Fire now asks in its own place, and
+ * Resume comes to the place of Pause. Both trade.
+ */
+const TRADES = new Set<TriggerAction>(['fire', 'resume'])
+
 export function triggerActionLabel(action: TriggerAction, kind: TriggerActionKind): string {
   switch (action) {
     case 'approve':
@@ -1858,7 +1865,10 @@ function controlsRow(
   row.setAttribute('role', 'group')
   row.setAttribute('aria-label', t('chat.triggerActionsLabel', { name: target.name }))
   const buttons = el('div', 'trigger-actions__buttons')
-  actions.forEach((action) => buttons.append(actionButton(action, target, compact)))
+  actions.forEach((action) => {
+    const button = actionButton(action, target, compact)
+    buttons.append(TRADES.has(action) ? asAnswer(button) : button)
+  })
   const error = el('p', 'trigger-actions__error')
   error.setAttribute('role', 'alert')
   error.hidden = true
@@ -3517,9 +3527,10 @@ export function createTriggerMounter(deps: TriggerMounterDeps) {
         row.removeAttribute('aria-busy')
       }
       row.querySelectorAll<HTMLButtonElement>('button[data-trigger-op]').forEach((b) => {
-        b.disabled = Boolean(action) || staleState !== undefined
         if (action && b.dataset.triggerOp === action) b.dataset.triggerPending = 'true'
         else delete b.dataset.triggerPending
+        if (action || staleState !== undefined) b.disabled = true
+        else enable(b)
       })
       const line = row.querySelector<HTMLElement>('.trigger-actions__error')
       if (line) {
@@ -3655,6 +3666,7 @@ export function createTriggerMounter(deps: TriggerMounterDeps) {
       armConfirm(button)
       return
     }
+    if (TRADES.has(action) && !stoodEnabled(button)) return
     busy.set(id, action)
     errors.delete(id)
     paintAll()

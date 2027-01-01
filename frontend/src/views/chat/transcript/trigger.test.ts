@@ -1,6 +1,7 @@
 import { existsSync, readFileSync, readdirSync } from 'node:fs'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
+import { pressClock } from '@/test/press-clock'
 import { DCA_ARTIFACT_MIME, formatCountdown, formatDcaPrice, formatDcaUsd } from './dca'
 import { formatTokenAmount } from './lp'
 import {
@@ -1382,6 +1383,7 @@ describe('control → RPC → payload swap', () => {
 
   it('asks for a second click before firing, then hands the order to the desk', async () => {
     vi.useFakeTimers()
+    const hand = pressClock()
     const onOrder = vi.fn()
     const call = vi.fn(() => {
       const raw = inStatus('trigger-armed', 'triggered')
@@ -1397,6 +1399,7 @@ describe('control → RPC → payload swap', () => {
     const { host, mounter } = mountWith(fixture('trigger-armed'), call, { onOrder })
     await flush()
     const fire = button(host, 'fire')
+    hand.pause()
     fire.click()
     expect(call).not.toHaveBeenCalled()
     expect(fire.dataset.triggerConfirm).toBe('true')
@@ -1406,7 +1409,9 @@ describe('control → RPC → payload swap', () => {
     expect(fire.dataset.triggerConfirm).toBeUndefined()
     expect(fire).toHaveTextContent('Sell now')
 
+    hand.pause()
     fire.click()
+    hand.pause()
     fire.click()
     await flush()
     expect(call).toHaveBeenCalledWith('trading.trigger.fire', { triggerId: idOf('trigger-armed') })
@@ -1415,6 +1420,47 @@ describe('control → RPC → payload swap', () => {
     expect(card.dataset.triggerStatus).toBe('triggered')
     expect(texts(host, '.trigger-actions [data-trigger-op]')).toEqual(['Stop'])
     mounter.destroyAll()
+  })
+
+  describe('a second press that was not meant', () => {
+    const GAPS = [60, 120, 200, 300, 420]
+    afterEach(() => document.body.replaceChildren())
+
+    it.each(GAPS)('on Fire now, %i ms after the first, fires nothing', async (gap) => {
+      const call = vi.fn<(method: string) => Promise<unknown>>(() =>
+        Promise.resolve(inStatus('trigger-armed', 'triggered')),
+      )
+      const hand = pressClock()
+      const { host } = mountWith(fixture('trigger-armed'), call)
+      await flush()
+      hand.pause()
+      button(host, 'fire').click()
+      hand.pass(gap)
+      button(host, 'fire').click()
+      expect(call).not.toHaveBeenCalled()
+      await new Promise(requestAnimationFrame) // Its words are longer now.
+      hand.pause()
+      button(host, 'fire').click()
+      expect(call.mock.calls.map(([method]) => method)).toEqual(['trading.trigger.fire'])
+    })
+
+    it.each(GAPS)('on Pause, %i ms after the first, does not resume', async (gap) => {
+      const call = vi.fn((method: string) =>
+        Promise.resolve(inStatus('trigger-armed', method.endsWith('pause') ? 'paused' : 'armed')),
+      )
+      const hand = pressClock()
+      const { host } = mountWith(fixture('trigger-armed'), call)
+      await flush()
+      hand.pass(600)
+      button(host, 'pause').click()
+      await flush()
+      hand.pass(gap)
+      button(host, 'resume').click()
+      expect(call.mock.calls.map(([method]) => method)).toEqual(['trading.trigger.pause'])
+      hand.pause()
+      button(host, 'resume').click()
+      expect(call).toHaveBeenLastCalledWith('trading.trigger.resume', expect.anything())
+    })
   })
 
   it('asks for a second click before stopping', async () => {
@@ -1923,8 +1969,10 @@ describe('createTriggerMounter', () => {
     host.querySelector<HTMLButtonElement>('[data-trigger-foot="copy"]')!.click()
     button(host, 'stop').click()
     await flush()
-    expect(vi.getTimerCount()).toBe(3)
+    // And the one that looks where Fire now stands, as long as the card is there.
+    expect(vi.getTimerCount()).toBe(4)
     mounter.destroyAll()
+    host.remove()
     expect(vi.getTimerCount()).toBe(0)
   })
 })

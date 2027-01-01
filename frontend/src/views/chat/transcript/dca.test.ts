@@ -1366,6 +1366,24 @@ describe('control → RPC → payload swap', () => {
       expect(runs(call)).toBe(1)
     })
 
+    it.each([60, 120, 200, 300, 420])('on Pause, %i ms later, does not resume', async (gap) => {
+      const call = vi.fn((method: string) =>
+        Promise.resolve(mandatePayloadFor(method.endsWith('pause') ? 'paused' : 'active')),
+      )
+      const hand = pressClock()
+      const { host } = mountWith(active(), call)
+      await flush()
+      hand.pass(600)
+      button(host, 'pause').click()
+      await flush()
+      hand.pass(gap)
+      button(host, 'resume').click()
+      expect(call.mock.calls.map(([method]) => method)).toEqual(['trading.dca.pause'])
+      hand.pause()
+      button(host, 'resume').click()
+      expect(call).toHaveBeenLastCalledWith('trading.dca.resume', expect.anything())
+    })
+
     it('leaves nothing that looks when the card is gone', async () => {
       const frames = vi.spyOn(globalThis, 'requestAnimationFrame').mockReturnValue(1)
       const added = vi.spyOn(window, 'addEventListener')
