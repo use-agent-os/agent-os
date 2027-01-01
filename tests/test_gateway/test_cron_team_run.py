@@ -39,6 +39,10 @@ from agentos.tools.types import current_tool_context
 
 SPECIALISTS = 5
 
+# Only ends a run that hangs. On a busy Windows runner every step that is written to
+# the session store can take a second or two, and a run has many of them.
+RUN_TIMEOUT_S = 120.0
+
 
 @pytest.fixture
 async def storage(tmp_path) -> AsyncIterator[SessionStorage]:
@@ -65,7 +69,7 @@ def _job(agent_id: str) -> CronJob:
         handler_key="agent_run",
         payload=make_agent_turn_payload("brief the team", agent_id=agent_id),
         session_target=SessionTarget.ISOLATED,
-        timeout_seconds=30.0,
+        timeout_seconds=RUN_TIMEOUT_S,
         tool_policy={"delegation": True},
         delivery=DeliveryConfig(best_effort=True),
     )
@@ -103,7 +107,7 @@ async def _run_job(
         task_runtime_ref=lambda: runtime,
     )
     try:
-        return await asyncio.wait_for(handler(job), timeout=20)
+        return await asyncio.wait_for(handler(job), timeout=RUN_TIMEOUT_S)
     finally:
         await runtime.shutdown()
 

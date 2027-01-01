@@ -404,7 +404,20 @@ def _set_included_filter(repo: Path, program: str) -> None:
 
 
 def _set_index_hook(repo: Path, program: str) -> None:
+    """``git status`` runs it only when it writes the index, which needs an entry to refresh.
+
+    ``a.txt``, which is changed, is one only if it was as young as the index was. This
+    file is one always: its time has changed and its content has not.
+    """
+    (repo / "touched.txt").write_text("same\n", encoding="utf-8")
+    _git(repo, "add", "touched.txt")
+    _git(repo, "commit", "-qm", "touched")
+    os.utime(repo / "touched.txt", (1_000_000_000, 1_000_000_000))
     shutil.copy(program, repo / ".git" / "hooks" / "post-index-change")
+    # ``git status`` runs the hook only when it writes the index anew, and here it does so
+    # when the index is no newer than a file it lists. Git compares whole seconds: when one
+    # turned between ``git add`` and the commit's write, neither turn ran the hook.
+    os.utime(repo / ".git" / "index", (1, 1))
 
 
 def _set_signature_check(repo: Path, program: str) -> None:

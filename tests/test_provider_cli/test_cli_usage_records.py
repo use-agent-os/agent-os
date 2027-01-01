@@ -33,7 +33,9 @@ async def test_a_cli_turn_is_recorded_with_its_tokens(
     events = [event async for event in agent.run_turn(plan({"say": "hello"}))]
 
     assert not [event for event in events if event.kind == "error"]
-    assert tracker.flush_records()
+    # The row is written on a thread of its own, which a busy machine right after a whole
+    # turn with a process can keep for longer than the 5 s a flush waits by default.
+    assert tracker.flush_records(timeout=30)
     conn = sqlite3.connect(db)
     rows = conn.execute(
         "SELECT session_key, agent_id, provider, input_tokens + output_tokens FROM usage_records"

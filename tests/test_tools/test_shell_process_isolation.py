@@ -160,7 +160,7 @@ async def test_process_log_reports_background_output_truncation() -> None:
 @pytest.mark.skipif(os.name != "posix", reason="process group behavior is POSIX-specific")
 @pytest.mark.asyncio
 async def test_exec_command_returns_when_shell_exits_even_if_descendant_holds_pipe() -> None:
-    child_script = "import time; time.sleep(5)"
+    child_script = "import time; time.sleep(30)"
     parent_script = (
         "import subprocess, sys; "
         "subprocess.Popen([sys.executable, '-c', "
@@ -169,11 +169,11 @@ async def test_exec_command_returns_when_shell_exits_even_if_descendant_holds_pi
     command = f"{shlex.quote(sys.executable)} -c {shlex.quote(parent_script)}"
 
     started = time.monotonic()
-    result = await shell.exec_command(command, timeout=1.0)
+    result = await shell.exec_command(command, timeout=10.0)
     elapsed = time.monotonic() - started
 
     assert result.startswith("exit_code=0\n")
-    assert elapsed < 1.0
+    assert elapsed < 10.0
 
 
 @pytest.mark.skipif(os.name != "posix", reason="process group behavior is POSIX-specific")

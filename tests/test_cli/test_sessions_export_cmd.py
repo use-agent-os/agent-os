@@ -7,6 +7,7 @@ reaches the filesystem.
 
 from __future__ import annotations
 
+import asyncio
 from pathlib import Path
 from typing import Any
 
@@ -33,10 +34,10 @@ class _FakeClient:
 def client(monkeypatch: pytest.MonkeyPatch) -> _FakeClient:
     fake = _FakeClient()
 
-    async def _with_client(action):
-        return await action(fake)
+    def _run(action, **kwargs):
+        return asyncio.run(action(fake))
 
-    monkeypatch.setattr(sessions_cmd, "_with_client", _with_client)
+    monkeypatch.setattr(sessions_cmd, "run_gateway_sync", _run)
     return fake
 
 

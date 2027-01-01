@@ -1005,7 +1005,8 @@ async def dispatch_task_runtime_turn(
     if peer_message is not None and event_emitter is not None:
         await event_emitter(run.session_key, "session.event.peer_message", peer_message)
     session = None
-    if session_manager is not None and hasattr(session_manager, "get_session"):
+    asked_for_session = session_manager is not None and hasattr(session_manager, "get_session")
+    if asked_for_session:
         session = await session_manager.get_session(run.session_key)
     if _is_acp_session_row(session):
         # ACP coding-harness session: the turn runs in an external harness,
@@ -1055,6 +1056,15 @@ async def dispatch_task_runtime_turn(
             terminal_publications=getattr(run, "terminal_publications", None),
         )
         return
+    if session is None and asked_for_session and _is_harness_run(run):
+        # The session was removed while the turn waited. Its row was the only
+        # thing that sent the turn to the harness: the agent's own model must
+        # not work on it instead, with the agent's own tools.
+        raise TaskRuntimeStreamError(
+            "The coding-harness session was removed before this turn started, so it did not run.",
+            code="session_removed",
+            terminal_reason="session_removed",
+        )
     run_kwargs = build_task_runtime_run_kwargs(
         run,
         tool_context=tool_context,
@@ -1124,6 +1134,14 @@ async def dispatch_task_runtime_turn(
 def _run_id(run: Any) -> str | None:
     task_id = getattr(run, "task_id", None)
     return task_id if isinstance(task_id, str) and task_id else None
+
+
+def _is_harness_run(run: Any) -> bool:
+    """Whether *run* was queued for a coding-harness session, told without its row."""
+    from agentos import run_kinds
+    from agentos.session.keys import is_acp_key
+
+    return getattr(run, "run_kind", None) == run_kinds.ACP or is_acp_key(run.session_key)
 
 
 def _is_acp_session_row(session: Any) -> bool:

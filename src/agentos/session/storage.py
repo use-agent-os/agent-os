@@ -1729,23 +1729,25 @@ class SessionStorage:
         # in the next session that reuses the key. Delete every session-scoped
         # table in one transaction: no table declares a foreign key, so a partial
         # failure would otherwise orphan children under a deleted session.
+        # A reset gives the session a new id and may leave the rows of the old one
+        # (``rotate_session_id_archive_only``): those are found by the key.
         await self.conn.execute("BEGIN IMMEDIATE")
         try:
             await self.conn.execute(
-                "DELETE FROM transcript_entries WHERE session_id = ?",
-                (session.session_id,),
+                "DELETE FROM transcript_entries WHERE session_id = ? OR session_key = ?",
+                (session.session_id, session_key),
             )
             await self.conn.execute(
-                "DELETE FROM compacted_transcript_entries WHERE session_id = ?",
-                (session.session_id,),
+                "DELETE FROM compacted_transcript_entries WHERE session_id = ? OR session_key = ?",
+                (session.session_id, session_key),
             )
             await self.conn.execute(
-                "DELETE FROM session_summaries WHERE session_id = ?",
-                (session.session_id,),
+                "DELETE FROM session_summaries WHERE session_id = ? OR session_key = ?",
+                (session.session_id, session_key),
             )
             await self.conn.execute(
-                "DELETE FROM session_context_states WHERE session_id = ?",
-                (session.session_id,),
+                "DELETE FROM session_context_states WHERE session_id = ? OR session_key = ?",
+                (session.session_id, session_key),
             )
             await self.conn.execute(
                 "DELETE FROM agent_tasks WHERE session_key = ?",
