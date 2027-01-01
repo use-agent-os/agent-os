@@ -265,23 +265,158 @@ describe.each(Object.entries(CASES))('%s', (_, { button, ui, before }) => {
   })
 })
 
-describe.each(Object.entries(CASES).filter(([, one]) => one.cmdEnter))('%s', (_, { ui }) => {
-  it.each(GAPS)('two ⌘↵, %i ms apart, grant only the first', async (gap) => {
-    const hand = pressClock()
-    show(ui)
-    const press = () => {
-      first(/^Reject/).focus()
-      fireEvent.keyDown(document.activeElement!, { key: 'Enter', metaKey: true })
+/** ⌘↵ in the first ask, which has the focus by itself when it comes. */
+const cmdEnter = (init: KeyboardEventInit = {}) => {
+  if (!document.activeElement?.closest('article, [data-testid="order-row"]'))
+    first(/^Reject/).focus()
+  fireEvent.keyDown(document.activeElement!, { key: 'Enter', metaKey: true, ...init })
+}
+
+describe.each(Object.entries(CASES).filter(([, one]) => one.cmdEnter))(
+  '%s, with ⌘↵',
+  (_, { button, ui }) => {
+    const click = () => fireEvent.click(first(button))
+    it.each(
+      GAPS.flatMap((gap) => [
+        ['two ⌘↵', gap, cmdEnter, cmdEnter] as const,
+        ['a click and ⌘↵', gap, click, cmdEnter] as const,
+        ['⌘↵ and a click', gap, cmdEnter, click] as const,
+      ]),
+    )('%s, %i ms apart, grant only the first', (__, gap, one, two) => {
+      const hand = pressClock()
+      show(ui)
+      hand.pause()
+      one()
+      expect(granted).toEqual(['one'])
+      hand.pass(gap)
+      two()
+      expect(granted).toEqual(['one'])
+      // A press of its own grants the second.
+      hand.pause()
+      two()
+      expect(granted).toEqual(['one', 'two'])
+    })
+
+    it('a ⌘↵ that is held never answers the next one', () => {
+      const hand = pressClock()
+      show(ui)
+      hand.pause()
+      cmdEnter()
+      for (let held = 0; held < 2000; held += 50) {
+        hand.pass(50)
+        cmdEnter({ repeat: true })
+      }
+      expect(granted).toEqual(['one'])
+      hand.pass(200)
+      cmdEnter()
+      expect(granted).toEqual(['one'])
+      hand.pause()
+      cmdEnter()
+      expect(granted).toEqual(['one', 'two'])
+    })
+
+    it('an ask that has just come under the focus is not answered yet', () => {
+      const hand = pressClock()
+      show(ui)
+      hand.pass(200)
+      cmdEnter()
+      expect(granted).toEqual([])
+      hand.pause()
+      cmdEnter()
+      expect(granted).toEqual(['one'])
+    })
+  },
+)
+
+describe('⌘↵ on the trading desk', () => {
+  it('counts also while the answer before is on its way', async () => {
+    let arrive = () => {}
+    function Slow() {
+      const [left, setLeft] = useState(['one', 'two'])
+      const [deciding, setDeciding] = useState<string | null>(null)
+      return (
+        <ApprovalsRegion
+          {...region}
+          deciding={deciding}
+          pending={left.map((orderId) => order({ orderId, valueUsd: 50 }))}
+          onReject={nothing}
+          onApprove={({ orderId }) => {
+            grant(orderId)
+            setDeciding(orderId)
+            return new Promise<void>((resolve) => {
+              arrive = () => {
+                setDeciding(null)
+                setLeft((all) => all.filter((each) => each !== orderId))
+                resolve()
+              }
+            })
+          }}
+        />
+      )
     }
+    const hand = pressClock()
+    show(<Slow />)
     hand.pause()
-    press()
+    cmdEnter()
     expect(granted).toEqual(['one'])
-    hand.pass(gap)
-    press()
+    // The button is off and the focus may be nowhere: a press all the same.
+    hand.pass(300)
+    fireEvent.keyDown(document.body, { key: 'Enter', metaKey: true })
+    hand.pass(50)
+    await act(async () => arrive())
+    hand.pass(250)
+    cmdEnter()
     expect(granted).toEqual(['one'])
     hand.pause()
-    press()
+    cmdEnter()
     expect(granted).toEqual(['one', 'two'])
+  })
+
+  it.each(GAPS)('does not confirm what a click armed %i ms before', (gap) => {
+    const onApprove = vi.fn()
+    const hand = pressClock()
+    show(
+      <ApprovalsRegion
+        {...region}
+        pending={[order({ orderId: 'big', valueUsd: 900 })]}
+        onApprove={onApprove}
+        onReject={nothing}
+      />,
+    )
+    hand.pause()
+    fireEvent.click(first('Approve'))
+    expect(first(/^Click again/)).toBeInTheDocument()
+    hand.pass(gap)
+    cmdEnter()
+    expect(onApprove).not.toHaveBeenCalled()
+    hand.pause()
+    cmdEnter()
+    expect(onApprove).toHaveBeenCalledTimes(1)
+  })
+
+  it.each(GAPS)('on an order and %i ms later on a recurring buy answers one', (gap) => {
+    const mandate = (fixture('dca/mandate.json') as MandatePayload).mandate
+    const hand = pressClock()
+    show(
+      <ApprovalsRegion
+        {...region}
+        pending={[order({ orderId: 'the order', valueUsd: 50 })]}
+        mandates={[{ ...mandate, id: 'the buy', status: 'awaiting_approval' }]}
+        onApprove={({ orderId }) => grant(orderId)}
+        onApproveMandate={({ id }) => grant(id)}
+        onReject={nothing}
+      />,
+    )
+    const on = (card: string) =>
+      fireEvent.keyDown(screen.getByTestId(card), { key: 'Enter', metaKey: true })
+    hand.pause()
+    on('approval-card')
+    hand.pass(gap)
+    on('mandate-card')
+    expect(granted).toEqual(['the order'])
+    hand.pause()
+    on('mandate-card')
+    expect(granted).toEqual(['the order', 'the buy'])
   })
 })
 

@@ -69,10 +69,12 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
   second press of a double click granted it. **Allow Once**, **Always Allow** and
   **Switch to Auto**, **Approve** in the attention panel, on a setup request and on an
   order, a recurring buy, a price trigger or a bracket, and **Pair** and **Deny** for
-  someone who waits in Settings › Channels now need half a second since the press
-  before, and so does ⌘↵ on an order. The second click on an order of high value, which
-  confirms it, needs the same pause. A double click on **Install** no longer goes on to
-  install a skill that the security scan has blocked. Return still denies at once.
+  someone who waits in Settings › Channels now take a press only half a second after the
+  press before, and after the request has come to its place. ⌘↵ on an order, a recurring
+  buy, a price trigger or a bracket follows the same rule, also right after a click, and
+  so does the second press that confirms an order of high value. A double click on
+  **Install** no longer goes on to install a skill that the security scan has blocked.
+  Return still denies at once.
 - **Approval prompts: an agent's text can no longer pass for AgentOS's own.** In a chat, a
   command with a backtick could end the code it was shown in, and on Telegram a second line
   was enough: the rest could read as an approval, a link or, on Slack, a mention. The command
