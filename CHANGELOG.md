@@ -87,11 +87,12 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
   Settings › Channels. In Settings › Skills, a double click on **Install** no longer goes
   on to **Install anyway** when the security scan has blocked the skill.
 - **macOS app: a swap or a bridge is confirmed only at a price you could read.** When the
-  price had moved, the sheet asked for a new one and its button was enabled at once, so the
-  second click of a double click accepted a price nobody had seen. Now nothing can be
-  confirmed while a new price is on its way, and a press counts only half a second after it
-  is there. The word you type for a large amount has to be typed again when the new price
-  is worse. ⌘↵ follows the same rule.
+  price in the sheet was too old, its button fetched a new one and confirmed it with the
+  next press, so ⌘↵ pressed twice accepted a price nobody had seen. Now nothing can be
+  confirmed while a new price is on its way, and a press counts only half a second after
+  it is there. The word you type for a large amount has to be typed again when the new
+  price is worse. The sheet also closes when the primary wallet is changed elsewhere,
+  and no longer goes on for the new one.
 - **macOS app: a double click on Buy now of a recurring buy buys once.** The button was
   enabled again as soon as the first answer was there, so when that came quickly the second
   click bought once more. This was so at the trading desk, above the composer and under
