@@ -53,13 +53,13 @@
   .chat-latest > * {
     transition:
       opacity var(--duration-base) var(--ease-out),
-      transform var(--duration-spring) var(--ease-spring),
+      transform var(--duration-base) var(--ease-out),
       visibility var(--duration-base);
   }
   .chat-latest[data-show='false'] > * {
     opacity: 0;
     visibility: hidden;
-    transform: translateY(10px) scale(0.92);
+    transform: translateY(8px);
     transition-duration: var(--duration-exit);
     transition-timing-function: var(--ease-in);
   }

@@ -120,6 +120,19 @@ describe('ApprovalDialog', () => {
     )
   })
 
+  it('does not deny on the Enter that accepts an input method word', async () => {
+    setPending([PATCH])
+    render(<ApprovalDialog />)
+    fireEvent.click(screen.getByRole('button', { name: 'Add Reason…' }))
+    const box = screen.getByRole('textbox', { name: 'Why you deny it (the agent reads this)' })
+    fireEvent.change(box, { target: { value: '別の' } })
+    fireEvent.keyDown(box, { key: 'Enter', isComposing: true })
+    expect(resolveSpy).not.toHaveBeenCalled()
+    fireEvent.change(box, { target: { value: '別の場所へ' } })
+    fireEvent.keyDown(box, { key: 'Enter' })
+    await waitFor(() => expect(resolveSpy).toHaveBeenCalledWith(PATCH, 'deny', '別の場所へ'))
+  })
+
   it('keeps the shown item pinned when a new approval jumps the queue', () => {
     setPending([PATCH])
     render(<ApprovalDialog />)

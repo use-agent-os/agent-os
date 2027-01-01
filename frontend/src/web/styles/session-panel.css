@@ -175,6 +175,7 @@
     background: var(--text-muted);
     color: var(--surface-1);
     box-shadow: 0 0 0 2px var(--surface-1);
+    transition: background-color var(--duration-base) var(--ease-out);
   }
   .ws-subagent-badge > svg {
     width: 9px;

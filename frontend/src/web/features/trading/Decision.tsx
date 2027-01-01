@@ -1,7 +1,7 @@
 import { t } from '@/i18n'
 import '@/i18n/en/webTrading'
 import { Button } from '@/web/components/ui/button'
-import { answerRow } from '@/web/shell/answer-press'
+import { answerRow } from '@/lib/answer-press'
 import { Decisions } from '@/web/shell/RequestCard'
 import { DECISIONS, useCanWrite, useTradingWrite, type DecisionKind } from './writes'
 

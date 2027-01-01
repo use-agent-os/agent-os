@@ -508,7 +508,7 @@ describe('live session list', () => {
     for (let i = 0; i < 9; i += 1) act(() => rpc.emit('sessions.changed', {}))
     await new Promise((r) => setTimeout(r, 50))
     expect(calls() - before).toBe(leading)
-    await waitFor(() => expect(calls() - before).toBe(leading * 2), { timeout: 2_500 })
+    await waitFor(() => expect(calls() - before).toBe(leading * 2))
     await new Promise((r) => setTimeout(r, 200))
     expect(calls() - before).toBe(leading * 2)
   })

@@ -38,7 +38,7 @@ describe('motion presets', () => {
 
   it('never make what leaves slower than what comes', () => {
     const { here, away } = presets.box
-    const exit = Math.max(...durations(away))
+    const exit = Math.max(...durations(away({ current: null })))
     expect(exit).toBeGreaterThan(0)
     expect(exit).toBeLessThanOrEqual(Math.max(...durations(here)))
   })

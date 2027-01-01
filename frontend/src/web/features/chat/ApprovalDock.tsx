@@ -2,6 +2,7 @@ import { useMemo } from 'react'
 import { t } from '@/i18n'
 import '@/i18n/en/webChat'
 import { useApprovals } from '@/services/approval-monitor'
+import { useSteady } from '@/web/motion/Steady'
 import { ApprovalCard, approvalTargetsSession } from '@/web/shell/ApprovalTray'
 
 /**
@@ -13,6 +14,7 @@ export function ApprovalDock({ sessionKey }: { sessionKey: string }) {
     () => pending.filter((a) => approvalTargetsSession(a, sessionKey)),
     [pending, sessionKey],
   )
+  useSteady(items.length > 0)
   if (items.length === 0) return null
   const title = t('webChat.dockTitle', {
     tool: items[0]!.toolName || items[0]!.namespace || 'exec',

@@ -1,5 +1,6 @@
 import { Bell, ChevronsUpDown } from 'lucide-react'
 import { useEffect, useRef } from 'react'
+import { answerRow } from '@/lib/answer-press'
 import { Button } from '~/components/ui/button'
 import { t } from '~/i18n'
 import { useTouchIdPrompt } from '~/lib/biometric-gate'
@@ -154,7 +155,11 @@ export function BracketCard({
   // ⌘↵ while focus is in this card (it lands on Reject when the card
   // arrives) presses Approve, arming first where a click would.
   const cardRef = useRef<HTMLElement>(null)
-  useCmdEnter(() => cardRef.current)
+  useCmdEnter(
+    () => cardRef.current,
+    undefined,
+    () => onApprove(b),
+  )
   return (
     <article
       ref={cardRef}
@@ -234,17 +239,21 @@ export function BracketCard({
         >
           {t('trading.trigger.card.reject')}
         </Button>
-        <Button
-          variant="primary"
-          disabled={deciding || prompting}
-          onClick={() => onApprove(b)}
-          data-touch-id={prompting || undefined}
-          aria-busy={prompting || undefined}
-          data-testid="bracket-approve"
-          data-cmd-enter
-        >
-          {prompting ? t('trading.touchId.prompting') : t('trading.trigger.card.approve')}
-        </Button>
+        {/* The next ask comes to the same place (lib/answer-press.ts). Reject has the focus by
+            itself, for a Return at once, so it stands outside. */}
+        <div ref={answerRow} className="contents">
+          <Button
+            variant="primary"
+            disabled={deciding || prompting}
+            onClick={() => onApprove(b)}
+            data-touch-id={prompting || undefined}
+            aria-busy={prompting || undefined}
+            data-testid="bracket-approve"
+            data-cmd-enter
+          >
+            {prompting ? t('trading.touchId.prompting') : t('trading.trigger.card.approve')}
+          </Button>
+        </div>
       </div>
     </article>
   )

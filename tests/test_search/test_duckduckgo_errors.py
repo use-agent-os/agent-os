@@ -125,3 +125,62 @@ async def test_web_search_payload_reports_rate_limit(monkeypatch) -> None:
     assert payload["error"]["kind"] == "rate_limit"
     assert payload["error"]["retryable"] is True
     assert payload["results"] == []
+
+
+_CHALLENGE_PAGE = (
+    '<html><body><div class="anomaly-modal">'
+    "Unfortunately, bots use DuckDuckGo too.</div></body></html>"
+)
+_NO_MATCH_PAGE = '<html><body><div class="no-results">No results for anomaly.</div></body></html>'
+
+
+def _mock_page(monkeypatch, status_code: int, text: str) -> None:
+    request = httpx.Request("POST", "https://html.duckduckgo.com/html")
+    mock_client = AsyncMock()
+    mock_client.post.return_value = httpx.Response(status_code, text=text, request=request)
+    monkeypatch.setattr("httpx.AsyncClient.__aenter__", AsyncMock(return_value=mock_client))
+
+
+@pytest.mark.asyncio
+async def test_duckduckgo_bot_challenge_is_a_rate_limit(monkeypatch) -> None:
+    """The challenge page is an HTTP 202, which ``raise_for_status`` accepts."""
+    _mock_page(monkeypatch, 202, _CHALLENGE_PAGE)
+
+    with pytest.raises(SearchProviderError) as exc_info:
+        await DuckDuckGoProvider().search("hello")
+
+    assert exc_info.value.kind == "rate_limit"
+    assert exc_info.value.retryable is True
+    assert exc_info.value.status_code == 202
+
+
+@pytest.mark.asyncio
+async def test_duckduckgo_bot_challenge_opt_out_returns_nothing(monkeypatch) -> None:
+    _mock_page(monkeypatch, 202, _CHALLENGE_PAGE)
+
+    assert await DuckDuckGoProvider(diagnostics=False).search("hello") == []
+
+
+@pytest.mark.asyncio
+async def test_web_search_payload_reports_bot_challenge(monkeypatch) -> None:
+    web.configure_search("duckduckgo")
+    _mock_page(monkeypatch, 202, _CHALLENGE_PAGE)
+
+    payload = await web.run_web_search_payload("hello")
+
+    assert payload["ok"] is False
+    assert payload["error"]["kind"] == "rate_limit"
+    assert payload["error"]["retryable"] is True
+    assert payload["results"] == []
+
+
+@pytest.mark.asyncio
+async def test_web_search_payload_without_matches_stays_a_success(monkeypatch) -> None:
+    """A page without matches may echo any word of the query, also "anomaly"."""
+    web.configure_search("duckduckgo")
+    _mock_page(monkeypatch, 200, _NO_MATCH_PAGE)
+
+    payload = await web.run_web_search_payload("anomaly")
+
+    assert payload["ok"] is True
+    assert payload["results"] == []

@@ -31,6 +31,7 @@ import { harnessDisplayName, isAcpSessionKey } from '@/views/chat/transcript/har
 import { modelDisplayName } from '@/views/chat/transcript/routerFx'
 import { cn } from '@/lib/utils'
 import { Button } from '@/web/components/ui/button'
+import { useSteady } from '@/web/motion/Steady'
 import { sessionKeyToPath } from '@/web/shell/session-url'
 import { artifactTarget, useArtifactDownload, useArtifactImage } from '../artifact-files'
 import { Markdown } from '../markdown'
@@ -111,8 +112,9 @@ export function AskCard({ payload, answered }: { payload: unknown; answered: boo
   const questions: AskQuestion[] = parseAskQuestions({ name: 'ask_user', result: payload }) ?? []
   const [picks, setPicks] = useState<string[][]>(() => questions.map(() => []))
   const [sent, setSent] = useState(false)
-  if (questions.length === 0) return null
   const locked = answered || sent
+  useSteady(questions.length > 0 && !locked)
+  if (questions.length === 0) return null
 
   const toggle = (qi: number, label: string, multi: boolean) =>
     setPicks((prev) =>

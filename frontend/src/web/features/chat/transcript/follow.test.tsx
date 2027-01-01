@@ -2,7 +2,7 @@ import '@/test/web'
 import { act, render } from '@testing-library/react'
 import { useEffect } from 'react'
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { useFollowScroll, type FollowScroll } from './follow'
+import { NEAR_END_PX, useFollowScroll, type FollowScroll } from './follow'
 
 /** A scroller whose geometry the test controls (jsdom has no layout). */
 function fakeScroller() {
@@ -13,6 +13,7 @@ function fakeScroller() {
   Object.defineProperties(el, {
     scrollHeight: { get: () => scrollHeight },
     clientHeight: { get: () => clientHeight },
+    offsetHeight: { get: () => clientHeight },
     scrollTop: {
       get: () => scrollTop,
       set: (v: number) => {
@@ -432,5 +433,270 @@ describe('useFollowScroll', () => {
     act(() => {
       window.dispatchEvent(new Event('pointerup'))
     })
+  })
+
+  describe('a fold the reader opens', () => {
+    /** The reader at the end of the scroller, with a fold in it, and one inside that. */
+    async function atTheEnd() {
+      const resize = captureResizeObserver()
+      const s = fakeScroller()
+      const fold = document.createElement('div')
+      const inner = document.createElement('div')
+      fold.append(inner)
+      s.el.append(fold)
+      let api!: FollowScroll
+      const view = render(<Harness el={s.el} version={0} onApi={(a) => (api = a)} />)
+      await frame()
+      expect(s.top).toBe(s.bottom)
+      /** Opens it by this much, as Fold.tsx does: at its whole size first, then slowly. */
+      const open = (by: number, part = fold) =>
+        act(() => {
+          s.grow(by)
+          api.folds.opens(part)
+          resize.resized()
+        })
+      const close = (by: number, part = fold) =>
+        act(() => {
+          expect(api.folds.closes(part)).toBe(true)
+          s.grow(-by)
+          s.userScroll(s.top)
+          resize.resized()
+          api.folds.closed(part)
+        })
+      const arrives = (version: number, by: number) => {
+        s.grow(by)
+        view.rerender(<Harness el={s.el} version={version} onApi={(a) => (api = a)} />)
+      }
+      const pressSpace = (on: HTMLElement) =>
+        act(() => {
+          on.dispatchEvent(new KeyboardEvent('keydown', { key: ' ', bubbles: true }))
+        })
+      return { s, fold, inner, open, close, arrives, pressSpace, resize, api: () => api }
+    }
+
+    it('keeps its line where it was pressed, and offers Latest when the end is out of sight', async () => {
+      const { s, open, api, arrives } = await atTheEnd()
+      const before = s.top
+      await open(300)
+      expect(s.top).toBe(before)
+      expect(api()).toMatchObject({ following: false, showLatest: true })
+      arrives(1, 200)
+      expect(s.top).toBe(before)
+    })
+
+    it('pauses nothing when the end is still in sight', async () => {
+      const { s, open, api, arrives } = await atTheEnd()
+      const before = s.top
+      await open(NEAR_END_PX - 8)
+      expect(s.top).toBe(before)
+      expect(api()).toMatchObject({ following: true, showLatest: false })
+      // The next words bring the view along again.
+      arrives(1, 20)
+      expect(s.top).toBe(s.bottom)
+    })
+
+    const high = (el: HTMLElement, height: number) =>
+      Object.defineProperty(el, 'offsetHeight', { configurable: true, value: height })
+
+    it('pauses at its line when it fits at first and grows by what it loads', async () => {
+      const { s, fold, open, close, api, arrives, resize } = await atTheEnd()
+      const before = s.top
+      high(fold, 20)
+      await open(20)
+      expect(api().following).toBe(true)
+      high(fold, 620)
+      act(() => {
+        s.grow(600)
+        resize.resized()
+      })
+      expect(s.top).toBe(before)
+      expect(api()).toMatchObject({ following: false, showLatest: true })
+      arrives(1, 100)
+      expect(s.top).toBe(before)
+      await close(620)
+      expect(api().following).toBe(true)
+      expect(s.top).toBe(s.bottom)
+    })
+
+    it('pauses there too when the chat scrolls for the first time, and a scrollbar comes', async () => {
+      const { s, fold, open, api, resize } = await atTheEnd()
+      s.setHeight(400)
+      const inner = vi.spyOn(s.el, 'clientWidth', 'get').mockReturnValue(1066)
+      act(() => resize.resized())
+      high(fold, 20)
+      await open(0)
+      expect(api().following).toBe(true)
+      high(fold, 620)
+      inner.mockReturnValue(1051)
+      act(() => {
+        s.grow(600)
+        resize.resized()
+      })
+      expect(s.top).toBe(0)
+      expect(api()).toMatchObject({ following: false, showLatest: true })
+    })
+
+    it('gives the end back when the view gets lower, whatever was opened in the fold', async () => {
+      const { s, fold, inner, open, api, resize } = await atTheEnd()
+      s.setHeight(400)
+      high(fold, 100)
+      await open(0)
+      // Details in it, and all of it still fits: no scroller has to do with it.
+      high(inner, 80)
+      high(fold, 180)
+      await open(0, inner)
+      // An approval, or a longer draft, below the chat.
+      s.setClientHeight(270)
+      act(() => resize.resized())
+      expect(s.top).toBe(s.bottom)
+      expect(api()).toMatchObject({ following: true, showLatest: false })
+    })
+
+    it('knows nothing of what grew before the reader came back to the end', async () => {
+      const { s, fold, open, api, resize } = await atTheEnd()
+      high(fold, 20)
+      await open(20)
+      act(() => s.userScroll(100))
+      high(fold, 620)
+      act(() => {
+        s.grow(600)
+        resize.resized()
+        s.userScroll(s.bottom)
+      })
+      expect(api().following).toBe(true)
+      act(() => {
+        s.grow(200)
+        resize.resized()
+      })
+      expect(s.top).toBe(s.bottom)
+      expect(api().following).toBe(true)
+    })
+
+    it('gives the end back when something else takes the room', async () => {
+      const { s, fold, open, api, resize } = await atTheEnd()
+      high(fold, 20)
+      await open(20)
+      // The panel beside the chat: all text is narrower, and so higher, the fold's too.
+      Object.defineProperty(s.el, 'offsetWidth', { configurable: true, value: 500 })
+      high(fold, 40)
+      act(() => {
+        s.grow(117)
+        resize.resized()
+      })
+      expect(s.top).toBe(s.bottom)
+      expect(api()).toMatchObject({ following: true, showLatest: false })
+      // Nor is the fold taken for one that grew when other content does.
+      act(() => {
+        s.grow(200)
+        resize.resized()
+      })
+      expect(s.top).toBe(s.bottom)
+      expect(api().following).toBe(true)
+    })
+
+    it('holds the view only until new text: then the end is kept as before', async () => {
+      const { s, open, arrives, resize } = await atTheEnd()
+      await open(20)
+      arrives(1, 10)
+      await frame()
+      await frame()
+      act(() => {
+        s.grow(30)
+        resize.resized()
+      })
+      expect(s.top).toBe(s.bottom)
+    })
+
+    it('counts Space as reading on, but not where it presses a button', async () => {
+      for (const [tag, back] of [
+        ['div', false],
+        ['button', true],
+      ] as const) {
+        const { s, open, close, pressSpace, api } = await atTheEnd()
+        const on = s.el.appendChild(document.createElement(tag))
+        await open(600)
+        pressSpace(on)
+        await close(200)
+        expect(api().following).toBe(back)
+      }
+    })
+
+    it('takes the reader back to the end when that fold closes, also while text arrives', async () => {
+      const { s, open, close, api, arrives } = await atTheEnd()
+      await open(300)
+      arrives(1, 120)
+      await close(300)
+      expect(api()).toMatchObject({ following: true, showLatest: false })
+      expect(s.top).toBe(s.bottom)
+      arrives(2, 50)
+      expect(s.top).toBe(s.bottom)
+    })
+
+    it('goes back with the fold around it too, and not with another one', async () => {
+      const { s, inner, open, close, api, arrives } = await atTheEnd()
+      await open(300, inner)
+      arrives(1, 200)
+      const other = document.createElement('div')
+      s.el.append(other)
+      await close(0, other)
+      expect(api().following).toBe(false)
+      await close(300)
+      expect(api().following).toBe(true)
+    })
+
+    it.each([
+      ['the wheel', () => new WheelEvent('wheel', { deltaY: 40 })],
+      ['a key', () => new KeyboardEvent('keydown', { key: 'PageDown' })],
+      ['a finger', () => Object.assign(new Event('touchmove'), { touches: [{ clientY: 5 }] })],
+      ['the scrollbar', () => new Event('pointerdown')],
+    ])('leaves him where he is after %s', async (_, event) => {
+      const { s, open, close, api } = await atTheEnd()
+      await open(600)
+      act(() => {
+        s.el.dispatchEvent(event())
+        s.userScroll(s.top + 100)
+      })
+      const before = s.top
+      await close(200)
+      expect(api().following).toBe(false)
+      expect(s.top).toBe(before)
+    })
+  })
+
+  it('holds the paragraph a paused reader is at when the turn above it folds', async () => {
+    const s = fakeScroller()
+    const rect = (top: number, height: number) => ({ top, bottom: top + height }) as DOMRect
+    s.el.getBoundingClientRect = () => rect(0, 0)
+    /** One turn: its work, then ten paragraphs of 100 each. */
+    const lay = (status: string, work: number) => {
+      const turn = document.createElement('article')
+      turn.dataset.turnStatus = status
+      turn.innerHTML = `<div class="chat-fold"></div><div class="chat-text"><div>${'<p></p>'.repeat(10)}</div></div>`
+      turn.getBoundingClientRect = () => rect(-s.top, work + 1000)
+      turn.querySelector('.chat-fold')!.getBoundingClientRect = () => rect(-s.top, work)
+      turn.querySelectorAll('p').forEach((p, i) => {
+        p.getBoundingClientRect = () => rect(work + i * 100 - s.top, 100)
+      })
+      s.el.replaceChildren(turn)
+      s.setHeight(work + 1000)
+      return turn
+    }
+    lay('live', 300)
+    let api!: FollowScroll
+    const draw = (version: number) => (
+      <Harness el={s.el} version={version} onApi={(a) => (api = a)} />
+    )
+    const { rerender } = render(draw(0))
+    await frame()
+    act(() => s.userScroll(550))
+    // The third paragraph is at the top, 50 of it gone.
+    const done = lay('done', 40)
+    const fold = done.querySelector<HTMLElement>('.chat-fold')!
+    fold.dataset.fold = 'y'
+    // It may not close slowly: the text would go up with it.
+    expect(api.folds.closes(fold)).toBe(false)
+    rerender(draw(0))
+    expect(s.top).toBe(550 - 260)
+    expect(api.following).toBe(false)
   })
 })

@@ -592,9 +592,11 @@ async def web_fetch(
         if fc_result is not None:
             extracted_content, extractor_used = fc_result
 
-    # 3. html2text fallback — always succeeds on valid HTML
-    if not extracted_content:
-        title, extracted_content, extractor_used = _try_html2text(raw_html)
+    # 3. html2text fallback — always succeeds on valid HTML. Readability finds
+    # no article on a page of links (a front page, a listing), and its empty
+    # summary converts to a lone newline, so blank counts as nothing here.
+    if not extracted_content.strip():
+        _, extracted_content, extractor_used = _try_html2text(raw_html)
 
     # --- Mode conversion ---
     if extract_mode == "text":

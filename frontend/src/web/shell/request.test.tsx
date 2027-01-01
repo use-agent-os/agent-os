@@ -8,7 +8,7 @@ import { useConnection } from '@/stores/connection'
 import * as clipboard from '@/lib/clipboard'
 import { answersFree, renderWeb, testQueryClient } from '@/test/render-web'
 import { Dialog, DialogContent } from '@/web/components/ui/dialog'
-import { HOLD_MS } from './answer-press'
+import { HOLD_MS } from '@/lib/answer-press'
 import { ApprovalCard } from './ApprovalTray'
 import { SESSIONS_QUERY_KEY } from './session-data'
 

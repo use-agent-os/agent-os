@@ -4,9 +4,17 @@ import '@testing-library/jest-dom/vitest'
 // component without that chunk boundary, so the suite stands in for it here
 // rather than making every test remember an import.
 import '@/i18n/en'
-import { cleanup } from '@testing-library/react'
+import { cleanup, configure } from '@testing-library/react'
 import { transferableAbortController } from 'node:util'
 import { afterEach, vi } from 'vitest'
+
+// How long a `findBy…` or `waitFor` waits, and above it how long a test may take.
+// The first test of a file also loads the chunk of its page, and a busy CI runner
+// needs more than the library's one second for that (such a test took over 4 s with a
+// third of a core). A wait that fails must end before its test does, or the report says
+// only that the test was slow, not what it waited for. So a test may take three waits.
+configure({ asyncUtilTimeout: 5_000 })
+vi.setConfig({ testTimeout: 15_000 })
 
 function createMemoryStorage(): Storage {
   const values = new Map<string, string>()

@@ -48,6 +48,7 @@ from agentos.session.runtime_state import (
     end_waiting_session,
     evict_session_runtime_state,
     session_awaits_its_end,
+    start_usage_over,
 )
 from agentos.session.storage import SessionStorage
 from agentos.session.tokenizer import estimate_tokens
@@ -865,6 +866,7 @@ class SessionManager:
         node.context_tokens = None
         node.compaction_count = 0
         await self._storage.upsert_session(node)
+        start_usage_over(node.session_key)
         return node
 
     async def _archive_session_identity(
@@ -972,6 +974,7 @@ class SessionManager:
         node.context_tokens = None
         node.compaction_count = 0
         await self._storage.upsert_session(node)
+        start_usage_over(node.session_key)
         return node
 
     async def resume(self, session_key: str) -> SessionNode:

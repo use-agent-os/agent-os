@@ -121,7 +121,8 @@ non-root mounts such as `/console/` work without rebuilding. Root, `/api`, and
   moves most of the console, and `styles/motion.test.tsx` enforces the budget
   there. Motion for React moves what CSS cannot: the mark that glides from
   item to item of a menu (`Mark`), the rows of a list that come, go and
-  change places (`Rows`), and the entrance of a page, a conversation and
+  change places, and what else comes and goes (`Rows`), a part one opens and
+  closes (`Fold`), and the entrance of a page, a conversation and
   what the phone's bar opens (`useEntrance`). All of that is in
   `frontend/src/web/motion/`, with every number in `presets.ts`
   (`presets.test.ts` holds those to the tokens), and an eslint rule stops any
@@ -151,7 +152,10 @@ non-root mounts such as `/console/` work without rebuilding. Root, `/api`, and
   below it is in its new place at once, and so are the channels in Settings while
   someone waits to be paired with one. A resolved request keeps its place while it
   fades, and the next one opens when it is gone. `motion/requests.test.ts` and
-  `motion/lists.test.tsx` check it.
+  `motion/lists.test.tsx` check it. In a chat what waits for an answer says so
+  (`useSteady`), and until it is answered no part, row or attachment in that chat
+  moves: one that was on its way arrives. Only a new message and new text still come
+  in, by opacity and `transform`, which move nothing beside them.
 - **One look for boxes and fields.** A page is made of boxes (`box`, or `Card`): the
   ground of the Sessions pane and a 24 px corner, without an edge, a shadow or a
   lift. Its inner margin is `px-box`, 24 px and 18 px on a phone. What lies inside a
@@ -1478,13 +1482,28 @@ history above without moving what you were reading; a first page too short to
 scroll loads older messages on its own. Older history you loaded stays when a
 turn ends.
 
+A part you open by hand (**Worked for …**, a tool's details, **Thinking**) keeps
+the line you pressed where it is: if the end goes out of sight by it, also later by
+what the part loads, following pauses and **Latest** is offered, and closing that part
+takes you back to the end unless you have scrolled since.
+
+The line that gathers the work of a turn (**Working…**, then **Worked for …**) stays open
+when the turn ends, also when its history comes late. One exception: a turn that was
+started elsewhere (in a channel, by an automation), when you send the next message before
+its history is there. The details of a tool stay open with that line, unless the agent
+wrote something between its calls: then that text takes its place among them, and details
+opened after it are closed. A turn with fewer than two tools shows its work in the open
+while it runs; when it ends with an answer, that work goes into a **Worked for …** that is
+closed, and what you had opened is out of sight.
+
 A turn the gateway resumed after a restart shows the note "The gateway
 restarted during this reply; the agent picked it up again." above the reply,
 instead of the instruction the gateway sent to resume it.
 
 Between sending and the first output the transcript shows **Working on it**.
 Messages waiting on the gateway (queued from another tab or channel, or about
-to be added to the running turn) are listed below the conversation.
+to be added to the running turn) are listed below the conversation. The first
+message of a new session is there as the chat opens, before its history has loaded.
 
 ### Turns, tool rows and Markdown
 

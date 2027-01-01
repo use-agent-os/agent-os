@@ -30,6 +30,7 @@ import {
   type ApprovalAction,
 } from '@/services/approval-monitor'
 import { useConnection } from '@/stores/connection'
+import { answerRow } from '@/lib/answer-press'
 import { sessionPath } from '~/components/sidebar/SessionRow'
 import { Button } from '~/components/ui/button'
 import { t, type MessageKey } from '~/i18n'
@@ -396,7 +397,7 @@ function ApprovalRow({
         return (
           <div key={member.id} className="attn__member" data-member-id={member.id}>
             <SessionButton member={member} onNavigate={onNavigate} />
-            <div className="attn__buttons">
+            <div ref={answerRow} className="attn__buttons">
               <Button
                 disabled={answer.disabled || busy !== null}
                 onClick={() => void resolve(member, 'deny')}
@@ -579,6 +580,8 @@ function QuestionRow({
           disabled={answer.disabled || sending}
           onChange={(e) => setText(e.target.value)}
           onKeyDown={(e) => {
+            // Enter that accepts an input method's word is not the answer yet.
+            if (e.nativeEvent.isComposing || e.keyCode === 229) return
             if (e.key === 'Enter') {
               e.preventDefault()
               void send()

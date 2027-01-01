@@ -25,6 +25,7 @@ import {
   sessionKeyToPath,
 } from '@/web/shell/session-url'
 import { useDisplayedConnection } from '@/web/shell/use-displayed-connection'
+import { Steady } from '@/web/motion/Steady'
 import { PHONE_QUERY, useMediaQuery } from '@/web/shell/use-media-query'
 import '@/web/styles/chat.css'
 import '@/web/styles/chat-stage.css'
@@ -256,73 +257,75 @@ function ChatWorkspace({ sessionKey }: { sessionKey: string }) {
 
   return (
     <ChatActionsContext.Provider value={actions}>
-      <div
-        ref={workbench}
-        className="chat-workbench"
-        data-dock={presentation === 'bottom' ? 'bottom' : 'right'}
-      >
+      <Steady>
         <div
-          className="chat-pane bg-atmosphere flex min-h-0 min-w-0 flex-1 flex-col"
-          inert={panelCovers || undefined}
+          ref={workbench}
+          className="chat-workbench"
+          data-dock={presentation === 'bottom' ? 'bottom' : 'right'}
         >
-          <ChatHeader
-            sessionKey={sessionKey}
-            row={row}
-            running={running}
-            phone={phone}
-            panelOpen={panelOpen}
-            panelDock={presentation === 'bottom' ? 'bottom' : 'right'}
-            onTogglePanels={(opener) => usePanels.getState().toggle(opener)}
-            onCompact={compact}
-            onReset={() => void reset()}
-            firstMessage={session.state.turns.find((turn) => turn.userMessage)?.userMessage?.text}
-          />
-          <div className="flex min-h-0 flex-1">
-            <div className="flex min-w-0 flex-1 flex-col">
-              <TranscriptView
-                state={session.state}
-                loading={session.loading}
-                error={session.error}
-                waitingApproval={waitingApproval}
-                onRetryLoad={() => void session.reload()}
-                onLoadOlder={session.loadOlder}
-                followSignal={followSignal}
-              />
-              <Composer
-                requests={
-                  <>
-                    <ApprovalDock sessionKey={sessionKey} />
-                    <TradeDock sessionKey={sessionKey} />
-                  </>
-                }
-                sessionKey={sessionKey}
-                running={running}
-                ready={!session.loading}
-                stopping={stopping}
-                forcing={forcing}
-                compacting={compacting}
-                lastStatus={lastTurnStatus(session.state.turns)}
-                blockedReason={blocked.reason}
-                onSend={send}
-                onAbort={stop}
-                onCompact={compact}
-                onQueueChange={setQueued}
-                onNote={addNote}
-                editRequest={editRequest}
-                onSent={onSent}
-              />
+          <div
+            className="chat-pane bg-atmosphere flex min-h-0 min-w-0 flex-1 flex-col"
+            inert={panelCovers || undefined}
+          >
+            <ChatHeader
+              sessionKey={sessionKey}
+              row={row}
+              running={running}
+              phone={phone}
+              panelOpen={panelOpen}
+              panelDock={presentation === 'bottom' ? 'bottom' : 'right'}
+              onTogglePanels={(opener) => usePanels.getState().toggle(opener)}
+              onCompact={compact}
+              onReset={() => void reset()}
+              firstMessage={session.state.turns.find((turn) => turn.userMessage)?.userMessage?.text}
+            />
+            <div className="flex min-h-0 flex-1">
+              <div className="flex min-w-0 flex-1 flex-col">
+                <TranscriptView
+                  state={session.state}
+                  loading={session.loading}
+                  error={session.error}
+                  waitingApproval={waitingApproval}
+                  onRetryLoad={() => void session.reload()}
+                  onLoadOlder={session.loadOlder}
+                  followSignal={followSignal}
+                />
+                <Composer
+                  requests={
+                    <>
+                      <ApprovalDock sessionKey={sessionKey} />
+                      <TradeDock sessionKey={sessionKey} />
+                    </>
+                  }
+                  sessionKey={sessionKey}
+                  running={running}
+                  ready={!session.loading}
+                  stopping={stopping}
+                  forcing={forcing}
+                  compacting={compacting}
+                  lastStatus={lastTurnStatus(session.state.turns)}
+                  blockedReason={blocked.reason}
+                  onSend={send}
+                  onAbort={stop}
+                  onCompact={compact}
+                  onQueueChange={setQueued}
+                  onNote={addNote}
+                  editRequest={editRequest}
+                  onSent={onSent}
+                />
+              </div>
             </div>
           </div>
+          <WorkspacePanel
+            transcript={session.state}
+            sessionKey={sessionKey}
+            agentId={agentId}
+            presentation={presentation}
+            size={panelSize}
+            container={panelAxis === 'x' ? room.width : room.height}
+          />
         </div>
-        <WorkspacePanel
-          transcript={session.state}
-          sessionKey={sessionKey}
-          agentId={agentId}
-          presentation={presentation}
-          size={panelSize}
-          container={panelAxis === 'x' ? room.width : room.height}
-        />
-      </div>
+      </Steady>
     </ChatActionsContext.Provider>
   )
 }

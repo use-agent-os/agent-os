@@ -5,6 +5,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { useConnection } from '@/stores/connection'
 import { useGateway } from '~/stores/gateway'
 import { useSettings } from '~/stores/settings'
+import { pressClock } from '~/test/press-clock'
 import { ChannelsPane } from './ChannelsPane'
 
 vi.mock('sonner', () => ({
@@ -246,6 +247,7 @@ describe('ChannelsPane', () => {
   })
 
   it('pairs, denies and disconnects Telegram senders', async () => {
+    const hand = pressClock()
     renderPane()
     await loaded()
     const tg = card('tg-main')
@@ -254,6 +256,7 @@ describe('ChannelsPane', () => {
     expect(
       within(tg).getByText('Group chats allowed (1); the bot needs an @mention.'),
     ).toBeInTheDocument()
+    hand.pause()
     fireEvent.click(within(tg).getByRole('button', { name: 'Pair' }))
     await waitFor(() =>
       expect(rpcCall).toHaveBeenCalledWith('channels.pairing.approve', {
@@ -261,6 +264,7 @@ describe('ChannelsPane', () => {
         senderId: '42',
       }),
     )
+    hand.pause()
     fireEvent.click(within(tg).getByRole('button', { name: 'Deny' }))
     await waitFor(() =>
       expect(rpcCall).toHaveBeenCalledWith('channels.pairing.deny', {

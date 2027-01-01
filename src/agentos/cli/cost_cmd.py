@@ -121,6 +121,12 @@ def cost(
     missed = bool(payload.get("missedCalls"))
     missed_note = _MISSED_COST_LINE if missed else None
 
+    if by_model:
+        _by_model_report(
+            payload, json_output=json_output, csv_output=csv_output, export_path=export_path
+        )
+        return
+
     if export_path:
         path = Path(export_path)
         path.parent.mkdir(parents=True, exist_ok=True)
@@ -213,55 +219,6 @@ def cost(
             typer.echo(missed_note, err=True)
         return
 
-    if by_model:
-        grouped: dict[str, dict[str, float]] = defaultdict(
-            lambda: {"input": 0, "output": 0, "cost": 0.0}
-        )
-        for row in rows:
-            model = row.get("model") or "unknown"
-            grouped[model]["input"] += int(row.get("input_tokens") or row.get("inputTokens") or 0)
-            grouped[model]["output"] += int(
-                row.get("output_tokens") or row.get("outputTokens") or 0
-            )
-            grouped[model]["cost"] += float(row.get("cost_usd") or row.get("costUsd") or 0.0)
-        if json_output:
-            print_json(
-                {
-                    "byModel": [
-                        {
-                            "model": model,
-                            "inputTokens": int(data["input"]),
-                            "outputTokens": int(data["output"]),
-                            "costUsd": data["cost"],
-                        }
-                        for model, data in sorted(grouped.items())
-                    ],
-                    "totalCostUsd": payload.get("totalCostUsd"),
-                    "missedCalls": missed,
-                    "truncated": truncated,
-                    "limit": payload.get("limit"),
-                }
-            )
-            return
-        table = Table(title="Cost by Model", show_header=True, header_style=ACCENT_HEADER)
-        table.add_column("Model")
-        table.add_column("Input", justify="right")
-        table.add_column("Output", justify="right")
-        table.add_column("Cost", justify="right")
-        for model, data in sorted(grouped.items()):
-            table.add_row(
-                model,
-                f"{int(data['input']):,}",
-                f"{int(data['output']):,}",
-                f"${data['cost']:.6f}",
-            )
-        console.print(table)
-        if missed_note:
-            console.print(f"[dim]{missed_note}[/dim]")
-        if truncated:
-            console.print(f"[dim]{_truncated_line(len(rows), grouped=True)}[/dim]")
-        return
-
     if json_output:
         print_json(payload)
         return
@@ -298,6 +255,84 @@ def cost(
         console.print(f"[dim]{basis}[/dim]")
     if truncated:
         console.print(f"[dim]{_truncated_line(len(rows))}[/dim]")
+
+
+def _by_model_report(
+    payload: dict[Any, Any], *, json_output: bool, csv_output: bool, export_path: str | None
+) -> None:
+    """``--by-model``: the rows of ``usage.cost`` summed per model."""
+    rows = payload.get("breakdown", [])
+    truncated = bool(payload.get("truncated"))
+    missed = bool(payload.get("missedCalls"))
+    grouped: dict[str, dict[str, float]] = defaultdict(
+        lambda: {"input": 0, "output": 0, "cost": 0.0}
+    )
+    for row in rows:
+        model = row.get("model") or "unknown"
+        grouped[model]["input"] += int(row.get("input_tokens") or row.get("inputTokens") or 0)
+        grouped[model]["output"] += int(row.get("output_tokens") or row.get("outputTokens") or 0)
+        grouped[model]["cost"] += float(row.get("cost_usd") or row.get("costUsd") or 0.0)
+    models = sorted(grouped.items())
+    report = {
+        "byModel": [
+            {
+                "model": model,
+                "inputTokens": int(data["input"]),
+                "outputTokens": int(data["output"]),
+                "costUsd": data["cost"],
+            }
+            for model, data in models
+        ],
+        "totalCostUsd": payload.get("totalCostUsd"),
+        "missedCalls": missed,
+        "truncated": truncated,
+        "limit": payload.get("limit"),
+    }
+
+    path = Path(export_path) if export_path else None
+    is_csv = csv_output or (path is not None and path.suffix.lower() == ".csv")
+    if path is not None or is_csv:
+        if is_csv:
+            f = io.StringIO()
+            writer = csv.writer(f)
+            writer.writerow(["Model", "Input", "Output", "Cost"])
+            for model, data in models:
+                writer.writerow([model, int(data["input"]), int(data["output"]), data["cost"]])
+            text = f.getvalue()
+        else:
+            text = json.dumps(report, indent=2)
+        if path is not None:
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text(text, encoding="utf-8", newline="")
+            console.print(f"Exported usage data to {export_path}")
+        else:
+            print_text(text.strip())
+        if truncated:
+            typer.echo(_truncated_line(len(rows), grouped=True), err=True)
+        if is_csv and missed:
+            typer.echo(_MISSED_COST_LINE, err=True)
+        return
+    if json_output:
+        print_json(report)
+        return
+
+    table = Table(title="Cost by Model", show_header=True, header_style=ACCENT_HEADER)
+    table.add_column("Model")
+    table.add_column("Input", justify="right")
+    table.add_column("Output", justify="right")
+    table.add_column("Cost", justify="right")
+    for model, data in models:
+        table.add_row(
+            model,
+            f"{int(data['input']):,}",
+            f"{int(data['output']):,}",
+            f"${data['cost']:.6f}",
+        )
+    console.print(table)
+    if missed:
+        console.print(f"[dim]{_MISSED_COST_LINE}[/dim]")
+    if truncated:
+        console.print(f"[dim]{_truncated_line(len(rows), grouped=True)}[/dim]")
 
 
 _SUM_FIELDS = (

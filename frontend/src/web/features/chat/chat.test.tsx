@@ -678,11 +678,8 @@ describe('send, stop and queue', () => {
     expect(within(queue).getByText('also check BTC')).toBeInTheDocument()
     expect(rpc.callsTo('chat.send')).toEqual([])
     emit(rpc, 'done', { text: 'working', outcome: { kind: 'completed' } })
-    await waitFor(
-      () => expect(rpc.callsTo('chat.send')[0]).toMatchObject({ message: 'also check BTC' }),
-      {
-        timeout: 3000,
-      },
+    await waitFor(() =>
+      expect(rpc.callsTo('chat.send')[0]).toMatchObject({ message: 'also check BTC' }),
     )
   })
 })

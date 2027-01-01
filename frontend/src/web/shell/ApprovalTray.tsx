@@ -37,7 +37,7 @@ import {
 } from '@/web/features/chat/chat-unlock'
 import { HarnessQuestionFields } from './HarnessQuestionFields'
 import { useDisplayedConnection } from './use-displayed-connection'
-import { answerField, enterAnswers } from './answer-press'
+import { answerField, enterAnswers } from '@/lib/answer-press'
 import {
   Decisions,
   RequestCard,

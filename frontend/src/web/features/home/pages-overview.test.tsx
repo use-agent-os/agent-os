@@ -388,30 +388,26 @@ describe('Home usage and sessions figures', () => {
     expect(figures).toEqual({ tokens: 13, cost: 3, activeToday: 1 })
   })
 
-  it(
-    'says how many sessions exist when the list is cut at the limit',
-    { timeout: 15_000 },
-    async () => {
-      const many = Array.from({ length: SESSIONS_LIST_LIMIT }, (_, i) =>
-        sessionRow(`agent:main:webchat:s${i}`),
-      )
-      const rpc = homeRpc().handle('sessions.list', { sessions: many, total: 1234 })
-      renderShell('/home', rpc)
-      const sessions = await screen.findByRole('region', { name: 'Sessions' })
-      // 500 sidebar rows render first; give them time on a loaded machine.
-      expect(await within(sessions).findByText('1,234', {}, { timeout: 5000 })).toBeInTheDocument()
-      // The total rides along with the list; no one-row count call is made.
-      expect(rpc.callsTo('sessions.list').filter((p) => p.limit === 1)).toEqual([])
-    },
-  )
+  it('says how many sessions exist when the list is cut at the limit', async () => {
+    const many = Array.from({ length: SESSIONS_LIST_LIMIT }, (_, i) =>
+      sessionRow(`agent:main:webchat:s${i}`),
+    )
+    const rpc = homeRpc().handle('sessions.list', { sessions: many, total: 1234 })
+    renderShell('/home', rpc)
+    const sessions = await screen.findByRole('region', { name: 'Sessions' })
+    // 500 sidebar rows render first; give them time on a loaded machine.
+    expect(await within(sessions).findByText('1,234')).toBeInTheDocument()
+    // The total rides along with the list; no one-row count call is made.
+    expect(rpc.callsTo('sessions.list').filter((p) => p.limit === 1)).toEqual([])
+  })
 
-  it('says "500+" when a gateway does not report the total', { timeout: 15_000 }, async () => {
+  it('says "500+" when a gateway does not report the total', async () => {
     const many = Array.from({ length: SESSIONS_LIST_LIMIT }, (_, i) =>
       sessionRow(`agent:main:webchat:s${i}`),
     )
     renderShell('/home', homeRpc().handle('sessions.list', { sessions: many }))
     const sessions = await screen.findByRole('region', { name: 'Sessions' })
-    expect(await within(sessions).findByText('500+', {}, { timeout: 5000 })).toBeInTheDocument()
+    expect(await within(sessions).findByText('500+')).toBeInTheDocument()
   })
 })
 
@@ -816,7 +812,7 @@ describe('Inbox triage', () => {
 
 describe('Inbox: finished work and scheduled runs (activity.inbox)', () => {
   // Opening a session lands on the lazily loaded chat route; pay for its cold
-  // import here, not inside the 1 s waitFor of the test that navigates to it.
+  // import here, not inside the waitFor of the test that navigates to it.
   beforeAll(async () => {
     await import('@/web/features/chat/ChatPage')
   }, 60_000)
@@ -900,10 +896,7 @@ describe('Inbox: finished work and scheduled runs (activity.inbox)', () => {
     renderShell('/inbox', shellRpc([sessionRow('agent:main:subagent:c1')]))
     const finished = await screen.findByRole('region', { name: /^Finished work/ })
     await user.click(within(finished).getByRole('button', { name: 'Open session' }))
-    await waitFor(
-      () => expect(screen.queryByRole('region', { name: /^Finished work/ })).toBeNull(),
-      { timeout: 5000 },
-    )
+    await waitFor(() => expect(screen.queryByRole('region', { name: /^Finished work/ })).toBeNull())
   })
 })
 
