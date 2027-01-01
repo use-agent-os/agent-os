@@ -5,7 +5,23 @@ import { OverlayLayer } from './overlay-layer'
 import { useRestoreFocus } from './restore-focus'
 import { buttonVariants } from './button'
 
-export const AlertDialog = AlertDialogPrimitive.Root
+const OpenContext = React.createContext(true)
+
+function nothing(event: React.SyntheticEvent) {
+  event.preventDefault()
+  event.stopPropagation()
+}
+
+export function AlertDialog({
+  open,
+  ...props
+}: React.ComponentProps<typeof AlertDialogPrimitive.Root>) {
+  return (
+    <OpenContext value={open ?? true}>
+      <AlertDialogPrimitive.Root open={open} {...props} />
+    </OpenContext>
+  )
+}
 export const AlertDialogTrigger = AlertDialogPrimitive.Trigger
 
 export function AlertDialogContent({
@@ -16,6 +32,11 @@ export function AlertDialogContent({
   ...props
 }: React.ComponentProps<typeof AlertDialogPrimitive.Content>) {
   const focus = useRestoreFocus(onOpenAutoFocus, onCloseAutoFocus)
+  // It closes because its page cleared what it asks about: until it is gone it says what
+  // it said, and none of its buttons does anything once more.
+  const open = React.use(OpenContext)
+  const [asked, setAsked] = React.useState(children)
+  if (open && asked !== children) setAsked(children)
   return (
     <AlertDialogPrimitive.Portal>
       <AlertDialogPrimitive.Overlay className="anim-overlay-in fixed inset-0 z-[var(--z-overlay)] bg-scrim backdrop-blur-[2px]" />
@@ -30,9 +51,10 @@ export function AlertDialogContent({
         )}
         {...props}
         {...focus}
+        onClickCapture={open ? undefined : nothing}
       >
         <OverlayLayer />
-        {children}
+        {open ? children : asked}
       </AlertDialogPrimitive.Content>
     </AlertDialogPrimitive.Portal>
   )

@@ -3,7 +3,12 @@ import { act, render, screen, waitFor } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { useState } from 'react'
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { AlertDialog, AlertDialogContent, AlertDialogTitle } from './alert-dialog'
+import {
+  AlertDialog,
+  AlertDialogAction,
+  AlertDialogContent,
+  AlertDialogTitle,
+} from './alert-dialog'
 import { Button } from './button'
 import { Dialog, DialogContent, DialogDescription, DialogTitle, DialogTrigger } from './dialog'
 import {
@@ -121,6 +126,65 @@ it('a menu is never higher than the room beside its trigger, and scrolls', async
     'max-h-[var(--radix-popper-available-height)]',
     'overflow-y-auto',
   )
+})
+
+describe('AlertDialog while it closes', () => {
+  it('still says what it asked about, and does it only once', async () => {
+    // jsdom has no exit animation: with one, the dialog stays until the test ends.
+    const real = window.getComputedStyle.bind(window)
+    const style = vi.spyOn(window, 'getComputedStyle').mockImplementation(
+      (el, pseudo) =>
+        new Proxy(real(el, pseudo), {
+          get: (target, prop) =>
+            prop === 'animationName'
+              ? (el as HTMLElement).dataset.state === 'closed'
+                ? 'out'
+                : 'none'
+              : Reflect.get(target, prop),
+        }),
+    )
+    const removed = vi.fn()
+    function Page() {
+      const [removing, setRemoving] = useState<string | null>(null)
+      return (
+        <>
+          {['weather', 'calendar'].map((name) => (
+            <Button key={name} onClick={() => setRemoving(name)}>
+              {name}
+            </Button>
+          ))}
+          <AlertDialog
+            open={removing !== null}
+            onOpenChange={(open) => (open ? undefined : setRemoving(null))}
+          >
+            <AlertDialogContent aria-describedby={undefined}>
+              <AlertDialogTitle>Remove {String(removing)}?</AlertDialogTitle>
+              <AlertDialogAction onClick={() => removed(removing)}>Remove</AlertDialogAction>
+            </AlertDialogContent>
+          </AlertDialog>
+        </>
+      )
+    }
+    try {
+      render(<Page />)
+      const click = (name: string) =>
+        act(() => screen.getByRole('button', { name, hidden: true }).click())
+      const dialog = () => screen.getByRole('alertdialog', { hidden: true })
+      click('weather')
+      click('Remove')
+      expect(dialog()).toHaveAttribute('data-state', 'closed')
+      expect(dialog()).toHaveTextContent('Remove weather?')
+      click('Remove')
+      expect(removed.mock.calls).toEqual([['weather']])
+      // The next one asks about the next one.
+      click('calendar')
+      expect(dialog()).toHaveTextContent('Remove calendar?')
+      click('Remove')
+      expect(removed.mock.calls).toEqual([['weather'], ['calendar']])
+    } finally {
+      style.mockRestore()
+    }
+  })
 })
 
 describe('focus return without a Trigger', () => {
