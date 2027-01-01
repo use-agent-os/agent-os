@@ -72,7 +72,8 @@ export type WalletSheetMode =
 /**
  * Every write to the vault, one sheet each: create the vault, unlock it,
  * manage the wallets, create or import one, rename, export, remove. Secrets
- * typed here live in component state and are gone when the sheet closes.
+ * typed here live in component state and are gone when the sheet closes. What a
+ * write answers is said in its sheet, so a sheet does not close while it waits for that.
  *
  * `manage` is the hub, and the flows it opens are held here rather than
  * handed back to the caller: a flow reached from the manager closes back into
@@ -679,7 +680,7 @@ function SetupSheet({ onClose }: { onClose: () => void }) {
   return (
     <Sheet
       title={t('trading.sheet.setup.title')}
-      onClose={onClose}
+      onClose={m.isPending ? () => {} : onClose}
       foot={
         <>
           <Button onClick={onClose} disabled={m.isPending}>
@@ -780,7 +781,7 @@ function UnlockSheet({ onClose }: { onClose: () => void }) {
   return (
     <Sheet
       title={t('trading.sheet.unlock.title')}
-      onClose={onClose}
+      onClose={m.isPending ? () => {} : onClose}
       foot={
         <>
           <Button onClick={onClose} disabled={m.isPending}>
@@ -922,7 +923,8 @@ function CreateSheet({ onClose }: { onClose: () => void }) {
   return (
     <Sheet
       title={t('trading.sheet.create.title')}
-      onClose={onClose}
+      // The phrases come with the answer and are nowhere else: Escape, the backdrop and the X wait.
+      onClose={pending ? () => {} : onClose}
       foot={
         <>
           <Button onClick={onClose} disabled={pending}>
@@ -1105,7 +1107,7 @@ function BatchCreatedSheet({ batch, onClose }: { batch: CreatedBatch; onClose: (
   return (
     <Sheet
       title={fill(t('trading.sheet.create.bulk.title'), { count: batch.wallets.length })}
-      onClose={onClose}
+      onClose={busy ? () => {} : onClose}
       role="alertdialog"
       wide
       foot={
@@ -1297,7 +1299,7 @@ function ImportSheet({ onClose }: { onClose: () => void }) {
   return (
     <Sheet
       title={t('trading.sheet.import.title')}
-      onClose={onClose}
+      onClose={pending ? () => {} : onClose}
       wide
       foot={
         <>
@@ -1452,7 +1454,7 @@ function RenameSheet({ wallet, onClose }: { wallet: Wallet; onClose: () => void 
   return (
     <Sheet
       title={t('trading.sheet.rename.title')}
-      onClose={onClose}
+      onClose={m.isPending ? () => {} : onClose}
       foot={
         <>
           <Button onClick={onClose} disabled={m.isPending}>
@@ -1548,7 +1550,7 @@ function ExportSheet({ wallet, onClose }: { wallet: Wallet; onClose: () => void 
   return (
     <Sheet
       title={`${t('trading.sheet.export.title')} · ${walletLabel(wallet)}`}
-      onClose={secret ? close : onClose}
+      onClose={secret ? close : m.isPending ? () => {} : onClose}
       role="alertdialog"
       wide
       foot={
@@ -1659,7 +1661,7 @@ function RemoveSheet({ wallet, onClose }: { wallet: Wallet; onClose: () => void 
   return (
     <Sheet
       title={`${t('trading.sheet.remove.title')} · ${walletLabel(wallet)}`}
-      onClose={onClose}
+      onClose={m.isPending ? () => {} : onClose}
       role="alertdialog"
       foot={
         <>
@@ -1764,7 +1766,7 @@ function RemoveManySheet({
   return (
     <Sheet
       title={t('trading.sheet.removeMany.title').replace('{n}', n)}
-      onClose={onClose}
+      onClose={m.isPending ? () => {} : onClose}
       role="alertdialog"
       foot={
         <>

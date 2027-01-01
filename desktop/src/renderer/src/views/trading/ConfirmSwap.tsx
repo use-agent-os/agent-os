@@ -1,12 +1,15 @@
 import { ArrowDown, RefreshCw, TriangleAlert } from 'lucide-react'
-import { useId, useState } from 'react'
+import { useEffect, useId, useLayoutEffect, useRef, useState } from 'react'
 import { toast } from 'sonner'
+import { answerRow } from '@/lib/answer-press'
 import { Button } from '~/components/ui/button'
 import { t } from '~/i18n'
 import { isTouchIdDeclined } from '~/lib/biometric-gate'
 import { useNow } from '~/lib/use-now'
+import { useStood } from '~/lib/use-stood'
 import { useSwap } from '~/stores/trading'
 import {
+  compareAmounts,
   errorCode,
   errorText,
   formatAmount,
@@ -45,6 +48,7 @@ export function ConfirmSwap({
   quote: liveQuote,
   fetchedAt: liveFetchedAt,
   wallet,
+  gone,
   tokenIn,
   tokenOut,
   amount,
@@ -58,6 +62,8 @@ export function ConfirmSwap({
   quote: Quote
   fetchedAt: number
   wallet: Wallet
+  /** The ticket has no price for this any more: another wallet pays there, or the vault is locked. */
+  gone: boolean
   tokenIn: Token
   tokenOut: Token
   amount: string
@@ -73,30 +79,45 @@ export function ConfirmSwap({
   const [frozen, setFrozen] = useState({ quote: liveQuote, fetchedAt: liveFetchedAt })
   // A refresh was asked for: the next live quote that lands is adopted
   // (state adjusted during render, as React prescribes for derived state).
-  const [adopting, setAdopting] = useState(false)
-  if (
-    adopting &&
-    !refreshing &&
-    (liveQuote !== frozen.quote || liveFetchedAt !== frozen.fetchedAt)
-  ) {
+  // `asked`: the live price of that moment. Nothing is confirmed until the next one is there.
+  const [asked, setAsked] = useState<number | null>(null)
+  // The one of now, for the engine's refusal: the ticket may have fetched one since the press.
+  const live = useRef({ fetchedAt: liveFetchedAt, gone })
+  useLayoutEffect(() => {
+    live.current = { fetchedAt: liveFetchedAt, gone }
+  })
+  const [typed, setTyped] = useState('')
+  if (asked !== null && liveFetchedAt !== asked) {
     setFrozen({ quote: liveQuote, fetchedAt: liveFetchedAt })
-    setAdopting(false)
+    setAsked(null)
+    // The word was typed for a better price.
+    if (compareAmounts(liveQuote.amountOut, frozen.quote.amountOut, tokenOut.decimals) < 0)
+      setTyped('')
   }
   function refresh() {
-    setAdopting(true)
+    setAsked(live.current.fetchedAt)
     onRefresh()
   }
   const quote = frozen.quote
   const fetchedAt = frozen.fetchedAt
-  const stale = quoteCountdown(fetchedAt, now, quote.expiresAt).expired
-  const retype = needsRetype(quote.valueUsd)
-  const [typed, setTyped] = useState('')
-  const retypeOk = !retype || confirmWordMatches(typed)
   const swap = useSwap()
+  const stale = !swap.isPending && quoteCountdown(fetchedAt, now, quote.expiresAt).expired
+  const retype = needsRetype(quote.valueUsd)
+  const retypeOk = !retype || confirmWordMatches(typed)
   const retypeId = useId()
   const impact = impactTone(quote.priceImpactPct)
 
+  // Closes, but not on a send on its way: who sent it is told here what became of it.
+  const over = gone && !swap.isPending
+  useEffect(() => {
+    if (over) onClose()
+  }, [over, onClose])
+
+  const stood = useStood(`${fetchedAt}:${swap.isPending}`)
+
   function send() {
+    // Nor from a sheet that is about to close: nobody would be told what came of it.
+    if (live.current.gone || !stood()) return
     // The numbers the person read and confirmed are the ones the
     // engine is held to: it re-quotes on send and refuses to fill at a
     // worse price than this frozen quote promised.
@@ -137,7 +158,7 @@ export function ConfirmSwap({
         onError: (err) => {
           // Declined: the gate has said why, and nothing was sent.
           if (isTouchIdDeclined(err)) return
-          if (errorCode(err) === PRICE_MOVED) {
+          if (errorCode(err) === PRICE_MOVED && !live.current.gone) {
             // Nothing was sent. The sheet stays open on a fresh price so the
             // person can read the new numbers and decide again.
             toast.warning(t('trading.confirm.priceMoved'), { id: 'trd-swap' })
@@ -154,6 +175,7 @@ export function ConfirmSwap({
     <Sheet
       title={t('trading.confirm.title')}
       role="alertdialog"
+      onCmdEnter={stale ? refresh : send}
       onClose={swap.isPending ? () => {} : onClose}
       note={
         <>
@@ -165,25 +187,22 @@ export function ConfirmSwap({
           <Button disabled={swap.isPending} onClick={onClose}>
             {t('trading.confirm.cancel')}
           </Button>
-          {stale ? (
+          {/* One button, for a new price and for what it answers to. A press takes a price only
+              when it was there to be read (lib/answer-press.ts). */}
+          <span ref={answerRow} className="contents">
             <Button
               variant="primary"
-              disabled={refreshing}
-              onClick={refresh}
-              data-testid="confirm-refresh"
+              disabled={stale ? refreshing : swap.isPending || asked !== null || !retypeOk}
+              onClick={stale ? refresh : send}
+              data-testid={stale ? 'confirm-refresh' : 'confirm-send'}
             >
-              {t('trading.swap.requote')}
+              {stale
+                ? t('trading.swap.requote')
+                : swap.isPending
+                  ? t('trading.confirm.sending')
+                  : t('trading.confirm.cta')}
             </Button>
-          ) : (
-            <Button
-              variant="primary"
-              disabled={swap.isPending || !retypeOk}
-              onClick={send}
-              data-testid="confirm-send"
-            >
-              {swap.isPending ? t('trading.confirm.sending') : t('trading.confirm.cta')}
-            </Button>
-          )}
+          </span>
         </>
       }
     >

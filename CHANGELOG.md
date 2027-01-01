@@ -100,6 +100,45 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
   meant for them, as the answers to other requests do; the same holds for **Deny** in
   Settings › Channels. In Settings › Skills, a double click on **Install** no longer goes
   on to **Install anyway** when the security scan has blocked the skill.
+- **macOS app: a send or a burn is asked about and not skipped.** **Send now** and **Burn
+  now** ask once more in the same place, and a key that was held, or pressed twice,
+  answered that question too, so what cannot be taken back was sent at once. Now the
+  second press counts only half a second after the first, and a held key never does. The
+  question also belongs to what is on the screen: when the wallet, the recipient, the
+  token, the chain or the amount changes, it is asked again.
+- **macOS app: more buttons are not answered by a double click.** **Fire now** and **Sell
+  now** of a price trigger or a bracket ask once more in the same place, and a double
+  click went through the question. A double click on **Pause** could resume at once, and
+  one on **Unwrap** unwrapped twice. A press on these now counts only half a second after
+  the one before and after the button has come to its place. The same holds for
+  **Install via …** of something a skill is missing, in the web console too: the next one
+  on the list could be installed as well.
+- **macOS app: a coding agent's question is not answered by a stray Enter.** An Enter
+  that was on its way when the question came sent an empty answer. When a question was
+  answered elsewhere, its field stayed for the next one, and one Enter answered that.
+  Now each question has fields of its own, and an Enter is not taken in the first half
+  second after its field came. After that, Enter sends what you have typed at once. When
+  you have typed nothing, the first Enter is not taken and a second one sends.
+- **macOS app: a swap or a bridge is confirmed only at a price you could read.** When the
+  price in the sheet was too old, its button fetched a new one and confirmed it with the
+  next press, so ⌘↵ pressed twice accepted a price nobody had seen. Now nothing can be
+  confirmed while a new price is on its way, and a press counts only half a second after
+  it is there. The word you type for a large amount has to be typed again when the new
+  price is worse. The sheet also closes when the primary wallet is changed elsewhere,
+  and no longer goes on for the new one. Once sent, it stays until the answer is there:
+  such a change could take it away before, and the app then never said whether the swap
+  or the bridge had gone through. Escape also closes a sheet of the trading page when
+  nothing in it has the focus.
+- **macOS app: a wallet sheet stays open while it works.** The X or a click beside the
+  sheet could close it while new wallets were being made, and with it went the only
+  download of their recovery phrases. The same holds for the other wallet sheets, such as
+  the import of many keys, which says at the end which of them did not go in.
+- **macOS app: a bridge is held to the price you confirmed.** The app did not tell the
+  gateway which amount was on screen, so a bridge could go out at a worse price than the
+  one in the sheet. Now it sends the expected and the least amount along, as the web
+  console does and as a swap does. When the bridge can no longer keep to them, nothing is
+  sent, and the sheet shows the new price. When the price falls only while the gateway is
+  about to send, nothing is sent either, and the bridge is listed as failed.
 - **macOS app: a double click on Buy now of a recurring buy buys once.** The button was
   enabled again as soon as the first answer was there, so when that came quickly the second
   click bought once more. This was so at the trading desk, above the composer and under

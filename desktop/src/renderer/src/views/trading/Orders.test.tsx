@@ -291,6 +291,7 @@ describe('Orders · approvals', () => {
   })
 
   it('offers to unwrap when a swap to ETH delivered WETH', async () => {
+    const hand = pressClock()
     rpcCall.mockImplementation(async (method: string) =>
       method === 'trading.unwrap' ? { txHash: '0xdef' } : {},
     )
@@ -313,6 +314,7 @@ describe('Orders · approvals', () => {
       />,
     )
     expect(screen.getByTestId('order-delivered')).toHaveTextContent('Received WETH instead of ETH.')
+    hand.pause()
     fireEvent.click(screen.getByTestId('unwrap'))
     await waitFor(() =>
       expect(rpcCall).toHaveBeenCalledWith('trading.unwrap', {

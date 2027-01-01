@@ -1,4 +1,5 @@
 import { answerRow, HOLD_MS } from '@/lib/answer-press'
+import { watchPresses } from '@/lib/press-began'
 
 const TAG = 'answer-press'
 
@@ -9,14 +10,22 @@ const TAG = 'answer-press'
  */
 class AnswerPress extends HTMLElement {
   #forget: (() => void) | undefined
+  #presses: ReturnType<typeof watchPresses> | undefined
 
   connectedCallback(): void {
     this.style.display = 'contents'
     this.#forget = answerRow(this)
+    this.#presses = watchPresses()
   }
 
   disconnectedCallback(): void {
     this.#forget?.()
+    this.#presses?.stop()
+  }
+
+  /** When the press that is going on began. */
+  began(): number {
+    return this.#presses?.began() ?? performance.now()
   }
 }
 if (!customElements.get(TAG)) customElements.define(TAG, AnswerPress)
@@ -38,7 +47,9 @@ export function enable(button: HTMLButtonElement): void {
   enabledAt.set(button, performance.now())
 }
 
-/** Whether *button* could be pressed for as long as an answer has to stand. */
+/** Whether *button* could be pressed for as long as an answer has to stand when its press began. */
 export function stoodEnabled(button: Element): boolean {
-  return performance.now() - (enabledAt.get(button) ?? -Infinity) >= HOLD_MS
+  const row = button.closest(TAG)
+  const began = row instanceof AnswerPress ? row.began() : performance.now()
+  return began - (enabledAt.get(button) ?? -Infinity) >= HOLD_MS
 }

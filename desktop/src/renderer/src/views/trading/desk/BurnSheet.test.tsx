@@ -1,5 +1,6 @@
 import { fireEvent, screen, waitFor } from '@testing-library/react'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { pressClock } from '~/test/press-clock'
 import { renderDesk, USDC, WALLET } from '../test-utils'
 import type { Token } from '../types'
 import { BurnSheet } from './BurnSheet'
@@ -164,6 +165,7 @@ describe('BurnSheet', () => {
   })
 
   it('burns only on the second click, to the burn address, as the user', async () => {
+    const hand = pressClock()
     rpcCall.mockImplementation(async (method: string) =>
       method === 'trading.send'
         ? { orders: [{ orderId: 'a', status: 'submitted' }], batchId: null }
@@ -171,10 +173,12 @@ describe('BurnSheet', () => {
     )
     const { onClose } = mount()
     await fill()
+    hand.pause()
     fireEvent.click(screen.getByTestId('burn-now'))
     expect(sendCalls()).toHaveLength(0)
     expect(screen.getByTestId('burn-review')).toHaveTextContent('1,000,000 SPAM')
     expect(screen.getByTestId('burn-review')).toHaveTextContent('the whole balance')
+    hand.pause()
     fireEvent.click(screen.getByTestId('burn-now'))
     await waitFor(() => expect(sendCalls()).toHaveLength(1))
     expect(sendCalls()[0]![1]).toMatchObject({
@@ -188,6 +192,7 @@ describe('BurnSheet', () => {
   })
 
   it('points at hiding when the token blocks transfers', async () => {
+    const hand = pressClock()
     rpcCall.mockImplementation(async (method: string) =>
       method === 'trading.send'
         ? { orders: [{ orderId: 'a', status: 'failed', reason: 'execution reverted' }] }
@@ -195,7 +200,9 @@ describe('BurnSheet', () => {
     )
     const { onClose } = mount()
     await fill()
+    hand.pause()
     fireEvent.click(screen.getByTestId('burn-now'))
+    hand.pause()
     fireEvent.click(screen.getByTestId('burn-now'))
     await waitFor(() => expect(toasts.error).toHaveBeenCalled())
     expect(toasts.error.mock.calls[0]![1]).toMatchObject({
