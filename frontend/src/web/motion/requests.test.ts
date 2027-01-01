@@ -1,6 +1,6 @@
 // The answers of a request never move by an animation, and nothing pushes them slowly:
 // what holds one only fades. In the browser a press on an answer is refused for half a
-// second after it moved (shell/answer-press.ts).
+// second after it moved (lib/answer-press.ts).
 import { readdirSync, readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { expect, it } from 'vitest'

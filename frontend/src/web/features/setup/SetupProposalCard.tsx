@@ -54,7 +54,7 @@ import { Input } from '@/web/components/ui/input'
 import { sendOnce } from '@/web/features/chat/send'
 import { SubagentAvatar } from '@/web/features/chat/panels/session/SubagentAvatar'
 import { sessionKeyToPath } from '@/web/shell/session-url'
-import { answerRow } from '@/web/shell/answer-press'
+import { answerRow } from '@/lib/answer-press'
 import '@/web/styles/setup-proposal.css'
 import { UnlockApprovalsButton, useUnlock } from './unlock'
 

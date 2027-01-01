@@ -8,7 +8,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { usePairingRequests } from '@/lib/pairing-requests'
 import { loadPairingRequests } from '@/lib/pairing-sync'
 import { renderShell, resetShellState, shellRpc } from '@/test/web-shell'
-import { answersReady, HOLD_MS } from './answer-press'
+import { answersReady, HOLD_MS } from '@/lib/answer-press'
 
 // Each page loads its own chunk.
 vi.setConfig({ testTimeout: 20_000 })

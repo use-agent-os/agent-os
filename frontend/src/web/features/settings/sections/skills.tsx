@@ -90,7 +90,7 @@ import { EmptyState, ErrorState, LoadingRegion, Skeleton } from '@/web/component
 import { Row, Rows } from '@/web/motion/Rows'
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/web/components/ui/tabs'
 import { Mark, Marks } from '@/web/motion/Mark'
-import { answerRow } from '@/web/shell/answer-press'
+import { answerRow } from '@/lib/answer-press'
 import { useDisplayedConnection } from '@/web/shell/use-displayed-connection'
 import { SecretInput, useRegisterFields, useReveal } from '../fields'
 import { Notice, SectionActions, SettingsCard } from '../ui'
@@ -1205,7 +1205,7 @@ function CatalogRow({
           {t('webSetCapabilities.skillsInstalledBadge')}
         </Badge>
       ) : (
-        // It turns into "Install anyway" where it stands (shell/answer-press.ts).
+        // It turns into "Install anyway" where it stands (lib/answer-press.ts).
         <div ref={answerRow} className="contents">
           <Button
             size="sm"
