@@ -1,6 +1,7 @@
 import { SendHorizontal, TriangleAlert } from 'lucide-react'
-import { useEffect, useId, useState } from 'react'
+import { useId, useState } from 'react'
 import { toast } from 'sonner'
+import { answerRow } from '@/lib/answer-press'
 import { Button } from '~/components/ui/button'
 import { t } from '~/i18n'
 import { isTouchIdDeclined } from '~/lib/biometric-gate'
@@ -25,8 +26,8 @@ import {
 } from './logic'
 import { Sheet, TokenLogo } from './parts'
 import type { Holding, Wallet } from './types'
+import { useArmed } from './use-armed'
 
-const ARM_RESET_MS = 4000
 const PCTS = [25, 50, 75, 100] as const
 
 export type SendHoldingError = 'address' | 'checksum' | 'self' | 'amount' | 'insufficient' | 'gas'
@@ -79,19 +80,14 @@ export function SendHolding({
   const [to, setTo] = useState('')
   const [amount, setAmount] = useState('')
   const [touched, setTouched] = useState(false)
-  const [armed, setArmed] = useState(false)
   const send = useSend()
   const { mask } = useBalanceMask()
   const toId = useId()
   const amountId = useId()
 
-  useEffect(() => {
-    if (!armed) return
-    const id = window.setTimeout(() => setArmed(false), ARM_RESET_MS)
-    return () => window.clearTimeout(id)
-  }, [armed])
-
   const from = holding.wallet ?? fallbackWallet
+  // What is confirmed must be what was read.
+  const [armed, setArmed] = useArmed(JSON.stringify([from, chainId, token.address, to, amount]))
   const fromWallet = wallets.find((w) => sameAddress(w.address, from)) ?? null
   const others = wallets.filter((w) => !sameAddress(w.address, from))
   // The gas coin cannot be sent to the last wei: the send has to pay for itself.
@@ -112,12 +108,6 @@ export function SendHolding({
   const addressError = error === 'address' || error === 'checksum' || error === 'self'
   const amountError = error === 'amount' || error === 'insufficient' || error === 'gas'
   const pending = send.isPending
-
-  // Any edit takes back the first click: what is confirmed must be what was read.
-  function edit(apply: () => void) {
-    setArmed(false)
-    apply()
-  }
 
   function sendNow() {
     setTouched(true)
@@ -166,6 +156,7 @@ export function SendHolding({
   return (
     <Sheet
       title={`${t('trading.send.title')} ${token.symbol}`}
+      onCmdEnter={sendNow}
       // A send in flight cannot be abandoned: Escape, the backdrop and the X
       // all wait for the answer.
       onClose={pending ? () => {} : onClose}
@@ -174,21 +165,24 @@ export function SendHolding({
           <Button variant="ghost" onClick={onClose} disabled={pending}>
             {t('trading.sheet.cancel')}
           </Button>
-          <Button
-            variant="primary"
-            disabled={pending}
-            onClick={sendNow}
-            data-armed={armed || undefined}
-            title={t('trading.send.now.help')}
-            data-testid="holding-send-now"
-          >
-            <SendHorizontal className="size-3.5" strokeWidth={2} aria-hidden />
-            {pending
-              ? t('trading.send.sending')
-              : armed
-                ? t('trading.send.now.confirm')
-                : t('trading.send.now')}
-          </Button>
+          {/* Asks in the same place, and the second press sends (lib/answer-press.ts). */}
+          <span ref={answerRow} className="contents">
+            <Button
+              variant="primary"
+              disabled={pending}
+              onClick={sendNow}
+              data-armed={armed || undefined}
+              title={t('trading.send.now.help')}
+              data-testid="holding-send-now"
+            >
+              <SendHorizontal className="size-3.5" strokeWidth={2} aria-hidden />
+              {pending
+                ? t('trading.send.sending')
+                : armed
+                  ? t('trading.send.now.confirm')
+                  : t('trading.send.now')}
+            </Button>
+          </span>
         </>
       }
     >
@@ -217,7 +211,7 @@ export function SendHolding({
             autoFocus
             spellCheck={false}
             autoComplete="off"
-            onChange={(e) => edit(() => setTo(e.target.value))}
+            onChange={(e) => setTo(e.target.value)}
             data-testid="holding-send-to"
           />
           {others.length ? (
@@ -230,7 +224,7 @@ export function SendHolding({
                   className="trd-chip app-no-drag"
                   aria-pressed={sameAddress(w.address, to.trim())}
                   title={w.address}
-                  onClick={() => edit(() => setTo(checksumAddress(w.address) ?? w.address))}
+                  onClick={() => setTo(checksumAddress(w.address) ?? w.address)}
                   data-testid="holding-send-own"
                 >
                   {walletLabel(w)}
@@ -255,7 +249,7 @@ export function SendHolding({
               value={amount}
               placeholder="0"
               autoComplete="off"
-              onChange={(e) => edit(() => setAmount(e.target.value))}
+              onChange={(e) => setAmount(e.target.value)}
               data-testid="holding-send-amount"
             />
             <span>{token.symbol}</span>
@@ -267,11 +261,7 @@ export function SendHolding({
                   key={p}
                   type="button"
                   onClick={() =>
-                    edit(() =>
-                      setAmount(
-                        p === 100 ? spendable : amountFromPct(spendable, token.decimals, p),
-                      ),
-                    )
+                    setAmount(p === 100 ? spendable : amountFromPct(spendable, token.decimals, p))
                   }
                   data-testid={`holding-send-pct-${p}`}
                 >
