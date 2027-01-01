@@ -1,6 +1,7 @@
 import { readFileSync } from 'node:fs'
 import { act, fireEvent, screen, waitFor } from '@testing-library/react'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { pressClock } from '~/test/press-clock'
 import { Orders } from './Orders'
 import { formatAmount } from './logic'
 import { bridgeOrder, order, renderDesk, USDC } from './test-utils'
@@ -26,6 +27,7 @@ describe('Orders · approvals', () => {
   it('lists what the agent is waiting on, with a timer, and approves it', () => {
     const onDecide = vi.fn()
     const waiting = order()
+    const hand = pressClock()
     renderDesk(
       <Orders
         orders={[
@@ -55,11 +57,14 @@ describe('Orders · approvals', () => {
 
     // $500 sits on the chat card's high-risk line: Approve arms first here too.
     const approve = screen.getByTestId('order-approve')
+    hand.pause()
     fireEvent.click(approve)
     expect(approve).toHaveTextContent('Click again to approve')
     expect(onDecide).not.toHaveBeenCalled()
+    hand.pause()
     fireEvent.click(approve)
     expect(onDecide).toHaveBeenCalledWith(waiting, true)
+    hand.pause()
     fireEvent.click(screen.getByTestId('order-reject'))
     expect(onDecide).toHaveBeenCalledWith(waiting, false)
   })
@@ -69,6 +74,7 @@ describe('Orders · approvals', () => {
     const onDecide = vi.fn()
     const small = order({ orderId: 's1', valueUsd: 40 })
     const big = order({ orderId: 'b1', valueUsd: 5000 })
+    const hand = pressClock()
     renderDesk(
       <Orders
         orders={[small, big]}
@@ -80,8 +86,10 @@ describe('Orders · approvals', () => {
       />,
     )
     const [approveSmall, approveBig] = screen.getAllByTestId('order-approve')
+    hand.pause()
     fireEvent.click(approveSmall!)
     expect(onDecide).toHaveBeenCalledWith(small, true)
+    hand.pause()
     fireEvent.click(approveBig!)
     expect(approveBig).toHaveAttribute('data-armed', 'true')
     act(() => {

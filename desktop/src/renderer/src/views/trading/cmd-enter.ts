@@ -1,4 +1,5 @@
 import { useEffect } from 'react'
+import { shortcutAnswers } from '@/lib/answer-press'
 
 /**
  * ⌘↵ presses the one action a surface is there for: the swap / bridge
@@ -45,11 +46,17 @@ export function lastPressable(root: ParentNode | null | undefined, selector: str
  * ⌘↵ inside a sheet opened from a card never reaches the card behind it,
  * which React's tree-shaped bubbling would allow. When `pick` finds nothing
  * pressable the key is left alone for the focused control's own handling.
+ *
+ * `answer` is for a surface whose button is the answer to an ask (`answerRow` in
+ * lib/answer-press.ts). That rule takes no click but one that a press on the button
+ * began, so ⌘↵ answers by itself, and asks the rule whether it may: no press of any
+ * kind right before it, and an ask that has stood there for as long.
  */
 export function useCmdEnter(
   getScope: () => HTMLElement | null | undefined,
   pick: (scope: HTMLElement) => HTMLElement | null = (scope) =>
     lastPressable(scope, `[${CMD_ENTER_ATTR}]`),
+  answer?: () => void,
 ): void {
   // Re-bound every render: the scope can remount and `pick` closes over
   // render state, and adding one listener is cheaper than tracking either.
@@ -62,7 +69,8 @@ export function useCmdEnter(
       if (!isPressable(target)) return
       e.preventDefault()
       e.stopPropagation()
-      target.click()
+      if (!answer) return target.click()
+      if (shortcutAnswers(e, target)) answer()
     }
     scope.addEventListener('keydown', onKeyDown)
     return () => scope.removeEventListener('keydown', onKeyDown)

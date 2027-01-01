@@ -22,6 +22,7 @@ import {
 } from '@/views/channels/logic'
 import { relTime } from '@/views/overview/logic'
 import type { ChannelSpec } from '@/views/setup/logic'
+import { answerRow } from '@/lib/answer-press'
 import { Button } from '~/components/ui/button'
 import { Switch } from '~/components/ui/switch'
 import { t, type MessageKey } from '~/i18n'
@@ -605,19 +606,22 @@ function AccessRows({
         {pending.length ? (
           pending.map((item, i) => (
             <Person key={`p-${String(item.sender_id ?? i)}`} item={item}>
-              <Button
-                variant="primary"
-                disabled={busy || locked}
-                onClick={() => onResolve(String(item.sender_id ?? ''), true)}
-              >
-                {t('settings.channels.access.pair')}
-              </Button>
-              <Button
-                disabled={busy}
-                onClick={() => onResolve(String(item.sender_id ?? ''), false)}
-              >
-                {t('settings.channels.access.deny')}
-              </Button>
+              {/* The next one who waits comes to the same place (lib/answer-press.ts). */}
+              <div ref={answerRow} className="contents">
+                <Button
+                  variant="primary"
+                  disabled={busy || locked}
+                  onClick={() => onResolve(String(item.sender_id ?? ''), true)}
+                >
+                  {t('settings.channels.access.pair')}
+                </Button>
+                <Button
+                  disabled={busy}
+                  onClick={() => onResolve(String(item.sender_id ?? ''), false)}
+                >
+                  {t('settings.channels.access.deny')}
+                </Button>
+              </div>
             </Person>
           ))
         ) : (

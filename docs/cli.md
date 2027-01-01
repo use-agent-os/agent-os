@@ -1326,10 +1326,18 @@ running reaches no session until it reconnects after the command ends (or use
 the desktop app or a paired device). See
 [Sessions an agent's connection reaches](http-api.md#sessions-an-agents-connection-reaches).
 
+`sessions delete` removes the whole conversation from the session store, also
+the part before a `/reset`. The backup file a reset wrote under
+`~/.agentos/session-archive/` stays.
+
 `sessions delete` also removes the session's derived memory index document
 (when session indexing is on), so memory search stops returning it. What the
 session taught the agent stays in memory; `agentos memory forget --session`
 removes that.
+
+`sessions resume`, `delete` and `export` exit 1 when the gateway cannot be
+reached and 2 when it does not know the session. `delete` also exits 1 when the
+session could not be removed, `export` when the file could not be written.
 
 Sessions are auto-named. `rename` gives one a human-readable label that shows
 up in `sessions list`, in the chat toolbar, and in the Web UI Sessions list, and

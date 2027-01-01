@@ -1,9 +1,9 @@
 import '@/test/web'
 import { readFileSync } from 'node:fs'
-import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
+import { act, configure, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { MemoryRouter } from 'react-router'
-import { beforeEach, describe, expect, it } from 'vitest'
+import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { childFromSessionRow, childrenFromSessionList } from '@/lib/session-panel/children'
 import type { ListedSession } from '@/lib/session-panel/session-rows'
 import { avatarFor, avatarId } from '@/lib/subagent-avatar'
@@ -12,6 +12,10 @@ import { renderShell, resetShellState, sessionRow, shellRpc, NOW } from '@/test/
 import { SubagentRow } from '@/web/features/chat/panels/session/SubagentRow'
 import { sessionKeyToPath } from './session-url'
 import { useShell } from './shell-store'
+
+// The first look at the shell waits for its chunk, which takes a busy machine over a second.
+vi.setConfig({ testTimeout: 20_000 })
+configure({ asyncUtilTimeout: 5_000 })
 
 beforeEach(resetShellState)
 
