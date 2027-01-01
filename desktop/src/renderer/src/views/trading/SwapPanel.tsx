@@ -6,7 +6,14 @@ import {
   TriangleAlert,
   Zap,
 } from 'lucide-react'
-import { useEffect, useMemo, useRef, useState, type CSSProperties } from 'react'
+import {
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  type ComponentProps,
+  type CSSProperties,
+} from 'react'
 import { t, type MessageKey } from '~/i18n'
 import { useNow } from '~/lib/use-now'
 import { useBalances, useQuote, type QuoteParams } from '~/stores/trading'
@@ -85,6 +92,12 @@ export interface SwapPrefill {
 
 type Slippage = 'auto' | string
 
+/** What stood in the ticket when its confirm sheet was opened; `about`, what it had asked for. */
+type Confirming = { about: string } & Pick<
+  ComponentProps<typeof ConfirmSwap>,
+  'quote' | 'fetchedAt' | 'wallet' | 'tokenIn' | 'tokenOut' | 'amount' | 'slippagePct'
+>
+
 /**
  * The ticket. One wallet, one chain, two legs, a live price with its age
  * on the button. It never sends anything itself: Review opens the confirm
@@ -117,7 +130,8 @@ export function SwapPanel({
   const [amount, setAmount] = useState('')
   const [slippage, setSlippage] = useState<Slippage>('auto')
   const [picker, setPicker] = useState<'in' | 'out' | null>(null)
-  const [confirm, setConfirm] = useState(false)
+  // What the confirm sheet was opened for. It stays with it, whatever the ticket is about by now.
+  const [confirm, setConfirm] = useState<Confirming | null>(null)
   const now = useNow(1000)
 
   // The rail's choice follows into the ticket ("all" means the primary)
@@ -256,6 +270,21 @@ export function SwapPanel({
   }
 
   const selectedWalletObj = wallets.find((w) => sameAddress(w.address, wallet)) ?? null
+  const about = JSON.stringify(params)
+  const gone = !fresh || confirm?.about !== about
+  function review() {
+    if (!fresh || !selectedWalletObj || !tokenIn || !tokenOut || !parsed) return
+    setConfirm({
+      about,
+      quote: fresh,
+      fetchedAt: quote.fetchedAt,
+      wallet: selectedWalletObj,
+      tokenIn,
+      tokenOut,
+      amount: parsed,
+      slippagePct,
+    })
+  }
 
   const [inRef, inStyle] = useAmountFit<HTMLInputElement>(amount)
   const outText = fresh && ready ? formatAmount(fresh.amountOut) : quote.isFetching ? '…' : '0'
@@ -469,7 +498,7 @@ export function SwapPanel({
               '--fresh': ready && fresh && !countdown.expired ? countdown.fraction : 0,
             } as CSSProperties
           }
-          onClick={() => setConfirm(true)}
+          onClick={review}
         >
           {ctaKey ? t(ctaKey) : t('trading.swap.cta')}
         </button>
@@ -524,21 +553,22 @@ export function SwapPanel({
         />
       ) : null}
 
-      {confirm && fresh && tokenIn && tokenOut && selectedWalletObj ? (
+      {confirm ? (
         <ConfirmSwap
-          quote={fresh}
-          fetchedAt={quote.fetchedAt}
-          wallet={selectedWalletObj}
-          tokenIn={tokenIn}
-          tokenOut={tokenOut}
-          amount={parsed as string}
-          slippagePct={slippagePct}
+          quote={gone ? confirm.quote : fresh}
+          fetchedAt={gone ? confirm.fetchedAt : quote.fetchedAt}
+          wallet={confirm.wallet}
+          gone={gone}
+          tokenIn={confirm.tokenIn}
+          tokenOut={confirm.tokenOut}
+          amount={confirm.amount}
+          slippagePct={confirm.slippagePct}
           refreshing={quote.isFetching}
           quoteError={quoteError}
           onRefresh={() => void quote.refetch()}
-          onClose={() => setConfirm(false)}
+          onClose={() => setConfirm(null)}
           onSent={(orders) => {
-            setConfirm(false)
+            setConfirm(null)
             setAmount('')
             onSent(orders)
           }}

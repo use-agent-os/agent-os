@@ -52,6 +52,7 @@ export function Sheet({
   children,
   foot,
   note,
+  onCmdEnter,
 }: {
   title: string
   onClose: () => void
@@ -62,6 +63,8 @@ export function Sheet({
   children: ReactNode
   foot?: ReactNode
   note?: ReactNode
+  /** What ⌘↵ does when the committing button is an answer (lib/answer-press.ts). */
+  onCmdEnter?: () => void
 }) {
   const titleId = useId()
   const footRef = useRef<HTMLElement>(null)
@@ -77,7 +80,18 @@ export function Sheet({
         lastPressable(foot, '[data-variant="primary"]')
       )
     },
+    onCmdEnter,
   )
+  // The focus is gone when the button that has it is switched off. Escape closes all the same.
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key !== 'Escape' || document.activeElement !== document.body) return
+      const top = [...document.querySelectorAll('[aria-modal="true"]')].at(-1)
+      if (top?.getAttribute('aria-labelledby') === titleId) onClose()
+    }
+    document.addEventListener('keydown', onKeyDown)
+    return () => document.removeEventListener('keydown', onKeyDown)
+  })
   return (
     <ModalShell
       role={role}

@@ -1,5 +1,6 @@
 import { fireEvent, screen, waitFor, within } from '@testing-library/react'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { pressClock } from '~/test/press-clock'
 import { BridgePanel } from './BridgePanel'
 import { bridgeOrder, ETH, quote, renderDesk, USDC, WALLET } from './test-utils'
 import { Ticket } from './Ticket'
@@ -237,6 +238,7 @@ describe('BridgePanel', () => {
   })
 
   it('sends only from the confirm sheet, then hands the order on', async () => {
+    const hand = pressClock()
     const onSent = vi.fn()
     mount({ onSent })
     fireEvent.change(amountInput(), { target: { value: '0.1' } })
@@ -247,6 +249,7 @@ describe('BridgePanel', () => {
     const sheet = screen.getByRole('alertdialog')
     expect(sheet).toHaveTextContent('Confirm bridge')
     expect(sheet).toHaveTextContent('at least 0.0987 ETH')
+    hand.pause()
     fireEvent.click(screen.getByTestId('confirm-send'))
 
     await waitFor(() => expect(onSent).toHaveBeenCalledTimes(1))
@@ -261,6 +264,28 @@ describe('BridgePanel', () => {
     expect(onSent.mock.calls[0]?.[0]).toHaveLength(1)
     expect(screen.queryByRole('alertdialog')).not.toBeInTheDocument()
     expect(amountInput()).toHaveValue('')
+  })
+
+  it('closes the confirm sheet when the primary wallet is changed elsewhere', async () => {
+    const second = { ...WALLET, address: '0x3333333333333333333333333333333333333333', label: 'B' }
+    const ticket = (primary: string) => (
+      <BridgePanel
+        wallets={[WALLET, second]}
+        primary={primary}
+        selectedWallet="all"
+        unlocked
+        onSent={vi.fn()}
+      />
+    )
+    const { rerender } = renderDesk(ticket(WALLET.address))
+    fireEvent.change(amountInput(), { target: { value: '0.1' } })
+    await waitFor(() => expect(screen.getByTestId('bridge-review')).not.toBeDisabled())
+    fireEvent.click(screen.getByTestId('bridge-review'))
+    expect(await screen.findByTestId('confirm-send')).toBeInTheDocument()
+    rerender(ticket(second.address))
+    await waitFor(() => expect(screen.queryByTestId('confirm-send')).toBeNull())
+    await waitFor(() => expect(screen.getByTestId('bridge-review')).not.toBeDisabled())
+    expect(screen.queryByRole('alertdialog')).toBeNull()
   })
 
   it('a large bridge asks for the word before it sends', async () => {

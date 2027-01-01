@@ -1,5 +1,6 @@
 import { fireEvent, screen, waitFor } from '@testing-library/react'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { pressClock } from '~/test/press-clock'
 import { ConfirmSwap } from './ConfirmSwap'
 import { ETH, quote, renderDesk, USDC, WALLET } from './test-utils'
 import type { Quote } from './types'
@@ -30,6 +31,7 @@ describe('ConfirmSwap · the engine is held to the frozen numbers', () => {
       quote={q}
       fetchedAt={fetchedAt}
       wallet={WALLET}
+      gone={false}
       tokenIn={ETH}
       tokenOut={USDC}
       amount="0.1"
@@ -42,6 +44,7 @@ describe('ConfirmSwap · the engine is held to the frozen numbers', () => {
   )
 
   it('sends the frozen quote’s raw figures and id, not the live re-quote’s', async () => {
+    const hand = pressClock()
     const now = Date.now()
     const frozen = quote({
       quoteId: 'q-frozen',
@@ -64,6 +67,7 @@ describe('ConfirmSwap · the engine is held to the frozen numbers', () => {
         now + 2_000,
       ),
     )
+    hand.pause()
     fireEvent.click(screen.getByTestId('confirm-send'))
     await waitFor(() => expect(rpcCall).toHaveBeenCalledTimes(1))
     expect(rpcCall).toHaveBeenCalledWith(
@@ -87,10 +91,12 @@ describe('ConfirmSwap · the engine is held to the frozen numbers', () => {
   })
 
   it('derives the raw figures from the decimals when an older engine sends none', async () => {
+    const hand = pressClock()
     const q = quote({ quoteId: 'q2', amountOut: '250.12', minOut: '248.87' })
     delete (q as Partial<Quote>).amountOutRaw
     delete (q as Partial<Quote>).minOutRaw
     renderDesk(sheet(q, Date.now()))
+    hand.pause()
     fireEvent.click(screen.getByTestId('confirm-send'))
     await waitFor(() => expect(rpcCall).toHaveBeenCalledTimes(1))
     // USDC has 6 decimals.
@@ -101,10 +107,12 @@ describe('ConfirmSwap · the engine is held to the frozen numbers', () => {
   })
 
   it('re-quotes instead of failing when the engine says the price moved', async () => {
+    const hand = pressClock()
     const moved = Object.assign(new Error('price moved'), { code: 'trading.price_moved' })
     rpcCall.mockRejectedValueOnce(moved)
     const onRefresh = vi.fn()
     renderDesk(sheet(quote(), Date.now(), onRefresh))
+    hand.pause()
     fireEvent.click(screen.getByTestId('confirm-send'))
     await waitFor(() => expect(onRefresh).toHaveBeenCalledTimes(1))
     expect(toastFn.warning).toHaveBeenCalledWith(
@@ -117,9 +125,11 @@ describe('ConfirmSwap · the engine is held to the frozen numbers', () => {
   })
 
   it('still reports any other failure as an error and does not re-quote', async () => {
+    const hand = pressClock()
     rpcCall.mockRejectedValueOnce(Object.assign(new Error('nope'), { code: 'trading.invalid' }))
     const onRefresh = vi.fn()
     renderDesk(sheet(quote(), Date.now(), onRefresh))
+    hand.pause()
     fireEvent.click(screen.getByTestId('confirm-send'))
     await waitFor(() => expect(toastFn.error).toHaveBeenCalled())
     expect(onRefresh).not.toHaveBeenCalled()
@@ -152,6 +162,7 @@ describe('ConfirmSwap · the quote is frozen while the sheet is open', () => {
       quote={quote({ amountOut, minOut: amountOut, expiresAt: fetchedAt + 15_000 })}
       fetchedAt={fetchedAt}
       wallet={WALLET}
+      gone={false}
       tokenIn={ETH}
       tokenOut={USDC}
       amount="0.1"
