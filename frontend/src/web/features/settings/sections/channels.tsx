@@ -165,7 +165,7 @@ function PersonRow({
             aria-hidden
             className={cn(
               'grid size-8 shrink-0 place-items-center rounded-full text-small font-semibold uppercase',
-              pending ? 'bg-warn/15 text-warn' : 'bg-surface-3 text-text-muted',
+              pending ? 'bg-warn/15 text-warn' : 'bg-soft text-text-muted',
             )}
           >
             {label.replace(/^@/, '').slice(0, 1) || '?'}
@@ -265,7 +265,7 @@ function AccessPanel({
         </span>
       </h4>
       {items.length ? (
-        <ul role="list" className="set-list shadow-none">
+        <ul role="list" className="set-list">
           <Rows quiet={isPending ? JSON.stringify(items.map((item) => item.sender_id)) : steady}>
             {items.map((item, i) => (
               <PersonRow
@@ -281,20 +281,13 @@ function AccessPanel({
           </Rows>
         </ul>
       ) : (
-        <p className="rounded-control border border-dashed border-border px-3 py-2 text-small text-text-muted">
-          {empty}
-        </p>
+        <p className="px-3 py-2 text-small text-text-muted">{empty}</p>
       )}
     </section>
   )
 
   return (
-    <div
-      className={cn(
-        'flex flex-col gap-3 rounded-control border p-3',
-        pending.length ? 'border-warn/30 bg-warn/5' : 'border-border bg-surface-2',
-      )}
-    >
+    <div className={cn('well flex flex-col gap-3 p-4', pending.length ? 'bg-warn/10' : null)}>
       <div className="flex items-start gap-2">
         <UserCheck className="mt-0.5 size-4 shrink-0 text-text-muted" aria-hidden />
         <div className="min-w-0">
@@ -349,7 +342,7 @@ function ChannelCard({
             <header className="flex flex-wrap items-center gap-3">
               <span
                 aria-hidden
-                className="grid size-9 shrink-0 place-items-center rounded-control bg-surface-2 text-text-muted shadow-highlight"
+                className="grid size-9 shrink-0 place-items-center rounded-xl bg-soft text-text-muted"
               >
                 <ChannelIcon channel={String(channel.type || '')} />
               </span>
@@ -381,14 +374,14 @@ function ChannelCard({
                 </Button>
               )}
             </header>
-            <dl className="grid grid-cols-2 gap-px overflow-hidden rounded-control border border-border bg-border text-small">
-              <div className="bg-surface-2 px-3 py-2">
+            <dl className="grid grid-cols-2 gap-px overflow-hidden rounded-well text-small">
+              <div className="bg-well px-3.5 py-2">
                 <dt className="text-label text-text-muted">{t('webSetAccess.chConnectedSince')}</dt>
                 <dd className="font-mono tabular-nums">
                   {channel.connected_since ? relTime(channel.connected_since) : '—'}
                 </dd>
               </div>
-              <div className="bg-surface-2 px-3 py-2">
+              <div className="bg-well px-3.5 py-2">
                 <dt className="text-label text-text-muted">{t('webSetAccess.chRestarts')}</dt>
                 <dd className="font-mono tabular-nums">{d.attempts}</dd>
               </div>
@@ -396,10 +389,7 @@ function ChannelCard({
             <p className="text-small text-text-muted">{hint}</p>
             <AccessPanel channel={channel} steady={steady} write={write} onRevoke={onRevoke} />
             <Disclosure summary={t('webSetAccess.chAdapterConfig')} className="text-small">
-              <pre
-                tabIndex={0}
-                className="max-h-64 overflow-auto rounded-control bg-surface-inset p-3 font-mono text-small shadow-inset"
-              >
+              <pre tabIndex={0} className="well max-h-64 overflow-auto p-3 font-mono text-small">
                 {d.configJson}
               </pre>
             </Disclosure>
@@ -754,19 +744,19 @@ function ChannelSetupDialog({
                   }
                 }}
                 className={cn(
-                  'press target flex items-center gap-3 rounded-control border px-3 py-2.5 text-left disabled:opacity-50',
+                  'press target flex items-center gap-3 border px-3.5 py-2.5 text-left disabled:opacity-50',
                   type === candidate.type
-                    ? 'border-accent/60 bg-accent-tint shadow-[0_0_0_1px_var(--accent-tint)] forced-colors:border-[Highlight]'
-                    : 'border-border bg-surface-2 hover:border-border-strong hover:bg-surface-3',
+                    ? 'rounded-well border-accent/60 bg-accent-tint forced-colors:border-[Highlight]'
+                    : 'well border-transparent hover:bg-soft',
                 )}
               >
                 <span
                   aria-hidden
                   className={cn(
-                    'grid size-8 shrink-0 place-items-center rounded-control',
+                    'grid size-8 shrink-0 place-items-center rounded-xl',
                     type === candidate.type
                       ? 'bg-accent-tint text-accent'
-                      : 'bg-surface-3 text-text-muted',
+                      : 'bg-soft text-text-muted',
                   )}
                 >
                   <ChannelIcon channel={candidate.type} />
@@ -1104,7 +1094,7 @@ export function ChannelsSection() {
           ) : null}
           {channels.length === 0 ? (
             <EmptyState
-              className="set-card border-dashed shadow-none"
+              className="set-card"
               icon={<MessagesSquare />}
               title={t('webSetAccess.chEmptyTitle')}
               description={t('webSetAccess.chEmptyBody')}

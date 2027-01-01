@@ -376,7 +376,7 @@ function AgentDialog({
                 setNotice(null)
               }}
             />
-            <label className="flex items-center justify-between gap-3 rounded-control border border-border bg-surface-2 px-3 py-2.5">
+            <label className="well flex items-center justify-between gap-3 px-3 py-2.5">
               <span className="font-medium">{t('webSetAccess.agFieldEnabled')}</span>
               <Switch
                 checked={form.enabled}
@@ -466,8 +466,8 @@ function AgentCard({
               <span
                 aria-hidden
                 className={cn(
-                  'grid size-9 shrink-0 place-items-center rounded-control shadow-highlight',
-                  d.isBuiltin ? 'bg-surface-2 text-text-muted' : 'bg-accent-tint text-accent',
+                  'grid size-9 shrink-0 place-items-center rounded-xl',
+                  d.isBuiltin ? 'bg-soft text-text-muted' : 'bg-accent-tint text-accent',
                 )}
               >
                 <Bot className="size-4" />

@@ -41,7 +41,7 @@ const itemClass =
 const groupClass =
   '[&_[cmdk-group-heading]]:px-2 [&_[cmdk-group-heading]]:pt-2 [&_[cmdk-group-heading]]:pb-1 [&_[cmdk-group-heading]]:text-label [&_[cmdk-group-heading]]:text-text-muted'
 const tileClass =
-  'relative grid size-7 shrink-0 place-items-center rounded-md border border-border bg-surface-2 text-text-muted [&_svg]:size-3.5'
+  'relative grid size-7 shrink-0 place-items-center rounded-lg bg-soft text-text-muted [&_svg]:size-3.5'
 
 /** The Enter hint that slides in on the highlighted row (shell.css). */
 function EnterHint() {
@@ -172,7 +172,7 @@ export function CommandPalette({
         hideClose
         data-palette
         aria-describedby={undefined}
-        className="top-[14vh] max-w-[620px] translate-y-0 gap-0 overflow-hidden rounded-2xl p-0"
+        className="top-[14vh] max-w-[620px] translate-y-0 gap-0 overflow-hidden p-0"
         onCloseAutoFocus={(e) => {
           // Back to wherever focus was when the palette opened (the composer,
           // a row) — a shortcut-opened dialog has no trigger to return to.

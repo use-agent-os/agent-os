@@ -194,7 +194,7 @@ function SettingsSearch() {
         ) : (
           <p
             role="status"
-            className="anim-fade-in flex items-center gap-2 rounded-control border border-dashed border-border px-3 py-2.5 text-small text-text-muted"
+            className="anim-fade-in flex items-center gap-2 px-3 py-2.5 text-small text-text-muted"
           >
             <SearchX className="size-4 shrink-0" aria-hidden />
             {t('webSettings.searchEmpty', { query: query.trim() })}
@@ -225,7 +225,7 @@ function SettingsNav() {
                     <NavLink to={`/settings/${s.id}`} className="set-nav-link target">
                       {({ isActive }) => (
                         <>
-                          {isActive ? <Mark radius={8} /> : null}
+                          {isActive ? <Mark radius={14} /> : null}
                           <SectionIcon id={s.id} />
                           <span className="min-w-0 truncate">{t(s.titleKey)}</span>
                         </>
@@ -322,13 +322,13 @@ function SetupChecklist({ snapshot }: { snapshot: SettingsSnapshot }) {
       description={t('webSettings.checklistDescription')}
       icon={<ListChecks />}
     >
-      <ul role="list" className="set-list mt-3 shadow-none" data-testid="settings-checklist">
+      <ul role="list" className="set-list mt-3" data-testid="settings-checklist">
         {items.map((item) => (
           <li key={item.id}>
             <Link
               to={`/settings/${item.target}`}
               data-state={item.state}
-              className="target flex items-start gap-3 px-3.5 py-2.5 hover:bg-surface-2 focus-visible:bg-surface-2"
+              className="target flex items-start gap-3 px-3.5 py-2.5 hover:bg-well focus-visible:bg-well"
             >
               <span className="mt-0.5 shrink-0 [&_svg]:size-4">
                 <ChecklistIcon item={item} />
@@ -385,7 +385,7 @@ function PageHeader({
       {icon ? (
         <span
           aria-hidden
-          className="mt-0.5 grid size-10 shrink-0 place-items-center rounded-card border border-border bg-surface-1 text-accent shadow-card"
+          className="mt-0.5 grid size-10 shrink-0 place-items-center rounded-xl bg-soft text-accent"
         >
           {icon}
         </span>
@@ -469,10 +469,7 @@ function SettingsSummary() {
               {query.data.pendingRestart ? ` · ${t('webSettings.summaryRestartNeeded')}` : ''}
               {query.data.writeBlocked ? ` · ${t('webSettings.summaryChangesPaused')}` : ''}
             </p>
-            <div
-              aria-hidden
-              className="h-1.5 max-w-sm overflow-hidden rounded-full bg-surface-inset"
-            >
+            <div aria-hidden className="h-1.5 max-w-sm overflow-hidden rounded-full bg-soft">
               <div
                 className="h-full origin-left rounded-full bg-accent transition-[scale] duration-[var(--duration-slow)] ease-[var(--ease-out)]"
                 style={{ scale: `${percent / 100} 1` }}

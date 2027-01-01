@@ -24,7 +24,14 @@ const TONE_CLASS = {
  * (`usage.quota`): % used, when each resets, and how fresh the reading is.
  * Shared by the web usage page and the desktop jobs panel.
  */
-export function QuotaCard({ pollMs = 60_000 }: { pollMs?: number }) {
+export function QuotaCard({
+  pollMs = 60_000,
+  className = 'rounded-md border border-border bg-card p-4',
+}: {
+  pollMs?: number
+  /** The look of the card: the web console gives its own. */
+  className?: string
+}) {
   const rpc = useRpc()
   const query = useQuery({
     queryKey: QUOTA_QUERY_KEY,
@@ -42,10 +49,7 @@ export function QuotaCard({ pollMs = 60_000 }: { pollMs?: number }) {
   const now = report?.now ?? 0
 
   return (
-    <section
-      className="rounded-md border border-border bg-card p-4"
-      aria-labelledby="quota-card-title"
-    >
+    <section className={className} aria-labelledby="quota-card-title">
       <h2 id="quota-card-title" className="text-sm font-medium">
         {t('usage.quotaTitle')}
       </h2>

@@ -460,7 +460,7 @@ function FindingList({ findings, offline }: { findings: Finding[]; offline: bool
     <ul
       role="list"
       aria-label={t('webPagesOverview.homeReadinessFindings')}
-      className="flex flex-col overflow-hidden rounded-control border border-border bg-surface-inset text-small shadow-inset"
+      className="well flex flex-col overflow-hidden text-small"
     >
       {shown.map((finding, i) => (
         <li key={finding.id || i} className="border-t border-border first:border-t-0">
@@ -803,7 +803,7 @@ function EventConsole({ live }: { live: boolean }) {
         aria-label={t('webPagesOverview.homeEvents')}
         tabIndex={0}
         className={cn(
-          'scroll-contained relative h-64 overflow-y-auto rounded-card border border-border bg-surface-inset font-mono text-small shadow-inset',
+          'well scroll-contained relative h-64 overflow-y-auto font-mono text-small',
           events.length > 0 && 'hm-console',
         )}
       >
@@ -829,7 +829,7 @@ function EventConsole({ live }: { live: boolean }) {
             {events.map((event) => (
               <li
                 key={event.id}
-                className="hm-log-row grid min-w-0 grid-cols-[4.75rem_7.5rem_minmax(0,1fr)] sm:grid-cols-[4.75rem_11rem_minmax(0,1fr)] items-baseline gap-x-5 px-4 py-[3px] leading-5 hover:bg-surface-2 sm:px-5"
+                className="hm-log-row grid min-w-0 grid-cols-[4.75rem_7.5rem_minmax(0,1fr)] sm:grid-cols-[4.75rem_11rem_minmax(0,1fr)] items-baseline gap-x-5 px-4 py-[3px] leading-5 hover:bg-well sm:px-5"
               >
                 <span className="text-text-muted tabular-nums">{event.ts}</span>
                 <span
@@ -1153,7 +1153,7 @@ export function HomePage() {
                       {nextJob.name || nextJob.id || ''}
                     </p>
                     <p className="text-small text-text-muted">{nextRunAbs(nextJob)}</p>
-                    <code className="mt-1 rounded-sm bg-surface-2 px-1.5 py-px font-mono text-small text-text-muted">
+                    <code className="mt-1 rounded-md bg-soft px-1.5 py-px font-mono text-small text-text-muted">
                       {jobSchedule(nextJob)}
                     </code>
                   </div>

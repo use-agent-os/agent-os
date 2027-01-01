@@ -22,10 +22,7 @@ export function TabsList({ className, ...props }: React.ComponentProps<typeof Ta
   return (
     <Marks>
       <TabsPrimitive.List
-        className={cn(
-          'inline-flex items-center gap-0.5 rounded-control border border-border bg-surface-inset p-0.5 shadow-inset',
-          className,
-        )}
+        className={cn('segmented inline-flex items-center gap-0.5 rounded-[20px] p-0.5', className)}
         {...props}
       />
     </Marks>
@@ -40,14 +37,14 @@ export function TabsTrigger({
   return (
     <TabsPrimitive.Trigger
       className={cn(
-        'target relative inline-flex items-center justify-center gap-1.5 rounded-md px-3 py-1 text-ui font-medium text-text-muted',
+        'target relative inline-flex items-center justify-center gap-1.5 rounded-full px-3 py-1 text-ui font-medium text-text-muted',
         'transition-colors duration-[var(--duration-fast)] hover:text-text data-[state=active]:text-text',
         'disabled:pointer-events-none disabled:opacity-50 [&_svg]:size-4',
         className,
       )}
       {...props}
     >
-      {React.use(CurrentTab) === props.value ? <Mark radius={6} /> : null}
+      {React.use(CurrentTab) === props.value ? <Mark radius={9999} /> : null}
       {children}
     </TabsPrimitive.Trigger>
   )

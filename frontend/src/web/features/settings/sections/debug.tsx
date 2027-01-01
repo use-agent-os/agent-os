@@ -88,7 +88,7 @@ function Snapshot({ method }: { method: string }) {
           {errorText(query.error)}
         </Notice>
       ) : (
-        <pre tabIndex={0} className="set-log max-h-64 overflow-auto px-3 py-2">
+        <pre tabIndex={0} className="well set-log max-h-64 overflow-auto px-4 py-3">
           {pretty(query.data)}
         </pre>
       )}
@@ -124,10 +124,10 @@ function EventLog() {
       {events.length ? (
         <ol
           aria-label={t('webSetSystem.debugEventsList')}
-          className="set-log max-h-96 overflow-auto py-1"
+          className="box set-log max-h-96 overflow-auto py-3"
         >
           {events.map((e) => (
-            <li key={e.id} className="px-3 [&+&]:border-t [&+&]:border-border">
+            <li key={e.id} className="px-box [&+&]:border-t [&+&]:border-border">
               <Disclosure
                 summary={
                   <span className="min-w-0 truncate font-normal">
@@ -249,7 +249,7 @@ function ManualRpc() {
             tabIndex={0}
             data-testid="debug-rpc-result"
             role={result.ok ? undefined : 'alert'}
-            className="set-log anim-fade-in max-h-96 overflow-auto px-3 py-2"
+            className="well set-log anim-fade-in max-h-96 overflow-auto px-4 py-3"
           >
             {result.text}
           </pre>

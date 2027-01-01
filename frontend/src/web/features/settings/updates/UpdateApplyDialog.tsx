@@ -81,7 +81,7 @@ export function UpdateApplyDialog({
           ) : report ? (
             <>
               {report.runningSessions.length > 0 ? (
-                <div className="rounded-card border border-warn/30 bg-warn/10 px-3 py-2">
+                <div className="rounded-well border border-transparent bg-warn/10 px-3 py-2">
                   <p className="font-medium">
                     {tPlural('webConnection.updateRunningSessions', report.runningSessions.length)}
                   </p>
@@ -96,7 +96,7 @@ export function UpdateApplyDialog({
                 </div>
               ) : null}
               {report.dueJobs.length > 0 ? (
-                <div className="rounded-card border border-border bg-surface-2 px-3 py-2">
+                <div className="well px-3 py-2">
                   <p className="font-medium">
                     {tPlural('webConnection.updateDueJobs', report.dueJobs.length)}
                   </p>
