@@ -149,7 +149,8 @@ non-root mounts such as `/console/` work without rebuilding. Root, `/api`, and
   composer's panel, the approval tray, the Inbox, a page) only fades. When a row
   of the Inbox or a notice above the page comes, opens, closes or goes, what is
   below it is in its new place at once, and so are the channels in Settings while
-  someone waits to be paired with one. `motion/requests.test.ts` and
+  someone waits to be paired with one. A resolved request keeps its place while it
+  fades, and the next one opens when it is gone. `motion/requests.test.ts` and
   `motion/lists.test.tsx` check it.
 - **Every RPC method the console calls is listed** in
   `frontend/src/lib/required-methods.ts` (the desktop's extra ones in
