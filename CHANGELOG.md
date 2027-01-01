@@ -101,6 +101,12 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
   and no longer goes on for the new one. Once sent, it stays until the answer is there:
   such a change could take it away before, and the app then never said whether the swap
   or the bridge had gone through.
+- **macOS app: a bridge is held to the price you confirmed.** The app did not tell the
+  gateway which amount was on screen, so a bridge could go out at a worse price than the
+  one in the sheet. Now it sends the expected and the least amount along, as the web
+  console does and as a swap does. When the bridge can no longer keep to them, nothing is
+  sent, and the sheet shows the new price. When the price falls only while the gateway is
+  about to send, nothing is sent either, and the bridge is listed as failed.
 - **macOS app: a double click on Buy now of a recurring buy buys once.** The button was
   enabled again as soon as the first answer was there, so when that came quickly the second
   click bought once more. This was so at the trading desk, above the composer and under

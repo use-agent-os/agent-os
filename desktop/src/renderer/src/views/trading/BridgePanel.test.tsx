@@ -288,6 +288,42 @@ describe('BridgePanel', () => {
     expect(screen.queryByRole('alertdialog')).toBeNull()
   })
 
+  it('holds the engine to the price that was read, and after a refusal to the next one', async () => {
+    const shown = (out: string) =>
+      bridgeQuote({ expectedOut: out, expectedOutRaw: `${out}-raw`, minOutRaw: `${out}-least` })
+    let quotes = [shown('0.0997')]
+    const answers = [
+      () => Promise.reject(Object.assign(new Error('moved'), { code: 'trading.price_moved' })),
+      () => Promise.resolve({ order: bridgeOrder({ status: 'submitted' }) }),
+    ]
+    rpcCall.mockImplementation(async (method: string) => {
+      if (method === 'wallet.balances') return { balances: [balance(ETH, '1', 2500)] }
+      if (method === 'trading.bridge.quote') return { quote: quotes.at(-1) }
+      if (method === 'trading.bridge.create') return answers.shift()!()
+      return {}
+    })
+    const sent = () =>
+      calls('trading.bridge.create').map(([, p]) => {
+        const { minOutRaw, expectedOutRaw } = p as Record<string, string>
+        return [expectedOutRaw, minOutRaw]
+      })
+    const hand = pressClock()
+    mount()
+    fireEvent.change(amountInput(), { target: { value: '0.1' } })
+    await waitFor(() => expect(screen.getByTestId('bridge-review')).not.toBeDisabled())
+    fireEvent.click(screen.getByTestId('bridge-review'))
+    quotes = [shown('0.0950')]
+    hand.pause()
+    fireEvent.click(screen.getByTestId('confirm-send'))
+    await waitFor(() => expect(screen.getByRole('alertdialog')).toHaveTextContent('0.095'))
+    expect(sent()).toEqual([['0.0997-raw', '0.0997-least']])
+    await waitFor(() => expect(screen.getByTestId('confirm-send')).toBeEnabled())
+    hand.pause()
+    fireEvent.click(screen.getByTestId('confirm-send'))
+    await waitFor(() => expect(sent()).toHaveLength(2))
+    expect(sent()[1]).toEqual(['0.0950-raw', '0.0950-least'])
+  })
+
   it('a large bridge asks for the word before it sends', async () => {
     rpcCall.mockImplementation(async (method: string) => {
       if (method === 'wallet.balances')
