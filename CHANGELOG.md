@@ -86,6 +86,12 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
   meant for them, as the answers to other requests do; the same holds for **Deny** in
   Settings › Channels. In Settings › Skills, a double click on **Install** no longer goes
   on to **Install anyway** when the security scan has blocked the skill.
+- **macOS app: a send or a burn is asked about and not skipped.** **Send now** and **Burn
+  now** ask once more in the same place, and a key that was held, or pressed twice,
+  answered that question too, so what cannot be taken back was sent at once. Now the
+  second press counts only half a second after the first, and a held key never does. The
+  question also belongs to what is on the screen: when the wallet, the recipient, the
+  token, the chain or the amount changes, it is asked again.
 - **macOS app: a swap or a bridge is confirmed only at a price you could read.** When the
   price in the sheet was too old, its button fetched a new one and confirmed it with the
   next press, so ⌘↵ pressed twice accepted a price nobody had seen. Now nothing can be
