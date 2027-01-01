@@ -120,8 +120,9 @@ non-root mounts such as `/console/` work without rebuilding. Root, `/api`, and
   `frontend/src/web/styles/tokens.css`, never literals in a component. CSS
   moves most of the console, and `styles/motion.test.tsx` enforces the budget
   there. Motion for React moves what CSS cannot: the mark that glides from
-  item to item of a menu (`Mark`), the rows of the Sessions list that come,
-  go and change places (`Rows`), and the entrance of a page, a conversation and
+  item to item of a menu (`Mark`), the rows of a list that come, go and
+  change places, and what else comes and goes (`Rows`), a part one opens and
+  closes (`Fold`), and the entrance of a page, a conversation and
   what the phone's bar opens (`useEntrance`). All of that is in
   `frontend/src/web/motion/`, with every number in `presets.ts`
   (`presets.test.ts` holds those to the tokens), and an eslint rule stops any
@@ -140,7 +141,8 @@ non-root mounts such as `/console/` work without rebuilding. Root, `/api`, and
   composer's panel, the approval tray, the Inbox, a page) only fades. When a row
   of the Inbox or a notice above the page comes, opens, closes or goes, what is
   below it is in its new place at once. `motion/requests.test.ts` checks the
-  styles for it.
+  styles for it. In a chat what waits for an answer says so (`useSteady`), and
+  until it is answered nothing in that chat moves: what was on its way arrives.
 - **Every RPC method the console calls is listed** in
   `frontend/src/lib/required-methods.ts` (the desktop's extra ones in
   `desktop/src/renderer/src/lib/required-methods.ts`). A vitest fails when a
@@ -1452,13 +1454,19 @@ history above without moving what you were reading; a first page too short to
 scroll loads older messages on its own. Older history you loaded stays when a
 turn ends.
 
+A part you open by hand (**Worked for …**, a tool's details, **Thinking**) keeps
+the line you pressed where it is: if the end goes out of sight by it, following
+pauses and **Latest** is offered, and closing that part takes you back to the end
+unless you have scrolled since. What you opened stays open when the turn ends.
+
 A turn the gateway resumed after a restart shows the note "The gateway
 restarted during this reply; the agent picked it up again." above the reply,
 instead of the instruction the gateway sent to resume it.
 
 Between sending and the first output the transcript shows **Working on it**.
 Messages waiting on the gateway (queued from another tab or channel, or about
-to be added to the running turn) are listed below the conversation.
+to be added to the running turn) are listed below the conversation. The first
+message of a new session is there as the chat opens, before its history has loaded.
 
 ### Turns, tool rows and Markdown
 
