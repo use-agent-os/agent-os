@@ -386,10 +386,22 @@ input[type='search']::-webkit-search-decoration {
   .btn-danger-soft:is(:hover, :active) {
     background-color: var(--danger-soft-hover);
   }
+  /* The mark of the current item of a menu (motion/Mark.tsx): inside that item, and
+     behind what every item says, also on its way from one to the next. An item must be
+     positioned and not isolated. Its colour: --mark. */
+  [data-marks] {
+    isolation: isolate;
+  }
+  .menu-mark {
+    position: absolute;
+    inset: 0;
+    z-index: -1;
+    background: var(--mark, var(--surface-overlay));
+    pointer-events: none;
+  }
   /* A segmented control: one soft pill, the choice on a lighter one inside it. */
   .segmented {
-    --glide-bg: var(--segment);
-    --glide-radius: 9999px;
+    --mark: var(--segment);
     background-color: var(--btn-soft);
   }
   :is(.btn-soft, .btn-ghost)[aria-pressed='true'] {
@@ -440,7 +452,9 @@ input[type='search']::-webkit-search-decoration {
   }
 
   /* Pressed state for anything clickable: a quick shrink that confirms the
-     press. Uses the `scale` property so it composes with transforms. */
+     press. Uses the `scale` property so it composes with transforms. Not an item of a
+     menu with a mark: while it has a scale it is a stacking context, and its mark would
+     lie over what the items before it say. */
   .press {
     transition:
       scale var(--duration-press) var(--ease-out),
@@ -449,7 +463,7 @@ input[type='search']::-webkit-search-decoration {
       color var(--duration-fast) var(--ease-out),
       box-shadow var(--duration-fast) var(--ease-out);
   }
-  .press:active:not(:disabled, [aria-disabled='true']) {
+  .press:active:not(:disabled, [aria-disabled='true'], [data-marks] *) {
     scale: 0.97;
   }
 
@@ -637,48 +651,6 @@ input[type='search']::-webkit-search-decoration {
     background: var(--accent);
     animation: agentos-caret var(--caret-period) steps(2, jump-none) infinite;
   }
-
-  /* ---- Gliding active indicator ---------------------------------------- */
-
-  /* A track (tabs, segmented control, nav list) whose active item is marked
-     by one pill that glides between items. The `useGlide()` hook measures the
-     active item into --glide-x/y/w/h and sets data-glide; until it has (or
-     without JS) the active item paints its own background, so nothing is
-     ever missing. Pill colour: --glide-bg; radius: --glide-radius. */
-  .glide-track {
-    position: relative;
-    isolation: isolate;
-  }
-  .glide-track::before {
-    content: '';
-    position: absolute;
-    inset: 0;
-    z-index: -1;
-    pointer-events: none;
-    background: var(--glide-bg, var(--surface-overlay));
-    clip-path: inset(
-      var(--glide-y, 0px) calc(100% - var(--glide-x, 0px) - var(--glide-w, 0px))
-        calc(100% - var(--glide-y, 0px) - var(--glide-h, 0px)) var(--glide-x, 0px) round
-        var(--glide-radius, 6px)
-    );
-    opacity: 0;
-  }
-  .glide-track[data-glide]::before {
-    opacity: 1;
-  }
-  .glide-track[data-glide='animate']::before {
-    transition: clip-path var(--duration-spring) var(--ease-spring);
-  }
-  .glide-track:not([data-glide])
-    > :is(
-      [data-state='active'],
-      [aria-pressed='true'],
-      [aria-current='page'],
-      [aria-selected='true'],
-      [data-active='true']
-    ) {
-    background: var(--glide-bg, var(--surface-overlay));
-  }
 }
 
 @keyframes agentos-fade-in {
@@ -840,27 +812,14 @@ input[type='search']::-webkit-search-decoration {
     forced-color-adjust: none;
     background: CanvasText;
   }
-  .glide-track:not([data-glide])
-    > :is(
-      [data-state='active'],
-      [aria-pressed='true'],
-      [aria-current='page'],
-      [aria-selected='true'],
-      [data-active='true']
-    ),
-  .glide-track
-    > :is(
-      [data-state='active'],
-      [aria-pressed='true'],
-      [aria-current='page'],
-      [aria-selected='true'],
-      [data-active='true']
-    ) {
+  [data-marks] > :has(> .menu-mark) {
     forced-color-adjust: none;
     background: Highlight;
     color: HighlightText;
   }
-  .glide-track::before,
+  .menu-mark {
+    display: none;
+  }
   .bg-atmosphere,
   #main-content:has([data-page-header]),
   #main-content:has(.set-pane),

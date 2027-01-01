@@ -841,10 +841,7 @@
     min-height: 64px;
     padding: 12px 12px 6px 14px;
   }
-  /* Tabs are pills on a gliding pill, like the composer's chips. */
   .chat-side-tabs {
-    --glide-bg: var(--surface-3);
-    --glide-radius: 9999px;
     display: flex;
     flex-shrink: 0;
     gap: 4px;

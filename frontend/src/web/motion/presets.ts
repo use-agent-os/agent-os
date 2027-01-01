@@ -8,7 +8,7 @@ import type { Transition, Variants } from 'motion/react'
 // never slower than what comes. Colour on hover, press and focus stays in CSS.
 
 /** `--duration-*` in seconds. */
-export const TIME = { exit: 0.14, base: 0.2, slow: 0.3, enter: 0.3 } as const
+export const TIME = { fast: 0.12, exit: 0.14, base: 0.2, slow: 0.3, enter: 0.3 } as const
 
 /** `--ease-*` as control points. */
 export const EASE = {
@@ -30,6 +30,9 @@ export const DEFAULT = showing
 
 /** The mark of a menu on its way to the next item, and a row to its new place. */
 export const GLIDE: Transition = { duration: TIME.slow, ease: EASE.inOut }
+
+/** The mark where the arrow keys lead it: most of the way is done before the next press. */
+export const LED: Transition = { duration: TIME.fast, ease: EASE.out }
 
 /** This many rows of a list may come, go or change places one by one; more at once. */
 export const FEW_ROWS = 4

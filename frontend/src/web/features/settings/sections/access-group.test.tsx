@@ -435,6 +435,15 @@ describe('Approvals', () => {
     expect(screen.queryByText(/Automations permission mode/)).not.toBeInTheDocument()
     await userEvent.setup().click(screen.getByText('Full arguments'))
     expect(screen.getByText(/"cwd": "\/srv\/app"/)).toBeVisible()
+    // Its answers never move by an animation: the section they are in only fades in.
+    const pane = screen.getByRole('region', { name: 'Approvals settings' })
+    const around: string[] = []
+    for (let el = screen.getByText('Full arguments').parentElement!; el !== pane;) {
+      around.push(el.className)
+      el = el.parentElement!
+    }
+    expect(around.at(-1)).toContain('anim-fade-in')
+    expect(around.join(' ')).not.toMatch(/anim-(?!fade-in)/)
   })
 
   it('warns on Bypass permissions and saves the choice as permissions.mode', async () => {

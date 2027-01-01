@@ -40,7 +40,9 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
 - **Web console: it shows where things come from and where they go.** The mark of the
   current page glides from item to item of the menu, and the phone's bar has such a mark
-  now too. In the Sessions list a session that goes closes its gap, a new one makes its
+  now too. Tabs, switches with several choices, the menu of Settings and the command
+  palette have the same mark; in the palette it keeps up with an arrow key that is held
+  down. In the Sessions list a session that goes closes its gap, a new one makes its
   room, and when one moves up the others make room before it fades in. A page and a
   conversation fade in, and so do the pages that **Sessions** and **More** open on a phone.
   A request, and what holds it, only fades: its answers never move by an animation.

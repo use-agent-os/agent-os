@@ -495,6 +495,9 @@ async function layoutDefects(page) {
       if (box.height === 0) continue;
       const range = document.createRange();
       range.selectNodeContents(item);
+      // The mark of the chosen item fills its box, wherever the text is.
+      const mark = item.querySelector(":scope > .menu-mark");
+      if (mark) range.setStartAfter(mark);
       const lines = [...range.getClientRects()].filter(
         (r) => r.width > 1 && r.height > 1,
       );
@@ -1111,28 +1114,22 @@ async function auditKeyboard(browser) {
           };
           const clear = (c) => !c || /transparent/.test(c) || rgba(c)[3] === 0;
           // The highlighted row needs a visible fill (its own background, or
-          // the list's gliding pill placed over it) plus the leading 3:1
+          // the list's one mark inside it) plus the leading 3:1
           // accent bar (shell.css `.palette-item::before`), or an outline.
           let fill = clear(st.backgroundColor) ? null : st.backgroundColor;
           let fillFrom = fill ? "row" : "none";
-          const track = o.closest(".glide-track");
-          if (!fill && track?.dataset.glide) {
-            const tr = track.getBoundingClientRect();
-            const r = o.getBoundingClientRect();
-            const scale = tr.height / track.offsetHeight || 1;
-            const gy =
-              parseFloat(track.style.getPropertyValue("--glide-y")) * scale;
-            const gh =
-              parseFloat(track.style.getPropertyValue("--glide-h")) * scale;
-            const pill = getComputedStyle(track, "::before");
+          const mark = o.querySelector(":scope > .menu-mark");
+          if (!fill && mark) {
+            const [m, r] = [mark, o].map((el) => el.getBoundingClientRect());
+            const style = getComputedStyle(mark);
             if (
-              Math.abs(tr.top + gy - r.top) <= 2 &&
-              Math.abs(gh - r.height) <= 2 &&
-              parseFloat(pill.opacity) >= 0.99 &&
-              !clear(pill.backgroundColor)
+              Math.abs(m.top - r.top) <= 2 &&
+              Math.abs(m.height - r.height) <= 2 &&
+              parseFloat(style.opacity) >= 0.99 &&
+              !clear(style.backgroundColor)
             ) {
-              fill = pill.backgroundColor;
-              fillFrom = "glide";
+              fill = style.backgroundColor;
+              fillFrom = "mark";
             }
           }
           const surface = getComputedStyle(

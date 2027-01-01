@@ -120,7 +120,7 @@ non-root mounts such as `/console/` work without rebuilding. Root, `/api`, and
   `frontend/src/web/styles/tokens.css`, never literals in a component. CSS
   moves most of the console, and `styles/motion.test.tsx` enforces the budget
   there. Motion for React moves what CSS cannot: the mark that glides from
-  item to item of the menu (`Mark`), the rows of the Sessions list that come,
+  item to item of a menu (`Mark`), the rows of the Sessions list that come,
   go and change places (`Rows`), and the entrance of a page, a conversation and
   what the phone's bar opens (`useEntrance`). All of that is in
   `frontend/src/web/motion/`, with every number in `presets.ts`
@@ -131,6 +131,11 @@ non-root mounts such as `/console/` work without rebuilding. Root, `/api`, and
   way out cannot be clicked or focused. Under reduced motion everything else
   is instant too (no delays either), except a slow opacity pulse on running
   indicators.
+- **One mark to a menu.** What shows the current item of a menu (tabs, a
+  segmented control, a list of links, the palette) is a `Mark` drawn inside that
+  item, with `Marks` around the menu (`frontend/src/web/motion/Mark.tsx`). It
+  glides to the next item and never to another menu. Its colour is `--mark`; an
+  item of the menu is positioned and makes no stacking context.
 - **The answers of a request never move by an animation.** What holds them (the
   composer's panel, the approval tray, the Inbox, a page) only fades. When a row
   of the Inbox or a notice above the page comes, opens, closes or goes, what is

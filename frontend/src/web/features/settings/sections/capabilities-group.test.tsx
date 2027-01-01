@@ -135,6 +135,21 @@ describe('Settings › Skills', () => {
     expect(rpc.signedCalls).toEqual(['env.set'])
   })
 
+  it('marks the tab and the status that are chosen, each row with its own mark', async () => {
+    const user = userEvent.setup()
+    renderShell('/settings/skills', skillsRpc())
+    const filter = await screen.findByRole('group', { name: 'Filter by status' })
+    const marked = (menu: HTMLElement) =>
+      [...menu.querySelectorAll('.menu-mark')].map((mark) => mark.parentElement)
+    expect(marked(filter)).toEqual([within(filter).getByRole('button', { name: /^All/ })])
+    await user.click(within(filter).getByRole('button', { name: /^Ready/ }))
+    const ready = within(filter).getByRole('button', { name: /^Ready/, pressed: true })
+    expect(marked(filter)).toEqual([ready])
+    expect(marked(screen.getByRole('tablist'))).toEqual([
+      screen.getByRole('tab', { name: 'Installed', selected: true }),
+    ])
+  })
+
   it('shows the partner brand marks with alt text', async () => {
     const user = userEvent.setup()
     renderShell('/settings/skills', skillsRpc())
