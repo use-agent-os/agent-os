@@ -173,11 +173,33 @@ describe('what one opened', () => {
     expect(detail).toHaveAttribute('aria-expanded', 'true')
   })
 
+  it('stays open in a turn that was started elsewhere', async () => {
+    const rpc = chatRpc()
+    const { user } = await openChat(rpc)
+    for (const id of ['a', 'b']) {
+      emit(rpc, 'tool_use_start', { tool_use_id: id, tool_name: 'bash' })
+      emit(rpc, 'tool_result', { tool_use_id: id, tool_name: 'bash', result: 'ok' })
+    }
+    emit(rpc, 'text_delta', { text: 'Done' })
+    const summary = within(log()).getByRole('button', { name: /2 tools/ })
+    await user.click(summary)
+    rpc.handle('chat.history', {
+      messages: [userRow('u1', 'From a channel'), worked('a1', 'Done', ['a', 'b'])],
+      has_more: false,
+    })
+    done(rpc)
+    await within(log()).findByText('From a channel')
+    expect(summary).toBeInTheDocument()
+    expect(summary).toHaveAttribute('aria-expanded', 'true')
+  })
+
   it('goes by a key that no other turn has', () => {
     const turns = ['h:1', 'h:2', 'live', 'h:3'].map((id) => ({ id }) as never)
     expect(keysOf(turns, { 'h:1': 'a', 'h:3': 'live' }, { 'h:1': 'b', 'h:2': 'a' })).toEqual([
       ...['a', 'h:2', 'live', 'h:3'],
     ])
+    // Nor one that a turn further down has.
+    expect(keysOf(turns.slice(1), { 'h:2': 'live' })).toEqual(['h:2', 'live', 'h:3'])
   })
 
   it('stays open when the turn ends', async () => {

@@ -1473,11 +1473,13 @@ what the part loads, following pauses and **Latest** is offered, and closing tha
 takes you back to the end unless you have scrolled since.
 
 The line that gathers the work of a turn (**Working…**, then **Worked for …**) stays open
-when the turn ends, also when its history comes late. So do the details of a tool in it,
-unless the agent wrote something between its calls: then that text takes its place among
-them, and details opened after it are closed. A turn with fewer than two tools shows its
-work in the open while it runs; when it ends with an answer, that work goes into a
-**Worked for …** that is closed, and what you had opened is out of sight.
+when the turn ends, also when its history comes late. One exception: a turn that was
+started elsewhere (in a channel, by an automation), when you send the next message before
+its history is there. The details of a tool stay open with that line, unless the agent
+wrote something between its calls: then that text takes its place among them, and details
+opened after it are closed. A turn with fewer than two tools shows its work in the open
+while it runs; when it ends with an answer, that work goes into a **Worked for …** that is
+closed, and what you had opened is out of sight.
 
 A turn the gateway resumed after a restart shows the note "The gateway
 restarted during this reply; the agent picked it up again." above the reply,

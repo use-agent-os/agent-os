@@ -13,6 +13,7 @@ function fakeScroller() {
   Object.defineProperties(el, {
     scrollHeight: { get: () => scrollHeight },
     clientHeight: { get: () => clientHeight },
+    offsetHeight: { get: () => clientHeight },
     scrollTop: {
       get: () => scrollTop,
       set: (v: number) => {
@@ -517,12 +518,66 @@ describe('useFollowScroll', () => {
       expect(s.top).toBe(s.bottom)
     })
 
+    it('pauses there too when the chat scrolls for the first time, and a scrollbar comes', async () => {
+      const { s, fold, open, api, resize } = await atTheEnd()
+      s.setHeight(400)
+      const inner = vi.spyOn(s.el, 'clientWidth', 'get').mockReturnValue(1066)
+      act(() => resize.resized())
+      high(fold, 20)
+      await open(0)
+      expect(api().following).toBe(true)
+      high(fold, 620)
+      inner.mockReturnValue(1051)
+      act(() => {
+        s.grow(600)
+        resize.resized()
+      })
+      expect(s.top).toBe(0)
+      expect(api()).toMatchObject({ following: false, showLatest: true })
+    })
+
+    it('gives the end back when the view gets lower, whatever was opened in the fold', async () => {
+      const { s, fold, inner, open, api, resize } = await atTheEnd()
+      s.setHeight(400)
+      high(fold, 100)
+      await open(0)
+      // Details in it, and all of it still fits: no scroller has to do with it.
+      high(inner, 80)
+      high(fold, 180)
+      await open(0, inner)
+      // An approval, or a longer draft, below the chat.
+      s.setClientHeight(270)
+      act(() => resize.resized())
+      expect(s.top).toBe(s.bottom)
+      expect(api()).toMatchObject({ following: true, showLatest: false })
+    })
+
+    it('knows nothing of what grew before the reader came back to the end', async () => {
+      const { s, fold, open, api, resize } = await atTheEnd()
+      high(fold, 20)
+      await open(20)
+      act(() => s.userScroll(100))
+      high(fold, 620)
+      act(() => {
+        s.grow(600)
+        resize.resized()
+        s.userScroll(s.bottom)
+      })
+      expect(api().following).toBe(true)
+      act(() => {
+        s.grow(200)
+        resize.resized()
+      })
+      expect(s.top).toBe(s.bottom)
+      expect(api().following).toBe(true)
+    })
+
     it('gives the end back when something else takes the room', async () => {
       const { s, fold, open, api, resize } = await atTheEnd()
       high(fold, 20)
       await open(20)
       // The panel beside the chat: all text is narrower, and so higher, the fold's too.
-      Object.defineProperty(s.el, 'clientWidth', { configurable: true, value: 500 })
+      Object.defineProperty(s.el, 'offsetWidth', { configurable: true, value: 500 })
       high(fold, 40)
       act(() => {
         s.grow(117)

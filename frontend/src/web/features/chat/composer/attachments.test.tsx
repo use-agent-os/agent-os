@@ -114,6 +114,15 @@ it('has arrived when a request comes while it is on its way', async () => {
   expect(ended).toBe(1)
 })
 
+it('has arrived then also when there was another change on its way', async () => {
+  const { rerender } = await start('ab')
+  ended = 0
+  rerender(ui('b'))
+  rerender(ui('bc'))
+  rerender(ui('bc', true))
+  expect(ended).toBe(1)
+})
+
 it('moves nothing under a request', async () => {
   const { rerender } = await start('ab', true)
   rerender(ui('b', true))

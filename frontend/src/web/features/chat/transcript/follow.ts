@@ -114,7 +114,8 @@ const DOWN_KEYS = new Set(['PageDown', 'End', 'ArrowDown', ' '])
 const isControl = (target: EventTarget | null) =>
   target instanceof Element && target.closest('button, input, textarea, select') !== null
 
-const sizeOf = (el: HTMLElement) => `${el.clientWidth}x${el.clientHeight}`
+/** From outside: a scrollbar that appears takes room in it, and is no other size. */
+const sizeOf = (el: HTMLElement) => `${el.offsetWidth}x${el.offsetHeight}`
 
 function prefersReducedMotion(): boolean {
   try {
@@ -286,18 +287,19 @@ export function useFollowScroll(contentVersion: unknown): FollowScroll {
       resizeObserver.current?.disconnect()
       resizeObserver.current = null
       if (!el || typeof ResizeObserver === 'undefined') return
-      let width = el.clientWidth
+      let size = sizeOf(el)
       const observer = new ResizeObserver(() => {
-        const wrapped = el.clientWidth !== width
-        width = el.clientWidth
+        const resized = sizeOf(el) !== size
+        size = sizeOf(el)
         if (!followingRef.current || distanceFromEnd(el) <= AT_END_PX) return measure()
         if (isNearEnd(el) && holds.current === sizeOf(el)) return measure()
         // Something took the end out of sight. An opened fold: it is read from its line on,
-        // as when it opened. Anything else, the panel beside the chat: the end comes back.
+        // as when it opened. Anything else, the panel beside the chat or what comes below it:
+        // the end comes back. Then a fold is not asked: it may have grown before, unseen.
         const grown = [...opened.current].find(
           ([fold, height]) => el.contains(fold) && fold.offsetHeight > height + AT_END_PX,
         )
-        if (grown && !wrapped && !isNearEnd(el)) {
+        if (grown && !resized && !isNearEnd(el)) {
           openedAt.current = grown[0]
           setFollow(false)
           measure()
