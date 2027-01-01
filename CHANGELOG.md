@@ -51,7 +51,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
   environment, learned habits, devices) close the gap of what is removed and make room for
   what is new. On the Sessions page a row fades before its gap closes. A filter and a sort
   show their result at once. When a page opens, its parts come in together with it instead
-  of one after the other. The macOS app does not change.
+  of one after the other. A dialog that asks about something names it until it is gone.
+  The macOS app does not change.
 
 ### Fixed
 - **Approval prompts: an agent's text can no longer pass for AgentOS's own.** In a chat, a
