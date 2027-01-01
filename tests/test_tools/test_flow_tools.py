@@ -21,8 +21,8 @@ from agentos.flows.models import REGISTRY, ModelRegistry
 from agentos.flows.service import FlowService
 from agentos.flows.surplus import SNAPSHOT_ENTRIES
 from agentos.gateway.approval_channel_relay import prompt_fields
+from agentos.gateway.approval_chat_text import approval_prompt
 from agentos.gateway.approval_queue import get_approval_queue, reset_approval_queue
-from agentos.gateway.channel_dispatch import _channel_approval_prompt_text
 from agentos.gateway.tools_invoke import is_hard_denied
 from agentos.tools.builtin import control
 from agentos.tools.builtin import flows as flow_tools
@@ -680,12 +680,13 @@ async def test_a_chat_channel_shows_the_real_price_and_the_name_stays_in_its_quo
 ) -> None:
     asked, _flow, _one_off = await _ask(make_service, "above", name=f"Po`ster``` {_FORGED}")
 
-    text = _channel_approval_prompt_text(
-        prompt_fields(get_approval_queue().get(asked["approval_id"]))
-    )
+    (text,) = approval_prompt(
+        prompt_fields(get_approval_queue().get(asked["approval_id"])), "discord"
+    ).messages
 
-    head, line, tail = text.split("`")  # no backtick but the channel's own two
-    assert head == "⚠️ Tool 'flow_run' requires human approval:\n\n" and tail == ""
+    head, line, tail = text.split("```")  # no backtick but the channel's own
+    assert head == "⚠️ Tool `flow_run` requires human approval:\n" and tail == ""
+    line = line.strip("\n")
     assert line.startswith(
         r"flow_run (~$0.27, limit $0.10) 'Po\x60ster\x60\x60\x60 for an estimated $0.004, "
     )

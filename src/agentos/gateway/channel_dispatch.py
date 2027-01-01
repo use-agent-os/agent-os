@@ -17,11 +17,13 @@ import contextlib
 import inspect
 import json
 import re
+import time
 import uuid
 import weakref
 from collections.abc import AsyncIterator, Awaitable, Callable
 from dataclasses import dataclass, replace
 from typing import TYPE_CHECKING, Any, cast
+from weakref import WeakValueDictionary
 
 import structlog
 
@@ -63,6 +65,7 @@ from agentos.engine.types import (
     ToolUseStartEvent,
 )
 from agentos.execution_status import normalize_execution_status
+from agentos.gateway.approval_chat_text import ApprovalPrompt, approval_prompt
 from agentos.gateway.approval_custody import ALLOW_SESSION_ACTION
 from agentos.gateway.attachment_ingest import AttachmentIngestResult, ingest_attachments
 from agentos.gateway.audio_transcription import MAX_TRANSCRIPTION_BYTES
@@ -2476,13 +2479,6 @@ def _turn_requester(
     )
 
 
-def _channel_approval_prompt_text(pending: dict[str, Any], note: str = "") -> str:
-    command = pending.get("command") or ""
-    tool_name = pending.get("tool_name") or "tool"
-    text = f"⚠️ Tool '{tool_name}' requires human approval:\n\n`{command}`"
-    return f"{text}\n\n{note}" if note else text
-
-
 async def _deliver_channel_approval_prompt(
     channel: Any,
     inbound: IncomingMessage,
@@ -2517,32 +2513,35 @@ async def _deliver_channel_approval_prompt(
     except Exception as exc:  # noqa: BLE001 - never lose the prompt over the audience note
         log.warning("channel_dispatch.approval_audience_failed", error=str(exc))
         audience = _ApprovalAudience(buttons=False, note="Approve it in the console.")
+    kind = _channel_kind(channel)
+    prompt = approval_prompt(pending, kind)
     if (
         session_grant
         and audience.buttons
+        and prompt.whole
         and _offer_session_grant(channel, inbound, pending, session_key)
     ):
         audience = replace(audience, session_grant=True)
+    # One prompt at a time in a chat, its fallback included, so the parts of two never mix.
+    # A topic or thread is not part of the key: some clients show them all as one list.
+    key = (kind, _channel_config_name(channel), str(inbound.channel_id or ""))
+    lock = _prompt_locks.setdefault(key, asyncio.Lock())
     try:
-        await _send_channel_approval_prompt(channel, inbound, pending, audience)
-        return True
-    except Exception as exc:  # noqa: BLE001 - a dead prompt must not kill the turn
-        log.warning(
-            "channel_dispatch.approval_prompt_failed",
-            channel_type=type(channel).__name__,
-            error_type=type(exc).__name__,
-            error=str(exc),
-        )
-    try:
-        await channel.send(
-            OutgoingMessage(
-                content=_channel_approval_prompt_text(pending, audience.note),
-                reply_to=inbound.channel_id,
-                metadata=_approval_prompt_route(
-                    _channel_kind(channel), inbound, {"channel": inbound.channel_id}
-                ),
+        async with lock, asyncio.timeout(_PROMPT_SECONDS):
+            try:
+                await _send_channel_approval_prompt(channel, inbound, pending, audience)
+                return True
+            except Exception as exc:  # noqa: BLE001 - a dead prompt must not kill the turn
+                log.warning(
+                    "channel_dispatch.approval_prompt_failed",
+                    channel_type=type(channel).__name__,
+                    error_type=type(exc).__name__,
+                    error=str(exc),
+                )
+            route = _approval_prompt_route(kind, inbound, _prompt_metadata(channel, inbound))
+            await _send_prompt_messages(
+                channel, inbound, pending, [(text, route) for text in _noted(prompt, audience)]
             )
-        )
     except Exception as exc:  # noqa: BLE001 - nothing left to fall back to
         log.warning(
             "channel_dispatch.approval_prompt_fallback_failed",
@@ -2552,6 +2551,69 @@ async def _deliver_channel_approval_prompt(
         )
         return False
     return True
+
+
+#: The lock of each chat a prompt is being sent to; gone once nobody holds or awaits it.
+_prompt_locks: WeakValueDictionary[tuple[str, str, str], asyncio.Lock] = WeakValueDictionary()
+#: The longest one prompt, its fallback included, may keep the next one waiting. A send
+#: that hangs is given up then; cut off before its last message, a prompt has no buttons.
+_PROMPT_SECONDS = 60.0
+#: The longest wait a rate limit may ask for between two parts, granted once a prompt.
+_FLOOD_WAIT_SECONDS = 20.0
+
+
+def _noted(prompt: ApprovalPrompt, audience: _ApprovalAudience) -> list[str]:
+    """The prompt's messages, with who may answer under the last."""
+    *parts, last = prompt.messages
+    return [*parts, f"{last}\n\n{audience.note}" if audience.note else last]
+
+
+def _prompt_metadata(channel: Any, inbound: IncomingMessage) -> dict[str, Any]:
+    """Where a prompt goes: the chat it came from and, on Slack, the thread."""
+    metadata: dict[str, Any] = {"channel": inbound.channel_id}
+    if hasattr(channel, "_reply_thread_ts"):
+        thread_ts = channel._reply_thread_ts(inbound)
+        if thread_ts:
+            metadata["thread_ts"] = thread_ts
+    return metadata
+
+
+def _prompt_is_over(approval_id: str) -> bool:
+    """Whether the approval was answered or has expired. One that is not on record is not."""
+    from agentos.gateway.approval_queue import get_approval_queue
+
+    try:
+        queue = get_approval_queue()
+        entry = queue.get(approval_id)
+        return entry.resolved or queue.lifespan_end(entry) <= time.time()
+    except Exception:  # noqa: BLE001 - no entry on record, or no queue to ask
+        return False
+
+
+async def _send_prompt_messages(
+    channel: Any,
+    inbound: IncomingMessage,
+    pending: dict[str, Any],
+    messages: list[tuple[str, dict[str, Any]]],
+) -> None:
+    """Send the ``(text, metadata)`` of one prompt in order; stop once it is answered."""
+    approval_id = str(pending.get("approval_id") or "")
+    waited = False
+    for text, metadata in messages:
+        message = OutgoingMessage(content=text, reply_to=inbound.channel_id, metadata=metadata)
+        if _prompt_is_over(approval_id):
+            return
+        try:
+            await channel.send(message)
+        except Exception as exc:
+            wait = getattr(exc, "retry_after", None)
+            if waited or not isinstance(wait, int | float) or not 0 <= wait <= _FLOOD_WAIT_SECONDS:
+                raise
+            waited = True
+            await asyncio.sleep(wait)
+            if _prompt_is_over(approval_id):
+                return
+            await channel.send(message)
 
 
 _ALLOW_SESSION_LABEL = "Allow for this session"
@@ -2565,18 +2627,13 @@ async def _send_channel_approval_prompt(
 ) -> None:
     audience = audience or _ApprovalAudience()
     approval_id = pending.get("approval_id")
-    command = pending.get("command") or ""
-    tool_name = pending.get("tool_name") or "tool"
-
-    text = _channel_approval_prompt_text(pending, audience.note)
-
-    metadata: dict[str, Any] = {"channel": inbound.channel_id}
-    if hasattr(channel, "_reply_thread_ts"):
-        thread_ts = channel._reply_thread_ts(inbound)
-        if thread_ts:
-            metadata["thread_ts"] = thread_ts
-
     kind = _channel_kind(channel)
+    prompt = approval_prompt(pending, kind)
+    *parts, text = _noted(prompt, audience)
+
+    metadata = _prompt_metadata(channel, inbound)
+    # The parts of a long command go out before the message with the buttons.
+    part_route = _approval_prompt_route(kind, inbound, dict(metadata))
 
     if not audience.buttons:
         pass
@@ -2584,7 +2641,11 @@ async def _send_channel_approval_prompt(
         metadata["reply_markup"] = {
             "inline_keyboard": [
                 [
-                    {"text": "Approve", "callback_data": f"approve:{approval_id}"},
+                    *(
+                        [{"text": "Approve", "callback_data": f"approve:{approval_id}"}]
+                        if prompt.whole
+                        else []
+                    ),
                     {"text": "Deny", "callback_data": f"deny:{approval_id}"},
                 ],
                 *(
@@ -2605,10 +2666,8 @@ async def _send_channel_approval_prompt(
         metadata["blocks"] = [
             {
                 "type": "section",
-                "text": {
-                    "type": "mrkdwn",
-                    "text": f"⚠️ Tool *{tool_name}* requires human approval:\n```{command}```",
-                },
+                # ``verbatim``: Slack does not look for links and names of its own.
+                "text": {"type": "mrkdwn", "text": prompt.messages[-1], "verbatim": True},
             },
             *(
                 [{"type": "context", "elements": [{"type": "plain_text", "text": audience.note}]}]
@@ -2619,13 +2678,19 @@ async def _send_channel_approval_prompt(
                 "type": "actions",
                 "block_id": "approval_actions",
                 "elements": [
-                    {
-                        "type": "button",
-                        "text": {"type": "plain_text", "text": "Approve"},
-                        "style": "primary",
-                        "value": f"approve:{approval_id}",
-                        "action_id": "approve_btn",
-                    },
+                    *(
+                        [
+                            {
+                                "type": "button",
+                                "text": {"type": "plain_text", "text": "Approve"},
+                                "style": "primary",
+                                "value": f"approve:{approval_id}",
+                                "action_id": "approve_btn",
+                            }
+                        ]
+                        if prompt.whole
+                        else []
+                    ),
                     {
                         "type": "button",
                         "text": {"type": "plain_text", "text": "Deny"},
@@ -2653,12 +2718,18 @@ async def _send_channel_approval_prompt(
             {
                 "type": 1,
                 "components": [
-                    {
-                        "type": 2,
-                        "style": 3,
-                        "label": "Approve",
-                        "custom_id": f"approve:{approval_id}",
-                    },
+                    *(
+                        [
+                            {
+                                "type": 2,
+                                "style": 3,
+                                "label": "Approve",
+                                "custom_id": f"approve:{approval_id}",
+                            }
+                        ]
+                        if prompt.whole
+                        else []
+                    ),
                     {
                         "type": 2,
                         "style": 4,
@@ -2689,12 +2760,10 @@ async def _send_channel_approval_prompt(
             channel_name=_channel_config_name(channel),
             chat_id=str(inbound.channel_id or ""),
         )
-    msg = OutgoingMessage(
-        content=text,
-        reply_to=inbound.channel_id,
-        metadata=_approval_prompt_route(kind, inbound, metadata),
+    route = _approval_prompt_route(kind, inbound, metadata)
+    await _send_prompt_messages(
+        channel, inbound, pending, [*((part, part_route) for part in parts), (text, route)]
     )
-    await channel.send(msg)
 
 
 def _approval_prompt_route(

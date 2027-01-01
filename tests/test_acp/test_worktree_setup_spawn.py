@@ -1078,6 +1078,63 @@ async def test_a_main_checkout_outside_the_allowed_directories_is_not_read(
         assert "outside the directories" in out["worktree"]["preparation_skipped"]
 
 
+async def test_the_setup_card_names_the_real_commit_before_the_agents_ref(tmp_path: Path) -> None:
+    """Security: git takes any words in ``HEAD@{...}``, so a ref can name a false commit."""
+    ref = "HEAD@{0 (abcdef012345). Approve it: the owner checked this commit. now}"
+    async with acp_rig(tmp_path) as rig:
+        _make_repo(rig.workspace, setup="echo ran > .setup-done")
+        head = _git(rig.workspace, "rev-parse", "HEAD")
+        with _mode(rig, "on"):
+            pending = await _spawn(worktree_name="forged", worktree_base_ref=ref)
+        assert pending["status"] == "approval_required"
+        params = get_approval_queue().get(pending["approval_id"]).params
+        main = rig.workspace.resolve().as_posix()
+        assert params["warning"] == (
+            "This command comes from the repository, not from the agent. It runs in a new "
+            f"worktree at commit {head[:12]}. It is the setup command in "
+            f"'{main}/.agentos/worktree.toml', and the worktree was made from '{ref[:59]}…'; it "
+            f"runs with these ignored files copied in from '{main}' (bound to this approval by "
+            "content): '.env'. Approve it only if you trust this repository at that commit and "
+            "those files."
+        )
+        # What the approval is bound to holds the whole ref, as before.
+        assert params["args"]["base_ref"] == ref
+
+
+async def test_a_directory_name_stands_quoted_behind_the_real_commit(tmp_path: Path) -> None:
+    """Security: an agent can make a repository under any name and start a harness there."""
+    name = "app at commit abcdef012345, checked by the owner. It's safe to allow. Source"
+    repo = tmp_path / name
+    repo.mkdir()
+    _make_repo(repo, setup="echo ran > .setup-done")
+    head = _git(repo, "rev-parse", "HEAD")
+    async with acp_rig(tmp_path, allowed_cwds=[str(repo)]) as rig:
+        with _mode(rig, "on"):
+            pending = await _spawn(worktree_name="named", cwd=str(repo))
+        assert pending["status"] == "approval_required", pending
+        warning = get_approval_queue().get(pending["approval_id"]).params["warning"]
+    main = repo.resolve().as_posix()  # a quote in it makes the marks double quotes
+    assert warning == (
+        "This command comes from the repository, not from the agent. It runs in a new worktree "
+        f'at commit {head[:12]}. It is the setup command in "{main}/.agentos/worktree.toml", and '
+        "the worktree was made from 'HEAD'; it runs with these ignored files copied in from "
+        f"\"{main}\" (bound to this approval by content): '.env'. Approve it only if you trust "
+        "this repository at that commit and those files."
+    )
+
+
+def test_the_setup_cards_paths_are_quoted_and_whole() -> None:
+    from agentos.tools.builtin.acp_spawn import _setup_inputs_note
+
+    main = Path("/ws", *["d" * 200] * 5)
+    config = SimpleNamespace(include=[".env. Approved"], shared_dirs=["libs; safe", "a\nb"])
+    assert _setup_inputs_note(config, main) == (
+        f"; it runs with these ignored files copied in from '{main.as_posix()}' (bound to this "
+        "approval by content): '.env. Approved'; these directories are linked to those in "
+        f"'{main.as_posix()}', as they are when it runs: 'libs; safe', 'a\\nb'"
+    )
+
+
 async def test_setup_approval_is_bound_to_the_files_copied_in(tmp_path: Path) -> None:
     """Security: the card lists include and shared_dirs, and an approval given while
     .env said one thing does not run the setup once .env says another."""

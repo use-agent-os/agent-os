@@ -37,6 +37,7 @@ from agentos.acp.policy import (
 )
 from agentos.acp.registry import get_harness, normalize_agent_id
 from agentos.acp.types import AcpAgentNotAllowedError, AcpError
+from agentos.display_text import quoted
 from agentos.gateway.acp_wiring import acp_config_of, acp_state_dir
 from agentos.gateway.approval_custody import note_child_requester
 from agentos.gateway.routing import PARENT_COLLECTS_METADATA_KEY
@@ -667,9 +668,10 @@ async def _prepare_worktree(
                         "shared_dirs": ", ".join(config.shared_dirs) or "-",
                     },
                     warning=(
-                        f"This command comes from the repository, not from the agent: the "
-                        f"setup command in {main}/.agentos/worktree.toml, run in a "
-                        f"new worktree of {info.base_ref} ({base_commit[:12]})"
+                        "This command comes from the repository, not from the agent. It runs in "
+                        f"a new worktree at commit {base_commit[:12]}. It is the setup command in "
+                        f"{_quoted_path(main / '.agentos' / 'worktree.toml')}, and the worktree "
+                        f"was made from {quoted(info.base_ref)}"
                         + _setup_inputs_note(config, main)
                         + ". Approve it only if you trust this repository at that commit "
                         "and those files."
@@ -715,18 +717,28 @@ async def _prepare_worktree(
     return None
 
 
+#: The longest path Linux opens, so a real one stands on the setup card whole.
+_PATH_CHARS = 4096
+
+
+def _quoted_path(path: Path) -> str:
+    """*path* for the setup card: an agent can have chosen a directory's name in it."""
+    return quoted(path.as_posix(), _PATH_CHARS)
+
+
 def _setup_inputs_note(config: Any, main: Path) -> str:
     """What else the setup command reads from the main checkout, for its card."""
     parts = []
     if config.include:
         parts.append(
-            f"; it runs with these ignored files copied in from {main} (bound to this "
-            f"approval by content): {', '.join(config.include)}"
+            f"; it runs with these ignored files copied in from {_quoted_path(main)} "
+            "(bound to this approval by content): "
+            f"{', '.join(quoted(name, _PATH_CHARS) for name in config.include)}"
         )
     if config.shared_dirs:
         parts.append(
-            f"; these directories are linked to {main}'s own, as they are when it runs: "
-            f"{', '.join(config.shared_dirs)}"
+            f"; these directories are linked to those in {_quoted_path(main)}, as they are "
+            f"when it runs: {', '.join(quoted(name, _PATH_CHARS) for name in config.shared_dirs)}"
         )
     return "".join(parts)
 
