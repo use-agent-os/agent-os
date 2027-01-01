@@ -563,8 +563,8 @@ export function SwapPanel({
           tokenOut={confirm.tokenOut}
           amount={confirm.amount}
           slippagePct={confirm.slippagePct}
-          refreshing={quote.isFetching}
-          quoteError={quoteError}
+          refreshing={!gone && quote.isFetching}
+          quoteError={gone ? null : quoteError}
           onRefresh={() => void quote.refetch()}
           onClose={() => setConfirm(null)}
           onSent={(orders) => {

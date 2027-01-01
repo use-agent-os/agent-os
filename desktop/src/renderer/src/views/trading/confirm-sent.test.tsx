@@ -154,6 +154,29 @@ describe.each(['swap', 'bridge'])('a %s on its way', (kind) => {
     expect(onSent).toHaveBeenCalledOnce()
   })
 
+  it.each(['is on its way', 'is refused'])(
+    'says nothing of the price of the other wallet: it %s',
+    async (how) => {
+      const { pays } = await open()
+      const usual = rpcCall.getMockImplementation()!
+      rpcCall.mockImplementation((method, params) =>
+        how === 'is refused' && /quote$/.test(method) && params.wallet === SECOND.address
+          ? Promise.reject(new Error('not enough in Second'))
+          : usual(method, params),
+      )
+      fireEvent.click(button())
+      await waitFor(() => expect(sent()).toHaveLength(1))
+      pays()
+      const asked = () =>
+        rpcCall.mock.calls.filter(([, p]) => p.wallet === SECOND.address && 'initiator' in p)
+      await waitFor(() => expect(asked()).not.toHaveLength(0))
+      await act(async () => {})
+      expectStays()
+      expect(screen.queryByTestId('confirm-quote-error')).toBeNull()
+      expect(sheet()!.querySelector('.animate-spin')).toBeNull()
+    },
+  )
+
   it('has its sheet on the screen for as long as Touch ID asks', async () => {
     withTouchId('all')
     let finger: (result: unknown) => void = () => {}

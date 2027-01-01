@@ -424,8 +424,8 @@ export function BridgePanel({
           tokenIn={confirm.tokenIn}
           tokenOut={confirm.tokenOut}
           amount={confirm.amount}
-          refreshing={quote.isFetching}
-          quoteError={quoteError}
+          refreshing={!gone && quote.isFetching}
+          quoteError={gone ? null : quoteError}
           onRefresh={() => void quote.refetch()}
           onClose={() => setConfirm(null)}
           onSent={(orders) => {
