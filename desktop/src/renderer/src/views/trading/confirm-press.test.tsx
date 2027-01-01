@@ -4,7 +4,7 @@
 import { act, fireEvent, screen, waitFor } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { useState } from 'react'
-import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest'
 import { pressClock } from '~/test/press-clock'
 import { ConfirmBridge } from './ConfirmBridge'
 import { ConfirmSwap } from './ConfirmSwap'
@@ -184,6 +184,19 @@ describe.each(['swap', 'bridge'])('Confirm %s', (kind) => {
     fireEvent.click(confirm())
     await act(async () => {})
     expect(sent()).toBe(2)
+  })
+
+  it('keeps the focus while the price gets old, and Escape closes the sheet', async () => {
+    vi.useFakeTimers({ toFake: ['Date', 'setInterval', 'clearInterval'] })
+    onTestFinished(() => void vi.useRealTimers())
+    const hand = open()
+    const user = userEvent.setup()
+    hand.pause()
+    for (let i = 0; i < 20 && document.activeElement !== confirm(); i++) await user.tab()
+    act(() => void vi.advanceTimersByTime(16_000))
+    expect(screen.getByTestId('confirm-refresh')).toHaveFocus()
+    await user.keyboard('{Escape}')
+    expect(onClose).toHaveBeenCalledOnce()
   })
 
   it('is one button all along, for the next Tab of a hand that pressed it', async () => {
