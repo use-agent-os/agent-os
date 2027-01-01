@@ -42,7 +42,7 @@ import {
   type LpToken,
   type LpWallet,
 } from './lp'
-import { asAnswer, enableAnew } from './press'
+import { asAnswer, enable, stoodEnabled } from './press'
 
 /** The mime the engine publishes a DCA mandate read-out under. */
 export const DCA_ARTIFACT_MIME = 'application/vnd.agentos.dca+json'
@@ -2368,7 +2368,7 @@ export function createDcaMounter(deps: DcaMounterDeps) {
         if (action && b.dataset.dcaAction === action) b.dataset.dcaPending = 'true'
         else delete b.dataset.dcaPending
         if (action || staleState !== undefined) b.disabled = true
-        else if (b.disabled) enableAnew(b)
+        else enable(b)
       })
       const line = row.querySelector<HTMLElement>('.dca-actions__error')
       if (line) {
@@ -2460,6 +2460,7 @@ export function createDcaMounter(deps: DcaMounterDeps) {
     const id = button.dataset.dcaId ?? ''
     const action = button.dataset.dcaAction as DcaAction
     if (!actions || !id || !ACTIONS.has(action) || busy.has(id)) return
+    if (action === 'run' && !stoodEnabled(button)) return
     if (action === 'stop' && button.dataset.dcaConfirm !== 'true') {
       armStop(button)
       return

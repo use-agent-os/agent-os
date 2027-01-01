@@ -73,6 +73,12 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
   macOS app does not change.
 
 ### Fixed
+- **Usage history: two rare ways to lose or hold up rows are closed.** The first model call
+  written to a new `usage.db` was lost when something else was writing to that file at that
+  moment; it waits up to 5 seconds now, as every later one does. And when a log line
+  of the thread that writes the history failed, for example because the log's output had
+  been closed, the thread could end and no call was recorded any more until a restart. Now
+  it goes on with the rows that wait.
 - **Web console: the sheet that asks for your passkey can be used by key.** It takes the
   focus when it opens, and no button in it does, so an Enter that was on its way neither
   signs nor cancels. Tab stays in the sheet. What gets signed can be reached with Tab and
@@ -92,12 +98,15 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
   confirmed while a new price is on its way, and a press counts only half a second after
   it is there. The word you type for a large amount has to be typed again when the new
   price is worse. The sheet also closes when the primary wallet is changed elsewhere,
-  and no longer goes on for the new one.
+  and no longer goes on for the new one. Once sent, it stays until the answer is there:
+  such a change could take it away before, and the app then never said whether the swap
+  or the bridge had gone through.
 - **macOS app: a bridge is held to the price you confirmed.** The app did not tell the
   gateway which amount was on screen, so a bridge could go out at a worse price than the
   one in the sheet. Now it sends the expected and the least amount along, as the web
   console does and as a swap does. When the bridge can no longer keep to them, nothing is
-  sent, and the sheet shows the new price.
+  sent, and the sheet shows the new price. When the price falls only while the gateway is
+  about to send, nothing is sent either, and the bridge is listed as failed.
 - **macOS app: a double click on Buy now of a recurring buy buys once.** The button was
   enabled again as soon as the first answer was there, so when that came quickly the second
   click bought once more. This was so at the trading desk, above the composer and under

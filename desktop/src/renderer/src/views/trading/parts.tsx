@@ -82,6 +82,16 @@ export function Sheet({
     },
     onCmdEnter,
   )
+  // The focus is gone when the button that has it is switched off. Escape closes all the same.
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key !== 'Escape' || document.activeElement !== document.body) return
+      const top = [...document.querySelectorAll('[aria-modal="true"]')].at(-1)
+      if (top?.getAttribute('aria-labelledby') === titleId) onClose()
+    }
+    document.addEventListener('keydown', onKeyDown)
+    return () => document.removeEventListener('keydown', onKeyDown)
+  })
   return (
     <ModalShell
       role={role}

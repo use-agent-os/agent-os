@@ -778,6 +778,117 @@ mcp:
     assert transports["srv-two"] == "sse"
 
 
+def _migrate_mcp(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, config: str
+) -> tuple[dict, dict[str, dict]]:
+    import tomllib
+
+    source = _make_hermes_home_with_user_data(tmp_path)
+    (source / "config.yaml").write_text(config, encoding="utf-8")
+    home = tmp_path / "agentos-home"
+    monkeypatch.setenv("AGENTOS_STATE_DIR", str(home))
+    report = HermesMigrator(HermesMigrationOptions(source=source, apply=True)).migrate()
+    item = next(i for i in report["items"] if i["kind"] == "mcp-servers")
+    cfg = tomllib.loads((home / "config.toml").read_text(encoding="utf-8"))
+    return item, {s["name"]: s for s in cfg["mcp"]["servers"]}
+
+
+def test_mcp_servers_under_the_hermes_key_are_migrated(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # Hermes writes its servers under the top-level ``mcp_servers``, never
+    # under ``mcp.servers``, so a real home reported "no MCP servers found".
+    item, servers = _migrate_mcp(
+        tmp_path,
+        monkeypatch,
+        """mcp_servers:
+  time:
+    command: uvx
+    args: ["mcp-server-time"]
+  notion:
+    url: https://mcp.notion.example/mcp
+    auth: oauth
+  old:
+    url: https://old.example/sse
+    transport: sse
+    headers:
+      X-Team: blue
+""",
+    )
+
+    assert item["status"] == "migrated"
+    assert item["details"]["added"] == ["time", "notion", "old"]
+    assert servers["time"]["transport"] == "stdio"
+    assert servers["time"]["args"] == ["mcp-server-time"]
+    assert servers["notion"]["transport"] == "streamable_http"
+    assert servers["notion"]["oauth"] is True
+    assert servers["old"]["transport"] == "sse"
+    assert servers["old"]["headers"] == {"X-Team": "blue"}
+
+
+def test_mcp_server_limits_come_along(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    # A server switched off in Hermes must not start here, and a tool it kept
+    # away from the agent must not show up.
+    item, servers = _migrate_mcp(
+        tmp_path,
+        monkeypatch,
+        """mcp_servers:
+  parked:
+    command: node
+    enabled: false
+  github:
+    command: npx
+    timeout: 90
+    connect_timeout: 20
+    idle_timeout_seconds: 5
+    env:
+      TOKEN: "${GITHUB_TOKEN}"
+    tools:
+      include: [create_issue]
+      exclude: [create_issue, delete_issue]
+  stripe:
+    command: npx
+    tools:
+      exclude: delete_customer
+  stranger:
+    command: node
+    trust: untrusted
+""",
+    )
+
+    assert servers["parked"]["enabled"] is False
+    github = servers["github"]
+    assert github["tool_timeout_seconds"] == 90
+    assert github["connect_timeout_seconds"] == 20
+    assert github["tool_filter"] == {"include": ["create_issue"], "exclude": []}
+    assert servers["stripe"]["tool_filter"] == {"include": [], "exclude": ["delete_customer"]}
+    assert item["details"]["unsupported_fields"] == {"github": ["idle_timeout_seconds"]}
+    references, untrusted = item["details"]["manual_steps"]
+    assert references.endswith("for: github.")
+    assert servers["stranger"]["enabled"] is False
+    assert untrusted.endswith("switched off: stranger.")
+
+
+def test_mcp_server_with_unquoted_yaml_numbers_does_not_abort(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _, servers = _migrate_mcp(
+        tmp_path,
+        monkeypatch,
+        """mcp_servers:
+  local:
+    command: node
+    args: [server.js, --port, 8080]
+    env:
+      PORT: 8080
+      EMPTY:
+""",
+    )
+
+    assert servers["local"]["args"] == ["server.js", "--port", "8080"]
+    assert servers["local"]["env"] == {"PORT": "8080"}
+
+
 def test_mcp_servers_malformed_entries_are_reported_as_dropped(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -951,6 +1062,59 @@ def test_empty_skills_dir_emits_skipped_record(
     assert len(skill_items) == 1
     assert skill_items[0]["status"] == "skipped"
     assert skill_items[0]["reason"] == "no skills to migrate"
+
+
+def _write_skill(folder: Path, name: str) -> None:
+    folder.mkdir(parents=True)
+    (folder / "SKILL.md").write_text(
+        f"---\nname: {name}\ndescription: {name} skill.\n---\nbody\n", encoding="utf-8"
+    )
+
+
+def test_skills_in_category_folders_are_loadable_after_migration(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # Hermes files skills as skills/<category>/<skill>/SKILL.md. The category
+    # folder was copied whole, one level too deep for the AgentOS loader.
+    from agentos.skills.loader import SkillLoader
+
+    source = _make_hermes_home_with_user_data(tmp_path)
+    skills = source / "skills"
+    _write_skill(skills / "flat", "flat")
+    _write_skill(skills / "devops" / "deploy-k8s", "deploy-k8s")
+    _write_skill(skills / "mlops" / "training" / "axolotl", "axolotl")
+    _write_skill(skills / "writing" / "review", "writing-review")
+    _write_skill(skills / "coding" / "review", "coding-review")
+    _write_skill(skills / ".hub" / "quarantine" / "bad", "bad")
+    (skills / "devops" / "deploy-k8s" / "references").mkdir()
+    (skills / "devops" / "deploy-k8s" / "references" / "notes.md").write_text("n\n", "utf-8")
+    (skills / "empty-category").mkdir()
+    home = tmp_path / "agentos-home"
+    monkeypatch.setenv("AGENTOS_STATE_DIR", str(home))
+
+    options = HermesMigrationOptions(source=source, apply=True)
+    report = HermesMigrator(options).migrate()
+
+    imports = home / "skills" / "hermes-imports"
+    loader = SkillLoader(extra_dirs=[imports], snapshot_path=tmp_path / "snapshot.json")
+    assert sorted(skill.name for skill in loader.load_all()) == [
+        "axolotl",
+        "coding-review",
+        "deploy-k8s",
+        "flat",
+        "writing-review",
+    ]
+    assert (imports / "deploy-k8s" / "references" / "notes.md").is_file()
+    assert (imports / "review").is_dir()
+    assert (imports / "writing-review").is_dir()
+    by_source = {Path(i["source"]).name: i for i in report["items"] if i["kind"] == "skills"}
+    assert by_source["empty-category"]["status"] == "skipped"
+    assert by_source["deploy-k8s"]["details"]["compatibility"] == "loadable"
+
+    # A second run finds every one of them in place.
+    again = HermesMigrator(options).migrate()
+    assert {i["status"] for i in again["items"] if i["kind"] == "skills"} == {"skipped"}
+    assert len(list(imports.iterdir())) == 5
 
 
 def test_skills_path_is_file_does_not_crash(
