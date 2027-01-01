@@ -472,11 +472,11 @@
     min-height: 6.5rem;
     overflow-y: auto;
   }
-  /* On its way out it closes whole (motion/Rows.tsx). */
+  /* On its way it is as low as motion/Rows.tsx says, which clips it then. */
   .chat-foot > .chat-queue {
     min-height: 0;
   }
-  .chat-foot > .chat-queue:not([inert]) {
+  .chat-foot > .chat-queue:not([style*='overflow']) {
     min-height: 2.5rem;
   }
   .chat-composer > .chat-composer-input {

@@ -120,6 +120,11 @@ export function TranscriptView(props: TranscriptViewProps) {
   const settlingIndex =
     settleKey && lastTurn?.status === 'done' && !isNoteTurn(lastTurn) ? state.turns.length - 1 : -1
 
+  // What is there when the conversation is does not arrive, also a turn that runs: only
+  // what comes while one looks.
+  const [there, setThere] = useState<string | null>()
+  if (!loading && there === undefined) setThere(lastTurn?.id ?? null)
+
   const lastUserIndex = state.turns.reduce((acc, turn, i) => (turn.userMessage ? i : acc), -1)
 
   const empty = !error && !loading && state.turns.length === 0
@@ -167,6 +172,7 @@ export function TranscriptView(props: TranscriptViewProps) {
                     waitingApproval={waitingApproval}
                     last={i === state.turns.length - 1}
                     settled={i === settlingIndex}
+                    there={turn.id === there}
                   />
                 ))
               )}

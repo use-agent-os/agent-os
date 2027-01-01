@@ -13,6 +13,7 @@ import {
   type KeyboardEvent,
   type ReactNode,
 } from 'react'
+import { flushSync } from 'react-dom'
 import { useNavigate } from 'react-router'
 import { useRpc } from '@/app/providers'
 import { t } from '@/i18n'
@@ -58,7 +59,15 @@ import {
   saveStagedAttachments,
 } from './drafts'
 import { composerEnterAction } from './keys'
-import { enqueueMessage, queuedId, readQueue, useQueue, writeQueue } from './queue'
+import {
+  enqueueMessage,
+  queuedId,
+  readQueue,
+  takeQueued,
+  useQueue,
+  useQueueSent,
+  writeQueue,
+} from './queue'
 import { AttachmentTray, isUploading, SendButton, ToolbarButton } from './parts'
 import { RoutePicker } from './RoutePicker'
 import { useTrayClearance } from './tray-clearance'
@@ -223,6 +232,7 @@ export function Composer(props: ComposerProps) {
   )
 
   const queue = useQueue(sessionKey)
+  const sent = `${useQueueSent(sessionKey)}`
   useEffect(() => onQueueChange?.(queue.length), [queue.length, onQueueChange])
 
   // The composer's current content, for recovering queued messages into it.
@@ -276,10 +286,12 @@ export function Composer(props: ComposerProps) {
       return
     }
     const timer = setTimeout(() => {
-      const [head, ...rest] = readQueue(sessionKey)
-      if (!head) return
-      writeQueue(sessionKey, rest)
-      void deliverRef.current(head.text, head.attachments, head.intent)
+      // In one drawing, out of the queue and into the chat: the conversation goes up
+      // once, by what the message takes less the room the queue gives back.
+      flushSync(() => {
+        const head = takeQueued(sessionKey)
+        if (head) void deliverRef.current(head.text, head.attachments, head.intent)
+      })
     }, DRAIN_DELAY_MS)
     return () => clearTimeout(timer)
   }, [idle, running, sessionKey, recoverQueue])
@@ -459,7 +471,7 @@ export function Composer(props: ComposerProps) {
       onDrop={onDrop}
       className="chat-column chat-foot"
     >
-      <Rows>
+      <Rows quiet={sent}>
         {queue.length > 0 ? (
           <Row key="queue" as="section" aria-label={t('webChat.queued')} className="chat-queue">
             <div className="chat-queue-tab">
@@ -467,7 +479,7 @@ export function Composer(props: ComposerProps) {
                 {t('webChat.queued')}
               </p>
               <ol>
-                <Rows>
+                <Rows quiet={sent}>
                   {queue.map((item, i) => (
                     <Row key={queuedId(item)}>
                       <div className="chat-queued flex items-center gap-2 py-0.5 pl-2.5 hover:bg-surface-3/60">

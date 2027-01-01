@@ -178,7 +178,7 @@ export function Row({
       inert={leaving}
       variants={WAYS[way]}
       custom={own}
-      initial={still ? false : from}
+      initial={still ? false : from && way !== 'box' ? 'coming' : from}
       animate={leaving ? 'away' : 'here'}
       onAnimationComplete={(now) => {
         if (now === 'away') gone()

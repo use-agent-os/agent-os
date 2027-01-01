@@ -37,6 +37,22 @@ export function writeQueue(sessionKey: string, items: PendingItem[]): void {
   for (const listener of [...listeners]) listener()
 }
 
+const sent = new Map<string, number>()
+
+/** Takes the next message out, to send it now. */
+export function takeQueued(sessionKey: string): PendingItem | undefined {
+  const [head, ...rest] = readQueue(sessionKey)
+  if (!head) return undefined
+  sent.set(sessionKey, (sent.get(sessionKey) ?? 0) + 1)
+  writeQueue(sessionKey, rest)
+  return head
+}
+
+/** How many went out of the queue into the chat: each leaves it in the same step. */
+export function useQueueSent(sessionKey: string): number {
+  return useSyncExternalStore(subscribe, () => sent.get(sessionKey) ?? 0)
+}
+
 /** Queue a message behind the running turn; false (with a toast) when full. */
 export function enqueueMessage(sessionKey: string, item: PendingItem): boolean {
   const result = enqueuePending(readQueue(sessionKey), item)
@@ -63,5 +79,6 @@ export function useQueue(sessionKey: string): PendingItem[] {
 /** Test seam: forget every queue. */
 export function resetQueuesForTests(): void {
   queues.clear()
+  sent.clear()
   for (const listener of [...listeners]) listener()
 }

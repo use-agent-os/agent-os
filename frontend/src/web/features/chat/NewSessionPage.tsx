@@ -283,6 +283,7 @@ export function NewSessionPage() {
         attachments: files?.attachments,
         idempotencyKey,
         runId: typeof sent?.task_id === 'string' ? sent.task_id : undefined,
+        at: Date.now(),
       })
       emptyKey.current = null
       setCreated(null)

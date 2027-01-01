@@ -69,6 +69,8 @@ export const box = {
 const comes = (from: { x?: number; y?: number; scale?: number } = {}): Variants => ({
   here: { opacity: 1, x: 0, y: 0, scale: 1, transition: arriving },
   away: { opacity: 0, ...from, transition: fading },
+  // Not from nothing: the page beside it makes its room at once.
+  coming: { opacity: 0.35, ...from },
 })
 
 /** The ways a `Row` comes and goes. */

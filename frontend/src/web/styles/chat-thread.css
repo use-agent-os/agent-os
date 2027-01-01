@@ -822,7 +822,7 @@
 
 @keyframes chat-rise-user {
   from {
-    opacity: 0;
+    opacity: 0.35;
     transform: translateY(20px);
   }
 }

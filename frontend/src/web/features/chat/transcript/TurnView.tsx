@@ -102,9 +102,17 @@ function MessageActions({
   )
 }
 
-export function UserBubble({ turn, live = false }: { turn: Turn; live?: boolean }) {
+export function UserBubble({
+  turn,
+  live = false,
+  there = false,
+}: {
+  turn: Turn
+  live?: boolean
+  there?: boolean
+}) {
   const message = turn.userMessage!
-  const arrived = useArrived(live || message.delivery === 'sending')
+  const arrived = useArrived(!there && (live || message.delivery === 'sending'))
   return (
     <div
       data-role="user"
@@ -351,19 +359,23 @@ function FailedTurn({ turn }: { turn: Turn }) {
  * Nothing to show yet but the run is on: a thinking indicator (send → first
  * output), or the stop that is pending.
  */
-function LiveStatus({ turn, visible }: { turn: Turn; visible: Item[] }) {
+function LiveStatus({ turn, visible, there }: { turn: Turn; visible: Item[]; there: boolean }) {
+  // Its first line, when it was there with the turn; a later one arrives.
+  const [first, setFirst] = useState(there)
   const stopping = Boolean(turn.abortRequested)
   const quiet =
     !visible.some((i) => i.kind === 'toolCall' && i.state === 'running') &&
     !visible.some((i) => i.kind === 'thinkingRef')
+  const shown = stopping || quiet
+  if (first && !shown) setFirst(false)
   const writes = visible.some((i) => i.kind === 'text' && i.text.trim())
   if (!stopping && writes) return null
   // Its line is kept until the answer takes it, also while a tool's row says what goes
   // on: with every call the whole conversation would go up by a line and down again.
   return (
     <div className="chat-thinking">
-      {stopping || quiet ? (
-        <p role="status" className="chat-enter">
+      {shown ? (
+        <p role="status" className={first ? undefined : 'chat-enter'}>
           <WorkingDots />
           <span>{stopping ? t('webChat.stopping') : t('webChat.working')}</span>
         </p>
@@ -396,9 +408,9 @@ function turnModel(turn: Turn): { model: string; tier: string | null } | null {
 }
 
 /** Avatar, agent name and (when known) the model, above the reply. */
-function ReplyIdentity({ turn, live }: { turn: Turn; live: boolean }) {
+function ReplyIdentity({ turn, live, there }: { turn: Turn; live: boolean; there: boolean }) {
   const agent = useContext(AgentNameContext)
-  const arrived = useArrived(live)
+  const arrived = useArrived(live && !there)
   const model = turnModel(turn)
   return (
     <div className={cn('chat-ident', arrived && 'chat-enter')}>
@@ -424,6 +436,7 @@ export const TurnView = memo(function TurnView({
   waitingApproval,
   last = false,
   settled = false,
+  there = false,
 }: {
   turn: Turn
   /** A later user message exists (ask cards lock). */
@@ -437,6 +450,8 @@ export const TurnView = memo(function TurnView({
   last?: boolean
   /** It finished while on screen (live → done), not loaded from history. */
   settled?: boolean
+  /** It was there when the conversation was, also when it runs. */
+  there?: boolean
 }) {
   const fold = foldTurn(turn)
   const live = turn.status === 'live'
@@ -488,16 +503,16 @@ export const TurnView = memo(function TurnView({
         !live && !last && '[content-visibility:auto] [contain-intrinsic-size:auto_200px]',
       )}
     >
-      {turn.userMessage ? <UserBubble turn={turn} live={live} /> : null}
+      {turn.userMessage ? <UserBubble turn={turn} live={live} there={there} /> : null}
       {turn.textTruncated ? (
         <p className="text-small text-text-muted">{t('webChat.textTruncated')}</p>
       ) : null}
       {reply || turn.status === 'failed' ? (
         <div data-role="assistant" data-last={last || undefined} className="chat-reply">
-          {reply ? <ReplyIdentity turn={turn} live={live} /> : null}
+          {reply ? <ReplyIdentity turn={turn} live={live} there={there} /> : null}
           {body}
           {live && (!waitingApproval || turn.abortRequested) ? (
-            <LiveStatus turn={turn} visible={[...fold.work, ...visible]} />
+            <LiveStatus turn={turn} visible={[...fold.work, ...visible]} there={there} />
           ) : null}
           {live && waitingApproval ? (
             <p role="status" className="chat-waiting chat-enter">
