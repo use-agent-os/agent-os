@@ -12,6 +12,18 @@ export interface MotionState {
 export const MotionContext = createContext<MotionState>({ loaded: null, reduced: false })
 
 /**
+ * What scrolls the folds in it (Fold.tsx), when it keeps the reader's place. All are
+ * called before the next paint.
+ */
+export const ReaderContext = createContext<{
+  /** It has the size now that it will open to. */
+  opens(fold: HTMLElement): void
+  /** Whether it may take its time, or must be closed at once. */
+  closes(fold: HTMLElement): boolean
+  closed(fold: HTMLElement): void
+} | null>(null)
+
+/**
  * For `initial`: where an element comes from, or false when it must be there at once.
  * An element that waited out of sight for a chunk would be missing.
  */

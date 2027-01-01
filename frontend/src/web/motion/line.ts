@@ -5,9 +5,9 @@ import { MotionContext } from './motion-state'
  * Things side by side, each with a `data-id`: when one goes, the others glide along the
  * line to close the gap. When there is more than one line before or after, they would
  * cross each other on the way, so they are simply in their new places. `change`: differs
- * with each change. `steady`: nothing moves.
+ * with each change.
  */
-export function useLine(line: RefObject<HTMLElement | null>, change: string, steady: boolean) {
+export function useLine(line: RefObject<HTMLElement | null>, change: string) {
   const { loaded, reduced } = use(MotionContext)
   const last = useRef<Map<string, number> | null>(null)
   // Before paint: what is new is measured, and starts from where it was seen.
@@ -18,11 +18,11 @@ export function useLine(line: RefObject<HTMLElement | null>, change: string, ste
     last.current = wraps
       ? null
       : new Map(items.map((item) => [item.dataset.id!, item.getBoundingClientRect().left]))
-    if (!was || wraps || !loaded || reduced || steady) return
+    if (!was || wraps || !loaded || reduced) return
     for (const item of items) {
       const from = was.get(item.dataset.id!)
       const by = from === undefined ? 0 : from - last.current!.get(item.dataset.id!)!
       if (Math.abs(by) >= 1) loaded.glide(item, by)
     }
-  }, [line, change, steady, loaded, reduced])
+  }, [line, change, loaded, reduced])
 }

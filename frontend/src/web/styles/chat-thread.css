@@ -159,30 +159,30 @@
 
   /* ---- Arrivals ---------------------------------------------------------- */
 
-  /* A new message rises from where the composer is; items of a live turn
-   * fade up as they arrive. Applied only to content that mounted live. */
+  /* One's own message rises from where the composer is. What the agent sends stands in
+   * its place at once and only gets clearer: text streams into it, and a card can hold
+   * answers. Not from nothing: it takes the place of the working dots, and an empty
+   * frame between the two is a blink. Only for what arrives while one looks. */
   .chat-enter-user {
-    transform-origin: 100% 100%;
     animation: chat-rise-user var(--duration-enter) var(--ease-enter) both;
   }
   .chat-enter {
-    animation: agentos-rise var(--duration-enter) var(--ease-enter) both;
-  }
-  /* The answers of a request never move by an animation. */
-  .chat-enter:has([data-setup-card]) {
-    animation-name: agentos-fade-in;
+    animation: chat-clear var(--duration-base) var(--ease-out) both;
   }
 
   /* ---- Live: thinking indicator, caret, shimmer ------------------------- */
 
   .chat-thinking {
-    display: flex;
-    align-items: center;
-    gap: 10px;
     min-height: 28px;
     color: var(--text-muted);
     font-size: max(0.75rem, calc(0.8125rem * var(--text-scale)));
     font-weight: 500;
+  }
+  .chat-thinking > p {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    min-height: inherit;
   }
   /* Eight dots; the light goes clockwise, over the top row and back under it, and
    * each dot fades behind it until it comes round again. `--dot` is a dot's place
@@ -410,9 +410,9 @@
     rotate: 90deg;
   }
 
-  /* State changes in place: the spinner gives way to a mark that pops. */
+  /* State changes in place: the spinner gives way to a mark. */
   .chat-pop {
-    animation: chat-pop var(--duration-spring) var(--ease-spring) both;
+    animation: chat-pop var(--duration-base) var(--ease-out) both;
   }
 
   /* Details under a step: arguments and result, indented past the node. */
@@ -802,107 +802,6 @@
     letter-spacing: 0.02em;
   }
 
-  .chat-panel-in {
-    animation: chat-panel-in var(--duration-slow) var(--ease-enter) both;
-  }
-  /* A floating glass card beside the thread (the composer's surface and
-   * large radius); a full-height sheet on phones. */
-  .chat-side {
-    margin: 10px 10px 10px 0;
-    border: 1px solid color-mix(in oklab, var(--border-control), transparent 50%);
-    border-radius: 24px;
-    background-color: color-mix(in oklab, var(--surface-1), transparent 8%);
-    background-image: linear-gradient(
-      180deg,
-      color-mix(in oklab, var(--surface-2), transparent 40%),
-      transparent 160px
-    );
-    backdrop-filter: blur(18px) saturate(1.2);
-    box-shadow:
-      var(--highlight),
-      0 18px 44px -20px hsl(var(--shadow-color) / 0.6);
-  }
-  :root[data-theme='light'] .chat-side {
-    box-shadow:
-      var(--highlight),
-      0 14px 36px -18px hsl(var(--shadow-color) / 0.22);
-  }
-  .chat-side.fixed {
-    margin: 0;
-    border: 0;
-    border-radius: 0;
-    background-color: var(--surface-1);
-    padding-top: env(safe-area-inset-top);
-  }
-  .chat-side-head {
-    display: flex;
-    align-items: center;
-    gap: 12px;
-    min-height: 64px;
-    padding: 12px 12px 6px 14px;
-  }
-  .chat-side-tabs {
-    display: flex;
-    flex-shrink: 0;
-    gap: 4px;
-    margin: 0 12px;
-    padding: 4px 0 10px;
-    overflow-x: auto;
-    border-bottom: 1px solid var(--border);
-  }
-  .chat-side-tab {
-    display: flex;
-    flex-shrink: 0;
-    align-items: center;
-    min-height: 30px;
-    border-radius: 9999px;
-    border: 1px solid var(--border);
-    color: var(--text-muted);
-    font-size: max(0.75rem, calc(0.8125rem * var(--text-scale)));
-    transition:
-      color var(--duration-fast) var(--ease-out),
-      border-color var(--duration-fast) var(--ease-out);
-  }
-  .chat-side-tab > button:first-child {
-    border-radius: 9999px;
-  }
-  .chat-side-tab[data-active='true'] {
-    border-color: color-mix(in oklab, var(--accent), transparent 60%);
-    color: var(--text);
-    font-weight: 500;
-  }
-  .chat-side-tab[data-active='true'] svg {
-    color: var(--accent);
-  }
-  .chat-side-tab:hover {
-    color: var(--text);
-    border-color: var(--border-strong);
-  }
-  .chat-side-tab svg {
-    flex-shrink: 0;
-    width: 14px;
-    height: 14px;
-  }
-  .chat-side-tab-close {
-    display: inline-grid;
-    place-items: center;
-    width: 22px;
-    height: 22px;
-    margin-inline: 2px 4px;
-    border-radius: 9999px;
-    color: var(--text-muted);
-    transition:
-      color var(--duration-fast) var(--ease-out),
-      background-color var(--duration-fast) var(--ease-out);
-  }
-  .chat-side-tab-close:hover {
-    background: var(--surface-overlay);
-    color: var(--text);
-  }
-  .chat-side-tab-close > svg {
-    width: 12px;
-    height: 12px;
-  }
   .chat-side-well {
     min-height: 100%;
     padding: 14px 16px;
@@ -919,33 +818,17 @@
     line-height: var(--leading-prose);
     white-space: pre-wrap;
   }
-  /* The side panel's resize edge: a hairline that lights up on hover/focus. */
-  .chat-resize {
-    position: absolute;
-    inset-block: 20px;
-    left: -6px;
-    z-index: 1;
-    width: 8px;
-    cursor: col-resize;
-  }
-  .chat-resize::after {
-    content: '';
-    position: absolute;
-    inset-block: 0;
-    left: 3px;
-    width: 2px;
-    border-radius: 9999px;
-    transition: background-color var(--duration-fast) var(--ease-out);
-  }
-  .chat-resize:is(:hover, :focus-visible)::after {
-    background: var(--accent);
-  }
 }
 
 @keyframes chat-rise-user {
   from {
     opacity: 0;
-    transform: translateY(12px) scale(0.97);
+    transform: translateY(20px);
+  }
+}
+@keyframes chat-clear {
+  from {
+    opacity: 0.35;
   }
 }
 @keyframes chat-shimmer {
@@ -974,46 +857,9 @@
 @keyframes chat-pop {
   from {
     opacity: 0;
-    transform: scale(0.4);
+    transform: scale(0.7);
   }
 }
-@keyframes chat-panel-in {
-  from {
-    opacity: 0;
-    transform: translateX(24px);
-  }
-}
-
-/* Unlayered: it extends .collapsible from the utilities layer, whose own
- * transition and open state would otherwise win. */
-.chat-collapse > * {
-  opacity: 0;
-  transition:
-    opacity var(--duration-base) var(--ease-out),
-    visibility var(--duration-base);
-}
-.chat-collapse[data-open='true'] > * {
-  opacity: 1;
-}
-@starting-style {
-  .chat-collapse[data-open='true'] {
-    grid-template-rows: 0fr;
-  }
-  .chat-collapse[data-open='true'] > * {
-    opacity: 0;
-    visibility: hidden;
-  }
-  /* A turn that just finished: its work starts open and folds away, so the
-   * hand-over from the live list is a collapse, not a jump. */
-  .chat-settle[data-open='false'] {
-    grid-template-rows: 1fr;
-  }
-  .chat-settle[data-open='false'] > * {
-    opacity: 1;
-    visibility: visible;
-  }
-}
-
 @media (forced-colors: active) {
   .chat-shimmer {
     background: none;

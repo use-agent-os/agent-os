@@ -9,12 +9,22 @@ import { MAX_PENDING, enqueuePending, type PendingItem } from '@/views/chat/logi
 // in one session is still there when the user comes back to it.
 
 const EMPTY: PendingItem[] = []
+// A queued message has no id of its own; the list tells it by this one.
+const ids = new WeakMap<PendingItem, string>()
+let lastId = 0
 const queues = new Map<string, PendingItem[]>()
 const listeners = new Set<() => void>()
 
 function subscribe(listener: () => void): () => void {
   listeners.add(listener)
   return () => listeners.delete(listener)
+}
+
+/** What tells this message from the others in the queue, also when one before it goes. */
+export function queuedId(item: PendingItem): string {
+  const id = ids.get(item) ?? `q${++lastId}`
+  ids.set(item, id)
+  return id
 }
 
 export function readQueue(sessionKey: string): PendingItem[] {

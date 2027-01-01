@@ -45,6 +45,7 @@ import {
   unlockChat,
   useBrowserSession,
 } from './chat-unlock'
+import { handOver } from './first-message'
 import { NewSessionUnlock } from './composer/NewSessionUnlock'
 import { composerEnterAction } from './composer/keys'
 import { AttachmentTray, SendButton, ToolbarButton } from './composer/parts'
@@ -265,13 +266,22 @@ export function NewSessionPage() {
       const payload = await attachments.normalizeForSend(text, false)
       const message = payload?.text.trim() || t('webChat.attachmentsPrompt')
       sending = true
-      await rpc.call('chat.send', {
+      const idempotencyKey = newIdempotencyKey()
+      const files = payload?.attachments.length
+        ? { attachments: payload.attachments.map(outgoingAttachment), displayText: text.trim() }
+        : null
+      const sent = await rpc.call<{ task_id?: unknown } | undefined>('chat.send', {
         sessionKey: key,
         message,
-        idempotency_key: newIdempotencyKey(),
-        ...(payload?.attachments.length
-          ? { attachments: payload.attachments.map(outgoingAttachment), displayText: text.trim() }
-          : {}),
+        idempotency_key: idempotencyKey,
+        ...files,
+      })
+      handOver({
+        sessionKey: key,
+        text: files?.displayText ?? message,
+        attachments: files?.attachments,
+        idempotencyKey,
+        runId: typeof sent?.task_id === 'string' ? sent.task_id : undefined,
       })
       emptyKey.current = null
       setCreated(null)

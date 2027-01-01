@@ -44,6 +44,8 @@ import {
   DropdownMenuSeparator,
   DropdownMenuTrigger,
 } from '@/web/components/ui/dropdown-menu'
+import { Fold } from '@/web/motion/Fold'
+import { Row, Rows } from '@/web/motion/Rows'
 import { trackScrollEdges } from '@/web/shell/RequestCard'
 import { useMediaQuery } from '@/web/shell/use-media-query'
 import type { SendInput } from '../useChatSession'
@@ -56,7 +58,7 @@ import {
   saveStagedAttachments,
 } from './drafts'
 import { composerEnterAction } from './keys'
-import { enqueueMessage, readQueue, useQueue, writeQueue } from './queue'
+import { enqueueMessage, queuedId, readQueue, useQueue, writeQueue } from './queue'
 import { AttachmentTray, isUploading, SendButton, ToolbarButton } from './parts'
 import { RoutePicker } from './RoutePicker'
 import { useTrayClearance } from './tray-clearance'
@@ -72,8 +74,6 @@ export interface ComposerProps {
   sessionKey: string
   /** What waits for an answer in this chat: the upper part of the panel. */
   requests?: ReactNode
-  /** There are some: nothing under them opens or closes slowly. */
-  requested?: boolean
   running: boolean
   /** The transcript has loaded, so `running` can be trusted. */
   ready?: boolean
@@ -442,8 +442,7 @@ export function Composer(props: ComposerProps) {
     attachments.addFiles(e.dataTransfer.files)
   }
 
-  // While a turn runs, Stop stays reachable next to Queue: a phone has no Escape.
-  const primary: 'send' | 'queue' | null = running ? (hasDraft ? 'queue' : null) : 'send'
+  const stopsNow = running && stopping && !forcing
   const suggestion = !text && !running ? next.suggestion : null
 
   return (
@@ -460,40 +459,48 @@ export function Composer(props: ComposerProps) {
       onDrop={onDrop}
       className="chat-column chat-foot"
     >
-      {queue.length > 0 ? (
-        <section aria-label={t('webChat.queued')} className="chat-queue anim-enter">
-          <p className="chat-queue-label px-1.5 pb-1 text-label text-text-muted">
-            {t('webChat.queued')}
-          </p>
-          <ol className="flex flex-col gap-0.5">
-            {queue.map((item, i) => (
-              <li key={i} className="flex items-center gap-2 py-0.5 pl-2.5 hover:bg-surface-3/60">
-                <span className="min-w-0 flex-1 truncate">{item.text}</span>
-                <Button
-                  size="icon-sm"
-                  variant="ghost"
-                  aria-label={t('webChat.queuedEdit', { index: i + 1 })}
-                  onClick={() => {
-                    removeQueued(i)
-                    setText(item.text)
-                    attachments.setAll(item.attachments)
-                  }}
-                >
-                  <Pencil />
-                </Button>
-                <Button
-                  size="icon-sm"
-                  variant="ghost"
-                  aria-label={t('webChat.queuedRemove', { index: i + 1 })}
-                  onClick={() => removeQueued(i)}
-                >
-                  <Trash2 />
-                </Button>
-              </li>
-            ))}
-          </ol>
-        </section>
-      ) : null}
+      <Rows>
+        {queue.length > 0 ? (
+          <Row key="queue" as="section" aria-label={t('webChat.queued')} className="chat-queue">
+            <div className="chat-queue-tab">
+              <p className="chat-queue-label px-1.5 pb-1 text-label text-text-muted">
+                {t('webChat.queued')}
+              </p>
+              <ol>
+                <Rows>
+                  {queue.map((item, i) => (
+                    <Row key={queuedId(item)}>
+                      <div className="chat-queued flex items-center gap-2 py-0.5 pl-2.5 hover:bg-surface-3/60">
+                        <span className="min-w-0 flex-1 truncate">{item.text}</span>
+                        <Button
+                          size="icon-sm"
+                          variant="ghost"
+                          aria-label={t('webChat.queuedEdit', { index: i + 1 })}
+                          onClick={() => {
+                            removeQueued(i)
+                            setText(item.text)
+                            attachments.setAll(item.attachments)
+                          }}
+                        >
+                          <Pencil />
+                        </Button>
+                        <Button
+                          size="icon-sm"
+                          variant="ghost"
+                          aria-label={t('webChat.queuedRemove', { index: i + 1 })}
+                          onClick={() => removeQueued(i)}
+                        >
+                          <Trash2 />
+                        </Button>
+                      </div>
+                    </Row>
+                  ))}
+                </Rows>
+              </ol>
+            </div>
+          </Row>
+        ) : null}
+      </Rows>
 
       {/* One panel: what waits for an answer in this chat, then the field
           (chat-stage.css). The ring marks the focus of the field. */}
@@ -512,35 +519,39 @@ export function Composer(props: ComposerProps) {
           {requests}
         </div>
         <div className="req-rule" aria-hidden />
-        {slashOpen ? (
-          <ul
-            role="listbox"
-            aria-label={t('webChat.slashMenu')}
-            className="chat-slash chat-menu anim-scale-in origin-bottom overflow-y-auto border bg-surface-overlay shadow-overlay"
-          >
-            {matches.map((cmd, i) => (
-              <li
-                key={cmd.cmd}
-                role="option"
-                aria-selected={i === activeSlash}
-                ref={i === activeSlash ? showOption : undefined}
-                onMouseDown={(e) => {
-                  e.preventDefault()
-                  void runSlash(cmd)
-                }}
-                // The active option: a soft fill and a slim accent edge (chat.css).
-                className="chat-menu-item relative flex cursor-default gap-3 rounded-control px-2.5 py-1.5"
-              >
-                <span className="font-mono text-accent">{cmd.cmd}</span>
-                <span className="truncate text-text-muted">{cmd.desc}</span>
-              </li>
-            ))}
-          </ul>
-        ) : null}
+        <Rows>
+          {slashOpen ? (
+            <Row
+              key="slash"
+              as="ul"
+              way="fade"
+              role="listbox"
+              aria-label={t('webChat.slashMenu')}
+              className="chat-slash chat-menu overflow-y-auto border bg-surface-overlay shadow-overlay"
+            >
+              {matches.map((cmd, i) => (
+                <li
+                  key={cmd.cmd}
+                  role="option"
+                  aria-selected={i === activeSlash}
+                  ref={i === activeSlash ? showOption : undefined}
+                  onMouseDown={(e) => {
+                    e.preventDefault()
+                    void runSlash(cmd)
+                  }}
+                  // The active option: a soft fill and a slim accent edge (chat.css).
+                  className="chat-menu-item relative flex cursor-default gap-3 rounded-control px-2.5 py-1.5"
+                >
+                  <span className="font-mono text-accent">{cmd.cmd}</span>
+                  <span className="truncate text-text-muted">{cmd.desc}</span>
+                </li>
+              ))}
+            </Row>
+          ) : null}
+        </Rows>
         <AttachmentTray
           attachments={attachments.attachments}
           rejection={attachments.rejection}
-          steady={props.requested}
           onRemove={attachments.remove}
         />
         <textarea
@@ -604,46 +615,46 @@ export function Composer(props: ComposerProps) {
             </kbd>
           ) : null}
           <VoiceControls voice={voice} />
-          {primary === 'queue' ? (
+          <Fold axis="x" open={running && hasDraft}>
             <Button
               size="sm"
               variant="secondary"
               aria-label={t('webChat.queue')}
               onClick={() => void submit()}
               disabled={Boolean(sendReason)}
-              className="chat-queue-send anim-scale-in h-8 origin-right"
+              className="chat-queue-send h-8"
             >
               {t('webChat.queue')}
             </Button>
-          ) : null}
-          {running && stopping && !forcing ? (
-            // The gateway is winding the turn down; a second press ends it now.
+          </Fold>
+          {/* The gateway is winding the turn down; a second press ends it now. */}
+          <Fold axis="x" open={stopsNow}>
             <Button
               size="sm"
               variant="secondary"
               title={t('webChat.stopNowTitle')}
               onClick={onAbort}
-              className="chat-stop anim-scale-in h-9 shrink-0 origin-right"
+              className="chat-stop h-9 shrink-0"
             >
               <Loader2 className="motion-status animate-spin" />
               {t('webChat.stopNow')}
             </Button>
-          ) : (
-            // One round button that morphs: send while idle, stop while a turn
-            // runs (Stop stays reachable next to Queue: a phone has no Escape).
-            <SendButton
-              mode={running ? 'stop' : 'send'}
-              label={
-                running ? (forcing ? t('webChat.stopping') : t('webChat.stop')) : t('webChat.send')
-              }
-              busy={running && forcing}
-              disabled={running ? forcing : !hasDraft || Boolean(sendReason)}
-              reason={running ? null : hasDraft ? sendReason : null}
-              reasonId="send-reason"
-              reasonDisplay="inline"
-              onClick={() => (running ? onAbort() : void submit())}
-            />
-          )}
+          </Fold>
+          {/* One round button that morphs: send while idle, stop while a turn
+            runs (Stop stays reachable next to Queue: a phone has no Escape). */}
+          <SendButton
+            gone={stopsNow}
+            mode={running ? 'stop' : 'send'}
+            label={
+              running ? (forcing ? t('webChat.stopping') : t('webChat.stop')) : t('webChat.send')
+            }
+            busy={running && forcing}
+            disabled={running ? forcing : !hasDraft || Boolean(sendReason)}
+            reason={running ? null : hasDraft ? sendReason : null}
+            reasonId="send-reason"
+            reasonDisplay="inline"
+            onClick={() => (running ? onAbort() : void submit())}
+          />
         </div>
       </div>
     </div>

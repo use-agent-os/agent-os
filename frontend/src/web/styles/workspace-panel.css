@@ -4,8 +4,7 @@
  * thread's pill tabs and round icon actions. Imported by the panel and its
  * tools (chat chunk only).
  *
- * Motion: transform/opacity only, token durations, one entrance per mount,
- * all neutralised by the reduced-motion block in base.css. */
+ * It comes and goes by motion/Rows.tsx. */
 
 @layer components {
   /* ---- Workbench: the chat pane plus the panel ------------------------ */
@@ -78,17 +77,18 @@
     padding-bottom: env(safe-area-inset-bottom);
   }
 
-  .ws-panel.chat-panel-in {
-    animation: ws-panel-in var(--duration-slow) var(--ease-enter) both;
+  /* On its way out it stands over the chat, which has its room back already: the text
+   * there wraps once and does not follow. */
+  .ws-panel[inert]:is([data-presentation='right'], [data-presentation='bottom']) {
+    position: absolute;
+    bottom: 0;
+    inset-inline-end: 0;
   }
-  .ws-panel[data-presentation='bottom'].chat-panel-in {
-    animation-name: ws-panel-rise;
+  .ws-panel[inert][data-presentation='right'] {
+    top: 0;
   }
-  .ws-panel:is([data-presentation='expanded'], [data-presentation='takeover']).chat-panel-in {
-    animation-name: ws-panel-grow;
-  }
-  [dir='rtl'] .ws-panel[data-presentation='right'].chat-panel-in {
-    animation-name: ws-panel-in-rtl;
+  .ws-panel[inert][data-presentation='bottom'] {
+    inset-inline-start: 0;
   }
 
   /* ---- Header: tabs and actions ------------------------------------ */
@@ -536,31 +536,6 @@
     white-space: pre-wrap;
     overflow-wrap: anywhere;
     user-select: all;
-  }
-}
-
-@keyframes ws-panel-in {
-  from {
-    opacity: 0;
-    transform: translateX(24px);
-  }
-}
-@keyframes ws-panel-in-rtl {
-  from {
-    opacity: 0;
-    transform: translateX(-24px);
-  }
-}
-@keyframes ws-panel-rise {
-  from {
-    opacity: 0;
-    transform: translateY(16px);
-  }
-}
-@keyframes ws-panel-grow {
-  from {
-    opacity: 0;
-    transform: scale(0.985);
   }
 }
 

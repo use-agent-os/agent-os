@@ -472,7 +472,11 @@
     min-height: 6.5rem;
     overflow-y: auto;
   }
+  /* On its way out it closes whole (motion/Rows.tsx). */
   .chat-foot > .chat-queue {
+    min-height: 0;
+  }
+  .chat-foot > .chat-queue:not([inert]) {
     min-height: 2.5rem;
   }
   .chat-composer > .chat-composer-input {
@@ -650,15 +654,26 @@
   }
 
   .chat-toolbar {
+    --tool-gap: 6px;
     display: flex;
     min-width: 0;
     align-items: center;
-    gap: 6px;
+    gap: var(--tool-gap);
     /* Its first and last button end where the text above begins and ends. */
     padding: 6px var(--composer-pad) 14px;
   }
   .chat-composer[data-size='hero'] .chat-toolbar {
     padding-block: 8px 18px;
+  }
+  /* A button that comes and goes brings the gap before it along, so the others move
+     with it and none is left to jump. */
+  .chat-toolbar > [data-fold] {
+    display: flex;
+    flex-shrink: 0;
+    margin-inline-start: calc(-1 * var(--tool-gap));
+  }
+  .chat-toolbar > [data-fold] > * {
+    margin-inline-start: var(--tool-gap);
   }
 
   .chat-dropzone {
@@ -854,7 +869,7 @@
   }
   @container composer (max-width: 310px) {
     .chat-composer .chat-toolbar {
-      gap: 0;
+      --tool-gap: 0px;
     }
     .chat-queue-send {
       padding-inline: 4px !important; /* over the button's own utility */
@@ -958,12 +973,20 @@
   /* Messages queued behind the running turn: a tab on top of the composer. */
   .chat-queue {
     margin-inline: 18px;
+  }
+  .chat-queue-tab {
     padding: 8px 8px 10px;
     border-radius: var(--chat-radius-card) var(--chat-radius-card) 0 0;
     background: color-mix(in oklab, var(--surface-0), var(--text) 5%);
   }
   /* A queued message: a rounded row with round edit/remove actions. */
   .chat-queue li {
+    display: flow-root;
+  }
+  .chat-queue li + li > .chat-queued {
+    margin-top: 2px;
+  }
+  .chat-queued {
     min-height: 32px;
     border-radius: 12px;
     font-size: var(--text-prose);
@@ -1140,8 +1163,8 @@
   width: 18px;
   height: 18px;
   transition:
-    opacity var(--duration-fast) var(--ease-out),
-    transform var(--duration-spring) var(--ease-spring);
+    opacity var(--duration-base) var(--ease-out),
+    transform var(--duration-base) var(--ease-out);
 }
 .chat-send-icon[data-icon='stop'] {
   width: 12px;
@@ -1150,7 +1173,7 @@
 .chat-send[data-mode='send'] > [data-icon='stop'],
 .chat-send[data-mode='stop'] > [data-icon='send'] {
   opacity: 0;
-  transform: scale(0.3) rotate(-90deg);
+  transform: scale(0.6);
 }
 .chat-send:is(:hover, :active) {
   background-color: var(--accent-hover);

@@ -7,6 +7,7 @@ import '@/i18n/en/webChat'
 import { cn } from '@/lib/utils'
 import type { PendingAttachment } from '@/views/chat/logic'
 import { SimpleTooltip } from '@/web/components/ui/tooltip'
+import { Fold } from '@/web/motion/Fold'
 import { useLine } from '@/web/motion/line'
 import '@/web/styles/chat-stage.css'
 
@@ -29,18 +30,17 @@ function extension(name: string): string {
 interface TrayProps {
   attachments: PendingAttachment[]
   rejection?: string | null
-  steady?: boolean
   onRemove(localId: number): void
 }
 
-/** Staged files inside the composer card, above its text. `steady`: a request is above it. */
+/** Staged files inside the composer card, above its text. */
 export function AttachmentTray(props: TrayProps) {
   return props.attachments.length || props.rejection ? <Chips {...props} /> : null
 }
 
-function Chips({ attachments, rejection, steady = false, onRemove }: TrayProps) {
+function Chips({ attachments, rejection, onRemove }: TrayProps) {
   const line = useRef<HTMLDivElement>(null)
-  useLine(line, attachments.map((att) => att.local_id).join(), steady)
+  useLine(line, attachments.map((att) => att.local_id).join())
   return (
     <div ref={line} className="chat-tray" aria-label={t('webChat.attach')}>
       {attachments.map((att) => {
@@ -77,7 +77,7 @@ function Chips({ attachments, rejection, steady = false, onRemove }: TrayProps) 
         )
       })}
       {rejection ? (
-        <p role="alert" className="w-full text-small text-danger">
+        <p role="alert" className="anim-fade-in w-full text-small text-danger">
           {rejection}
         </p>
       ) : null}
@@ -158,6 +158,7 @@ export function SendButton({
   label,
   disabled,
   busy,
+  gone = false,
   reason,
   reasonId,
   reasonDisplay = 'hidden',
@@ -168,6 +169,8 @@ export function SendButton({
   label: string
   disabled?: boolean
   busy?: boolean
+  /** Another button has its place. */
+  gone?: boolean
   /** Why the button is disabled, or null. */
   reason?: string | null
   /** Id for the reason element (the button's description). */
@@ -208,7 +211,7 @@ export function SendButton({
           id={reasonId}
           className={cn(
             reasonDisplay === 'inline'
-              ? 'min-w-0 truncate px-1 text-small text-text-muted'
+              ? 'anim-fade-in min-w-0 truncate px-1 text-small text-text-muted'
               : 'sr-only',
           )}
         >
@@ -216,9 +219,11 @@ export function SendButton({
         </span>
       ) : null}
       {/* A disabled button gets no pointer events: the tooltip hangs on a wrapper. */}
-      <SimpleTooltip side="top" label={reason && disabled ? reason : label}>
-        <span className="chat-send-slot">{button}</span>
-      </SimpleTooltip>
+      <Fold axis="x" open={!gone}>
+        <SimpleTooltip side="top" label={reason && disabled ? reason : label}>
+          <span className="chat-send-slot">{button}</span>
+        </SimpleTooltip>
+      </Fold>
     </>
   )
 }

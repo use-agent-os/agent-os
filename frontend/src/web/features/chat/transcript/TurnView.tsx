@@ -170,7 +170,7 @@ function groupItems(items: Item[]): Group[] {
   return groups
 }
 
-/** An item that arrived live rises into place; history renders still. */
+/** An item that arrived live fades in where it stands; history renders still. */
 function Arrival({
   live,
   className,
@@ -263,10 +263,6 @@ function WorkedFor({
   live?: boolean
 }) {
   const [open, setOpen] = useState(false)
-  // Mounted on first open, then kept so closing animates too. A turn that
-  // just settled mounts it closed, starting from open, so the work it was
-  // showing collapses into the summary line.
-  const [mounted, setMounted] = useState(settled)
   const duration = formatWorkDuration(durationMs)
   const label = live
     ? tPlural('webChat.workingTools', toolCount)
@@ -280,10 +276,7 @@ function WorkedFor({
       <button
         type="button"
         aria-expanded={open}
-        onClick={() => {
-          setMounted(true)
-          setOpen((v) => !v)
-        }}
+        onClick={() => setOpen((v) => !v)}
         className="press btn-soft chat-fold-summary target"
       >
         {icons.length ? (
@@ -308,13 +301,11 @@ function WorkedFor({
         ) : null}
         <ChevronRight className="chat-chevron" aria-hidden />
       </button>
-      {mounted ? (
-        <Fold open={open}>
-          <div className="chat-fold-body">
-            <Items items={work} live={live} answered={false} />
-          </div>
-        </Fold>
-      ) : null}
+      <Fold open={open} was={settled}>
+        <div className="chat-fold-body">
+          <Items items={work} live={live} answered={false} />
+        </div>
+      </Fold>
     </div>
   )
 }
@@ -363,15 +354,21 @@ function FailedTurn({ turn }: { turn: Turn }) {
 function LiveStatus({ turn, visible }: { turn: Turn; visible: Item[] }) {
   const stopping = Boolean(turn.abortRequested)
   const quiet =
-    !visible.some((i) => i.kind === 'text' && i.text.trim()) &&
     !visible.some((i) => i.kind === 'toolCall' && i.state === 'running') &&
     !visible.some((i) => i.kind === 'thinkingRef')
-  if (!stopping && !quiet) return null
+  const writes = visible.some((i) => i.kind === 'text' && i.text.trim())
+  if (!stopping && writes) return null
+  // Its line is kept until the answer takes it, also while a tool's row says what goes
+  // on: with every call the whole conversation would go up by a line and down again.
   return (
-    <p role="status" className="chat-thinking chat-enter">
-      <WorkingDots />
-      <span>{stopping ? t('webChat.stopping') : t('webChat.working')}</span>
-    </p>
+    <div className="chat-thinking">
+      {stopping || quiet ? (
+        <p role="status" className="chat-enter">
+          <WorkingDots />
+          <span>{stopping ? t('webChat.stopping') : t('webChat.working')}</span>
+        </p>
+      ) : null}
+    </div>
   )
 }
 

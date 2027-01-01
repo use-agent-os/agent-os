@@ -13,7 +13,7 @@ import {
 } from 'react'
 import { Motion } from './Motion'
 import { MotionContext, useFrom } from './motion-state'
-import { box, FEW_ROWS, GLIDE } from './presets'
+import { FEW_ROWS, GLIDE, WAYS } from './presets'
 
 interface Shown {
   key: string
@@ -105,6 +105,8 @@ export function Rows({ quiet = null, children }: { quiet?: string | null; childr
       ...(glide ? { passed, order: last.order + 1 } : { passed: [], order: last.order }),
     })
   }
+  // Nothing moves any more: what was leaving is gone.
+  else if (!moves && last.shown !== last.rows) setLast({ ...last, shown: last.rows, still: true })
   const { order, passed, still } = last
   const gone = (key: string) =>
     setLast((now) => ({
@@ -125,14 +127,19 @@ export function Rows({ quiet = null, children }: { quiet?: string | null; childr
   )
 }
 
-const TAGS = { li: m.li, section: m.section } as const
+const TAGS = { li: m.li, section: m.section, ul: m.ul, p: m.p, aside: m.aside } as const
 
-/** One row of `Rows`, or a group of rows. On its way out nothing in it can be reached. */
+/**
+ * One row of `Rows`, or a group of rows, or something else that comes and goes. `way`: how
+ * it does. On its way out nothing in it can be reached.
+ */
 export function Row({
   as = 'li',
+  way = 'box',
   ...props
 }: Omit<HTMLMotionProps<'li'>, 'initial' | 'animate' | 'variants' | 'layout'> & {
   as?: keyof typeof TAGS
+  way?: keyof typeof WAYS
 }) {
   const { order, passed, still, leaving, gone } = use(RowContext)!
   const { loaded } = use(MotionContext)
@@ -156,6 +163,9 @@ export function Row({
     return () => watch.disconnect()
   }, [from])
   useLayoutEffect(() => {
+    if (!from) loaded?.arrive(own.current!)
+  }, [from, loaded])
+  useLayoutEffect(() => {
     if (order && passed && from) loaded?.play(own.current!, 'row')
   }, [order, passed, from, loaded])
 
@@ -166,7 +176,8 @@ export function Row({
       ref={own}
       data-far={near === false || undefined}
       inert={leaving}
-      variants={box}
+      variants={WAYS[way]}
+      custom={own}
       initial={still ? false : from}
       animate={leaving ? 'away' : 'here'}
       onAnimationComplete={(now) => {

@@ -31,7 +31,7 @@ it.each([
   ".ib-row > .collapsible[data-open='true'] > *",
   '.ib-presence > *',
   '.ib-presence[data-leaving]',
-  '.chat-enter:has([data-setup-card])',
+  '.chat-enter',
 ])('%s only fades', (selector) => {
   expect(new Set(animates(selector))).toEqual(new Set(['opacity']))
 })

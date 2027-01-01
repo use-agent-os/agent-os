@@ -7,6 +7,7 @@ import { afterAll, beforeEach, expect, it, vi } from 'vitest'
 import type { PendingAttachment } from '@/views/chat/logic'
 import { MotionContext } from '@/web/motion/motion-state'
 import { MotionProvider } from '@/web/motion/MotionProvider'
+import { Steady, useSteady } from '@/web/motion/Steady'
 import { AttachmentTray } from './parts'
 
 const moves: string[] = []
@@ -57,14 +58,21 @@ const file = (name: string, i: number): PendingAttachment =>
 const ALL = ['a', 'b', 'c'].map(file)
 const chips = () => [...document.querySelectorAll('.chat-chip')].map((el) => el.textContent)
 const Ready = () => (use(MotionContext).loaded ? <i data-testid="ready" /> : null)
-const ui = (keep: string, steady = false) => (
+const Request = () => {
+  useSteady(true)
+  return null
+}
+const ui = (keep: string, asks = false) => (
   <MotionProvider>
     <Ready />
-    <AttachmentTray
-      attachments={ALL.filter((att) => keep.includes(att.name))}
-      steady={steady}
-      onRemove={() => {}}
-    />
+    <Steady>
+      {asks ? <Request /> : null}
+      <AttachmentTray
+        attachments={ALL.filter((att) => keep.includes(att.name))}
+
+        onRemove={() => {}}
+      />
+    </Steady>
   </MotionProvider>
 )
 
@@ -74,8 +82,8 @@ beforeEach(() => {
   stubMatchMedia(() => false)
 })
 
-async function start(keep: string, steady?: boolean) {
-  const view = render(ui(keep, steady))
+async function start(keep: string, asks?: boolean) {
+  const view = render(ui(keep, asks))
   await screen.findByTestId('ready')
   moves.length = 0
   return view

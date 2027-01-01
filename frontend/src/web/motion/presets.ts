@@ -1,4 +1,5 @@
 import type { Transition, Variants } from 'motion/react'
+import type { RefObject } from 'react'
 
 // How things move in the console. Every number of it is here, and the durations and
 // curves are those of styles/tokens.css, in the units the library takes
@@ -25,6 +26,9 @@ const closing: Transition = { duration: TIME.base, ease: EASE.inOut }
 /** What is clipped on its way out is faint before the edge reaches it. */
 const fading: Transition = { duration: TIME.exit, ease: EASE.out }
 
+/** What comes over the page or beside it. */
+const arriving: Transition = { duration: TIME.enter, ease: EASE.enter }
+
 /** Where nothing says how it moves. The library's own default is a spring that bounces. */
 export const DEFAULT = showing
 
@@ -43,40 +47,50 @@ const onTheWay = { overflow: 'hidden', minHeight: 'auto' }
 
 /**
  * What opens and closes its own box, so what is below makes room or closes the gap:
- * a row of a list, a group of rows.
+ * a row of a list, a group of rows. `custom` is the row's ref.
  */
-export const box: Variants = {
+export const box = {
   here: {
     height: 'auto',
     opacity: 1,
     transition: { height: opening, opacity: opening },
     transitionEnd: settled,
   },
-  away: {
-    height: 0,
+  // From its height in pixels. From `auto` the library lays the page out without the box
+  // for a moment to measure it, and a list at its end is scrolled up by that.
+  away: (row: RefObject<HTMLElement | null>) => ({
+    height: row.current ? [row.current.offsetHeight, 0] : 0,
     opacity: 0,
     ...onTheWay,
     transition: { height: closing, opacity: fading },
-  },
+  }),
 }
 
-/** A part one opens and closes by hand, whatever its height. It stays in the page. */
-export const fold: Variants = {
-  open: {
-    height: 'auto',
-    opacity: 1,
-    visibility: 'visible',
-    transition: { height: opening, opacity: opening },
-    transitionEnd: settled,
-  },
-  shut: {
-    height: 0,
-    opacity: 0,
-    ...onTheWay,
-    transition: { height: closing, opacity: fading },
-    // Out of reach of the Tab key and of assistive technology.
-    transitionEnd: { visibility: 'hidden' },
-  },
+/**
+ * What stands over the page, or has its room at once: it fades in, and out where it was.
+ * `side` and the ones after it also come a little from where they belong.
+ */
+const comes = (from: { x?: number; y?: number; scale?: number } = {}): Variants => ({
+  here: { opacity: 1, x: 0, y: 0, scale: 1, transition: arriving },
+  away: { opacity: 0, ...from, transition: fading },
+})
+
+/** The ways a `Row` comes and goes. */
+export const WAYS = {
+  box,
+  fade: comes(),
+  /** The panel beside the chat, on the right, in a page from right to left, under it, over it. */
+  right: comes({ x: 24 }),
+  left: comes({ x: -24 }),
+  bottom: comes({ y: 16 }),
+  over: comes({ scale: 0.985 }),
+}
+
+/** A part that opens and closes (Fold.tsx), whatever its size: down, or to the side in a row. */
+export const FOLD = {
+  y: { open: { height: opening, opacity: opening }, shut: { height: closing, opacity: fading } },
+  // A button that takes the place of another one: they change at one pace.
+  x: { open: { width: closing, opacity: showing }, shut: { width: closing, opacity: fading } },
 }
 
 /** Played on an element that is there already (`useEntrance`). */

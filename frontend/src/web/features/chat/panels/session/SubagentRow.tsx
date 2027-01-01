@@ -48,12 +48,11 @@ export function statusLabel(child: Pick<SubagentChild, 'status' | 'detail'>): st
   return (detail ?? STATUS_LABEL[child.status])()
 }
 
+const ICONS = { queued: Clock3, running: null, done: Check, failed: X, cancelled: Ban }
+
 function BadgeIcon({ status }: { status: SubagentStatus }) {
-  if (status === 'queued') return <Clock3 />
-  if (status === 'done') return <Check />
-  if (status === 'failed') return <X />
-  if (status === 'cancelled') return <Ban />
-  return null
+  const Icon = ICONS[status]
+  return Icon ? <Icon key={status} className="anim-fade-in" /> : null
 }
 
 /**

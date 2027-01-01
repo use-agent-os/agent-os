@@ -19,6 +19,7 @@ import type {
   Turn,
 } from './model/types'
 import { sessionUsageQueryKey } from './composer/capabilities'
+import { takeFirst } from './first-message'
 import { sendOnce } from './send'
 
 // The chat subscription (overhaul-control-ui D7, task 6.5): chat.history
@@ -196,8 +197,15 @@ export function useChatSession(sessionKey: string | null): ChatSession {
       setStatus({ loading: false, error: null })
       return
     }
-    setStatus({ loading: true, error: null })
     const key = sessionKey
+    const first = takeFirst(key)
+    setStatus({ loading: !first, error: null })
+    if (first) {
+      const { text, attachments, idempotencyKey, runId } = first
+      const at = Date.now()
+      dispatch({ type: 'optimisticSend', text, attachments, idempotencyKey, at })
+      dispatch({ type: 'sendAccepted', idempotencyKey, at, runId })
+    }
     let active = true
 
     const resetStream = () => {
