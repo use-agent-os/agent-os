@@ -81,7 +81,7 @@ export const webSetup = defineNamespace('webSetup', {
   errHash: 'This request changed after you opened it. The card was reloaded: review it again.',
   errExpired: 'This request expired.',
   errAlreadyDecided: 'This request was already decided.',
-  errOperator: 'This connection cannot decide. Unlock approvals first.',
+  errOperator: 'This connection cannot decide. Unlock this browser first.',
   errConsole:
     'This request can only be decided in the console: it widens session access, changes the requesting agent itself, or rewrites an existing agent’s persona files.',
   errNoApprovers: 'That channel has no setup approver that takes a code.',
@@ -116,10 +116,11 @@ export const webSetup = defineNamespace('webSetup', {
   reproposeFailed: "Couldn't send: {message}",
 
   // Proof that this browser is you, the gateway owner
-  lockedTitle: 'Approvals are locked in this browser',
-  lockedBody: 'You can read the request, but only you, the gateway owner, can decide it.',
+  lockedTitle: 'This browser is locked',
+  lockedBody:
+    'You can read this setup request, but not decide it until the gateway knows that you are its owner.',
   unlock: 'Unlock',
-  unlockTitle: 'Unlock approvals',
+  unlockTitle: 'Unlock this browser',
   unlockBody:
     'Show the gateway that you are its owner. You do it once: this browser is remembered.',
   unlockLinkStep: 'With a link',
@@ -154,12 +155,11 @@ export const webSetup = defineNamespace('webSetup', {
   rememberedThis: 'This browser',
   rememberedLastUsed: 'Last used {time}',
   rememberedExpires: 'Remembered until {date}',
-  rememberedUnavailable:
-    'Unlock approvals in this browser to see and forget the remembered browsers.',
+  rememberedUnavailable: 'Unlock this browser to see and forget the remembered browsers.',
   rememberedLoadFailed: "Couldn't load the remembered browsers: {message}",
   editLocked: 'Unlock to edit',
   editLockedAgents:
-    'Unlock approvals to edit agents: this browser has not proved it is you, the gateway owner.',
+    'Unlock this browser to edit agents: it has not proved that you are the gateway owner.',
 
   // Settings: [setup]
   autoApplyTitle: 'Setup requests from chat',
@@ -189,7 +189,7 @@ export const webSetup = defineNamespace('webSetup', {
   appliedUndoHint: 'Undo puts the previous settings back, as long as nothing else changed them.',
   undo: 'Undo',
   undoing: 'Undoing…',
-  undoLocked: 'Unlock approvals to undo',
+  undoLocked: 'Unlock this browser to undo',
   undoneTitle: 'Undone',
   undoneBody: 'The previous settings are back.',
   undoneByRequest: 'Undid {id}.',

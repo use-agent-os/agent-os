@@ -206,7 +206,7 @@ describe('Sessions page', () => {
     expect(rpc.callsTo('sessions.create')).toEqual([{ agentId: 'scout' }])
   })
 
-  it('does not create an agent from a console that has not unlocked approvals', async () => {
+  it('does not create an agent from a console that is not unlocked', async () => {
     const user = userEvent.setup()
     const rpc = withChat(sessionsRpc()).handle('agents.create', { ok: true })
     useOperatorStanding.setState({ known: true, proved: false, via: 'unbound', presented: false })
@@ -222,7 +222,7 @@ describe('Sessions page', () => {
     )
     await user.type(within(dialog).getByRole('textbox', { name: 'New agent id' }), 'scout')
     expect(within(dialog).getByRole('button', { name: 'Create agent and start' })).toBeDisabled()
-    expect(dialog).toHaveTextContent('Unlock approvals to edit agents')
+    expect(dialog).toHaveTextContent('Unlock this browser to edit agents')
     expect(rpc.callsTo('agents.create')).toEqual([])
     // An existing agent still starts a session.
     await user.selectOptions(within(dialog).getByRole('combobox', { name: 'Agent' }), 'main')

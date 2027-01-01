@@ -158,7 +158,7 @@ function SecretForm({ field }: { field: RefObject<HTMLInputElement | null> }) {
 }
 
 /**
- * "Unlock approvals": the console's one dialog for it. The way in is the single-use link
+ * "Unlock this browser": the console's one dialog for it. The way in is the single-use link
  * `agentos console --unlock` prints (redeemed when it is opened); pasting the operator
  * secret is the alternative. It closes by itself once the browser is proved.
  */

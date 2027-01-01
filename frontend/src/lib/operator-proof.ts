@@ -7,7 +7,7 @@
  * proves themselves in one of two ways:
  *
  * - the gateway's operator secret (`<state>/wallets/operator.secret`), pasted
- *   into "Unlock approvals"; or
+ *   into "Unlock this browser"; or
  * - a link from `agentos console --unlock`, which carries a **single-use nonce**
  *   (`#unlock=<nonce>`, never the secret). The console redeems it over its own
  *   WebSocket (`operator-fragment.ts`) and the gateway answers with a
@@ -108,7 +108,7 @@ export function operatorAuthFor(
 
 /**
  * Reconnect this console's socket at once with the credentials it holds now (after
- * "Unlock approvals" stored a secret, or this browser was forgotten): the gateway
+ * "Unlock this browser" stored a secret, or this browser was forgotten): the gateway
  * binds a connection once, at its handshake.
  */
 export function reauthenticate(rpc: Pick<WsRpcClient, 'connect' | 'currentUrl'>): void {

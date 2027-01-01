@@ -1154,7 +1154,7 @@ describe('a browser that has not proved it is the owner’s', () => {
     expect(area('decide')).toHaveTextContent('agentos console --unlock')
     await userEvent.click(button('Unlock this browser'))
     await waitFor(() => expect(screen.getByLabelText('Owner secret')).toHaveFocus())
-    expect(screen.getByRole('dialog', { name: 'Unlock approvals' })).toBeVisible()
+    expect(screen.getByRole('dialog', { name: 'Unlock this browser' })).toBeVisible()
     act(() => standing(true))
     await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
     await waitFor(() =>

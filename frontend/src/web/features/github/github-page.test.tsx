@@ -1051,7 +1051,7 @@ describe('stopping a ticket', () => {
     await userEvent.click(within(dialog).getByRole('button', { name: 'Unlock this browser' }))
     // The shell's own unlock dialog, and the keyboard in it.
     await waitFor(() => expect(screen.getByLabelText('Owner secret')).toHaveFocus())
-    expect(screen.getByRole('dialog', { name: 'Unlock approvals' })).toBeVisible()
+    expect(screen.getByRole('dialog', { name: 'Unlock this browser' })).toBeVisible()
     expect(work.rpc.callsTo('work.stop')).toEqual([])
     act(() => standing(true))
     await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())

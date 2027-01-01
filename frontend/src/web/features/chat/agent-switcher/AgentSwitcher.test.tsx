@@ -570,7 +570,7 @@ describe('New agent… (A6)', () => {
     await openSwitcher(user)
     const button = screen.getByRole('button', { name: 'New agent…' })
     expect(button).toHaveAttribute('aria-disabled', 'true')
-    expect(button).toHaveAccessibleDescription(/Unlock approvals to edit agents/)
+    expect(button).toHaveAccessibleDescription(/Unlock this browser to edit agents/)
     await user.click(button)
     expect(rpc.callsTo('agents.create')).toEqual([])
     expect(router.state.location.pathname).toBe(CHAT_PATH)

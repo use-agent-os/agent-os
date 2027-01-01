@@ -202,11 +202,11 @@ describe('Undo', () => {
     expect(screen.getByRole('button', { name: 'Undo' })).toBeEnabled()
   })
 
-  it('is disabled with a reason in a browser that has not unlocked approvals', () => {
+  it('is disabled with a reason in a browser that is not unlocked', () => {
     standing(false)
     mount(applied())
     expect(screen.getByRole('button', { name: 'Undo' })).toBeDisabled()
-    expect(screen.getByText('Unlock approvals to undo')).toBeVisible()
+    expect(screen.getByText('Unlock this browser to undo')).toBeVisible()
     expect(screen.getByRole('button', { name: 'Unlock' })).toBeEnabled()
   })
 
