@@ -502,8 +502,9 @@ describe('useFollowScroll', () => {
     })
 
     it('goes back with the fold around it too, and not with another one', async () => {
-      const { s, inner, open, close, api } = await atTheEnd()
+      const { s, inner, open, close, api, arrives } = await atTheEnd()
       await open(300, inner)
+      arrives(1, 200)
       const other = document.createElement('div')
       s.el.append(other)
       await close(0, other)

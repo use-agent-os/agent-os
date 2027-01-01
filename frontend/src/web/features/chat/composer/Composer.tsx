@@ -13,7 +13,6 @@ import {
   type KeyboardEvent,
   type ReactNode,
 } from 'react'
-import { flushSync } from 'react-dom'
 import { useNavigate } from 'react-router'
 import { useRpc } from '@/app/providers'
 import { t } from '@/i18n'
@@ -286,12 +285,10 @@ export function Composer(props: ComposerProps) {
       return
     }
     const timer = setTimeout(() => {
-      // In one drawing, out of the queue and into the chat: the conversation goes up
+      // Out of the queue and into the chat in one drawing: the conversation goes up
       // once, by what the message takes less the room the queue gives back.
-      flushSync(() => {
-        const head = takeQueued(sessionKey)
-        if (head) void deliverRef.current(head.text, head.attachments, head.intent)
-      })
+      const head = takeQueued(sessionKey)
+      if (head) void deliverRef.current(head.text, head.attachments, head.intent)
     }, DRAIN_DELAY_MS)
     return () => clearTimeout(timer)
   }, [idle, running, sessionKey, recoverQueue])
