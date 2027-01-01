@@ -13,6 +13,12 @@ function form(id: string, params: Record<string, string> = {}) {
 }
 
 describe('mission presets', () => {
+  it('writes a price typed with a decimal comma as that price', () => {
+    const goal = presetById('price-alert')!.goal
+    expect(goal({ token: 'PEPE', price: '0,025' })).toContain('0.025 USD')
+    expect(goal({ token: 'ETH', price: '2,300' })).toContain('2300 USD')
+  })
+
   it('has unique ids and copy for every label it points at', () => {
     const ids = MISSION_PRESETS.map((p) => p.id)
     expect(new Set(ids).size).toBe(ids.length)

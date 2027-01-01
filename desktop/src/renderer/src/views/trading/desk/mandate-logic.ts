@@ -3,6 +3,7 @@ import { sameAddress } from '../logic'
 import { NATIVE_ADDRESS, type Mandate, type Order, type Wallet } from '../types'
 import { orderKind } from './desk-logic'
 import { MISSION_PRESETS, type MissionPreset } from './presets'
+import { positive } from './typed-number'
 
 /**
  * DCA mandates on the desk (docs/dca.md): the engine owns the schedule, the
@@ -323,11 +324,6 @@ export interface DcaForm {
 
 export type DcaError =
   'token' | 'quote' | 'usd' | 'every' | 'cap' | 'capBelow' | 'runs' | 'maxPrice'
-
-function positive(text: string): number | null {
-  const n = Number(text.replace(/,/g, '').trim())
-  return text.trim() && Number.isFinite(n) && n > 0 ? n : null
-}
 
 /** The name a DCA gets from its token (and ceiling), so two DCAs are not both "DCA". */
 export function dcaAutoName(form: Pick<DcaForm, 'token' | 'maxPrice'>): string {
