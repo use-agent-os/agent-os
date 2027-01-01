@@ -76,8 +76,10 @@ export function Fold({
   useLayoutEffect(() => {
     end.current = gone
   })
-  // React writes this once; from then on the effect below has it.
-  const [hidden] = useState(!was)
+  // React writes this once; from then on the effect below has it. Not when it comes open:
+  // what is hidden does not take the focus it asks for (`autoFocus`).
+  const [hidden] = useState(!was && !open)
+  const shown = useRef(was)
   const [drawn, setDrawn] = useState(open || was)
   if (open && !drawn) setDrawn(true)
 
@@ -86,7 +88,8 @@ export function Fold({
     const part = el.current
     if (!part || stands.current === open) return
     stands.current = open
-    const from = part.hidden ? NOTHING : seen(part)
+    const from = part.hidden || !shown.current ? NOTHING : seen(part)
+    shown.current = true
     going.current?.cancel()
     going.current = null
     held.current?.()

@@ -1,6 +1,7 @@
 // What a `<details>` shows, and a part that is there only while it is open: they move by a
 // press and by nothing else, and the browser keeps what it does with them.
 import { act, fireEvent, render, screen } from '@testing-library/react'
+import { useLayoutEffect, useRef } from 'react'
 import {
   afterAll,
   afterEach,
@@ -187,6 +188,27 @@ describe('a part that is there only while it is open', () => {
     expect(document.querySelector('section')).toBeNull()
     await then(true)
     expect(input()).toHaveValue('')
+    expect(moves()[0]).toBe('height 0px>200px')
+  })
+
+  it('comes in sight, so that a field in it can take the focus', async () => {
+    const hidden: unknown[] = []
+    /** When `autoFocus` asks for it: as it comes into the page, and not later. */
+    const Field = () => {
+      const own = useRef<HTMLInputElement>(null)
+      useLayoutEffect(() => void hidden.push(own.current!.closest('[hidden]')), [])
+      return <input ref={own} />
+    }
+    const field = (open: boolean) =>
+      withMotion(
+        <Unfold open={open}>
+          <Field />
+        </Unfold>,
+      )
+    const { rerender } = render(field(false))
+    await ready()
+    await act(async () => rerender(field(true)))
+    expect(hidden).toEqual([null])
     expect(moves()[0]).toBe('height 0px>200px')
   })
 
