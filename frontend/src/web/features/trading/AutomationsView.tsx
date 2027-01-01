@@ -20,6 +20,8 @@ import {
 import { Card, CardHeader } from '@/web/components/ui/card'
 import { SegmentedControl } from '@/web/components/ui/segmented-control'
 import { EmptyState, ErrorState, Skeleton } from '@/web/components/ui/states'
+import { DetailsBody } from '@/web/motion/Details'
+import { Steady } from '@/web/motion/Steady'
 import { AutomationControls, DcaEdit } from './AutomationControls'
 import {
   AutomationFacts,
@@ -208,11 +210,13 @@ function AutomationRow({ a, wallets }: { a: Automation; wallets: readonly Wallet
       {runs.length > 0 ? (
         <details className="trd-auto__history">
           <summary>{t('webTrading.autoHistory', { count: runs.length })}</summary>
-          <ul>
-            {runs.map((entry) => (
-              <RunRow key={entry.key} entry={entry} a={a} />
-            ))}
-          </ul>
+          <DetailsBody>
+            <ul>
+              {runs.map((entry) => (
+                <RunRow key={entry.key} entry={entry} a={a} />
+              ))}
+            </ul>
+          </DetailsBody>
         </details>
       ) : null}
     </li>
@@ -307,8 +311,10 @@ export function AutomationsView({
     )
 
   return (
-    <div className="flex flex-col gap-4" data-testid="trd-automations">
-      {body}
-    </div>
+    <Steady still={groups.some((g) => g.value === 'needs' && g.items.length > 0)}>
+      <div className="flex flex-col gap-4" data-testid="trd-automations">
+        {body}
+      </div>
+    </Steady>
   )
 }

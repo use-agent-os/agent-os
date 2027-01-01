@@ -45,6 +45,7 @@ import { SectionHeader } from '@/web/components/ui/section-header'
 import { SegmentedControl } from '@/web/components/ui/segmented-control'
 import { Sheet, SheetContent, SheetDescription, SheetTitle } from '@/web/components/ui/sheet'
 import { Switch } from '@/web/components/ui/switch'
+import { DetailsBody } from '@/web/motion/Details'
 import '@/web/styles/page-automations.css'
 
 // The create / edit panel for one automation (task 8.5). All validation and
@@ -727,7 +728,7 @@ export function AutomationEditor({
                 <span className="flex-1">{t('webPagesWork.deliverySection')}</span>
                 <ChevronRight className="am-chevron size-4 text-text-muted" aria-hidden />
               </summary>
-              <div className="flex flex-col gap-4 border-t border-border px-4 pt-4 pb-4">
+              <DetailsBody className="flex flex-col gap-4 border-t border-border px-4 pt-4 pb-4">
                 <Field id={ids.wake} label={t('webPagesWork.fieldWake')}>
                   <Select
                     id={ids.wake}
@@ -886,7 +887,7 @@ export function AutomationEditor({
                     </Field>
                   </>
                 ) : null}
-              </div>
+              </DetailsBody>
             </details>
 
             <label className="box flex items-center justify-between gap-3 px-4 py-3 font-medium">

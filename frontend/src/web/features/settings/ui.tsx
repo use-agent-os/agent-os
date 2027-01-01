@@ -3,6 +3,7 @@ import { createContext, useContext } from 'react'
 import type * as React from 'react'
 import { createPortal } from 'react-dom'
 import { cn } from '@/lib/utils'
+import { DetailsBody } from '@/web/motion/Details'
 import '@/web/styles/settings.css'
 
 // Building blocks every settings section shares. The look lives in
@@ -10,8 +11,8 @@ import '@/web/styles/settings.css'
 
 /**
  * A designed disclosure: a native `<details>` (so keyboard and screen-reader
- * behaviour stay the browser's) with a rotating chevron and a body that rises
- * in when opened. `variant="card"` makes it its own card.
+ * behaviour stay the browser's) with a rotating chevron and a body that opens
+ * and closes (motion/Details.tsx). `variant="card"` makes it its own card.
  */
 export function Disclosure({
   summary,
@@ -31,7 +32,9 @@ export function Disclosure({
         <ChevronRight className="set-disclosure-chevron" aria-hidden />
         {summary}
       </summary>
-      <div className={cn('set-disclosure-body pt-2', bodyClassName)}>{children}</div>
+      <DetailsBody className={cn('set-disclosure-body pt-2', bodyClassName)}>
+        {children}
+      </DetailsBody>
     </details>
   )
 }

@@ -41,6 +41,9 @@ export const LED: Transition = { duration: TIME.fast, ease: EASE.out }
 /** This many rows of a list may come, go or change places one by one; more at once. */
 export const FEW_ROWS = 4
 
+/** A table with more rows is laid out too slowly to open a part of it bit by bit. */
+export const LONG_TABLE = 300
+
 /**
  * What opens and closes its own box, so what is below makes room or closes the gap:
  * a row of a list, a group of rows. `custom` is the row's ref.

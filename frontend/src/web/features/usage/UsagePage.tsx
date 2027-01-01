@@ -67,6 +67,9 @@ import { PAGE_CLASS } from '@/web/features/home/overview-ui'
 import { useDocumentVisible } from '@/web/shell/session-data'
 import { sessionKeyToPath } from '@/web/shell/session-url'
 import { useDisplayedConnection } from '@/web/shell/use-displayed-connection'
+import { Unfold } from '@/web/motion/Fold'
+import { LONG_TABLE } from '@/web/motion/presets'
+import { Steady } from '@/web/motion/Steady'
 import '@/web/styles/page-usage.css'
 import { QuotaCard } from '@/views/usage/QuotaCard'
 import {
@@ -476,15 +479,18 @@ function SessionsTable({ rows }: { rows: UsageRow[] }) {
                       )}
                     </td>
                   </tr>
-                  {canExpand && open ? (
-                    <tr data-breakdown>
-                      <td colSpan={COLUMNS.length} className="p-0">
-                        <div className="anim-fade-in">
-                          <ModelBreakdown row={row} />
-                        </div>
-                      </td>
-                    </tr>
-                  ) : null}
+                  <Unfold
+                    open={canExpand && open}
+                    around={(fold) => (
+                      <tr data-breakdown>
+                        <td colSpan={COLUMNS.length} className="p-0">
+                          {fold}
+                        </td>
+                      </tr>
+                    )}
+                  >
+                    <ModelBreakdown row={row} />
+                  </Unfold>
                 </Fragment>
               )
             })}
@@ -1212,7 +1218,9 @@ function UsageBody({
               </span>
               {hidden ? <span className="text-small text-text-muted">{hidden}</span> : null}
             </header>
-            <SessionsTable rows={visible} />
+            <Steady still={visible.length > LONG_TABLE}>
+              <SessionsTable rows={visible} />
+            </Steady>
           </section>
         </>
       )}

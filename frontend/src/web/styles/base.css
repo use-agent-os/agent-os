@@ -550,6 +550,11 @@ textarea.field::-webkit-resizer {
     visibility: visible;
   }
 
+  /* What a closed `<details>` showed, on its way out (motion/Details.tsx). */
+  details[data-leaves]::details-content {
+    content-visibility: visible;
+  }
+
   /* ---- Motion: entrances ---------------------------------------------- */
 
   /* Arrival: fade plus a small rise, once, for something that comes alone. What is

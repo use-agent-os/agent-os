@@ -14,6 +14,7 @@ import { Sheet, SheetContent, SheetDescription, SheetTitle } from '@/web/compone
 import { EmptyState, ErrorState, LoadingRegion, Skeleton } from '@/web/components/ui/states'
 import '@/web/styles/page-automations.css'
 import { sessionKeyToPath } from '@/web/shell/session-url'
+import { Unfold } from '@/web/motion/Fold'
 
 // Run history for one automation: the last ten runs from cron.runs, each with
 // its full output on demand (cron.runOutput) and a link to the run's chat when
@@ -168,11 +169,11 @@ export function RunHistory({
                             {row.reply}
                           </p>
                         )}
-                        {open ? (
-                          <div className="anim-fade-in">
+                        <Unfold open={open} className="-mt-1.5">
+                          <div className="pt-1.5">
                             <RunOutput jobId={jobId} runId={row.runId} preview={row.replyFull} />
                           </div>
-                        ) : null}
+                        </Unfold>
                         {row.sessionKey && row.chatAvailable ? (
                           <Link
                             to={sessionKeyToPath(row.sessionKey)}

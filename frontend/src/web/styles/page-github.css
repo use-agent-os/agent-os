@@ -612,7 +612,6 @@
     margin: 0 0 1rem 0.5rem;
     padding: 0.25rem 0 0.25rem 1.3125rem;
     border-left: 1px solid var(--border-strong);
-    animation: anim-gh-open var(--duration-base) var(--ease-out);
   }
   .gh-next,
   .gh-detail > .gh-note {
@@ -718,13 +717,6 @@
   }
   .gh-decisions[data-in-thread] > .gh-decision:first-child {
     padding-top: 0;
-  }
-}
-
-@keyframes anim-gh-open {
-  from {
-    opacity: 0;
-    transform: translateY(-4px);
   }
 }
 

@@ -536,6 +536,22 @@ describe('useFollowScroll', () => {
       expect(api()).toMatchObject({ following: false, showLatest: true })
     })
 
+    it('pauses at a fold that grows after the chat got another size', async () => {
+      const { s, fold, open, api, resize } = await atTheEnd()
+      high(fold, 20)
+      await open(20)
+      s.setClientHeight(390)
+      act(() => resize.resized())
+      const before = s.top
+      high(fold, 620)
+      act(() => {
+        s.grow(600)
+        resize.resized()
+      })
+      expect(s.top).toBe(before)
+      expect(api()).toMatchObject({ following: false, showLatest: true })
+    })
+
     it('gives the end back when the view gets lower, whatever was opened in the fold', async () => {
       const { s, fold, inner, open, api, resize } = await atTheEnd()
       s.setHeight(400)

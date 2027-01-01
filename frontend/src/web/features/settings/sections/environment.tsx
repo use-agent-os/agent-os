@@ -72,6 +72,7 @@ import { SegmentedControl } from '@/web/components/ui/segmented-control'
 import { EmptyState, ErrorState, LoadingRegion, Skeleton } from '@/web/components/ui/states'
 import { Row, Rows } from '@/web/motion/Rows'
 import { useDisplayedConnection } from '@/web/shell/use-displayed-connection'
+import { Unfold } from '@/web/motion/Fold'
 import { SecretInput, useRegisterFields, useReveal } from '../fields'
 import { Notice, SectionActions } from '../ui'
 
@@ -318,8 +319,8 @@ function EnvRow({ row, write }: { row: EnvVarRow; write: Gate }) {
           </div>
         ) : null}
 
-        {editing ? (
-          <form onSubmit={save} className="anim-fade-in flex flex-wrap items-center gap-2">
+        <Unfold open={editing} className="-mt-2.5">
+          <form onSubmit={save} className="flex flex-wrap items-center gap-2 pt-2.5">
             <label htmlFor={inputId} className="sr-only">
               {t('webSetAccess.envValueLabel', { name: row.name })}
             </label>
@@ -343,7 +344,7 @@ function EnvRow({ row, write }: { row: EnvVarRow; write: Gate }) {
               {t('webCommon.cancel')}
             </Button>
           </form>
-        ) : null}
+        </Unfold>
 
         {error ? (
           <p role="alert" className="flex items-center gap-1.5 text-small text-danger">

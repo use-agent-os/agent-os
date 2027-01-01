@@ -80,6 +80,7 @@ import { Switch } from '@/web/components/ui/switch'
 import { answerRow } from '@/web/shell/answer-press'
 import { ChannelIcon } from '@/web/shell/channel-icon'
 import { useDisplayedConnection } from '@/web/shell/use-displayed-connection'
+import { Steady } from '@/web/motion/Steady'
 import { useRestartNotice } from '../config-editor'
 import { SecretInput, useRegisterFields, useReveal } from '../fields'
 import { Disclosure, Notice, SectionActions } from '../ui'
@@ -1106,23 +1107,25 @@ export function ChannelsSection() {
               }
             />
           ) : (
-            <ul role="list" className="-mb-3 flex flex-col" data-field-id="channels.pairing">
-              <Rows quiet={steady}>
-                {channels.map((channel, i) => (
-                  <ChannelCard
-                    key={String(channel.name || channel.id || i)}
-                    channel={channel}
-                    guided={
-                      snapshotQuery.isPending ? null : guidedTypes.has(String(channel.type || ''))
-                    }
-                    write={write}
-                    onConfigure={() => openSetup(String(channel.name || ''))}
-                    steady={steady}
-                    onRevoke={setRevoking}
-                  />
-                ))}
-              </Rows>
-            </ul>
+            <Steady still={steady !== null}>
+              <ul role="list" className="-mb-3 flex flex-col" data-field-id="channels.pairing">
+                <Rows quiet={steady}>
+                  {channels.map((channel, i) => (
+                    <ChannelCard
+                      key={String(channel.name || channel.id || i)}
+                      channel={channel}
+                      guided={
+                        snapshotQuery.isPending ? null : guidedTypes.has(String(channel.type || ''))
+                      }
+                      write={write}
+                      onConfigure={() => openSetup(String(channel.name || ''))}
+                      steady={steady}
+                      onRevoke={setRevoking}
+                    />
+                  ))}
+                </Rows>
+              </ul>
+            </Steady>
           )}
         </>
       )}

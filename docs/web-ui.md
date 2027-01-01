@@ -122,7 +122,8 @@ non-root mounts such as `/console/` work without rebuilding. Root, `/api`, and
   there. Motion for React moves what CSS cannot: the mark that glides from
   item to item of a menu (`Mark`), the rows of a list that come, go and
   change places, and what else comes and goes (`Rows`), a part one opens and
-  closes (`Fold`), and the entrance of a page, a conversation and
+  closes (`Fold`, `Unfold` for one that is there only while it is open, and
+  `DetailsBody` in a `<details>`), and the entrance of a page, a conversation and
   what the phone's bar opens (`useEntrance`). All of that is in
   `frontend/src/web/motion/`, with every number in `presets.ts`
   (`presets.test.ts` holds those to the tokens), and an eslint rule stops any
@@ -152,7 +153,9 @@ non-root mounts such as `/console/` work without rebuilding. Root, `/api`, and
   below it is in its new place at once, and so are the channels in Settings while
   someone waits to be paired with one. A resolved request keeps its place while it
   fades, and the next one opens when it is gone. `motion/requests.test.ts` and
-  `motion/lists.test.tsx` check it. In a chat what waits for an answer says so
+  `motion/lists.test.tsx` check it. A part that opens on a page where a request waits
+  (an approval in Settings, a channel someone waits for, an automation to approve)
+  opens at once (`Steady`, `motion/folds.test.tsx`). In a chat what waits for an answer says so
   (`useSteady`), and until it is answered no part, row or attachment in that chat
   moves: one that was on its way arrives. Only a new message and new text still come
   in, by opacity and `transform`, which move nothing beside them.
