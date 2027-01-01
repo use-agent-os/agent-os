@@ -660,6 +660,11 @@
   opacity: 1;
   translate: 0 0;
 }
+/* A held key is on the next row before they would have come in. */
+[data-held] .palette-item::before,
+[data-held] .palette-enter {
+  transition: none;
+}
 /* Groups are separated by a hairline once more than one is shown. */
 [cmdk-group]:not([hidden]) ~ [cmdk-group]:not([hidden]) {
   margin-top: 4px;

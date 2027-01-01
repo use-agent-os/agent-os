@@ -122,6 +122,11 @@ non-root mounts such as `/console/` work without rebuilding. Root, `/api`, and
   everything is instant (no delays either) except a slow opacity pulse on
   running indicators, and page transitions (the View Transitions API, main
   area only) are switched off.
+- **One mark to a menu.** What shows the current item of a menu (tabs, a
+  segmented control, a list of links, the palette) is a `Mark` drawn inside that
+  item, with `Marks` around the menu (`frontend/src/web/motion/Mark.tsx`). It
+  glides to the next item and never to another menu. Its colour is `--mark`; an
+  item of the menu is positioned and makes no stacking context.
 - **Every RPC method the console calls is listed** in
   `frontend/src/lib/required-methods.ts` (the desktop's extra ones in
   `desktop/src/renderer/src/lib/required-methods.ts`). A vitest fails when a

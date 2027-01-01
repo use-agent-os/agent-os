@@ -55,6 +55,7 @@ function EnterHint() {
 /**
  * The search and its results with the one mark. While an arrow key is held down the
  * mark is simply on the selected row: on a glide it would fall behind the selection.
+ * So are its bar and its Enter hint (`data-held`, shell.css).
  */
 function PaletteCommand({ children }: { children: ReactNode }) {
   const [held, setHeld] = useState(false)
@@ -63,6 +64,7 @@ function PaletteCommand({ children }: { children: ReactNode }) {
       <Command
         label={t('webPalette.title')}
         loop
+        data-held={held || undefined}
         onKeyDown={(e) => setHeld(e.repeat)}
         onKeyUp={() => setHeld(false)}
       >

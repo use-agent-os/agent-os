@@ -299,10 +299,16 @@ describe('the palette', () => {
       await down(dialog, true)
       expect(mark(dialog).parentElement).toBe(selected(dialog))
       expect(mark(dialog).style.transform).toBe('')
+      // The bar and the Enter hint of the row fade in CSS, and not now.
+      expect(mark(dialog).closest('[data-held]')).not.toBeNull()
     }
+    expect(readFileSync('src/web/styles/shell.css', 'utf8')).toMatch(
+      /\[data-held\] \.palette-item::before,\s*\[data-held\] \.palette-enter \{\s*transition: none;/,
+    )
     fireEvent.keyUp(within(dialog).getByRole('combobox'), { key: 'ArrowDown' })
     await act(async () => {})
     expect(away(mark(dialog))).toBeNull()
+    expect(mark(dialog).closest('[data-held]')).toBeNull()
     await down(dialog)
     expect(away(mark(dialog))).toEqual({ x: 0, y: -40 })
   })
