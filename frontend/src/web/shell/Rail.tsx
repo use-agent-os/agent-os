@@ -54,6 +54,7 @@ export function Rail() {
 
   return (
     <nav aria-label={t('webShell.railLabel')} className="rail">
+      <span aria-hidden className="shell-brand-mark" />
       <Suspense fallback={<MenuPlaceholder label={t('webShell.agentSwitcherLabel')} />}>
         <AgentSwitcher />
       </Suspense>

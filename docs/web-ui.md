@@ -134,7 +134,7 @@ non-root mounts such as `/console/` work without rebuilding. Root, `/api`, and
 
 The console is chat-first. On screens 768 px wide and wider it has three columns:
 
-- **Menu** (the rail at the left edge): the agent filter,
+- **Menu** (the rail at the left edge): the AgentOS mark, the agent filter,
   **New session**, **Sessions** and one item for every page: **Home**,
   **Inbox** (with a badge counting approvals, trades, agent questions and
   runtime issues), **Task Manager**, **GitHub**, **Scheduled jobs**, **Usage**,
@@ -143,8 +143,8 @@ The console is chat-first. On screens 768 px wide and wider it has three columns
   item's name appears beside it on hover and on keyboard focus. One item is
   marked in the accent colour: the page you are on. In a chat, on New session
   and on the Sessions page that is **Sessions**. In a low window the items stand closer
-  together, and when they still do not fit, the pages scroll between New
-  session and Search.
+  together, in a lower one the mark is left out, and when they still do not fit, the
+  pages scroll between New session and Search.
 - **List pane**: the Sessions list. **Sessions** in the menu, or Ctrl+B (⌘B on
   macOS), hides and shows it. **View all** at its head opens the Sessions page.
   Drag its edge (or focus the edge and use the arrow keys) to resize it; the
@@ -226,8 +226,8 @@ Below 768 px a bar at the bottom takes the place of the menu and the pane:
 **More**. It is part of the layout, so it covers nothing of the page.
 
 - **Sessions** opens the list as a page above the bar; so does a rightward swipe
-  from the left edge. **More** opens the agent filter, **Search**, the pages the
-  bar does not hold (**Sessions** there is the Sessions page, with the number of
+  from the left edge. **More** has the AgentOS mark beside its title and opens the
+  agent filter, **Search**, the pages the bar does not hold (**Sessions** there is the Sessions page, with the number of
   sessions and a live dot while one runs), **Settings** and the status menu.
 - The same item again, `Escape` and the browser's Back close such a page.
   Choosing a session or a page closes it too and leaves nothing behind in the

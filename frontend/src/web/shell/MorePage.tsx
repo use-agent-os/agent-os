@@ -101,7 +101,10 @@ export function MorePage() {
   const setPaletteOpen = useShell((s) => s.setPaletteOpen)
   return (
     <div onKeyDown={onListKeyDown} className="flex min-h-0 flex-1 flex-col">
-      <h2 className="px-4 pt-3 pb-2 text-section leading-7">{t('webShell.railMore')}</h2>
+      <h2 className="more-title px-5 pt-3 pb-2 text-section leading-7">
+        <span aria-hidden className="shell-brand-mark" />
+        {t('webShell.railMore')}
+      </h2>
       <div className="more-list scroll-contained">
         <AgentSwitcher row />
         <button

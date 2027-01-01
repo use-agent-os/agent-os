@@ -10,6 +10,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 - **Web console: the pages are in the menu, and phones have a bar at the bottom.**
   The rail at the left edge is now a rounded menu with an item for each page, with
   Search, Settings and the status menu at its foot, and marks the page you are on. The
+  AgentOS mark is still at its top, and on a phone beside the title of **More**. The
   **Pages** pane is gone; **View all** at the head of the Sessions list opens the
   Sessions page. In that list a title has the whole first line, with the time below
   it. Below 768 px a flat bar at the bottom (Sessions, Home, New session, Inbox,
