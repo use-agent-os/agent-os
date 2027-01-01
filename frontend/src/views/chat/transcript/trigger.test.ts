@@ -1444,6 +1444,27 @@ describe('control → RPC → payload swap', () => {
       expect(call.mock.calls.map(([method]) => method)).toEqual(['trading.trigger.fire'])
     })
 
+    it('right after a refusal fires nothing again', async () => {
+      let refuse = () => {}
+      const call = vi.fn(() => new Promise((_, no) => (refuse = () => no(new Error('no')))))
+      const hand = pressClock()
+      const { host } = mountWith(fixture('trigger-armed'), call)
+      await flush()
+      for (let i = 0; i < 2; i++) {
+        hand.pause()
+        button(host, 'fire').click()
+        await new Promise(requestAnimationFrame)
+      }
+      expect(call).toHaveBeenCalledOnce()
+      hand.pass(900)
+      refuse()
+      await flush()
+      expect(button(host, 'fire').disabled).toBe(false)
+      hand.pass(50)
+      button(host, 'fire').click()
+      expect(call).toHaveBeenCalledOnce()
+    })
+
     it.each(GAPS)('on Pause, %i ms after the first, does not resume', async (gap) => {
       const call = vi.fn((method: string) =>
         Promise.resolve(inStatus('trigger-armed', method.endsWith('pause') ? 'paused' : 'armed')),
