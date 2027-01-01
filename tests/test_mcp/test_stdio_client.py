@@ -528,6 +528,59 @@ async def test_stdio_and_session_clients_parse_payloads_identically(
         assert stdio_result == session_result
 
 
+_PNG_BASE64 = "iVBORw0KGgo" * 1000
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("block", "note"),
+    [
+        (
+            {"type": "image", "data": _PNG_BASE64, "mimeType": "image/png"},
+            "[image: image/png, 11000 base64 characters not shown]",
+        ),
+        (
+            {"type": "audio", "data": _PNG_BASE64, "mimeType": "audio/wav"},
+            "[audio: audio/wav, 11000 base64 characters not shown]",
+        ),
+        (
+            {"type": "resource", "resource": {"uri": "memo://scan", "blob": _PNG_BASE64}},
+            "[binary resource memo://scan: application/octet-stream, "
+            "11000 base64 characters not shown]",
+        ),
+    ],
+)
+async def test_binary_content_is_described_and_not_sent_as_base64(
+    monkeypatch: pytest.MonkeyPatch, block: dict[str, Any], note: str
+) -> None:
+    from mcp.types import CallToolResult
+
+    from agentos.mcp.streamable_http import MCPStreamableHTTPClient
+
+    payload = {"content": [{"type": "text", "text": "Took a screenshot"}, block]}
+    shown = f"Took a screenshot\n{note}"
+
+    stdio = await _stdio_client_returning(monkeypatch, payload).call_tool("shot", {})
+    assert stdio.content == shown
+    # The same answer when the pinned SDK cannot model the result.
+    newer = {"content": [*payload["content"], {"type": "from_the_future"}]}
+    raw = await _stdio_client_returning(monkeypatch, newer).call_tool("shot", {})
+    assert raw.content == f'{shown}\n{{"type": "from_the_future"}}'
+
+    class Session:
+        async def call_tool(self, name: str, arguments: dict[str, Any]) -> Any:
+            return CallToolResult.model_validate(payload)
+
+    async def live_session() -> Any:
+        return Session()
+
+    http = MCPStreamableHTTPClient(
+        MCPServerConfig(name="demo", transport="streamable_http", url="https://mcp.example.com")
+    )
+    monkeypatch.setattr(http, "_live_session", live_session)
+    assert (await http.call_tool("shot", {})).content == shown
+
+
 # A ``tools/call`` payload the pinned SDK cannot model is still the server's
 # answer, not a tool failure (#2020). It is rendered from the raw JSON instead
 # of being replaced by a pydantic validation dump with ``is_error=True``.

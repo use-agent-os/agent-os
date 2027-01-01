@@ -554,6 +554,36 @@ def test_save_seen_collapses_duplicates_so_the_budget_is_not_wasted(state_dir):
     assert watermark.load_seen("budget") == ["a", "b", "c"]
 
 
+def test_a_list_longer_than_the_memory_is_not_reported_again(state_dir):
+    """A JSON endpoint may list more items than MAX_REMEMBERED_IDS. The ones
+    that did not fit were new again on every run, for good."""
+    module = _watermark_module()
+    page = [str(n) for n in range(module.MAX_REMEMBERED_IDS + 100, 0, -1)]
+    assert module.select_new("t", page, limit=10) == []
+
+    assert module.select_new("t", page, limit=10) == []
+    page = ["new", *page[:-1]]
+    assert module.select_new("t", page, limit=10) == ["new"]
+    assert module.select_new("t", page, limit=10) == []
+    # One empty answer in between changes nothing.
+    assert module.select_new("t", [], limit=10) == []
+    assert module.select_new("t", page, limit=10) == []
+
+
+def test_an_id_still_on_the_page_outlives_newer_ones_that_left_it(state_dir):
+    module = _watermark_module()
+    pinned = ["pinned"]
+    assert module.select_new("t", pinned) == []
+
+    for start in range(0, 2 * module.MAX_REMEMBERED_IDS, 100):
+        batch = [str(n) for n in range(start, start + 100)]
+        assert module.select_new("t", [*pinned, *batch]) == batch
+
+    assert module.select_new("t", pinned) == []
+    # What left the page is still trimmed, so the file does not grow for good.
+    assert len(module.load_seen("t")) == module.MAX_REMEMBERED_IDS
+
+
 def test_duplicates_do_not_consume_the_limit_twice(state_dir):
     """The cap counts distinct fresh ids: a duplicate must not push a real item
     out of this run's report."""

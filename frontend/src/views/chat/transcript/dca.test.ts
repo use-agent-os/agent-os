@@ -1,4 +1,6 @@
 import { existsSync, readFileSync, readdirSync } from 'node:fs'
+import { fireEvent } from '@testing-library/dom'
+import userEvent from '@testing-library/user-event'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import {
@@ -42,6 +44,8 @@ import {
   type DcaRun,
   type DcaStatus,
 } from './dca'
+import { answerRow, answersReady } from '@/lib/answer-press'
+import { pressClock } from '@/test/press-clock'
 import { LP_ARTIFACT_MIME } from './lp'
 
 const FIXTURES = 'src/views/chat/transcript/__fixtures__/dca'
@@ -1211,13 +1215,171 @@ describe('control → RPC → payload swap', () => {
       }
       return Promise.resolve(raw)
     })
+    const hand = pressClock()
     const { host, mounter } = mountWith(fixture('mandate-active'), call, { onOrder })
     await flush()
+    hand.pause()
     button(host, 'run').click()
     await flush()
     expect(call).toHaveBeenCalledWith('trading.dca.run', { mandateId: 'dca_1a2b3c4d' })
     expect(onOrder).toHaveBeenCalledWith('ord_buy_now')
     mounter.destroyAll()
+  })
+
+  describe('a second press on Buy now', () => {
+    const active = () => fixture('mandate-active')
+    const runs = (call: ReturnType<typeof vi.fn>) =>
+      call.mock.calls.filter(([method]) => method === 'trading.dca.run').length
+    afterEach(() => document.body.replaceChildren())
+
+    // The button is back as soon as the answer is, also when that is a refusal.
+    it.each(
+      (
+        [
+          [20, 120],
+          [20, 200],
+          [20, 300],
+          [20, 420],
+          [250, 300],
+          [550, 600],
+          [900, 1300],
+        ] as const
+      ).flatMap(([takes, gap]) => [
+        { takes, gap, refused: false },
+        { takes, gap, refused: true },
+      ]),
+    )(
+      'answered after $takes ms (refused: $refused), pressed after $gap ms: buys once',
+      async ({ takes, gap, refused }) => {
+        const answer = deferred<unknown>()
+        const call = vi.fn(() => answer.promise)
+        const hand = pressClock()
+        const { host } = mountWith(active(), call)
+        await flush()
+        hand.pause()
+        button(host, 'run').click()
+        hand.pass(takes)
+        answer.resolve(refused ? Promise.reject(new Error('no')) : active())
+        await flush()
+        hand.pass(gap - takes)
+        expect(button(host, 'run').disabled).toBe(false)
+        button(host, 'run').click()
+        expect(runs(call)).toBe(1)
+        hand.pause()
+        button(host, 'run').click()
+        expect(runs(call)).toBe(2)
+      },
+    )
+
+    it('counts from when the button of a card that is drawn again is there', async () => {
+      const call = vi.fn(() => Promise.resolve(active()))
+      const hand = pressClock()
+      const first = mountWith(active(), call)
+      await flush()
+      hand.pause()
+      button(first.host, 'run').click()
+      await flush()
+      // The transcript draws it anew; its file is read a little later.
+      hand.pass(150)
+      first.host.remove()
+      hand.pass(200)
+      const { host } = mountWith(active(), call)
+      await flush()
+      hand.pass(250)
+      button(host, 'run').click()
+      expect(runs(call)).toBe(1)
+      hand.pause()
+      button(host, 'run').click()
+      expect(runs(call)).toBe(2)
+    })
+
+    it('counts a press on another answer of the page, such as the row above the composer', async () => {
+      const call = vi.fn(() => Promise.resolve(active()))
+      const hand = pressClock()
+      const { host } = mountWith(active(), call)
+      const row = document.body.appendChild(document.createElement('div'))
+      const other = row.appendChild(document.createElement('button'))
+      const forget = answerRow(row)
+      await flush()
+      hand.pause()
+      other.click()
+      hand.pass(300)
+      button(host, 'run').click()
+      expect(runs(call)).toBe(0)
+      hand.pause()
+      button(host, 'run').click()
+      expect(runs(call)).toBe(1)
+      forget?.()
+    })
+
+    it('buys once by a held Enter, also when the first is refused at once', async () => {
+      const call = vi.fn(() => Promise.reject(new Error('no')))
+      const hand = pressClock()
+      const { host } = mountWith(active(), call)
+      await flush()
+      hand.pause()
+      const user = userEvent.setup()
+      while (document.activeElement !== button(host, 'run')) await user.tab()
+      hand.pause()
+      /** A browser clicks with each Enter that nothing stops. */
+      const enter = (repeat: boolean) => {
+        const on = document.activeElement!
+        if (fireEvent.keyDown(on, { key: 'Enter', repeat })) fireEvent.click(on)
+      }
+      enter(false)
+      await flush()
+      // Refused, and the hand keeps its place.
+      expect(button(host, 'run')).toHaveFocus()
+      hand.pass(700)
+      for (let i = 0; i < 20; i++) {
+        enter(true)
+        await flush()
+        hand.pass(33)
+      }
+      expect(runs(call)).toBe(1)
+    })
+
+    it.each([
+      ['mandate-active', new Error('no')],
+      ['mandates', new Error('no')],
+      ['mandate-active', new Error('connection closed')],
+      ['mandates', new Error('connection closed')],
+    ])('%s, after %s: the same button, and the next Tab goes on from it', async (name, error) => {
+      const call = vi.fn(() => Promise.reject(error))
+      const hand = pressClock()
+      const { host } = mountWith(fixture(name), call)
+      await flush()
+      hand.pause()
+      const before = button(host, 'run')
+      const user = userEvent.setup()
+      while (document.activeElement !== before) await user.tab()
+      hand.pause()
+      if (fireEvent.keyDown(before, { key: 'Enter' })) fireEvent.click(before)
+      expect(before.disabled).toBe(true)
+      await flush()
+      expect(before.disabled).toBe(false)
+      expect(button(host, 'run')).toBe(before)
+      await user.tab()
+      expect(button(host, 'run')).not.toHaveFocus()
+      hand.pass(700)
+      await user.keyboard('{Enter}')
+      expect(runs(call)).toBe(1)
+    })
+
+    it('leaves nothing that looks when the card is gone', async () => {
+      const frames = vi.spyOn(globalThis, 'requestAnimationFrame').mockReturnValue(1)
+      const added = vi.spyOn(window, 'addEventListener')
+      const removed = vi.spyOn(window, 'removeEventListener')
+      const { host } = mountWith(active(), vi.fn())
+      await flush()
+      const listeners = added.mock.calls.length
+      expect(listeners).toBeGreaterThan(0)
+      expect(frames).toHaveBeenCalled()
+      host.remove()
+      expect(removed).toHaveBeenCalledTimes(listeners)
+      expect(answersReady()).toBe(true)
+      vi.restoreAllMocks()
+    })
   })
 
   it('asks for a second click before stopping', async () => {
@@ -1702,8 +1864,10 @@ describe('createDcaMounter', () => {
     host.querySelector<HTMLButtonElement>('[data-dca-foot="copy"]')!.click()
     button(host, 'stop').click()
     await flush()
-    expect(vi.getTimerCount()).toBe(3)
+    // And the one that looks where Buy now stands, as long as the card is there.
+    expect(vi.getTimerCount()).toBe(4)
     mounter.destroyAll()
+    host.remove()
     expect(vi.getTimerCount()).toBe(0)
   })
 })

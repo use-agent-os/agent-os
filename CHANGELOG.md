@@ -100,6 +100,11 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
   meant for them, as the answers to other requests do; the same holds for **Deny** in
   Settings › Channels. In Settings › Skills, a double click on **Install** no longer goes
   on to **Install anyway** when the security scan has blocked the skill.
+- **macOS app: a double click on Buy now of a recurring buy buys once.** The button was
+  enabled again as soon as the first answer was there, so when that came quickly the second
+  click bought once more. This was so at the trading desk, above the composer and under
+  Automations, and on the card of a recurring buy in the chat. Now a second click counts
+  only half a second after the one before and after the button is enabled again.
 - **macOS app: a double press no longer grants the next request too.** When several
   requests waited, the next one came to the place of the one just answered, and the
   second press of a double click granted it. **Allow Once**, **Always Allow** and

@@ -16,6 +16,8 @@ import re
 import threading
 import zipfile
 from collections.abc import Iterable
+from dataclasses import dataclass
+from datetime import date, timedelta
 from pathlib import Path, PurePath
 from typing import TYPE_CHECKING
 from xml.etree import ElementTree as ET
@@ -881,6 +883,7 @@ def _read_xlsx_sheets(
                 raise ToolError(f"Invalid .xlsx workbook: missing xl/workbook.xml in {path}")
             shared_strings = _read_xlsx_shared_strings(zf, names)
             workbook = ET.fromstring(zf.read("xl/workbook.xml"))
+            dates = _read_xlsx_date_styles(zf, names, workbook)
             rels = _read_xlsx_workbook_relationships(zf, names)
             sheets: list[tuple[str, dict[int, list[str]], int]] = []
             for sheet_el in workbook.findall(f".//{{{_XLSX_MAIN_NS}}}sheet"):
@@ -892,7 +895,9 @@ def _read_xlsx_sheets(
                 worksheet_path = _normalize_xlsx_target(target)
                 if worksheet_path not in names:
                     continue
-                rows, total_rows = _read_xlsx_worksheet(zf.read(worksheet_path), shared_strings)
+                rows, total_rows = _read_xlsx_worksheet(
+                    zf.read(worksheet_path), shared_strings, dates
+                )
                 sheets.append((sheet_name, rows, total_rows))
             if not sheets:
                 raise ToolError(f"No readable worksheets found in {path}")
@@ -933,6 +938,94 @@ def _read_xlsx_shared_strings(zf: zipfile.ZipFile, names: set[str]) -> list[str]
     return [_xlsx_rich_text(si) for si in root.findall(f".//{{{_XLSX_MAIN_NS}}}si")]
 
 
+@dataclass(frozen=True)
+class _XlsxDateStyles:
+    """Which cell styles show a number as a date: style index -> what it shows."""
+
+    kinds: dict[str, str]  # "date" | "time" | "datetime" | "elapsed"
+    epoch_1904: bool = False
+
+
+#: The number formats Excel knows by id alone (ECMA-376 18.8.30); 27 to 36 and
+#: 50 to 58 are the dates and times of Chinese, Japanese and Korean editions.
+_XLSX_BUILTIN_DATE_FORMATS: dict[int, str] = {
+    **dict.fromkeys((14, 15, 16, 17, *range(27, 37), *range(50, 59)), "date"),
+    **dict.fromkeys((18, 19, 20, 21, 32, 33, 45, 47), "time"),
+    22: "datetime",
+    46: "elapsed",
+}
+
+#: The parts of a format code that are text or colour, not a pattern.
+_XLSX_FORMAT_LITERALS_RE = re.compile(r'"[^"]*"|\\.|_.|\*.|\[(?!(?:h+|m+|s+)\])[^\]]*\]', re.I)
+
+
+def _xlsx_date_kind(code: str) -> str | None:
+    """What a number format code shows, or ``None`` when it is no date."""
+    pattern = _XLSX_FORMAT_LITERALS_RE.sub("", code).split(";", 1)[0].lower()
+    if "[" in pattern:
+        return "elapsed"
+    if "general" in pattern:
+        return None
+    clock = "h" in pattern or "s" in pattern
+    if "y" in pattern or "d" in pattern or ("m" in pattern and not clock):
+        return "datetime" if clock else "date"
+    return "time" if clock else None
+
+
+def _read_xlsx_date_styles(
+    zf: zipfile.ZipFile, names: set[str], workbook: ET.Element
+) -> _XlsxDateStyles | None:
+    if "xl/styles.xml" not in names:
+        return None
+    root = ET.fromstring(zf.read("xl/styles.xml"))
+    formats: dict[str, str | None] = {
+        str(number): kind for number, kind in _XLSX_BUILTIN_DATE_FORMATS.items()
+    }
+    for fmt in root.findall(f"{{{_XLSX_MAIN_NS}}}numFmts/{{{_XLSX_MAIN_NS}}}numFmt"):
+        formats[fmt.attrib.get("numFmtId", "")] = _xlsx_date_kind(fmt.attrib.get("formatCode", ""))
+    kinds: dict[str, str] = {}
+    for index, xf in enumerate(root.findall(f"{{{_XLSX_MAIN_NS}}}cellXfs/{{{_XLSX_MAIN_NS}}}xf")):
+        kind = formats.get(xf.attrib.get("numFmtId", ""))
+        if kind is not None:
+            kinds[str(index)] = kind
+    props = workbook.find(f"{{{_XLSX_MAIN_NS}}}workbookPr")
+    flag = props.attrib.get("date1904", "") if props is not None else ""
+    return _XlsxDateStyles(kinds, epoch_1904=flag in ("1", "true"))
+
+
+def _xlsx_date_text(raw: str, kind: str, *, epoch_1904: bool) -> str:
+    """A date cell's serial number as ISO text; *raw* when it stands for no date.
+
+    A part the format hides but the value has (the hour of a cell shown as a
+    day) is kept: the reader sees the value, not the column width.
+    """
+    try:
+        serial = float(raw)
+        seconds = round(serial * 86_400)
+    except (ValueError, OverflowError):
+        return raw
+    if seconds < 0:
+        return raw
+    days, rest = divmod(seconds, 86_400)
+    clock = f"{rest // 3600:02d}:{rest // 60 % 60:02d}:{rest % 60:02d}"
+    if kind == "elapsed":
+        return f"{seconds // 3600:02d}:{clock[3:]}"
+    if kind == "time" and days == 0:
+        return clock
+    if epoch_1904:
+        epoch = date(1904, 1, 1)
+    elif days in (0, 60):
+        return raw  # Excel's "1900-01-00" and "1900-02-29" are no dates
+    else:
+        # Excel counts a 29 February 1900 that never was.
+        epoch = date(1899, 12, 31) if days < 60 else date(1899, 12, 30)
+    try:
+        day = (epoch + timedelta(days=days)).isoformat()
+    except OverflowError:
+        return raw
+    return day if kind == "date" and rest == 0 else f"{day} {clock}"
+
+
 def _read_xlsx_workbook_relationships(
     zf: zipfile.ZipFile,
     names: set[str],
@@ -957,7 +1050,7 @@ def _normalize_xlsx_target(target: str) -> str:
 
 
 def _read_xlsx_worksheet(
-    raw_xml: bytes, shared_strings: list[str]
+    raw_xml: bytes, shared_strings: list[str], dates: _XlsxDateStyles | None = None
 ) -> tuple[dict[int, list[str]], int]:
     """Parse a worksheet into a sparse row map (real row number -> cells).
 
@@ -1007,7 +1100,7 @@ def _read_xlsx_worksheet(
             # Drop it instead, leaving next_column where it was.
             if column_index >= _XLSX_MAX_COLUMNS:
                 continue
-            cells[column_index] = _xlsx_cell_value(cell_el, shared_strings)
+            cells[column_index] = _xlsx_cell_value(cell_el, shared_strings, dates)
             next_column = column_index + 1
         row = [cells.get(i, "") for i in range(max(cells, default=-1) + 1)]
         while row and row[-1] == "":
@@ -1031,7 +1124,9 @@ def _xlsx_column_index(cell_ref: str) -> int:
     return max(0, index - 1)
 
 
-def _xlsx_cell_value(cell_el: ET.Element, shared_strings: list[str]) -> str:
+def _xlsx_cell_value(
+    cell_el: ET.Element, shared_strings: list[str], dates: _XlsxDateStyles | None = None
+) -> str:
     cell_type = cell_el.attrib.get("t")
     if cell_type == "inlineStr":
         # The value lives in <is>; a writer that omits it and hangs <t> straight
@@ -1049,6 +1144,10 @@ def _xlsx_cell_value(cell_el: ET.Element, shared_strings: list[str]) -> str:
             return ""
     if cell_type == "b":
         return "TRUE" if raw == "1" else "FALSE"
+    if raw and dates is not None and cell_type in (None, "n"):
+        kind = dates.kinds.get(cell_el.attrib.get("s", "0"))
+        if kind is not None:
+            return _xlsx_date_text(raw, kind, epoch_1904=dates.epoch_1904)
     return raw or ""
 
 
