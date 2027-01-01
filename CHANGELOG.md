@@ -109,7 +109,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
   that was on its way when the question came sent an empty answer. When a question was
   answered elsewhere, its field stayed for the next one, and one Enter answered that.
   Now each question has fields of its own, and an Enter is not taken in the first half
-  second after its field came.
+  second after its field came. After that, Enter sends what you have typed at once. When
+  you have typed nothing, the first Enter is not taken and a second one sends.
 - **macOS app: a swap or a bridge is confirmed only at a price you could read.** When the
   price in the sheet was too old, its button fetched a new one and confirmed it with the
   next press, so ⌘↵ pressed twice accepted a price nobody had seen. Now nothing can be
