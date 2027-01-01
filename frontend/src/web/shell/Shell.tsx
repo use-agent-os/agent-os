@@ -110,12 +110,21 @@ function SignRequestHost() {
   // latest may be in a dialog that asked first and is gone when the sheet closes.
   const focused = useRef<HTMLElement[]>([])
   useEffect(() => {
-    const note = ({ target }: FocusEvent) => {
+    const note = ({ target }: { target: EventTarget | null }) => {
       if (!(target instanceof HTMLElement) || target.closest('[data-sign-sheet]')) return
       focused.current = [...focused.current.filter((el) => el !== target), target].slice(-8)
     }
+    // Safari gives a button that is clicked no focus, and takes it from what had it.
+    const press = ({ target, detail }: MouseEvent) => {
+      const button = detail > 0 && target instanceof Element && target.closest('button')
+      if (button && document.activeElement?.contains(button)) note({ target: button })
+    }
     document.addEventListener('focusin', note)
-    return () => document.removeEventListener('focusin', note)
+    document.addEventListener('click', press, true)
+    return () => {
+      document.removeEventListener('focusin', note)
+      document.removeEventListener('click', press, true)
+    }
   }, [])
   if (!waiting) return null
   return (

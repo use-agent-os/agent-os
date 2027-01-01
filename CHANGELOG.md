@@ -77,7 +77,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
   focus when it opens, and no button in it does, so an Enter that was on its way neither
   signs nor cancels. Tab stays in the sheet. What gets signed can be reached with Tab and
   read to its end with Page Down or the arrow keys when it is longer than its place. When
-  the sheet closes, the focus goes back to where it was.
+  the sheet closes, the focus goes back to where it was. **Cancel** pressed twice, or
+  held, does not start the same change again.
 - **Web console: a double press on Approve no longer lets in the next person too.** When
   two people waited to be let in to a channel, the second came to the place of the first
   as soon as that one was answered, and the second press of a double click approved them.

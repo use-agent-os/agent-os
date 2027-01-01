@@ -470,6 +470,17 @@ describe('Buy now of a recurring buy, enabled again when the answer is there', (
     expect(granted).toEqual(['a buy', 'a buy'])
   })
 
+  it('leaves the next Tab where it would go', async () => {
+    const hand = pressClock()
+    show(<Buy />)
+    hand.pause()
+    const before = first('Buy now')
+    fireEvent.click(before)
+    act(() => arrive())
+    // The same element: a browser begins the next Tab at it, and not before it.
+    expect(first('Buy now')).toBe(before)
+  })
+
   it('takes one Enter of a hand that came with Tab', async () => {
     const hand = pressClock()
     show(<Buy />)

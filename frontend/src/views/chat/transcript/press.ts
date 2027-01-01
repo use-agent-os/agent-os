@@ -1,23 +1,43 @@
-import { HOLD_MS } from '@/lib/answer-press'
+import { answerRow } from '@/lib/answer-press'
+
+const TAG = 'answer-press'
 
 /**
- * Which presses count on a trading card's buttons that spend: the first two conditions of
- * `lib/answer-press.ts`. That rule watches rows of answers while they are mounted; a card
- * keeps its buttons, and draws them anew when an answer comes.
+ * A button of a card that spends at once, under the rule of `lib/answer-press.ts`. A card
+ * is drawn without React and goes with the transcript, so the element itself says when it
+ * is in the page and when it is gone.
  */
-export function createPressGuard() {
-  let last = -Infinity
-  return {
-    /** Ask once for every press on the card. It counts when none came in the half second before. */
-    counts(): boolean {
-      const at = performance.now()
-      const paused = at - last >= HOLD_MS
-      last = at
-      return paused
-    },
-    /** The buttons can be pressed again, perhaps under a hand that is still pressing. */
-    renewed(): void {
-      last = performance.now()
-    },
+class AnswerPress extends HTMLElement {
+  #forget: (() => void) | undefined
+
+  connectedCallback(): void {
+    this.style.display = 'contents'
+    this.#forget = answerRow(this)
   }
+
+  disconnectedCallback(): void {
+    this.#forget?.()
+  }
+}
+if (!customElements.get(TAG)) customElements.define(TAG, AnswerPress)
+
+/** *button* in its place, and a press on it counts only when it was meant. */
+export function asAnswer(button: HTMLButtonElement): HTMLElement {
+  const row = document.createElement(TAG)
+  row.append(button)
+  return row
+}
+
+/**
+ * For a button of a card that can be pressed again. An answer is a new one then: it has to
+ * have stood there, enabled, and the hand brings the focus to it once more.
+ */
+export function enableAnew(button: HTMLButtonElement): void {
+  button.disabled = false
+  const row = button.parentElement
+  if (!(row instanceof AnswerPress)) return
+  const focused = document.activeElement === button
+  const anew = button.cloneNode(true) as HTMLButtonElement
+  row.replaceWith(asAnswer(anew))
+  if (focused) anew.focus()
 }
