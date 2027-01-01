@@ -186,6 +186,75 @@ def _load_env_file(path: Path) -> dict[str, str]:
     return values
 
 
+# The Hermes server settings _mcp_entry maps; the rest is reported.
+_MCP_FIELDS = {
+    "command",
+    "args",
+    "env",
+    "url",
+    "headers",
+    "transport",
+    "enabled",
+    "timeout",
+    "connect_timeout",
+    "tools",
+    "auth",
+    "trust",
+}
+
+
+def _mcp_untrusted(raw: dict[str, Any]) -> bool:
+    """Hermes asks before every call to such a server, and reads an unknown tier this way."""
+    return bool(raw.get("trust", "full") != "full")
+
+
+def _mcp_entry(name: str, raw: dict[str, Any], *, remote: bool, native: bool) -> MCPServerEntry:
+    """Translate one Hermes MCP server.
+
+    YAML reads an unquoted port or flag as a number or a bool, so ``args`` and
+    ``env`` values are written as text, the way Hermes passes them on.
+    """
+    payload: dict[str, Any] = {"name": name}
+    for key in ("command", "url"):
+        if raw.get(key):
+            payload[key] = str(raw[key])
+    args = raw.get("args")
+    if isinstance(args, list):
+        payload["args"] = [str(item) for item in args if item is not None]
+    env = raw.get("env")
+    if isinstance(env, dict):
+        payload["env"] = {str(k): str(v) for k, v in env.items() if v is not None}
+    if remote:
+        # Hermes speaks streamable HTTP to a url unless it says ``sse``.
+        named = "transport" in raw or not native
+        payload["transport"] = remote_transport(raw) if named else "streamable_http"
+        payload["headers"] = mcp_headers(raw)
+        payload["oauth"] = raw.get("auth") == "oauth"
+    enabled = raw.get("enabled")
+    if isinstance(enabled, bool):
+        payload["enabled"] = enabled
+    if _mcp_untrusted(raw):
+        payload["enabled"] = False
+    for key, target in (
+        ("timeout", "tool_timeout_seconds"),
+        ("connect_timeout", "connect_timeout_seconds"),
+    ):
+        seconds = raw.get(key)
+        if isinstance(seconds, (int, float)) and not isinstance(seconds, bool) and seconds > 0:
+            payload[target] = float(seconds)
+    tools = raw.get("tools")
+    if isinstance(tools, dict):
+        # In Hermes ``include`` alone decides when it is set; here ``exclude``
+        # would win over it.
+        for key in ("include", "exclude"):
+            value = tools.get(key)
+            names = [value] if isinstance(value, str) else value
+            if isinstance(names, list) and names:
+                payload["tool_filter"] = {key: [str(item) for item in names if item]}
+                break
+    return MCPServerEntry.model_validate(payload)
+
+
 REBRAND_SKIP_REASON_MIXED = "mentions-agentos"
 _AGENTOS_MENTION_RE = re.compile(r"agentos", re.IGNORECASE)
 
@@ -280,6 +349,40 @@ def _hermes_rebrand_text(text: str) -> tuple[str, bool]:
     for key, value in protected.items():
         migrated = migrated.replace(key, value)
     return migrated, migrated != text
+
+
+def _find_skills(skills_dir: Path) -> tuple[dict[str, Path], list[Path]]:
+    """Every skill under *skills_dir* by import name, and the top folders without one.
+
+    Hermes files its skills in category folders (``devops/deploy-k8s/SKILL.md``),
+    while the AgentOS loader reads only the direct children of a skills folder,
+    so each skill is imported next to the others. Two of the same folder name
+    are told apart by their category. Hidden folders hold Hermes' own state
+    (``.hub`` with its quarantine, ``.archive``).
+    """
+    found: dict[str, Path] = {}
+    without_skill: list[Path] = []
+    taken: set[str] = set()
+    for top in sorted(skills_dir.iterdir()):
+        if not top.is_dir() or top.name.startswith("."):
+            continue
+        before = len(found)
+        for root, folders, files in os.walk(top):
+            folders[:] = sorted(name for name in folders if not name.startswith("."))
+            if "SKILL.md" not in files:
+                continue
+            folders.clear()
+            skill_dir = Path(root)
+            name = skill_dir.name
+            if name.casefold() in taken:
+                name = "-".join(skill_dir.relative_to(skills_dir).parts)
+            while name.casefold() in taken:
+                name += "-2"
+            taken.add(name.casefold())
+            found[name] = skill_dir
+        if len(found) == before:
+            without_skill.append(top)
+    return found, without_skill
 
 
 class HermesMigrator:
@@ -404,15 +507,17 @@ class HermesMigrator:
             reason = "source missing" if not skills_dir.exists() else "source is not a directory"
             self._record("skills", skills_dir, destination_root, "skipped", reason)
             return
-        skill_subdirs = sorted(path for path in skills_dir.iterdir() if path.is_dir())
-        if not skill_subdirs:
+        planned, without_skill = _find_skills(skills_dir)
+        if not planned and not without_skill:
             # An empty skills/ directory used to produce no record at all,
             # leaving users unable to distinguish "checked but empty" from
             # "skipped/never checked".
             self._record("skills", skills_dir, destination_root, "skipped", "no skills to migrate")
             return
-        for skill_dir in skill_subdirs:
-            target = destination_root / skill_dir.name
+        for folder in without_skill:
+            self._record("skills", folder, None, "skipped", "no SKILL.md in this folder")
+        for name, skill_dir in planned.items():
+            target = destination_root / name
             compat = self._skill_compatibility_details(skill_dir)
             status = "migrated" if self.options.apply else "planned"
             reason = ""
@@ -837,11 +942,17 @@ class HermesMigrator:
             )
 
     def _migrate_mcp_servers(self, raw_config: dict[str, Any]) -> None:
-        raw_mcp = raw_config.get("mcp")
-        raw_servers = raw_mcp.get("servers") if isinstance(raw_mcp, dict) else None
-        # Hermes config.yaml supports both shapes:
-        #   mcp.servers: {name: {command: ...}}        (dict-of-dicts)
-        #   mcp.servers: [{name: x, command: y}, ...]  (list-of-dicts)
+        # Hermes keeps its servers in the top-level ``mcp_servers`` map. The
+        # nested ``mcp.servers`` is read too, for a config written by hand in
+        # that shape.
+        raw_servers = raw_config.get("mcp_servers")
+        native = bool(raw_servers)
+        if not native:
+            raw_mcp = raw_config.get("mcp")
+            raw_servers = raw_mcp.get("servers") if isinstance(raw_mcp, dict) else None
+        # Both shapes come as a dict or a list:
+        #   {name: {command: ...}}        (dict-of-dicts)
+        #   [{name: x, command: y}, ...]  (list-of-dicts)
         # The earlier implementation only accepted the dict form and
         # silently dropped the list form along with every server in it.
         servers: dict[str, dict[str, Any]] = {}
@@ -882,17 +993,19 @@ class HermesMigrator:
         # ``cfg.mcp.servers`` wholesale, silently destroying any
         # pre-existing agentos MCP servers the user had configured.
         imported: list[MCPServerEntry] = []
+        unsupported_fields: dict[str, list[str]] = {}
+        env_references: list[str] = []
+        untrusted: list[str] = []
         for name, raw in servers.items():
-            payload: dict[str, Any] = {"name": name}
-            for key in ("command", "args", "env", "url"):
-                if key in raw:
-                    payload[key] = raw[key]
-            if payload.get("url") and not payload.get("command"):
-                payload["transport"] = remote_transport(raw)
-                payload["headers"] = mcp_headers(raw)
-            elif payload.get("command"):
-                payload["transport"] = "stdio"
-            imported.append(MCPServerEntry.model_validate(payload))
+            remote = bool(raw.get("url")) and not raw.get("command")
+            imported.append(_mcp_entry(name, raw, remote=remote, native=native))
+            extra = sorted(str(key) for key in raw if key not in _MCP_FIELDS)
+            if extra:
+                unsupported_fields[name] = extra
+            if "${" in json.dumps(raw, default=str):
+                env_references.append(name)
+            if _mcp_untrusted(raw):
+                untrusted.append(name)
         cfg = self._config()
         existing_servers = list(cfg.mcp.servers)
         existing_by_name = {s.name: idx for idx, s in enumerate(existing_servers)}
@@ -933,13 +1046,30 @@ class HermesMigrator:
                 s.name for s in existing_servers if s.name not in {e.name for e in imported}
             ],
         }
+        manual_steps: list[str] = []
         if mcp_enabled_left_disabled:
             details["mcp_enabled_left_disabled"] = True
-            details["manual_steps"] = [
+            manual_steps.append(
                 "MCP is disabled in your AgentOS config but you have "
                 "configured servers. Set `mcp.enabled = true` via "
                 "`agentos config set mcp.enabled true` to activate them."
-            ]
+            )
+        if env_references:
+            manual_steps.append(
+                "AgentOS does not expand ${VAR} in an MCP server's settings. "
+                f"Write the value in {self.config_path or 'the config'} for: "
+                f"{', '.join(env_references)}."
+            )
+        if untrusted:
+            manual_steps.append(
+                "Hermes asks before every call to these untrusted MCP servers and "
+                "AgentOS has no such setting per server, so they were imported "
+                f"switched off: {', '.join(untrusted)}."
+            )
+        if manual_steps:
+            details["manual_steps"] = manual_steps
+        if unsupported_fields:
+            details["unsupported_fields"] = unsupported_fields
         if dropped:
             details["dropped_entries"] = dropped
         self._record(

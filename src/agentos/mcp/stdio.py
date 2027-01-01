@@ -11,7 +11,7 @@ from typing import Any, cast
 
 from agentos import __version__
 from agentos.env_policy import SKILL_SIGNING_KEY_ENV
-from agentos.mcp.client import MCPClient
+from agentos.mcp.client import MCPClient, describe_binary
 from agentos.mcp.types import MCPServerConfig, MCPToolDef, MCPToolResult
 
 
@@ -447,7 +447,8 @@ class MCPStdioClient(MCPClient):
                 chunks.append(text)
                 continue
             if hasattr(block, "model_dump_json"):
-                chunks.append(block.model_dump_json())
+                note = describe_binary(block.model_dump(by_alias=True, mode="json"))
+                chunks.append(note or block.model_dump_json())
 
         structured = getattr(call_result, "structuredContent", None)
         if not chunks and structured is not None:
@@ -463,9 +464,9 @@ class MCPStdioClient(MCPClient):
         """Render a ``tools/call`` result straight from its JSON.
 
         Mirrors the SDK-backed path block for block: a text block contributes
-        its text, any other block its JSON, and ``structuredContent`` stands in
-        when there is nothing else -- so the two spellings of a structured-only
-        result come out the same.
+        its text, binary data one line, any other block its JSON, and
+        ``structuredContent`` stands in when there is nothing else -- so the two
+        spellings of a structured-only result come out the same.
         """
         if not isinstance(result, dict):
             return MCPToolResult(
@@ -479,7 +480,7 @@ class MCPStdioClient(MCPClient):
             if isinstance(text, str):
                 chunks.append(text)
             else:
-                chunks.append(json.dumps(block, ensure_ascii=False))
+                chunks.append(describe_binary(block) or json.dumps(block, ensure_ascii=False))
         structured = result.get("structuredContent")
         if not chunks and structured is not None:
             chunks.append(json.dumps(structured, ensure_ascii=False))

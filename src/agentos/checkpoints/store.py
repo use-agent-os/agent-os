@@ -107,6 +107,8 @@ class Checkpoint:
     files: tuple[str, ...] = ()
     files_total: int = 0
     store_key: str = ""
+    #: Digest of the paths this snapshot left out (see ``CheckpointStore._left_out``).
+    left_out: str = ""
 
     @property
     def short(self) -> str:
@@ -157,6 +159,8 @@ _STATUS_NAMES = {"A": "added", "D": "deleted", "M": "modified", "T": "modified",
 class _Candidates:
     files: list[str] = field(default_factory=list)
     oversize: list[str] = field(default_factory=list)
+    #: Folders that are git repositories of their own.
+    nested: list[str] = field(default_factory=list)
     total_bytes: int = 0
 
 
@@ -291,6 +295,8 @@ class CheckpointStore:
         *args: str,
         stdin: bytes | None = None,
         deadline: float | None = None,
+        cwd: Path | None = None,
+        ok: tuple[int, ...] = (0,),
     ) -> bytes:
         timeout = self.policy.timeout_seconds
         if deadline is not None:
@@ -300,7 +306,7 @@ class CheckpointStore:
                 self._argv(*args),
                 input=stdin,
                 capture_output=True,
-                cwd=self.root,
+                cwd=cwd or self.root,
                 env=_git_env(),
                 timeout=timeout,
                 check=False,
@@ -310,7 +316,7 @@ class CheckpointStore:
             raise CheckpointError(f"git {args[0]} timed out after {timeout:.0f}s") from exc
         except OSError as exc:
             raise CheckpointError(f"git is not usable: {exc}") from exc
-        if proc.returncode != 0:
+        if proc.returncode not in ok:
             message = proc.stderr.decode("utf-8", "replace").strip().splitlines()
             raise CheckpointError(f"git {args[0]} failed: {message[-1] if message else '?'}")
         out: bytes = proc.stdout
@@ -375,6 +381,9 @@ class CheckpointStore:
                         st = os.lstat(self.root / rel)
                     except OSError:
                         continue  # tracked but deleted: the snapshot records the deletion
+                    if stat.S_ISDIR(st.st_mode):
+                        found.nested.append(rel.rstrip("/"))
+                        continue
                     if st.st_size > policy.max_file_bytes:
                         found.oversize.append(rel)
                         continue
@@ -392,14 +401,21 @@ class CheckpointStore:
             proc.wait()
         return found
 
-    def _stage(self, deadline: float) -> str:
-        """Bring the shadow index in line with the workspace; return the tree."""
+    def _stage(self, deadline: float) -> tuple[str, list[str]]:
+        """Bring the shadow index in line with the workspace.
+
+        Returns the tree and the paths it lacks though they are there: files
+        over the size cap and repositories of their own.
+
+        A repository inside the workspace is left out. Git would record it as
+        a submodule, which a restore never touches, and refuses the whole
+        ``add`` while that repository has no commit yet.
+        """
         found = self._scan(deadline)
-        if found.oversize:
-            spec = b"\0".join(
-                [b"."] + [b":(exclude,literal)" + os.fsencode(p) for p in found.oversize]
-            )
-            drop = b"\0".join(os.fsencode(p) for p in found.oversize) + b"\0"
+        left_out = found.oversize + found.nested
+        if left_out:
+            spec = b"\0".join([b"."] + [b":(exclude,literal)" + os.fsencode(p) for p in left_out])
+            drop = b"\0".join(os.fsencode(p) for p in left_out) + b"\0"
             self._git(
                 "update-index",
                 "--force-remove",
@@ -418,7 +434,65 @@ class CheckpointStore:
             )
         else:
             self._git("add", "-A", deadline=deadline)
-        return self._git("write-tree", deadline=deadline).decode().strip()
+        return self._git("write-tree", deadline=deadline).decode().strip(), sorted(left_out)
+
+    def _left_out(self, checkpoint: Checkpoint, deadline: float) -> set[str]:
+        """The paths that were there when *checkpoint* was taken but not in it."""
+        if not checkpoint.left_out:
+            return set()
+        raw = self._git("cat-file", "commit", checkpoint.commit, deadline=deadline)
+        body = raw.partition(b"\n\n")[2].partition(b"\n\n")[2]
+        return {str(path) for path in json.loads(body)}
+
+    def _ignored_then(self, tree: str, paths: Sequence[str], deadline: float) -> set[str]:
+        """Which of *paths* the ``.gitignore`` files in *tree* ignore.
+
+        The files are written to a temporary folder and git judges by them, so
+        the answer does not depend on what the workspace ignores by now.
+        """
+        listed = self._git("ls-tree", "-r", "-z", "--name-only", tree, deadline=deadline)
+        rules = [p for p in listed.split(b"\0") if p.rpartition(b"/")[2] == b".gitignore"]
+        if not rules or not paths:
+            return set()
+        with tempfile.TemporaryDirectory(prefix="agentos-checkpoint-") as folder:
+            self._git("read-tree", tree, deadline=deadline)
+            self._git(
+                "checkout-index",
+                f"--prefix={Path(folder).as_posix()}/",
+                "-z",
+                "--stdin",
+                stdin=b"\0".join(rules) + b"\0",
+                deadline=deadline,
+            )
+            found = self._git(
+                f"--work-tree={folder}",
+                "check-ignore",
+                "--no-index",
+                "-z",
+                "--stdin",
+                stdin=b"\0".join(os.fsencode(p) for p in paths) + b"\0",
+                deadline=deadline,
+                cwd=Path(folder),
+                ok=(0, 1),  # 1: none of them is ignored
+            )
+        return {os.fsdecode(p) for p in found.split(b"\0") if p}
+
+    def _not_ours_to_delete(
+        self, checkpoint: Checkpoint, paths: Sequence[str], deadline: float
+    ) -> set[str]:
+        """Which of *paths*, all missing from *checkpoint*, may have been there already.
+
+        A file the checkpoint left out (ignored, or over the size cap) looks
+        like a new one once it is no longer ignored or has shrunk.
+        """
+        keep = self._ignored_then(checkpoint.tree, paths, deadline)
+        left_out = self._left_out(checkpoint, deadline)
+        if left_out:
+            for path in paths:
+                parts = path.split("/")
+                if any("/".join(parts[:n]) in left_out for n in range(1, len(parts) + 1)):
+                    keep.add(path)
+        return keep
 
     # -- public operations ----------------------------------------------------
 
@@ -459,10 +533,12 @@ class CheckpointStore:
         deadline = time.monotonic() + self.policy.timeout_seconds
         with _lock_for(self.key):
             self._ensure_repo()
-            tree = self._stage(deadline)
+            tree, left_out = self._stage(deadline)
+            body = json.dumps(left_out) if left_out else ""
+            digest = hashlib.sha256(body.encode()).hexdigest()[:16] if body else ""
             if dedupe:
                 for existing in self.list(session=session)[:1]:
-                    if existing.tree == tree:
+                    if existing.tree == tree and existing.left_out == digest:
                         return None, existing
             created = time.time()
             clean_files = tuple(_clip(f, _MAX_PATH_CHARS) for f in files[:_MAX_FILES_IN_METADATA])
@@ -479,9 +555,14 @@ class CheckpointStore:
                 "root": str(self.root),
                 "ts": created,
             }
+            if digest:
+                meta["leftOut"] = digest
             subject = json.dumps(meta, ensure_ascii=False, separators=(",", ":"))
+            message = f"{subject}\n\n{body}" if body else subject
             commit = (
-                self._git("commit-tree", tree, "-m", subject, deadline=deadline).decode().strip()
+                self._git("commit-tree", tree, "-F", "-", stdin=message.encode(), deadline=deadline)
+                .decode()
+                .strip()
             )
             ref_id = f"{int(created * 1000):013d}-{secrets.token_hex(2)}"
             self._git("update-ref", REF_PREFIX + ref_id, commit, deadline=deadline)
@@ -527,7 +608,7 @@ class CheckpointStore:
         deadline = time.monotonic() + self.policy.timeout_seconds
         with _lock_for(self.key):
             self._ensure_repo()
-            now = self._stage(deadline)
+            now, _ = self._stage(deadline)
             args = [
                 "diff",
                 "--no-color",
@@ -549,7 +630,7 @@ class CheckpointStore:
         deadline = time.monotonic() + self.policy.timeout_seconds
         with _lock_for(self.key):
             self._ensure_repo()
-            return self._stage(deadline)
+            return self._stage(deadline)[0]
 
     def changes(self, base_tree: str, now_tree: str) -> tuple[FileChange, ...]:
         """Files that differ from *base_tree* to *now_tree*, with line counts.
@@ -669,6 +750,8 @@ class CheckpointStore:
         """Put the workspace (or one path of it) back to *checkpoint*.
 
         The current state is snapshotted first, so a restore can itself be undone.
+        A file that may have been there when the checkpoint was taken, but that
+        it does not hold, is left alone rather than deleted.
         """
         deadline = time.monotonic() + self.policy.timeout_seconds * 3
         with _lock_for(self.key):
@@ -683,7 +766,7 @@ class CheckpointStore:
                 dedupe=True,
             )
             undo = new or equal
-            now_tree = undo.tree if undo is not None else self._stage(deadline)
+            now_tree = undo.tree if undo is not None else self._stage(deadline)[0]
             raw = self._git(
                 "diff-tree",
                 "-r",
@@ -695,6 +778,8 @@ class CheckpointStore:
                 deadline=deadline,
             )
             restore_paths, delete_paths = _split_changes(raw, path)
+            keep = self._not_ours_to_delete(checkpoint, delete_paths, deadline)
+            delete_paths = [p for p in delete_paths if p not in keep]
             if restore_paths:
                 self._git("read-tree", checkpoint.tree, deadline=deadline)
                 self._git(
@@ -887,6 +972,7 @@ def _from_meta(meta: Any, ref_id: str, commit: str, key: str) -> Checkpoint | No
         files=tuple(str(f) for f in files) if isinstance(files, list) else (),
         files_total=int(meta.get("filesTotal") or 0),
         store_key=key,
+        left_out=str(meta.get("leftOut") or ""),
     )
 
 

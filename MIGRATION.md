@@ -269,12 +269,14 @@ agentos migrate hermes --apply --skill-conflict rename
 AgentOS currently maps the common Hermes Agent home surface:
 
 - Persona and user data files such as `SOUL.md`, `MEMORY.md`, and `USER.md`.
-- Hermes skills, imported under `~/.agentos/skills/hermes-imports/`.
+- Hermes skills, imported under `~/.agentos/skills/hermes-imports/`. A skill in a
+  category folder (`devops/deploy-k8s`) is imported without the category.
 - Hermes model/provider config where there is an AgentOS-native equivalent.
 - Hermes custom providers with `base_url`, mapped to OpenAI-compatible provider config.
 - Environment values and recognized provider keys when `--migrate-secrets` is set.
 - Search config where supported.
-- MCP server definitions where supported.
+- MCP servers from `mcp_servers`, with their tool filter, timeouts and on/off state.
+  A server marked `trust: untrusted` is imported switched off.
 - Telegram, Discord, and Slack channel tokens when `--migrate-secrets` is set.
 - Selected plugin, cron, and unsupported runtime artifacts are archived for review.
 
