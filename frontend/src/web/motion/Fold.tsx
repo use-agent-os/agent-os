@@ -38,8 +38,12 @@ interface Hold {
  * the browser keeps what one reads.
  */
 function holds(part: HTMLElement): Hold {
+  let content = part
   let page = part.parentElement
-  while (page && !/auto|scroll/.test(getComputedStyle(page).overflowY)) page = page.parentElement
+  while (page && !/auto|scroll/.test(getComputedStyle(page).overflowY)) {
+    content = page
+    page = page.parentElement
+  }
   if (!page) return { starts: () => true, rests() {}, ends() {} }
   const scroller = page
   let over = false
@@ -62,7 +66,8 @@ function holds(part: HTMLElement): Hold {
   const look = () => {
     if (scrolled()) hold.ends()
   }
-  // It gets higher in each frame, and this is told before that frame is painted.
+  // It gets higher in each frame, or the page does not stay as high: both are told before
+  // that frame is painted.
   const watch = typeof ResizeObserver === 'undefined' ? null : new ResizeObserver(keep)
   scroller.addEventListener('scroll', look)
   const hold: Hold = {
@@ -77,6 +82,7 @@ function holds(part: HTMLElement): Hold {
       moves = true
       scroller.style.overflowAnchor = 'none'
       watch?.observe(part)
+      watch?.observe(content)
       return true
     },
     rests() {

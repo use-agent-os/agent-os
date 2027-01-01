@@ -23,10 +23,12 @@ const height = vi.spyOn(HTMLElement.prototype, 'offsetHeight', 'get')
 afterAll(() => height.mockRestore())
 /** Tells the page of a new size, as a browser does before it paints. */
 let resized: (() => void)[] = []
+let watched: Element[] = []
 beforeEach(() => {
   letThingsMove()
   whole = 200
   resized = []
+  watched = []
   height.mockImplementation(function (this: HTMLElement) {
     return this.hidden ? 0 : parseFloat(this.style.height || `${whole}`)
   })
@@ -34,8 +36,9 @@ beforeEach(() => {
     'ResizeObserver',
     class {
       constructor(private told: () => void) {}
-      observe() {
-        resized.push(this.told)
+      observe(el: Element) {
+        watched.push(el)
+        if (!resized.includes(this.told)) resized.push(this.told)
       }
       disconnect() {
         resized = resized.filter((told) => told !== this.told)
@@ -354,6 +357,13 @@ describe('a part that is there only while it is open', () => {
       expect(scroller.style.overflowAnchor).toBe('')
       closes(60)
       expect(scroller.scrollTop).toBe(180)
+    })
+
+    it('is told of what closes above it before it has a height itself', async () => {
+      await opens()
+      // What the page scrolls gets shorter by it.
+      expect(watched).toContain(document.querySelector('[data-testid="page"] > section'))
+      expect(watched).toContain(document.querySelector('[data-fold]'))
     })
 
     it.each([
