@@ -1,7 +1,7 @@
 import '@/test/web'
-import { act, screen, waitFor, within } from '@testing-library/react'
+import { act, configure, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
-import { beforeEach, describe, expect, it } from 'vitest'
+import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { noteOperatorHello, useOperatorStanding } from '@/lib/operator-standing'
 import { useSetupProposals } from '@/lib/setup-proposals-store'
 import { useConnection } from '@/stores/connection'
@@ -9,6 +9,10 @@ import { makeProposal } from '@/test/setup-proposals'
 import { renderShell, resetShellState, shellRpc } from '@/test/web-shell'
 
 // Settings › Agents on a console that has or has not proved the operator.
+
+// The page loads its own chunk, which takes a busy machine over a second.
+vi.setConfig({ testTimeout: 20_000 })
+configure({ asyncUtilTimeout: 5_000 })
 
 beforeEach(() => {
   resetShellState()
