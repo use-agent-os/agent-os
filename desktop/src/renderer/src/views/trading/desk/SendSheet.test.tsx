@@ -1,5 +1,6 @@
 import { fireEvent, screen, waitFor } from '@testing-library/react'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { pressClock } from '~/test/press-clock'
 import { renderDesk, USDC, WALLET } from '../test-utils'
 import { SendSheet } from './SendSheet'
 
@@ -92,6 +93,7 @@ describe('SendSheet', () => {
   })
 
   it('sends now only on the second click, as the user, with each leg sized', async () => {
+    const hand = pressClock()
     rpcCall.mockImplementation(async (method: string) =>
       method === 'trading.send'
         ? { orders: [{ orderId: 'a', status: 'submitted' }], batchId: 'bat_1' }
@@ -100,9 +102,11 @@ describe('SendSheet', () => {
     const { onClose } = mount()
     fill()
     const now = screen.getByTestId('send-now')
+    hand.pause()
     fireEvent.click(now)
     expect(now).toHaveTextContent('Click again to send')
     expect(sendCalls()).toHaveLength(0)
+    hand.pause()
     fireEvent.click(now)
     await waitFor(() => expect(sendCalls()).toHaveLength(1))
     expect(rpcCall).toHaveBeenCalledWith('trading.send', {
@@ -166,6 +170,7 @@ describe('SendSheet', () => {
   })
 
   it('keeps the sheet open and warns when only some legs failed', async () => {
+    const hand = pressClock()
     rpcCall.mockImplementation(async (method: string) =>
       method === 'trading.send'
         ? {
@@ -179,7 +184,9 @@ describe('SendSheet', () => {
     )
     const { onClose } = mount()
     fill()
+    hand.pause()
     fireEvent.click(screen.getByTestId('send-now'))
+    hand.pause()
     fireEvent.click(screen.getByTestId('send-now'))
     await waitFor(() => expect(toasts.warning).toHaveBeenCalled())
     expect(toasts.warning.mock.calls[0]![0]).toContain('1 of 2')
@@ -188,6 +195,7 @@ describe('SendSheet', () => {
   })
 
   it('cannot be dismissed while the send is in flight', async () => {
+    const hand = pressClock()
     let resolve: (v: unknown) => void = () => {}
     rpcCall.mockImplementation((method: string) =>
       method === 'trading.send'
@@ -198,7 +206,9 @@ describe('SendSheet', () => {
     )
     const { onClose } = mount()
     fill()
+    hand.pause()
     fireEvent.click(screen.getByTestId('send-now'))
+    hand.pause()
     fireEvent.click(screen.getByTestId('send-now'))
     await waitFor(() => expect(screen.getByTestId('send-now')).toHaveTextContent('Sending…'))
     expect(screen.getByText('Cancel')).toBeDisabled()

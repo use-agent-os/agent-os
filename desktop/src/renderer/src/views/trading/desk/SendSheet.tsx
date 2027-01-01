@@ -1,6 +1,7 @@
 import { ChevronDown, SendHorizontal, Sparkles, TriangleAlert } from 'lucide-react'
 import { useEffect, useMemo, useState } from 'react'
 import { toast } from 'sonner'
+import { answerRow } from '@/lib/answer-press'
 import { Button } from '~/components/ui/button'
 import { t } from '~/i18n'
 import { isTouchIdDeclined } from '~/lib/biometric-gate'
@@ -239,21 +240,24 @@ export function SendSheet({
           <Button variant="ghost" onClick={onClose} disabled={pending}>
             {t('trading.sheet.cancel')}
           </Button>
-          <Button
-            variant="secondary"
-            disabled={send.isPending}
-            onClick={sendNow}
-            data-armed={armed || undefined}
-            title={t('trading.send.now.help')}
-            data-testid="send-now"
-          >
-            <SendHorizontal className="size-3.5" strokeWidth={2} aria-hidden />
-            {send.isPending
-              ? t('trading.send.sending')
-              : armed
-                ? t('trading.send.now.confirm')
-                : t('trading.send.now')}
-          </Button>
+          {/* Asks in the same place, and the second press sends (lib/answer-press.ts). */}
+          <span ref={answerRow} className="contents">
+            <Button
+              variant="secondary"
+              disabled={send.isPending}
+              onClick={sendNow}
+              data-armed={armed || undefined}
+              title={t('trading.send.now.help')}
+              data-testid="send-now"
+            >
+              <SendHorizontal className="size-3.5" strokeWidth={2} aria-hidden />
+              {send.isPending
+                ? t('trading.send.sending')
+                : armed
+                  ? t('trading.send.now.confirm')
+                  : t('trading.send.now')}
+            </Button>
+          </span>
           <Button
             variant="primary"
             disabled={send.isPending}

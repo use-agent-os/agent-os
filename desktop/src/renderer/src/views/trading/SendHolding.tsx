@@ -1,6 +1,7 @@
 import { SendHorizontal, TriangleAlert } from 'lucide-react'
 import { useEffect, useId, useState } from 'react'
 import { toast } from 'sonner'
+import { answerRow } from '@/lib/answer-press'
 import { Button } from '~/components/ui/button'
 import { t } from '~/i18n'
 import { isTouchIdDeclined } from '~/lib/biometric-gate'
@@ -166,6 +167,7 @@ export function SendHolding({
   return (
     <Sheet
       title={`${t('trading.send.title')} ${token.symbol}`}
+      onCmdEnter={sendNow}
       // A send in flight cannot be abandoned: Escape, the backdrop and the X
       // all wait for the answer.
       onClose={pending ? () => {} : onClose}
@@ -174,21 +176,24 @@ export function SendHolding({
           <Button variant="ghost" onClick={onClose} disabled={pending}>
             {t('trading.sheet.cancel')}
           </Button>
-          <Button
-            variant="primary"
-            disabled={pending}
-            onClick={sendNow}
-            data-armed={armed || undefined}
-            title={t('trading.send.now.help')}
-            data-testid="holding-send-now"
-          >
-            <SendHorizontal className="size-3.5" strokeWidth={2} aria-hidden />
-            {pending
-              ? t('trading.send.sending')
-              : armed
-                ? t('trading.send.now.confirm')
-                : t('trading.send.now')}
-          </Button>
+          {/* Asks in the same place, and the second press sends (lib/answer-press.ts). */}
+          <span ref={answerRow} className="contents">
+            <Button
+              variant="primary"
+              disabled={pending}
+              onClick={sendNow}
+              data-armed={armed || undefined}
+              title={t('trading.send.now.help')}
+              data-testid="holding-send-now"
+            >
+              <SendHorizontal className="size-3.5" strokeWidth={2} aria-hidden />
+              {pending
+                ? t('trading.send.sending')
+                : armed
+                  ? t('trading.send.now.confirm')
+                  : t('trading.send.now')}
+            </Button>
+          </span>
         </>
       }
     >

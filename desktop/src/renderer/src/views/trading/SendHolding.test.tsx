@@ -1,5 +1,6 @@
 import { fireEvent, screen, waitFor } from '@testing-library/react'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { pressClock } from '~/test/press-clock'
 import { Holdings } from './Holdings'
 import { checkSendHolding, SendHolding } from './SendHolding'
 import { ETH, holding, renderDesk, USDC, WALLET } from './test-utils'
@@ -157,16 +158,19 @@ describe('SendHolding', () => {
   })
 
   it('sends only on the second click, as the user, from the row wallet', async () => {
+    const hand = pressClock()
     rpcCall.mockResolvedValue({ orders: [{ orderId: 'o1', status: 'submitted' }], batchId: null })
     const { onClose, onSent } = mount()
     fireEvent.change(to(), { target: { value: TO } })
     fireEvent.change(amount(), { target: { value: '12.5' } })
+    hand.pause()
     fireEvent.click(sendNow())
     expect(sendCalls()).toHaveLength(0)
     const review = screen.getByTestId('holding-send-review')
     expect(review.textContent).toContain(TO)
     expect(review.textContent).toContain('12.5 USDC')
     expect(sendNow().textContent).toBe('Click again to send')
+    hand.pause()
     fireEvent.click(sendNow())
     await waitFor(() => expect(sendCalls()).toHaveLength(1))
     expect(sendCalls()[0]?.[1]).toEqual({
@@ -193,6 +197,7 @@ describe('SendHolding', () => {
   })
 
   it('stays open and says why when the send failed', async () => {
+    const hand = pressClock()
     rpcCall.mockResolvedValue({
       orders: [{ orderId: 'o1', status: 'failed', reason: 'transfer reverted' }],
       batchId: null,
@@ -200,7 +205,9 @@ describe('SendHolding', () => {
     const { onClose } = mount()
     fireEvent.change(to(), { target: { value: TO } })
     fireEvent.change(amount(), { target: { value: '1' } })
+    hand.pause()
     fireEvent.click(sendNow())
+    hand.pause()
     fireEvent.click(sendNow())
     await waitFor(() => expect(toasts.error).toHaveBeenCalled())
     expect(String(toasts.error.mock.calls[0]?.[0])).toContain('transfer reverted')
@@ -208,6 +215,7 @@ describe('SendHolding', () => {
   })
 
   it('falls back to the given wallet when the row names none', async () => {
+    const hand = pressClock()
     rpcCall.mockResolvedValue({ orders: [], batchId: null })
     renderDesk(
       <SendHolding
@@ -219,7 +227,9 @@ describe('SendHolding', () => {
     )
     fireEvent.change(to(), { target: { value: TO } })
     fireEvent.change(amount(), { target: { value: '1' } })
+    hand.pause()
     fireEvent.click(sendNow())
+    hand.pause()
     fireEvent.click(sendNow())
     await waitFor(() => expect(sendCalls()).toHaveLength(1))
     expect(sendCalls()[0]?.[1]).toMatchObject({ wallet: SECOND.address })

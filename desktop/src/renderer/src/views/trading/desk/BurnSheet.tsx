@@ -1,6 +1,7 @@
 import { Flame, Sparkles, TriangleAlert } from 'lucide-react'
 import { useEffect, useMemo, useState } from 'react'
 import { toast } from 'sonner'
+import { answerRow } from '@/lib/answer-press'
 import { Button } from '~/components/ui/button'
 import { t } from '~/i18n'
 import { isTouchIdDeclined } from '~/lib/biometric-gate'
@@ -208,21 +209,24 @@ export function BurnSheet({
           <Button variant="ghost" onClick={onClose} disabled={pending}>
             {t('trading.sheet.cancel')}
           </Button>
-          <Button
-            variant="secondary"
-            disabled={pending}
-            onClick={burnNow}
-            data-armed={armed || undefined}
-            title={t('trading.burn.now.help')}
-            data-testid="burn-now"
-          >
-            <Flame className="size-3.5" strokeWidth={2} aria-hidden />
-            {pending
-              ? t('trading.burn.burning')
-              : armed
-                ? t('trading.burn.now.confirm')
-                : t('trading.burn.now')}
-          </Button>
+          {/* Asks in the same place, and the second press burns (lib/answer-press.ts). */}
+          <span ref={answerRow} className="contents">
+            <Button
+              variant="secondary"
+              disabled={pending}
+              onClick={burnNow}
+              data-armed={armed || undefined}
+              title={t('trading.burn.now.help')}
+              data-testid="burn-now"
+            >
+              <Flame className="size-3.5" strokeWidth={2} aria-hidden />
+              {pending
+                ? t('trading.burn.burning')
+                : armed
+                  ? t('trading.burn.now.confirm')
+                  : t('trading.burn.now')}
+            </Button>
+          </span>
           <Button
             variant="primary"
             disabled={pending}
