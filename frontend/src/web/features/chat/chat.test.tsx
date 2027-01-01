@@ -332,8 +332,12 @@ describe('composer', () => {
       ([, sel, body]) =>
         !/:focus|data-dragging/.test(sel!) && /outline|box-shadow|border:/.test(body!),
     )
-    expect(resting.map(([, sel]) => sel!.trim())).toEqual(['.chat-composer'])
-    expect(resting[0]![2]).toContain('CanvasText') // forced colours draw its edge
+    // But who asks for more contrast, or for forced colours, gets its edge.
+    expect(resting.map(([, sel]) => sel!.trim())).toEqual(['.chat-composer', '.chat-composer'])
+    expect(css).toMatch(
+      /prefers-contrast: more\) \{\s*\.chat-composer \{\s*outline: 1px solid var\(--border-control\)/,
+    )
+    expect(resting[1]![2]).toContain('CanvasText')
   })
 
   it('Enter mode: Shift+Enter adds a line and nothing is sent', async () => {

@@ -211,7 +211,7 @@ function DiffBody({
         </p>
       ) : null}
       {/* Line numbers take notes (views/diff-notes): click one, Shift-click another for a range. */}
-      <div className="ws-code ws-diff ws-noted-diff scroll-contained">
+      <div className="well ws-code ws-diff ws-noted-diff scroll-contained">
         <NotedDiff
           path={path}
           text={text}

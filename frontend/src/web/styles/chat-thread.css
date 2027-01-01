@@ -1,6 +1,6 @@
 /* The conversation thread (chat v2): turns, the reply identity line, the
  * message actions, the activity block, the thinking indicator, the failed
- * turn card, transcript cards and the side panel.
+ * turn, transcript cards and the side panel.
  * Imported by the transcript and panel components (chat chunk only).
  *
  * Motion rules: transform/opacity (plus grid rows) only, token durations
@@ -10,12 +10,9 @@
  * is neutralised by the reduced-motion block in base.css. */
 
 @layer components {
-  /* ---- Shape ------------------------------------------------------------ */
-
-  /* One shape language for the whole chat, shared with the composer's panel:
-   * large-radius cards and round icon tiles. The radii (--chat-radius-card,
-   * --chat-radius-inner) are set in shell.css, so the frame around the chat
-   * shares them. */
+  /* Cards, the live work and the opened work are boxes, and what lies in them wells, as
+   * on every page (base.css). The text of a reply, a quotation, a table and the steps of
+   * the work have no ground: one grey block after the other would be noise. */
 
   /* ---- Turn ------------------------------------------------------------- */
 
@@ -44,15 +41,10 @@
   .chat-user-bubble {
     max-width: min(80%, 40rem);
     padding: 10px 16px;
-    border: 1px solid color-mix(in oklab, var(--accent), transparent 86%);
+    /* Seen in forced colours, and dashed on one that waits. */
+    border: 1px solid transparent;
     border-radius: 22px 22px 6px 22px;
-    background: color-mix(in oklab, var(--surface-2), var(--accent) 6%);
-    box-shadow: var(--highlight);
-  }
-  :root[data-theme='light'] .chat-user-bubble {
-    border-color: color-mix(in oklab, var(--accent), transparent 82%);
-    background: color-mix(in oklab, var(--surface-1), var(--accent) 7%);
-    box-shadow: var(--elevation-card);
+    background: var(--rail-current); /* the tint of the marked item of the menu */
   }
   .chat-user-bubble .prose-chat p {
     margin: 0.35em 0;
@@ -63,13 +55,10 @@
     }
   }
   /* A message waiting on the gateway: the bubble's outline, not yet filled. */
-  .chat-pending,
-  :root[data-theme='light'] .chat-pending {
+  .chat-pending {
     padding: 8px 16px;
-    border-style: dashed;
-    border-color: var(--border-strong);
-    background: transparent;
-    box-shadow: none;
+    border: 1px dashed var(--border-control);
+    background: none;
   }
 
   /* ---- Reply ------------------------------------------------------------ */
@@ -92,10 +81,6 @@
   }
   .chat-ident-model {
     overflow: hidden;
-    padding: 1px 8px;
-    border: 1px solid var(--border);
-    border-radius: 9999px;
-    background: color-mix(in oklab, var(--surface-1), transparent 30%);
     color: var(--text-muted);
     font-family: var(--font-mono);
     font-size: 0.75rem;
@@ -248,7 +233,6 @@
     vertical-align: -0.18em;
     border-radius: 3px;
     background: var(--accent);
-    box-shadow: 0 0 12px var(--accent-glow);
     animation: agentos-caret var(--caret-period) steps(2, jump-none) infinite;
   }
 
@@ -276,8 +260,7 @@
     align-items: center;
     align-self: flex-start;
     gap: 8px;
-    padding: 4px 12px 4px 8px;
-    border: 1px solid color-mix(in oklab, var(--warn), transparent 70%);
+    padding: 5px 13px 5px 9px;
     border-radius: 9999px;
     background: color-mix(in oklab, var(--warn), transparent 90%);
     color: var(--warn);
@@ -287,21 +270,22 @@
 
   /* ---- Activity: tool calls and reasoning -------------------------------- */
 
+  /* What tells something is quiet. The ground of the composer's panel is for what waits
+   * for an answer: a request there, and a question or a setup in the thread. */
+  :is(.chat-activity, .chat-fold-body, .chat-card:not([data-tone='accent'])) {
+    --box-bg: var(--quiet-box);
+  }
   /* The block live work gathers in, and the folded work opens into. */
   .chat-activity,
   .chat-fold-body {
     display: flex;
     flex-direction: column;
-    padding: 4px;
-    border: 1px solid var(--border);
-    border-radius: var(--chat-radius-card);
-    background: color-mix(in oklab, var(--surface-1), transparent 25%);
-    box-shadow: var(--highlight);
+    padding: 5px;
   }
   .chat-fold-body {
     gap: 10px;
     margin-top: 8px;
-    padding: 6px;
+    padding: 7px;
   }
   /* Answer text between steps, inside the opened fold. */
   .chat-fold-body > .chat-item:not(.chat-step) {
@@ -310,9 +294,7 @@
   }
   .chat-fold-body > .chat-activity {
     padding: 0;
-    border: 0;
     background: none;
-    box-shadow: none;
   }
   .chat-step {
     position: relative;
@@ -334,18 +316,15 @@
     gap: 10px;
     min-height: 34px;
     padding: 4px 8px;
-    border-radius: 14px;
+    border-radius: 18px;
     text-align: start;
     color: var(--text);
     transition: background-color var(--duration-fast) var(--ease-out);
   }
   @media (hover: hover) {
     .chat-step-row:hover {
-      background: var(--surface-2);
+      background: var(--btn-soft);
     }
-  }
-  .chat-step-row[aria-expanded='true'] {
-    background: color-mix(in oklab, var(--surface-2), transparent 30%);
   }
   .chat-step-detail {
     flex: 1;
@@ -375,13 +354,10 @@
     width: 22px;
     height: 22px;
     border-radius: 9999px;
-    border: 1px solid var(--border-strong);
-    background: var(--surface-2);
+    background: var(--btn-soft);
     color: var(--text-muted);
-    box-shadow: var(--highlight);
     transition:
       color var(--duration-base) var(--ease-out),
-      border-color var(--duration-base) var(--ease-out),
       background-color var(--duration-base) var(--ease-out);
   }
   .chat-node > svg {
@@ -390,12 +366,10 @@
   }
   [data-tool-state='running'] .chat-node {
     color: var(--accent);
-    border-color: color-mix(in oklab, var(--accent), transparent 55%);
     background: var(--accent-tint);
   }
   [data-tool-state='failed'] .chat-node {
     color: var(--danger);
-    border-color: color-mix(in oklab, var(--danger), transparent 60%);
     background: color-mix(in oklab, var(--danger), transparent 90%);
   }
 
@@ -430,11 +404,7 @@
     color: var(--text-muted);
   }
   .chat-well {
-    border: 1px solid var(--border);
-    border-radius: 12px;
-    background: var(--surface-inset);
-    box-shadow: var(--inset-shadow);
-    padding: 8px 10px;
+    padding: 9px 14px;
     font-family: var(--font-mono);
     font-size: 0.75rem;
     line-height: 1.6;
@@ -476,14 +446,12 @@
   .chat-fold-summary[aria-expanded='true'] {
     color: var(--text);
   }
+  /* On the pill itself: the icons only, without a tile each. */
   .chat-fold-icons {
     display: inline-flex;
   }
   .chat-fold-icons > .chat-node {
-    width: 22px;
-    height: 22px;
-    border-radius: 9999px;
-    box-shadow: 0 0 0 2px var(--surface-0);
+    background: none;
   }
   .chat-fold-icons > .chat-node > svg {
     width: 12px;
@@ -506,18 +474,15 @@
     max-width: 100%;
   }
 
-  /* ---- Failed turn: a calm card ------------------------------------------ */
+  /* ---- Failed turn: a well in the colour of an error -------------------- */
 
   .chat-turn-error {
     display: flex;
     flex-wrap: wrap;
     align-items: flex-start;
     gap: 12px;
-    padding: 12px 12px 12px 14px;
-    border: 1px solid color-mix(in oklab, var(--danger), transparent 80%);
-    border-radius: var(--chat-radius-card);
-    background: color-mix(in oklab, var(--surface-1), var(--danger) 4%);
-    box-shadow: var(--elevation-card);
+    padding: 13px 13px 13px 15px;
+    background: color-mix(in oklab, var(--danger), transparent 93%);
   }
   .chat-turn-error-icon {
     display: inline-flex;
@@ -565,26 +530,22 @@
   }
   .chat-notice[data-tone] {
     padding: 8px 12px;
-    border: 1px solid color-mix(in oklab, var(--warn), transparent 75%);
-    border-radius: var(--chat-radius-inner);
-    background: color-mix(in oklab, var(--warn), transparent 93%);
+    border: 1px solid transparent;
+    border-radius: var(--radius-well);
+    background: color-mix(in oklab, var(--warn), transparent 90%);
     color: var(--text);
   }
   .chat-notice[data-tone] > svg {
     color: var(--warn);
   }
   .chat-notice[data-tone='danger'] {
-    border-color: color-mix(in oklab, var(--danger), transparent 78%);
-    background: color-mix(in oklab, var(--danger), transparent 94%);
+    background: color-mix(in oklab, var(--danger), transparent 90%);
   }
   .chat-notice[data-tone='danger'] > svg {
     color: var(--danger);
   }
   .chat-note {
-    padding: 10px 14px;
-    border: 1px dashed var(--border-strong);
-    border-radius: var(--chat-radius-inner);
-    background: color-mix(in oklab, var(--surface-1), transparent 40%);
+    padding: 11px 15px;
     color: var(--text-muted);
     font-family: var(--font-sans);
     font-size: 0.8125rem;
@@ -599,11 +560,7 @@
   /* ---- Cards ------------------------------------------------------------ */
 
   .chat-card {
-    padding: 18px 20px;
-    border: 1px solid var(--border);
-    border-radius: var(--chat-radius-card);
-    background: var(--surface-1);
-    box-shadow: var(--elevation-card);
+    padding: 19px var(--box-pad);
   }
   .chat-card-header {
     display: flex;
@@ -626,11 +583,7 @@
     border-top: 1px solid var(--border);
   }
   .chat-subcard {
-    padding: 12px;
-    border: 1px solid var(--border);
-    border-radius: var(--chat-radius-inner);
-    background: var(--surface-2);
-    box-shadow: var(--highlight);
+    padding: 13px;
   }
   /* Label / value rows: hairlines between rows, values to the right. */
   .chat-kv {
@@ -664,17 +617,14 @@
     width: 30px;
     height: 30px;
     border-radius: 9999px;
-    border: 1px solid var(--border);
-    background: var(--surface-2);
+    background: var(--btn-soft);
     color: var(--text-muted);
-    box-shadow: var(--highlight);
   }
   .chat-tile > svg {
     width: 15px;
     height: 15px;
   }
   .chat-tile[data-tone='accent'] {
-    border-color: color-mix(in oklab, var(--accent), transparent 70%);
     background: var(--accent-tint);
     color: var(--accent);
   }
@@ -685,8 +635,7 @@
   .chat-harness {
     --harness-tint: var(--text-muted);
     overflow: hidden;
-    border-color: color-mix(in oklab, var(--harness-tint), transparent 72%);
-    background: color-mix(in oklab, var(--harness-tint) 13%, var(--surface-2));
+    background: color-mix(in oklab, var(--harness-tint) 13%, transparent);
     color: var(--harness-tint);
   }
   .chat-harness[data-acp-agent='claude'] {
@@ -735,12 +684,11 @@
     display: flex;
     align-items: center;
     gap: 12px;
-    padding: 10px 8px 10px 10px;
+    padding: 11px 9px 11px 11px;
   }
   .chat-artifact-thumb {
     width: 44px;
     height: 44px;
-    border: 1px solid var(--border);
     border-radius: var(--chat-radius-inner);
   }
   .chat-artifact-thumb > svg {
@@ -755,9 +703,7 @@
     align-items: flex-start;
     gap: 10px;
     padding: 11px 14px;
-    border: 1px solid var(--border);
-    border-radius: var(--chat-radius-inner);
-    background: color-mix(in oklab, var(--surface-2), transparent 50%);
+    border: 1px solid transparent;
     transition:
       background-color var(--duration-fast) var(--ease-out),
       border-color var(--duration-fast) var(--ease-out);
@@ -767,8 +713,7 @@
   }
   @media (hover: hover) {
     .chat-option:not(:has(:disabled)):hover {
-      border-color: var(--border-strong);
-      background: var(--surface-2);
+      background: var(--btn-soft);
     }
   }
   .chat-option:has(:checked) {
@@ -779,14 +724,13 @@
     cursor: default;
   }
 
-  /* A mono id or badge in a hairline chip (a harness session, a card badge). */
+  /* A mono id or badge (a harness session, a card badge). */
   .chat-mono-chip {
     display: inline-flex;
     align-items: center;
-    padding: 1px 8px;
-    border: 1px solid var(--border);
-    border-radius: 7px;
-    background: var(--surface-2);
+    padding: 2px 9px;
+    border-radius: 9999px;
+    background: var(--well);
     color: var(--text-muted);
     font-family: var(--font-mono);
     font-size: 0.75rem;
@@ -804,13 +748,13 @@
 
   .chat-side-well {
     min-height: 100%;
-    padding: 14px 16px;
-    border-radius: var(--chat-radius-inner);
+    padding: 15px 17px;
   }
+  /* A picture or a page of its own on a soft mat: white paper ends somewhere on a white
+   * panel too. */
   .chat-side-media {
-    border: 1px solid var(--border);
-    border-radius: var(--chat-radius-inner);
-    box-shadow: var(--elevation-card);
+    border: 6px solid var(--well);
+    border-radius: var(--radius-well);
   }
   .chat-thought-text {
     color: var(--text-muted);
@@ -865,18 +809,9 @@
     background: none;
     color: CanvasText;
   }
-  .chat-user-bubble {
-    border: 1px solid CanvasText;
-  }
   .chat-dots > span,
   .chat-streaming > .prose-chat :last-child::after {
     forced-color-adjust: none;
     background: CanvasText;
-  }
-  .chat-turn-error,
-  .chat-card,
-  .chat-activity,
-  .chat-fold-summary {
-    border: 1px solid CanvasText;
   }
 }

@@ -509,25 +509,6 @@ textarea.field::-webkit-resizer {
     scale: 0.97;
   }
 
-  /* An interactive card: lifts 1px and deepens its shadow on hover. */
-  .lift {
-    transition:
-      translate var(--duration-base) var(--ease-out),
-      box-shadow var(--duration-base) var(--ease-out),
-      border-color var(--duration-base) var(--ease-out),
-      background-color var(--duration-base) var(--ease-out);
-  }
-  @media (hover: hover) {
-    .lift:hover {
-      translate: 0 -1px;
-      box-shadow: var(--elevation-card-hover);
-      border-color: var(--border-strong);
-    }
-  }
-  .lift:active {
-    translate: 0 0;
-  }
-
   /* A collapsible region without measuring heights: grid rows 0fr -> 1fr.
      Wrap the content in ONE child element. Open with data-open="true",
      data-state="open" or the `open` attribute. Closed content is hidden from
