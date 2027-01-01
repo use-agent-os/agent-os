@@ -181,6 +181,16 @@ describe('every page is reachable', () => {
     ).toHaveAccessibleDescription('Search, filter and manage every session')
   })
 
+  it('More has the AgentOS mark beside its title, and the bar has none', async () => {
+    phone()
+    renderShell('/home')
+    const more = await openPage(userEvent.setup(), 'More')
+    const title = within(more).getByRole('heading', { name: 'More' })
+    expect(title.firstElementChild).toHaveClass('shell-brand-mark')
+    expect(title.firstElementChild).toHaveAttribute('aria-hidden', 'true')
+    expect(menu().querySelector('.shell-brand-mark')).toBeNull()
+  })
+
   it('More moves between its rows with the arrow keys, Home and End', async () => {
     phone()
     const user = userEvent.setup()

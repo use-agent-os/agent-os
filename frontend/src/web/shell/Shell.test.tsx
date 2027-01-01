@@ -39,6 +39,17 @@ describe('navigation rail', () => {
     expect(names.at(-1)).toMatch(/^Status and account: /)
   })
 
+  it('begins with the AgentOS mark, which is only to be seen', async () => {
+    renderShell()
+    await screen.findByRole('navigation', { name: 'Main navigation' })
+    await within(rail()).findByRole('button', { name: 'Agent: main' })
+    const mark = rail().firstElementChild!
+    expect(mark).toHaveClass('shell-brand-mark')
+    expect(mark).toHaveAttribute('aria-hidden', 'true')
+    expect(mark).not.toHaveAttribute('tabindex')
+    expect(rail().querySelectorAll(':scope > .shell-brand-mark')).toHaveLength(1)
+  })
+
   it('labels every item and shows its name as a tooltip on keyboard focus', async () => {
     renderShell()
     await screen.findByRole('navigation', { name: 'Main navigation' })
