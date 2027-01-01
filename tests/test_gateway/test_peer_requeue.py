@@ -380,7 +380,7 @@ async def test_a_turn_another_session_started_is_not_resumed_as_the_persons(
 
     recovery = env.recovery()
     await recovery.scan()
-    await recovery.wait_idle(timeout=5)
+    await recovery.wait_idle(timeout=rig.RECOVERY_IDLE_TIMEOUT_S)
 
     assert recovery.snapshot()["found"] == 0
     assert env.runner is not None and env.runner.turns == []
@@ -417,7 +417,7 @@ async def test_a_message_queued_behind_an_interrupted_turn_does_not_hide_it(
 
     recovery = env.recovery()
     await recovery.scan()
-    await recovery.wait_idle(timeout=5)
+    await recovery.wait_idle(timeout=rig.RECOVERY_IDLE_TIMEOUT_S)
 
     assert (await rig._state(env, interrupted.task_id))["state"] == "resumed"
 
@@ -433,7 +433,7 @@ async def test_an_untaken_steer_from_a_session_is_not_written_as_the_persons_mes
 
     recovery = env.recovery()
     await recovery.scan()
-    await recovery.wait_idle(timeout=5)
+    await recovery.wait_idle(timeout=rig.RECOVERY_IDLE_TIMEOUT_S)
 
     assert env.manager is not None
     rows = await env.manager.read_recent_transcript(rig.KEY, 50)
@@ -765,7 +765,7 @@ async def test_a_replys_wake_queued_before_the_scan_does_not_hide_an_interrupted
 
     recovery = env.recovery()
     await recovery.scan()
-    await recovery.wait_idle(timeout=5)
+    await recovery.wait_idle(timeout=rig.RECOVERY_IDLE_TIMEOUT_S)
 
     assert recovery.snapshot()["found"] == 1
     assert (await rig._state(env, interrupted.task_id))["state"] == "resumed"
@@ -942,7 +942,7 @@ async def test_a_queued_message_waits_for_a_real_resume_and_runs_after_it(env: _
     assert len(_turns(env, rig.KEY)) == 1  # the resume alone, so far
 
     env.runner.release.set()
-    await recovery.wait_idle(timeout=5)
+    await recovery.wait_idle(timeout=rig.RECOVERY_IDLE_TIMEOUT_S)
     await _until(lambda: len(_turns(env, rig.KEY)) == 2)
 
     assert _turns(env, rig.KEY)[1]["message"] == "and one more thing"

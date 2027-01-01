@@ -1103,6 +1103,10 @@ def test_a_row_that_comes_as_the_writer_ends_is_written(tmp_path: Path) -> None:
     assert queued.wait(30)
     assert writer.flush(30)
     assert _count(tmp_path / "usage.db") == 1
+    # The one that ended does not forget the one that the row started.
+    assert first is not None
+    first.join(30)
+    assert writer._thread not in (None, first)
 
 
 def test_the_file_is_waited_for_once(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:

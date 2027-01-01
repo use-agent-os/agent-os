@@ -16,6 +16,7 @@ import { useSetupProposals, type SetupProposal } from '@/lib/setup-proposals-sto
 import type { WsRpcClient } from '@/lib/ws-rpc'
 import { useConnection } from '@/stores/connection'
 import { makeProposal, NOW } from '@/test/setup-proposals'
+import { pressClock } from '~/test/press-clock'
 import { SetupProposalCard } from './SetupProposalCard'
 import { SetupProposalDock } from './SetupProposalDock'
 
@@ -154,9 +155,12 @@ describe('desktop SetupProposalCard', () => {
     const user = userEvent.setup({ advanceTimers: vi.advanceTimersByTime })
     const proposal = makeProposal()
     const rpc = fakeRpc({ 'setup.proposals.deny': { proposal: { ...proposal, status: 'denied' } } })
+    const hand = pressClock()
     mount(proposal, rpc)
+    hand.pause()
     await user.click(screen.getByRole('button', { name: 'Deny' }))
     await user.type(screen.getByLabelText(/reason/i), 'wrong group')
+    hand.pause()
     await user.click(screen.getByRole('button', { name: 'Deny request' }))
     expect(decisions(rpc.calls)).toEqual([
       { method: 'setup.proposals.deny', params: { id: 'sp_demo0001', reason: 'wrong group' } },

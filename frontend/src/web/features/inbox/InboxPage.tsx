@@ -85,7 +85,7 @@ import { useMask } from '@/web/features/trading/safety'
 import { approvalLine, approvalTitle } from '@/web/features/trading/approval-words'
 import { TradeApprovalCard } from '@/web/features/trading/TradeApprovalCard'
 import { ApprovalCard } from '@/web/shell/ApprovalTray'
-import { answerRow } from '@/web/shell/answer-press'
+import { answerRow } from '@/lib/answer-press'
 import { SetupProposalCard } from '@/web/features/setup/SetupProposalCard'
 import { sessionKeyToPath } from '@/web/shell/session-url'
 import { StatusGlyph, activityStateLabel, type ActivityState } from '@/views/activity/StatusGlyph'
@@ -575,7 +575,7 @@ function PairingItem({
         </p>
       ) : null}
       <div className="flex flex-wrap items-center gap-2">
-        {/* Without a box of its own: only these two are answers (shell/answer-press.ts). */}
+        {/* Without a box of its own: only these two are answers (lib/answer-press.ts). */}
         <div ref={answerRow} className="contents">
           <Button
             size="sm"

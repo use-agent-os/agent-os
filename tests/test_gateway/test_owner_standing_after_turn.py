@@ -47,6 +47,9 @@ from agentos.tools.authority import authority_from_context, operator_root
 from agentos.tools.builtin.acp_spawn import harness_turn_mode
 from agentos.tools.types import CallerKind, OperatorOrigin, ToolAuthority, ToolContext
 
+#: Only ends a test that hangs: on a busy Windows runner each step can take a second or two.
+TURN_TIMEOUT_S = 60.0
+
 CONSOLE = "agent:main:webchat:abc123"
 OTHER_CHAT = "agent:main:webchat:zzz999"
 OTHER_AGENT = "agent:research:main"
@@ -124,16 +127,16 @@ class _Flow:
 
     async def turn(self, envelope: RouteEnvelope, message: str = "do it") -> str:
         handle = await self.runtime.enqueue(envelope, message)
-        await self.runtime.wait(handle.task_id, timeout=5.0)
+        await self.runtime.wait(handle.task_id, timeout=TURN_TIMEOUT_S)
         child = self.children.get(handle.task_id)
         if child is not None:
-            await self.runtime.wait(child, timeout=5.0)
+            await self.runtime.wait(child, timeout=TURN_TIMEOUT_S)
         return handle.task_id
 
     async def sent(self, session_key: str, **kwargs: Any) -> ToolContext:
         kwargs.setdefault("provenance", dict(REPLY))
         handle = await self.runtime.send(session_key, "and then", **kwargs)
-        await self.runtime.wait(handle.task_id, timeout=5.0)
+        await self.runtime.wait(handle.task_id, timeout=TURN_TIMEOUT_S)
         return self.ctx[handle.task_id]
 
     async def reply_to(self, asking_task_id: str, session_key: str = CONSOLE) -> ToolContext:
@@ -224,7 +227,7 @@ async def test_a_reply_to_your_idle_console_session_keeps_your_standing(flow: _F
 async def test_a_reply_to_a_wake_of_your_chain_keeps_your_standing(flow: _Flow) -> None:
     spawned = await flow.turn(_web(), flow.spawning("go", SUB))
     handle = await flow.runtime.send(CONSOLE, "back", provenance=WAKE, origin_task_id=spawned)
-    await flow.runtime.wait(handle.task_id, timeout=5.0)
+    await flow.runtime.wait(handle.task_id, timeout=TURN_TIMEOUT_S)
 
     _yours(await flow.reply_to(handle.task_id))
 
@@ -304,7 +307,7 @@ async def test_a_goal_typed_at_your_console_runs_every_turn_with_your_standing(
     first = await flow.runtime.send(
         CONSOLE, "start", provenance=dict(CONTINUATION), console_route=_web()
     )
-    await flow.runtime.wait(first.task_id, timeout=5.0)
+    await flow.runtime.wait(first.task_id, timeout=TURN_TIMEOUT_S)
     _yours(flow.ctx[first.task_id])
 
     follows = first.task_id
@@ -312,7 +315,7 @@ async def test_a_goal_typed_at_your_console_runs_every_turn_with_your_standing(
         handle = await flow.runtime.send(
             CONSOLE, "continue", provenance=dict(CONTINUATION), owner_turn_id=follows
         )
-        await flow.runtime.wait(handle.task_id, timeout=5.0)
+        await flow.runtime.wait(handle.task_id, timeout=TURN_TIMEOUT_S)
         _yours(flow.ctx[handle.task_id])
         follows = handle.task_id
 
@@ -433,7 +436,7 @@ async def _subagent_wakes_after_its_own_child(flow: _Flow) -> ToolContext:
     grandchild = "agent:main:subagent:9a11e7"
     flow.spawning("child work", grandchild, run_kinds.ACP)
     _, run = await _subagent_run(flow)
-    await flow.runtime.wait(flow.children[run], timeout=5.0)
+    await flow.runtime.wait(flow.children[run], timeout=TURN_TIMEOUT_S)
     return await flow.sent(SUB, provenance=dict(WAKE), origin_task_id=run)
 
 

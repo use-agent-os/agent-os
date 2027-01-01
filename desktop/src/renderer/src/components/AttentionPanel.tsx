@@ -30,6 +30,7 @@ import {
   type ApprovalAction,
 } from '@/services/approval-monitor'
 import { useConnection } from '@/stores/connection'
+import { answerRow } from '@/lib/answer-press'
 import { sessionPath } from '~/components/sidebar/SessionRow'
 import { Button } from '~/components/ui/button'
 import { t, type MessageKey } from '~/i18n'
@@ -396,7 +397,7 @@ function ApprovalRow({
         return (
           <div key={member.id} className="attn__member" data-member-id={member.id}>
             <SessionButton member={member} onNavigate={onNavigate} />
-            <div className="attn__buttons">
+            <div ref={answerRow} className="attn__buttons">
               <Button
                 disabled={answer.disabled || busy !== null}
                 onClick={() => void resolve(member, 'deny')}

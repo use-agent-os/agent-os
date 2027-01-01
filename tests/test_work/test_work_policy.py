@@ -188,9 +188,15 @@ def test_a_mention_does_not_count(text: str) -> None:
 def test_the_longest_comment_is_read_quickly(unit: str) -> None:
     """GitHub allows 65,536 characters; none of them may cost quadratic time."""
     text = (unit * 65_536)[:65_536]
-    start = time.process_time()
-    mentions(text + "@helper-bot", "helper-bot")
-    assert time.process_time() - start < 1.0
+    # The CPU time of this thread, best of three: the clock of the process also counts
+    # its other threads, and a garbage collection of all a test worker holds is no
+    # part of the reading.
+    took = []
+    for _ in range(3):
+        start = time.thread_time()
+        mentions(text + "@helper-bot", "helper-bot")
+        took.append(time.thread_time() - start)
+    assert min(took) < 1.0, took
 
 
 def test_a_comment_without_the_name_is_not_taken_apart(monkeypatch) -> None:

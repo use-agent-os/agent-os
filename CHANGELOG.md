@@ -75,9 +75,15 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 ### Fixed
 - **Usage history: two rare ways to lose or hold up rows are closed.** The first model call
   written to a new `usage.db` was lost when something else was writing to that file at that
-  moment; it waits up to 5 seconds now, as every later one does. And when the thread that
-  writes the history was ended by something other than an ordinary error, rows that were
-  still waiting stayed unwritten until the next model call; they are written at once now.
+  moment; it waits up to 5 seconds now, as every later one does. And when a log line
+  of the thread that writes the history failed, for example because the log's output had
+  been closed, the thread could end and no call was recorded any more until a restart. Now
+  it goes on with the rows that wait.
+- **Web console: the sheet that asks for your passkey can be used by key.** It takes the
+  focus when it opens, and no button in it does, so an Enter that was on its way neither
+  signs nor cancels. Tab stays in the sheet. What gets signed can be reached with Tab and
+  read to its end with Page Down or the arrow keys when it is longer than its place. When
+  the sheet closes, the focus goes back to where it was.
 - **Web console: a double press on Approve no longer lets in the next person too.** When
   two people waited to be let in to a channel, the second came to the place of the first
   as soon as that one was answered, and the second press of a double click approved them.
@@ -85,6 +91,19 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
   meant for them, as the answers to other requests do; the same holds for **Deny** in
   Settings › Channels. In Settings › Skills, a double click on **Install** no longer goes
   on to **Install anyway** when the security scan has blocked the skill.
+- **macOS app: a double press no longer grants the next request too.** When several
+  requests waited, the next one came to the place of the one just answered, and the
+  second press of a double click granted it. **Allow Once**, **Always Allow** and
+  **Switch to Auto**, **Approve** in the attention panel, on a setup request and on an
+  order, a recurring buy, a price trigger or a bracket, and **Pair** and **Deny** for
+  someone who waits in Settings › Channels now take a press only half a second after the
+  press before, and after the request has come to its place, however long the answer to
+  the one before took. ⌘↵ on an order, a recurring buy, a price trigger or a bracket
+  follows the same rule, also right after a click, and so does the second press that
+  confirms an order of high value. A double click on **Install** no longer goes on to
+  install a skill that the security scan has blocked. Return still denies at once when
+  the approval dialog opens, and now also when the request shown is answered elsewhere with
+  the focus on one of its answers: the focus goes to **Deny**, or **Decline**, of the next.
 - **Approval prompts: an agent's text can no longer pass for AgentOS's own.** In a chat, a
   command with a backtick could end the code it was shown in, and on Telegram a second line
   was enough: the rest could read as an approval, a link or, on Slack, a mention. The command

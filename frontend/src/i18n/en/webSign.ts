@@ -28,4 +28,6 @@ export const webSign = defineNamespace('webSign', {
   noUnlock:
     'The terms of unlocking this chat could not be shown, so nothing was signed. Reload and try again.',
   exact: 'The exact values being signed (a key or password among them is named, not printed)',
+  termsLabel: 'What gets signed, in words',
+  rowsLabel: 'The values that get signed',
 } as const)
