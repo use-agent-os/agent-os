@@ -41,10 +41,6 @@ export const LED: Transition = { duration: TIME.fast, ease: EASE.out }
 /** This many rows of a list may come, go or change places one by one; more at once. */
 export const FEW_ROWS = 4
 
-/** On the way a box is clipped and as low as it says; then its stylesheet has it again. */
-const settled = { overflow: '', minHeight: '' }
-const onTheWay = { overflow: 'hidden', minHeight: 'auto' }
-
 /**
  * What opens and closes its own box, so what is below makes room or closes the gap:
  * a row of a list, a group of rows. `custom` is the row's ref.
@@ -54,14 +50,14 @@ export const box = {
     height: 'auto',
     opacity: 1,
     transition: { height: opening, opacity: opening },
-    transitionEnd: settled,
+    transitionEnd: { overflow: '' },
   },
   // From its height in pixels. From `auto` the library lays the page out without the box
   // for a moment to measure it, and a list at its end is scrolled up by that.
   away: (row: RefObject<HTMLElement | null>) => ({
     height: row.current ? [row.current.offsetHeight, 0] : 0,
     opacity: 0,
-    ...onTheWay,
+    overflow: 'hidden',
     transition: { height: closing, opacity: fading },
   }),
 }

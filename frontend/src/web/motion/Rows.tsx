@@ -148,9 +148,9 @@ export function Row({
   // In sight, or so near that a change can bring it there: in a long list few are.
   const [near, setNear] = useState<boolean>()
   // The order it last glided to. Until it takes the next one the library does not
-  // measure it, and it is simply in its new place.
+  // measure it, and it is simply in its new place. So not in a change that is not shown.
   const [glided, setGlided] = useState(order)
-  if (near && !passed && glided !== order) setGlided(order)
+  if (near && !passed && !still && glided !== order) setGlided(order)
 
   useEffect(() => {
     if (!from || typeof IntersectionObserver === 'undefined') return
@@ -182,6 +182,8 @@ export function Row({
       animate={leaving ? 'away' : 'here'}
       onAnimationComplete={(now) => {
         if (now === 'away') gone()
+        // The library would take it off with the next drawing, whenever that is.
+        else own.current?.style.removeProperty('overflow')
       }}
       layout={from ? 'position' : false}
       layoutDependency={glided}

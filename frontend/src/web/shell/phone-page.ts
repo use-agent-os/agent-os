@@ -102,10 +102,10 @@ export function useMenuNavigate(): (to: string) => void {
   )
 }
 
-/** New session, with the agent chosen in the switcher. */
+/** New session, with the agent the Sessions list is filtered to. */
 export function useNewSession(): () => void {
   const navigate = useMenuNavigate()
-  const agent = useShell((s) => s.activeAgent)
+  const agent = useShell((s) => s.filters.agent)
   return () => navigate(agent ? `/new?agent=${encodeURIComponent(agent)}` : '/new')
 }
 

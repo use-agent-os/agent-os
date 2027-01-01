@@ -202,13 +202,13 @@ describe('every page is reachable', () => {
     await user.keyboard('{End}')
     expect(within(more).getByRole('button', { name: /^Status and account/ })).toHaveFocus()
     await user.keyboard('{Home}')
-    expect(within(more).getByRole('button', { name: 'Agent: main' })).toHaveFocus()
+    expect(within(more).getByRole('button', { name: 'Search' })).toHaveFocus()
     await user.keyboard('{ArrowUp}')
     expect(within(more).getByRole('button', { name: /^Status and account/ })).toHaveFocus()
   })
 })
 
-describe('the agent switcher and the status menu', () => {
+describe('the filter by agent and the status menu', () => {
   it.each(['wide', 'phone'])('open on a %s screen', async (size) => {
     if (size === 'phone') phone()
     const user = userEvent.setup()
@@ -222,13 +222,16 @@ describe('the agent switcher and the status menu', () => {
     // That Escape was the menu's: More is still there.
     if (size === 'phone') expect(screen.getByRole('region', { name: 'More' })).toBeInTheDocument()
 
-    await user.click(within(root).getByRole('button', { name: 'Agent: main' }))
+    const list =
+      size === 'phone' ? await openPage(user, 'Sessions') : screen.getByTestId('list-pane')
+    await user.click(await within(list).findByRole('button', { name: 'Filter by agent' }))
     await user.click(await screen.findByRole('menuitemradio', { name: 'research' }))
-    const agent = await within(root).findByRole('button', { name: 'Agent: research' })
+    const agent = await within(list).findByRole('button', { name: 'Filter by agent: research' })
     await user.click(agent)
     await user.click(await screen.findByRole('menuitem', { name: 'Manage agents' }))
     await waitFor(() => expect(router.state.location.pathname).toBe('/settings/agents'))
-    if (size === 'phone') await closed('More')
+    if (size === 'phone') await closed('Sessions')
+    await waitFor(() => expect(main()).toHaveFocus())
   })
 })
 
@@ -347,9 +350,9 @@ describe('the phone’s pages', () => {
     ],
     [
       'Manage agents',
-      'More',
+      'Sessions',
       async (root) => {
-        fireEvent.keyDown(within(root!).getByRole('button', { name: 'Agent: main' }), {
+        fireEvent.keyDown(within(root!).getByRole('button', { name: 'Filter by agent' }), {
           key: 'Enter',
         })
         return screen.findByRole('menuitem', { name: 'Manage agents' })
@@ -405,7 +408,7 @@ describe('the phone’s pages', () => {
     const { heard, stop } = below()
     const held = () => fireEvent.keyDown(document.activeElement!, { key: 'Escape', repeat: true })
     // The press that closed a menu does not go on to the page.
-    await user.click(within(more).getByRole('button', { name: 'Agent: main' }))
+    await user.click(await within(more).findByRole('button', { name: /^Status and account: / }))
     await user.keyboard('{Escape>}')
     await waitFor(() => expect(screen.queryByRole('menu')).not.toBeInTheDocument())
     held()

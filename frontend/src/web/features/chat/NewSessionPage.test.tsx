@@ -9,6 +9,7 @@ import { renderWeb } from '@/test/render-web'
 import { renderShell, resetShellState, shellRpc } from '@/test/web-shell'
 import { SESSIONS_QUERY_KEY, type SessionsListData } from '@/web/shell/session-data'
 import { sessionKeyToPath } from '@/web/shell/session-url'
+import { CREATED } from '@/web/shell/use-destination'
 import { clearUnlocks } from './chat-unlock'
 import { NewSessionPage } from './NewSessionPage'
 
@@ -49,6 +50,8 @@ describe('New session page', () => {
     await user.type(screen.getByRole('textbox', { name: 'First message' }), 'Plan a BTC DCA')
     await user.click(screen.getByRole('button', { name: 'Start' }))
     await waitFor(() => expect(router.state.location.pathname).toBe('/chat/main/webchat/n1'))
+    // The chat goes on from here instead of coming in as another page.
+    expect(router.state.location.state).toEqual(CREATED)
     expect(rpc.callsTo('sessions.create')).toEqual([{ agentId: 'main' }])
     expect(rpc.callsTo('chat.send')[0]).toMatchObject({
       sessionKey: 'agent:main:webchat:n1',

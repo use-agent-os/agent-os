@@ -10,11 +10,8 @@ import { RailLink, RailMark, RailTip } from './RailLink'
 import { useNewSession } from './phone-page'
 import { useShell } from './shell-store'
 
-// The two menus load just after first paint, keeping Radix's menu machinery
-// out of the entry chunk. Their placeholders have the same box and name.
-const AgentSwitcher = lazy(async () => ({
-  default: (await import('./AgentSwitcher')).AgentSwitcher,
-}))
+// The menu loads just after first paint, keeping Radix's menu machinery out of
+// the entry chunk. Its placeholder has the same box and name.
 const StatusMenu = lazy(async () => ({ default: (await import('./StatusMenu')).StatusMenu }))
 
 /** Where the pages fade out at the ends of their box (shell.css `.rail-pages`), in px. */
@@ -27,7 +24,7 @@ function MenuPlaceholder({ label }: { label: string }) {
 }
 
 /**
- * The menu at the left edge (shell spec "Navigation rail"): agent switcher and
+ * The menu at the left edge (shell spec "Navigation rail"): the AgentOS mark and
  * New session, the list of sessions and every page, and at the foot Search,
  * Settings and status. One item is marked: where the user is. An open pane is
  * not that, so it only shows in `aria-pressed`.
@@ -55,9 +52,6 @@ export function Rail() {
   return (
     <nav aria-label={t('webShell.railLabel')} className="rail">
       <span aria-hidden className="shell-brand-mark" />
-      <Suspense fallback={<MenuPlaceholder label={t('webShell.agentSwitcherLabel')} />}>
-        <AgentSwitcher />
-      </Suspense>
       <RailTip label={t('webShell.railNewSession')}>
         <Button
           variant="primary"

@@ -263,7 +263,7 @@ export const AGENTS_QUERY_KEY = ['agents', 'list'] as const
 
 export function useAgents() {
   const rpc = useRpc()
-  return useQuery({
+  const query = useQuery({
     queryKey: AGENTS_QUERY_KEY,
     queryFn: async (): Promise<AgentOption[]> => {
       await rpc.waitForConnection()
@@ -283,4 +283,14 @@ export function useAgents() {
     },
     staleTime: 30_000,
   })
+
+  // An agent that is gone filters nothing any more, nor is it New session's.
+  const { data } = query
+  useEffect(() => {
+    const { filters, setFilters } = useShell.getState()
+    if (filters.agent && data && !data.some((a) => a.id === filters.agent))
+      setFilters({ agent: null })
+  }, [data])
+
+  return query
 }

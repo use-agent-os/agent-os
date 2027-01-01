@@ -117,14 +117,6 @@
   width: 21px;
   height: 21px;
 }
-.rail-avatar {
-  background: linear-gradient(
-    160deg,
-    color-mix(in oklab, var(--surface-3), var(--text) 6%),
-    var(--surface-2)
-  );
-  box-shadow: 0 0 0 1px var(--border-strong);
-}
 /* The item's name, beside it: over the pane, never under it. */
 .rail-tip {
   border: 0;
@@ -137,19 +129,19 @@
 }
 /* Too low for every item: first tighter (with a mouse, a finger needs its 44 px),
    then without the mark, then the pages scroll between the head and the foot. */
-@media (max-height: 760px) and (not (pointer: coarse)) {
+@media (max-height: 710px) and (not (pointer: coarse)) {
   .rail {
     gap: 0;
     padding-block: 8px;
     --rail-item: 38px;
   }
 }
-@media (max-height: 630px), (max-height: 760px) and (pointer: coarse) {
+@media (max-height: 590px), (max-height: 710px) and (pointer: coarse) {
   .rail > .shell-brand-mark {
     display: none;
   }
 }
-@media (max-height: 600px), (max-height: 720px) and (pointer: coarse) {
+@media (max-height: 560px), (max-height: 670px) and (pointer: coarse) {
   .rail-pages {
     flex-shrink: 1;
     min-height: 0;
@@ -270,10 +262,6 @@
   width: 16px;
   height: 16px;
 }
-/* 28 px where the icons have 20: every name starts at the same place. */
-.more-row > .rail-avatar {
-  margin-inline: -4px;
-}
 .more-row:hover {
   background: color-mix(in oklab, var(--surface-2), transparent 20%);
 }
@@ -392,13 +380,11 @@
 .session-group > li {
   padding-bottom: 1px;
 }
-/* Far out of sight (motion/Rows.tsx) a row is not drawn, and keeps the height it had:
-   while others move the whole list would be drawn again for each frame. */
-.session-list li {
-  contain-intrinsic-height: auto 50px;
-}
+/* A row far out of sight (motion/Rows.tsx) has nothing outside its box, so the browser
+   need not look into it for each frame in which others move. Not `content-visibility`:
+   that takes the row from assistive technology until the list is scrolled. */
 .session-list li[data-far] {
-  content-visibility: auto;
+  contain: content;
 }
 /* A date over its sessions. */
 .pane-group-label {
@@ -782,6 +768,17 @@ span:has(+ .session-filter) {
   .session-filter {
     height: 44px;
   }
+}
+/* The filter by agent beside it: the same ground, tinted while it filters. */
+.agent-filter {
+  background-color: color-mix(in oklab, var(--text) 6%, transparent);
+  color: var(--text-muted);
+}
+.agent-filter[data-on] {
+  background-color: var(--row-current);
+}
+.agent-filter:is(:hover, [aria-expanded='true']) {
+  color: var(--text);
 }
 /* The count beside the heading: a ringed pill. */
 .pane-count {
