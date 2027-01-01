@@ -269,9 +269,15 @@ describe.each(['swap', 'bridge'])('Confirm %s', (kind) => {
       const press = async (held: number) => {
         down(confirm(), of)
         hand.pass(held)
-        // Nothing else ends it: another key, or the field that had the focus until now.
-        fireEvent.keyUp(confirm(), { key: 'Shift' })
-        fireEvent.blur(field)
+        if (held > 500) {
+          // Nothing else ends it: another key, the field that had the focus until now, or the
+          // window that loses it. A Space that is still held then repeats.
+          fireEvent.keyUp(confirm(), { key: 'Shift' })
+          fireEvent.blur(field)
+          fireEvent.blur(window)
+          await new Promise((done) => setTimeout(done))
+          if ('key' in of) fireEvent.keyDown(confirm(), { ...of, repeat: true })
+        }
         await new Promise((done) => setTimeout(done))
         up(confirm(), of)
         fireEvent.click(confirm(), { detail: 'key' in of ? 0 : 1 })

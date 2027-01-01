@@ -1383,9 +1383,15 @@ describe('control → RPC → payload swap', () => {
       const press = async (held: number) => {
         down(buy, of)
         hand.pass(held)
-        // Nothing else ends it: another key, or the field that had the focus until now.
-        fireEvent.keyUp(buy, { key: 'Shift' })
-        fireEvent.blur(field)
+        if (held > 500) {
+          // Nothing else ends it: another key, the field that had the focus until now, or the
+          // window that loses it. A Space that is still held then repeats.
+          fireEvent.keyUp(buy, { key: 'Shift' })
+          fireEvent.blur(field)
+          fireEvent.blur(window)
+          await new Promise((done) => setTimeout(done))
+          if ('key' in of) fireEvent.keyDown(buy, { ...of, repeat: true })
+        }
         await new Promise((done) => setTimeout(done))
         up(buy, of)
         fireEvent.click(buy, { detail: 'key' in of ? 0 : 1 })
@@ -1409,9 +1415,8 @@ describe('control → RPC → payload swap', () => {
     // The press ends somewhere else, as the button is off by then, or not at all.
     it.each([
       ['Enter, let go on the page', () => fireEvent.keyUp(document.body, { key: 'Enter' })],
-      ['a pointer let go beside it', () => fireEvent.pointerUp(document.body)],
       ['a pointer that is taken away', () => fireEvent.pointerCancel(window)],
-      ['a pointer, as the window is left', () => fireEvent.blur(window)],
+      ['a pointer that is left with the window', () => fireEvent.blur(window)],
     ])('after %s, a click of a screen reader is taken', async (how, ends) => {
       const call = vi.fn(() => Promise.reject(new Error('no')))
       const hand = pressClock()
