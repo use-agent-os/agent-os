@@ -68,11 +68,11 @@ def load_seen(name: str) -> list[str]:
     return _read_seen(name) or []
 
 
-def save_seen(name: str, ids: list[str]) -> None:
+def save_seen(name: str, ids: list[str], *, keep: int = MAX_REMEMBERED_IDS) -> None:
     """Persist the most recent ids, trimmed so the file cannot grow forever.
 
     Duplicates are collapsed on the way in, keeping the first occurrence. The
-    trim keeps the newest ``MAX_REMEMBERED_IDS``, so a repeated id that was
+    trim keeps the last ``keep``, so a repeated id that was
     allowed to occupy several slots would shorten the watcher's real memory and
     let an older id fall off the end sooner than it should.
     """
@@ -81,7 +81,7 @@ def save_seen(name: str, ids: list[str]) -> None:
     unique: dict[str, None] = {}
     for item in ids:
         unique.setdefault(str(item), None)
-    trimmed = list(unique)[-MAX_REMEMBERED_IDS:]
+    trimmed = list(unique)[-keep:]
     tmp = path.with_suffix(".json.tmp")
     tmp.write_text(json.dumps({"seen": trimmed}), encoding="utf-8")
     tmp.replace(path)
@@ -118,6 +118,11 @@ def select_new(
     Ids repeated within one poll are reported once and recorded once, so a feed
     that lists the same entry twice neither doubles up in the chat nor spends
     two slots of the remembered-ids budget.
+
+    An id that is still on the page is never trimmed, however long the page is:
+    a forgotten one reads as new on the next run, and reporting it pushes out
+    another, so a list of more than ``MAX_REMEMBERED_IDS`` items was reported
+    over and over.
     """
     recorded = _read_seen(name)
     is_first_run = recorded is None
@@ -130,8 +135,14 @@ def select_new(
         known.add(item)
         fresh.append(item)
     if is_first_run and not first_run_reports:
-        save_seen(name, [*seen, *fresh])
-        return []
-    reported = fresh if limit is None else fresh[-limit:]
-    save_seen(name, [*seen, *reported])
+        reported, recording = [], fresh
+    else:
+        reported = recording = fresh if limit is None else fresh[-limit:]
+    page = set(ids)
+    gone = [item for item in seen if item not in page]
+    listed = [item for item in [*seen, *recording] if item in page]
+    # Not fewer than before either: one short or empty answer must not cost ids
+    # that are back on the page next time. So the file is as long as the longest
+    # page seen, never longer.
+    save_seen(name, [*gone, *listed], keep=max(MAX_REMEMBERED_IDS, len(listed), len(seen)))
     return reported
