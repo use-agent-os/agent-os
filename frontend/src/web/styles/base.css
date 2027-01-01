@@ -496,8 +496,8 @@ input[type='search']::-webkit-search-decoration {
 
   /* ---- Motion: entrances ---------------------------------------------- */
 
-  /* Arrival: fade plus a small rise. For a page's main column, a section
-     that appears, a newly inserted card. Plays once on mount. */
+  /* Arrival: fade plus a small rise, once, for something that comes alone. What is
+     there when a page opens comes in with the page (motion/presets.ts). */
   .anim-enter {
     animation: agentos-rise var(--duration-enter) var(--ease-enter) both;
   }
