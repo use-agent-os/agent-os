@@ -288,13 +288,13 @@ describe('choosing an agent in a session (A5)', () => {
     expect(router.state.location.pathname).toBe(CHAT_PATH)
   })
 
-  it('does not touch the rail filter, which is now called "Filter by agent"', async () => {
+  it('does not touch the filter of the Sessions list, "Filter by agent"', async () => {
     const user = userEvent.setup()
     await openChat(rpcWith())
     await openSwitcher(user)
     await user.click(screen.getByRole('option', { name: /^Research/ }))
-    await user.click(await screen.findByRole('button', { name: /^Agent: main$/ }))
-    expect(await screen.findByText('Filter by agent')).toBeInTheDocument()
+    await user.click(await screen.findByRole('button', { name: 'Filter by agent' }))
+    expect(await screen.findByRole('menuitemradio', { name: 'All agents' })).toBeChecked()
     expect(screen.queryByText('Switch agent')).toBeNull()
   })
 })

@@ -5,7 +5,6 @@ import { Link, useLocation } from 'react-router'
 import { useRpc } from '@/app/providers'
 import { t } from '@/i18n'
 import '@/i18n/en/webShell'
-import { AgentSwitcher } from './AgentSwitcher'
 import { atPath, PAGES } from './pages'
 import { usePhonePage } from './phone-page'
 import { fetchSessions, SESSIONS_QUERY_KEY, SESSIONS_REFRESH_MS } from './session-data'
@@ -95,7 +94,7 @@ function MoreLink({
   )
 }
 
-/** The phone's More: the agent, search, every page the bar does not hold, Settings and status. */
+/** The phone's More: search, every page the bar does not hold, Settings and status. */
 export function MorePage() {
   const { close } = usePhonePage()
   const setPaletteOpen = useShell((s) => s.setPaletteOpen)
@@ -106,7 +105,6 @@ export function MorePage() {
         {t('webShell.railMore')}
       </h2>
       <div className="more-list scroll-contained">
-        <AgentSwitcher row />
         <button
           type="button"
           className="more-row press"
