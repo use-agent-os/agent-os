@@ -86,6 +86,18 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
   meant for them, as the answers to other requests do; the same holds for **Deny** in
   Settings › Channels. In Settings › Skills, a double click on **Install** no longer goes
   on to **Install anyway** when the security scan has blocked the skill.
+- **macOS app: more buttons are not answered by a double click.** **Fire now** and **Sell
+  now** of a price trigger or a bracket ask once more in the same place, and a double
+  click went through the question. A double click on **Pause** could resume at once, and
+  one on **Unwrap** unwrapped twice. A press on these now counts only half a second after
+  the one before and after the button has come to its place. The same holds for
+  **Install via …** of something a skill is missing, in the web console too: the next one
+  on the list could be installed as well.
+- **macOS app: a coding agent's question is not answered by a stray Enter.** An Enter
+  that was on its way when the question came sent an empty answer. When a question was
+  answered elsewhere, its field stayed for the next one, and one Enter answered that.
+  Now each question has fields of its own, and an Enter is not taken in the first half
+  second after its field came.
 - **macOS app: a double click on Buy now of a recurring buy buys once.** The button was
   enabled again as soon as the first answer was there, so when that came quickly the second
   click bought once more. This was so at the trading desk, above the composer and under
