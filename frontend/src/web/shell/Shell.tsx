@@ -1,4 +1,4 @@
-import { lazy, Suspense, useCallback, useEffect, useLayoutEffect } from 'react'
+import { lazy, Suspense, useCallback, useEffect, useLayoutEffect, useRef } from 'react'
 import { Outlet, useLocation, useNavigate } from 'react-router'
 import { pendingGatewayUrlRequest } from '@/lib/credentials'
 import { useSignPrompt } from '@/lib/sign-prompt'
@@ -105,10 +105,22 @@ export function Shell() {
 /** The passkey confirmation sheet, loaded when a request first waits for one. */
 function SignRequestHost() {
   const waiting = useSignPrompt((s) => s.prompt !== null)
+  // What had the focus, the latest last. Kept from before the sheet opens: the button that
+  // started the write is often disabled by then, and has lost it. A few of them, as the
+  // latest may be in a dialog that asked first and is gone when the sheet closes.
+  const focused = useRef<HTMLElement[]>([])
+  useEffect(() => {
+    const note = ({ target }: FocusEvent) => {
+      if (!(target instanceof HTMLElement) || target.closest('[data-sign-sheet]')) return
+      focused.current = [...focused.current.filter((el) => el !== target), target].slice(-8)
+    }
+    document.addEventListener('focusin', note)
+    return () => document.removeEventListener('focusin', note)
+  }, [])
   if (!waiting) return null
   return (
     <Suspense fallback={null}>
-      <SignRequestSheet />
+      <SignRequestSheet focused={focused} />
     </Suspense>
   )
 }

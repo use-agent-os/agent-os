@@ -617,7 +617,9 @@ screen lock. That is one prompt per request, saving a settings page included.
 What is signed is exactly what the sheet lists; a vault password travels
 beside the signed text, and the signature commits to it under a random salt
 that is never stored, so it cannot be swapped on the way. Dismissing the prompt signs
-nothing and sends nothing, and the sheet can be tapped again. The Trading
+nothing and sends nothing, and the sheet can be tapped again. The sheet has the focus when
+it opens and none of its buttons does, so a key that was on its way answers nothing; a list
+that is longer than its place is a stop for Tab and scrolls by key. The Trading
 page does not wait to be asked: it signs each of its writes before sending
 it, so a request that carries the vault password leaves the browser once,
 as its signed form, and never bare.
