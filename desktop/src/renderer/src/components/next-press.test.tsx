@@ -7,7 +7,7 @@ import { act, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { useState, type ReactNode } from 'react'
 import { MemoryRouter } from 'react-router'
-import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { noteOperatorHello } from '@/lib/operator-standing'
 import { approvalMonitor, useApprovals, type Approval } from '@/services/approval-monitor'
 import { useConnection } from '@/stores/connection'
@@ -18,9 +18,14 @@ import { useAttentionPanel } from '~/stores/attention'
 import { useGateway } from '~/stores/gateway'
 import { RegistryDetail } from '~/views/skills/RegistryDetail'
 import { ChannelsPane } from '~/views/settings/panes/ChannelsPane'
-import { Orders } from '~/views/trading/Orders'
+import { Orders, UnwrapNote } from '~/views/trading/Orders'
 import { ApprovalsRegion } from '~/views/trading/desk/ApprovalsRegion'
-import { MandateControls } from '~/views/trading/desk/MissionControls'
+import {
+  BracketControls,
+  MandateControls,
+  TriggerControls,
+} from '~/views/trading/desk/MissionControls'
+import { SkillDetail } from '~/views/skills/SkillDetail'
 import { order, WALLET } from '~/views/trading/test-utils'
 import type { BracketPayload, MandatePayload, TriggerPayload } from '~/views/trading/types'
 import { ApprovalDialog } from './approval/ApprovalDialog'
@@ -502,6 +507,238 @@ describe('Buy now of a recurring buy, enabled again when the answer is there', (
     hand.pause()
     await user.keyboard('{Enter}')
     expect(granted).toEqual(['a buy'])
+  })
+})
+
+describe('a button that asks in its own place, and then trades', () => {
+  const { trigger } = fixture('trigger/trigger.json') as TriggerPayload
+  const { bracket } = fixture('bracket/bracket.json') as BracketPayload
+  const ASKS: Record<string, { ui: ReactNode; id: string }> = {
+    'Fire now of a trigger': {
+      ui: <TriggerControls trigger={trigger} busy={false} onFire={() => grant('fire')} />,
+      id: 'trigger-fire',
+    },
+    'Sell now of a bracket': {
+      ui: <BracketControls bracket={bracket} busy={false} onFire={() => grant('fire')} />,
+      id: 'bracket-fire',
+    },
+  }
+
+  it.each(
+    Object.entries(ASKS).flatMap(([name, one]) => GAPS.map((gap) => ({ name, gap, ...one }))),
+  )('$name: a second click after $gap ms does nothing, one after a pause acts', (one) => {
+    const hand = pressClock()
+    show(one.ui)
+    hand.pause()
+    fireEvent.click(screen.getByTestId(one.id))
+    hand.pass(one.gap)
+    fireEvent.click(screen.getByTestId(one.id))
+    expect(granted).toEqual([])
+    hand.pause()
+    fireEvent.click(screen.getByTestId(one.id))
+    expect(granted).toEqual(['fire'])
+  })
+})
+
+describe('Resume, which comes to the place of Pause and trades by itself', () => {
+  const at = (status: string) => ({
+    mandate: { ...(fixture('dca/mandate.json') as MandatePayload).mandate, status } as never,
+    trigger: { ...(fixture('trigger/trigger.json') as TriggerPayload).trigger, status } as never,
+    bracket: { ...(fixture('bracket/bracket.json') as BracketPayload).bracket, status } as never,
+  })
+  const ROWS = {
+    'a recurring buy': (paused: boolean, on: { onPause(): void; onResume(): void }) => (
+      <MandateControls mandate={at(paused ? 'paused' : 'active').mandate} busy={false} {...on} />
+    ),
+    'a trigger': (paused: boolean, on: { onPause(): void; onResume(): void }) => (
+      <TriggerControls trigger={at(paused ? 'paused' : 'armed').trigger} busy={false} {...on} />
+    ),
+    'a bracket': (paused: boolean, on: { onPause(): void; onResume(): void }) => (
+      <BracketControls bracket={at(paused ? 'paused' : 'armed').bracket} busy={false} {...on} />
+    ),
+  }
+  function Row({ row }: { row: keyof typeof ROWS }) {
+    const [paused, setPaused] = useState(false)
+    const set = (to: boolean) => () => {
+      grant(to ? 'pause' : 'resume')
+      setPaused(to)
+    }
+    return ROWS[row](paused, { onPause: set(true), onResume: set(false) })
+  }
+
+  it.each(
+    Object.keys(ROWS).flatMap((row) => GAPS.map((gap) => [row as keyof typeof ROWS, gap] as const)),
+  )('%s: a second click %i ms after Pause', (row, gap) => {
+    const hand = pressClock()
+    show(<Row row={row} />)
+    hand.pass(600)
+    fireEvent.click(first('Pause'))
+    hand.pass(gap)
+    fireEvent.click(first('Resume'))
+    expect(granted).toEqual(['pause'])
+    hand.pause()
+    fireEvent.click(first('Resume'))
+    expect(granted).toEqual(['pause', 'resume'])
+  })
+})
+
+it.each(ANSWERS)(
+  'Unwrap: an answer after %i ms, a second click after %i ms',
+  async (takes, gap) => {
+    let arrive = () => {}
+    rpc.call.mockImplementation(
+      () =>
+        new Promise((resolve) => {
+          arrive = () => resolve({ order: {} })
+        }),
+    )
+    const unwraps = () =>
+      rpc.call.mock.calls.filter(([method]) => method === 'trading.unwrap').length
+    const hand = pressClock()
+    show(<UnwrapNote chainId={8453} wallet={WALLET.address} amount="1" />)
+    hand.pause()
+    fireEvent.click(screen.getByTestId('unwrap'))
+    await waitFor(() => expect(screen.getByTestId('unwrap')).toBeDisabled())
+    hand.pass(takes)
+    await act(async () => arrive())
+    await waitFor(() => expect(screen.getByTestId('unwrap')).toBeEnabled())
+    hand.pass(gap - takes)
+    fireEvent.click(screen.getByTestId('unwrap'))
+    await act(async () => {})
+    expect(unwraps()).toBe(1)
+    hand.pause()
+    fireEvent.click(screen.getByTestId('unwrap'))
+    await act(async () => {})
+    expect(unwraps()).toBe(2)
+  },
+)
+
+describe('a question with a field', () => {
+  /** Both with a field of the same name, which may stay empty. */
+  const asks: Approval[] = ['one', 'two'].map((id) => ({
+    ...{ id, namespace: 'acp_elicitation', sessionKey: id },
+    params: {
+      ...{ mode: 'form', agent: 'codex', message: `Question ${id}` },
+      questions: [{ id: 'name', title: 'Name', type: 'text', required: false }],
+    },
+  }))
+  const field = () => screen.getByRole('textbox', { name: 'Name' })
+  const answers = () =>
+    vi.mocked(approvalMonitor.resolve).mock.calls.map(([item, , , payload]) => [item.id, payload])
+
+  it.each([60, ...GAPS])('an Enter %i ms after it came does not send it', async (gap) => {
+    answering(asks)
+    const hand = pressClock()
+    show(<ApprovalDialog />)
+    expect(field()).toHaveFocus()
+    hand.pass(gap)
+    await userEvent.setup().keyboard('{Enter}')
+    expect(answers()).toEqual([])
+  })
+
+  it('sends at once what has been typed', async () => {
+    answering(asks)
+    const hand = pressClock()
+    show(<ApprovalDialog />)
+    hand.pause()
+    await userEvent.setup().keyboard('ok{Enter}')
+    expect(answers()).toEqual([['one', { content: { name: 'ok' } }]])
+  })
+
+  it('sends what has been typed though the field has just moved, but not at once when it came', async () => {
+    let y = 0
+    vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockImplementation(
+      () => new DOMRect(0, y, 200, 24),
+    )
+    answering(asks)
+    const hand = pressClock()
+    show(<ApprovalDialog />)
+    const user = userEvent.setup()
+    hand.pass(300)
+    await user.keyboard('ok{Enter}')
+    expect(answers()).toEqual([])
+    hand.pass(300)
+    y = 40
+    await user.keyboard('!{Enter}')
+    expect(answers()).toEqual([['one', { content: { name: 'ok!' } }]])
+    vi.restoreAllMocks()
+  })
+
+  it('leaves nothing for the next one, not the focus and not the text', async () => {
+    answering(asks)
+    const hand = pressClock()
+    show(<ApprovalDialog />)
+    const user = userEvent.setup()
+    hand.pause()
+    await user.keyboard('abc')
+    act(() => gone('one'))
+    expect(screen.getByText('Question two')).toBeInTheDocument()
+    expect(field()).toHaveValue('')
+    expect(field()).not.toHaveFocus()
+    hand.pause()
+    await user.keyboard('def{Enter}')
+    expect(answers()).toEqual([])
+    hand.pause()
+    await user.click(field())
+    hand.pause()
+    await user.keyboard('two{Enter}')
+    expect(answers()).toEqual([['two', { content: { name: 'two' } }]])
+  })
+})
+
+describe('"Install via …" of what a skill is missing', () => {
+  const ALL = ['alpha', 'beta', 'gamma']
+  let arrive = () => {}
+  function Skill() {
+    const [missing, setMissing] = useState(ALL)
+    const [busy, setBusy] = useState<string | null>(null)
+    const skill = {
+      ...{ name: 'demo', eligible: false, missing: { bins: missing }, missing_bins: missing },
+      install: ALL.map((id) => ({ id, kind: 'npm', label: id, bins: [id] })),
+    }
+    // What is missing is listed above, a line each.
+    vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockImplementation(function (
+      this: HTMLElement,
+    ) {
+      const row = [...document.querySelectorAll('.sk-install')].findIndex((r) => r.contains(this))
+      return new DOMRect(0, (missing.length + Math.max(row, 0)) * 40, 90, 24)
+    })
+    return (
+      <SkillDetail
+        skill={skill as never}
+        busyKeys={new Set(busy ? [`deps:demo:${busy}`] : [])}
+        {...{ onUse: nothing, onUpdate: nothing, onRemove: nothing, onSetEnv: nothing }}
+        onInstallDeps={(id) => {
+          grant(id)
+          setBusy(id)
+          arrive = () => {
+            setBusy(null)
+            setMissing((all) => all.filter((each) => each !== id))
+          }
+        }}
+      />
+    )
+  }
+  const option = (n: number) => screen.getAllByRole('button', { name: /^Install via/ })[n]!
+  afterEach(() => vi.restoreAllMocks())
+
+  it.each(ANSWERS)('ready after %i ms, a second click after %i ms', async (takes, gap) => {
+    const hand = pressClock()
+    show(<Skill />)
+    hand.pause()
+    const place = option(0).getBoundingClientRect().y
+    fireEvent.click(option(0))
+    hand.pass(takes)
+    act(() => arrive())
+    // The next one is where the hand is.
+    expect(option(1).getBoundingClientRect().y).toBe(place)
+    hand.pass(gap - takes)
+    fireEvent.click(option(1))
+    expect(granted).toEqual(['alpha'])
+    await new Promise(requestAnimationFrame) // It is seen where it came to.
+    hand.pause()
+    fireEvent.click(option(1))
+    expect(granted).toEqual(['alpha', 'beta'])
   })
 })
 

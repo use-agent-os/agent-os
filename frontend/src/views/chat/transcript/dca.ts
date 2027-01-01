@@ -709,6 +709,11 @@ export function dcaActionsFor(status: DcaStatus): DcaAction[] {
 }
 
 const ACTIONS = new Set<DcaAction>(['approve', 'reject', 'pause', 'resume', 'run', 'stop'])
+/**
+ * Not taken from the second press of a double click: Buy now buys at once, and its button is
+ * back as soon as the answer is; Resume comes to the place of Pause, and buys by itself.
+ */
+const BUYS = new Set<DcaAction>(['run', 'resume'])
 
 function actionLabel(action: DcaAction): string {
   switch (action) {
@@ -1125,8 +1130,7 @@ function actionsRow(mandate: DcaMandate, compact: boolean): HTMLElement | null {
   const buttons = el('div', 'dca-actions__buttons')
   actions.forEach((action) => {
     const button = actionButton(action, mandate, compact)
-    // Buys at once, and its button is back as soon as the answer is.
-    buttons.append(action === 'run' ? asAnswer(button) : button)
+    buttons.append(BUYS.has(action) ? asAnswer(button) : button)
   })
   const error = el('p', 'dca-actions__error')
   error.setAttribute('role', 'alert')
@@ -2460,7 +2464,7 @@ export function createDcaMounter(deps: DcaMounterDeps) {
     const id = button.dataset.dcaId ?? ''
     const action = button.dataset.dcaAction as DcaAction
     if (!actions || !id || !ACTIONS.has(action) || busy.has(id)) return
-    if (action === 'run' && !stoodEnabled(button)) return
+    if (BUYS.has(action) && !stoodEnabled(button)) return
     if (action === 'stop' && button.dataset.dcaConfirm !== 'true') {
       armStop(button)
       return

@@ -1,9 +1,10 @@
 import '@/test/web'
-import { act, screen, waitFor, within } from '@testing-library/react'
+import { act, fireEvent, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { NO_DEVICE_GATE, useDeviceGate } from '@/lib/device-gate'
 import { useConnection } from '@/stores/connection'
+import { pressClock } from '@/test/press-clock'
 import { answersFree } from '@/test/render-web'
 import { renderShell, resetShellState, shellRpc } from '@/test/web-shell'
 import { oauthRedirect } from './mcp'
@@ -49,6 +50,62 @@ function skillsRpc() {
 }
 
 describe('Settings › Skills', () => {
+  it.each([
+    [20, 120],
+    [20, 200],
+    [20, 300],
+    [20, 420],
+    [550, 600],
+  ])('ready after %i ms, a second click after %i ms installs no other', async (takes, gap) => {
+    const ALL = ['alpha', 'beta', 'gamma']
+    let missing = ALL
+    let ready = () => {}
+    const rpc = shellRpc()
+      .handle('skills.list', () => ({
+        skills: [
+          {
+            ...{ name: 'charts', status: 'needs_setup', eligible: false, missing_bins: missing },
+            install: ALL.map((id) => ({ id, kind: 'npm', label: id, bins: [id] })),
+          },
+        ],
+      }))
+      .handle('skills.deps.install', (params: Record<string, unknown>) => {
+        missing = missing.filter((id) => id !== params.install_id)
+        return new Promise((resolve) => {
+          ready = () => resolve({ success: true, missing_still: { bins: missing, env: [] } })
+        })
+      })
+    const installed = () => rpc.callsTo('skills.deps.install').map((params) => params.install_id)
+    renderShell('/settings/skills', rpc)
+    fireEvent.click(await screen.findByRole('button', { name: /charts/ }))
+    const option = (n: number) => screen.getAllByRole('button', { name: /^Install via/ })[n]!
+    await screen.findAllByRole('button', { name: /^Install via/ })
+    // What is missing is listed above, a line each, in a low window that scrolls.
+    const spy = vi
+      .spyOn(HTMLElement.prototype, 'getBoundingClientRect')
+      .mockImplementation(function (this: HTMLElement) {
+        const at = screen.queryAllByRole('button', { name: /^Install/ }).indexOf(this)
+        const above = document.querySelectorAll('code.set-key').length
+        return new DOMRect(0, (above + Math.max(at, 0)) * 36, 90, 28)
+      })
+    const hand = pressClock()
+    hand.pause()
+    const place = option(0).getBoundingClientRect().y
+    fireEvent.click(option(0))
+    await waitFor(() => expect(installed()).toEqual(['alpha']))
+    hand.pass(takes)
+    ready()
+    await waitFor(() => expect(option(1).getBoundingClientRect().y).toBe(place))
+    hand.pass(gap - takes)
+    fireEvent.click(option(1))
+    await new Promise(requestAnimationFrame)
+    expect(installed()).toEqual(['alpha'])
+    hand.pause()
+    fireEvent.click(option(1))
+    await waitFor(() => expect(installed()).toEqual(['alpha', 'beta']))
+    spy.mockRestore()
+  })
+
   it('installs a community skill', async () => {
     const user = userEvent.setup()
     const rpc = skillsRpc()

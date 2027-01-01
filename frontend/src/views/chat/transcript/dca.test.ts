@@ -1366,6 +1366,90 @@ describe('control → RPC → payload swap', () => {
       expect(runs(call)).toBe(1)
     })
 
+    it.each([
+      ['with the mouse', fireEvent.pointerDown, fireEvent.pointerUp, {}],
+      ['with Space', fireEvent.keyDown, fireEvent.keyUp, { key: ' ' }],
+    ])('%s that begins right after a refusal and is held buys nothing', async (_, down, up, of) => {
+      const answer = deferred<unknown>()
+      const call = vi.fn(() => answer.promise)
+      const hand = pressClock()
+      const { host } = mountWith(active(), call)
+      await flush()
+      const user = userEvent.setup()
+      hand.pause()
+      const buy = button(host, 'run')
+      while (document.activeElement !== buy) await user.tab()
+      const press = (held: number) => {
+        down(buy, of)
+        hand.pass(held)
+        up(buy, of)
+        fireEvent.click(buy, { detail: 'key' in of ? 0 : 1 })
+      }
+      hand.pause()
+      press(50)
+      expect(runs(call)).toBe(1)
+      hand.pass(900)
+      answer.resolve(Promise.reject(new Error('no')))
+      await flush()
+      buy.focus()
+      hand.pass(20)
+      press(600)
+      expect(runs(call)).toBe(1)
+      hand.pause()
+      await new Promise((done) => setTimeout(done))
+      buy.click()
+      expect(runs(call)).toBe(2)
+    })
+
+    it('does not hold up the buttons that buy nothing', async () => {
+      const call = vi.fn(() => Promise.reject(new Error('no')))
+      const hand = pressClock()
+      const { host } = mountWith(active(), call)
+      await flush()
+      hand.pause()
+      button(host, 'run').click()
+      await flush()
+      hand.pass(100)
+      button(host, 'pause').click()
+      expect(call).toHaveBeenLastCalledWith('trading.dca.pause', expect.anything())
+    })
+
+    it('is not held up by what another row of the card did', async () => {
+      const call = vi.fn(() => Promise.reject(new Error('no')))
+      const hand = pressClock()
+      const { host } = mountWith(fixture('mandates'), call)
+      await flush()
+      const buy = button(host, 'run')
+      const others = [...host.querySelectorAll<HTMLButtonElement>('[data-dca-action="stop"]')]
+      const other = others.find((b) => b.closest('.dca-actions') !== buy.closest('.dca-actions'))!
+      hand.pause()
+      other.click()
+      other.click()
+      await flush()
+      expect(call).toHaveBeenLastCalledWith('trading.dca.stop', expect.anything())
+      hand.pass(100)
+      buy.click()
+      expect(call).toHaveBeenLastCalledWith('trading.dca.run', expect.anything())
+    })
+
+    it.each([60, 120, 200, 300, 420])('on Pause, %i ms later, does not resume', async (gap) => {
+      const call = vi.fn((method: string) =>
+        Promise.resolve(mandatePayloadFor(method.endsWith('pause') ? 'paused' : 'active')),
+      )
+      const hand = pressClock()
+      const { host } = mountWith(active(), call)
+      await flush()
+      hand.pass(600)
+      button(host, 'pause').click()
+      await flush()
+      hand.pass(gap)
+      button(host, 'resume').click()
+      expect(call.mock.calls.map(([method]) => method)).toEqual(['trading.dca.pause'])
+      hand.pause()
+      button(host, 'resume').click()
+      expect(call).toHaveBeenLastCalledWith('trading.dca.resume', expect.anything())
+    })
+
     it('leaves nothing that looks when the card is gone', async () => {
       const frames = vi.spyOn(globalThis, 'requestAnimationFrame').mockReturnValue(1)
       const added = vi.spyOn(window, 'addEventListener')
