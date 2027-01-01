@@ -14,6 +14,7 @@ import { webRouteChildren } from '@/web/app/routes'
 import { SegmentedControl } from '@/web/components/ui/segmented-control'
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/web/components/ui/tabs'
 import { Shell } from '@/web/shell/Shell'
+import { Marks } from './Mark'
 import { MotionProvider } from './MotionProvider'
 import { MotionContext } from './motion-state'
 
@@ -211,6 +212,43 @@ describe('a mark', () => {
     expect(now.style.transform).toContain('scale(0.25, 1)')
     // As a share of the box it is drawn as, which undoes the scale: 9999 of 50 by 20.
     expect(now.style.borderTopLeftRadius).toBe('19998% 49995%')
+  })
+})
+
+describe('what a mark is drawn behind', () => {
+  const css = readFileSync('src/web/styles/base.css', 'utf8')
+  const rule = (selector: string) => {
+    const at = css.indexOf(`\n  ${selector} {`)
+    expect(at, selector).toBeGreaterThan(0)
+    return css.slice(at, css.indexOf('}', at))
+  }
+
+  it('is all of its menu, and only that', () => {
+    expect(rule('[data-marks]')).toContain('isolation: isolate;')
+    expect(rule('.menu-mark')).toContain('z-index: -1;')
+    expect(rule('.menu-mark')).toContain('position: absolute;')
+  })
+
+  it('has its place in the item: one in a tab list is positioned', async () => {
+    await start(<Tabbed />)
+    for (const tab of screen.getAllByRole('tab')) expect(tab).toHaveClass('relative')
+  })
+
+  it('is no item that is pressed: in a menu with a mark nothing shrinks', async () => {
+    const shrinks = /\n  (\.press:active\S*(?: [^{]+)?) \{\s*scale: 0/.exec(css)![1]!
+    const pressed = (el: Element) => el.matches(shrinks.replace(':active', ''))
+    await start(
+      <>
+        <button className="press">Alone</button>
+        <Marks>
+          <div>
+            <button className="press">Chip</button>
+          </div>
+        </Marks>
+      </>,
+    )
+    expect(pressed(screen.getByText('Alone'))).toBe(true)
+    expect(pressed(screen.getByText('Chip'))).toBe(false)
   })
 })
 
