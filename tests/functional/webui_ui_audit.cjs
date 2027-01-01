@@ -36,6 +36,8 @@ const VIEWPORTS = ALL_VIEWPORTS.filter(
 const [PHONE, , DESKTOP] = ALL_VIEWPORTS;
 const THEMES = ["light", "dark"];
 const SESSION = "/chat/main/webchat/ui-audit";
+// The session that the seeded approval belongs to.
+const ASKING_SESSION = "/chat/main/webchat/ui-audit-a";
 
 // Every row of design.md Appendix A, mapped to the routes that carry it.
 const ROUTES = [
@@ -493,6 +495,9 @@ async function layoutDefects(page) {
       if (box.height === 0) continue;
       const range = document.createRange();
       range.selectNodeContents(item);
+      // The mark of the chosen item fills its box, wherever the text is.
+      const mark = item.querySelector(":scope > .menu-mark");
+      if (mark) range.setStartAfter(mark);
       const lines = [...range.getClientRects()].filter(
         (r) => r.width > 1 && r.height > 1,
       );
@@ -1109,28 +1114,22 @@ async function auditKeyboard(browser) {
           };
           const clear = (c) => !c || /transparent/.test(c) || rgba(c)[3] === 0;
           // The highlighted row needs a visible fill (its own background, or
-          // the list's gliding pill placed over it) plus the leading 3:1
+          // the list's one mark inside it) plus the leading 3:1
           // accent bar (shell.css `.palette-item::before`), or an outline.
           let fill = clear(st.backgroundColor) ? null : st.backgroundColor;
           let fillFrom = fill ? "row" : "none";
-          const track = o.closest(".glide-track");
-          if (!fill && track?.dataset.glide) {
-            const tr = track.getBoundingClientRect();
-            const r = o.getBoundingClientRect();
-            const scale = tr.height / track.offsetHeight || 1;
-            const gy =
-              parseFloat(track.style.getPropertyValue("--glide-y")) * scale;
-            const gh =
-              parseFloat(track.style.getPropertyValue("--glide-h")) * scale;
-            const pill = getComputedStyle(track, "::before");
+          const mark = o.querySelector(":scope > .menu-mark");
+          if (!fill && mark) {
+            const [m, r] = [mark, o].map((el) => el.getBoundingClientRect());
+            const style = getComputedStyle(mark);
             if (
-              Math.abs(tr.top + gy - r.top) <= 2 &&
-              Math.abs(gh - r.height) <= 2 &&
-              parseFloat(pill.opacity) >= 0.99 &&
-              !clear(pill.backgroundColor)
+              Math.abs(m.top - r.top) <= 2 &&
+              Math.abs(m.height - r.height) <= 2 &&
+              parseFloat(style.opacity) >= 0.99 &&
+              !clear(style.backgroundColor)
             ) {
-              fill = pill.backgroundColor;
-              fillFrom = "glide";
+              fill = style.backgroundColor;
+              fillFrom = "mark";
             }
           }
           const surface = getComputedStyle(
@@ -1444,9 +1443,44 @@ const CRAMPED = [
       );
       await open.click();
       await page.waitForTimeout(500);
-      const buttons = ".approval-tray .tray-body button";
+      const buttons = ".approval-tray .req-list button";
       if ((await page.locator(buttons).count()) < 3) wrong.push("no decisions");
       return wrong.concat(await hidden(page, buttons));
+    },
+  },
+  {
+    // A request, a long message and little room: the request gives way, then the
+    // field; Send stays, and what one sees first of the request is its head.
+    id: "request-in-a-low-window",
+    size: { width: 390, height: 400 },
+    path: ASKING_SESSION,
+    async check(page) {
+      const dock = page.locator(".req-dock");
+      await dock.locator(".req-acts button").first().waitFor();
+      await page.locator("[data-composer-input]").fill("a long message ".repeat(30));
+      await page.waitForTimeout(400);
+      const wrong = await hidden(page, ".chat-toolbar button");
+      return wrong.concat(
+        await dock.evaluate((el) => {
+          const d = el.getBoundingClientRect();
+          const head = el.querySelector(".req-title").getBoundingClientRect();
+          const answers = [...el.querySelectorAll(".req-acts button")];
+          const seen = answers
+            .map((b) => ({ name: b.textContent, r: b.getBoundingClientRect() }))
+            .sort((a, b) =>
+              Math.abs(a.r.top - b.r.top) > 8
+                ? a.r.top - b.r.top
+                : a.r.left - b.r.left,
+            );
+          return [
+            (head.top < d.top || head.bottom > d.bottom) && "the head is cut",
+            !el.dataset.scrollFade && "nothing says that there is more",
+            seen.map((b) => b.name).join() !==
+              answers.map((b) => b.textContent).join() &&
+              "Tab does not follow what one sees",
+          ].filter(Boolean);
+        }),
+      );
     },
   },
   {

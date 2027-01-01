@@ -82,8 +82,6 @@ interface SetupProposalsState {
   supported: boolean
   loaded: boolean
   items: Record<string, SetupProposal>
-  /** Pages that need the page's single unlock bar even without a pending request (Settings → Agents). */
-  unlockWanted: number
   setSupported(supported: boolean): void
   upsert(proposal: SetupProposal): void
   replace(proposals: SetupProposal[]): void
@@ -94,19 +92,12 @@ export const useSetupProposals = create<SetupProposalsState>((set) => ({
   supported: false,
   loaded: false,
   items: {},
-  unlockWanted: 0,
   setSupported: (supported) => set({ supported }),
   upsert: (proposal) => set((s) => ({ items: { ...s.items, [proposal.id]: proposal } })),
   replace: (proposals) =>
     set({ loaded: true, items: Object.fromEntries(proposals.map((p) => [p.id, p])) }),
   reset: () => set({ supported: false, loaded: false, items: {} }),
 }))
-
-/** Whether the page needs its unlock bar: a request waits, or a page asked for it. */
-export const selectWantsUnlock = (s: {
-  items: Record<string, SetupProposal>
-  unlockWanted: number
-}): boolean => s.unlockWanted > 0 || Object.values(s.items).some((p) => p.status === 'pending')
 
 /** Proposals waiting for a decision, oldest first (what the badge and the inbox count). */
 export function pendingProposals(

@@ -76,6 +76,7 @@ import {
 import { Input, Select, Textarea } from '@/web/components/ui/input'
 import { SectionHeader } from '@/web/components/ui/section-header'
 import { EmptyState, ErrorState, LoadingRegion, Skeleton } from '@/web/components/ui/states'
+import { Row, Rows } from '@/web/motion/Rows'
 import { Switch } from '@/web/components/ui/switch'
 import { useDisplayedConnection } from '@/web/shell/use-displayed-connection'
 import { useConfigEditor, useConfigSnapshot, type ConfigEditor } from '../config-editor'
@@ -336,7 +337,7 @@ export function McpSection() {
         <Notice
           role={outcome.ok ? 'status' : 'alert'}
           tone={outcome.ok ? 'ok' : 'danger'}
-          className="anim-enter"
+          className="anim-fade-in"
           icon={outcome.ok ? <CheckCircle2 data-status-icon /> : <XCircle data-status-icon />}
           actions={
             <Button size="sm" variant="ghost" onClick={() => setOutcomeDismissed(true)}>
@@ -415,37 +416,39 @@ export function McpSection() {
                 {t('webSetCapabilities.mcpAdd')}
               </Button>
             }
-            className="set-card border-dashed py-10 shadow-none"
+            className="set-card py-10"
           />
         ) : (
-          <ul role="list" className="set-list anim-stagger">
-            {servers.map((server) => (
-              <li key={server.name}>
-                <ServerRow
-                  server={server}
-                  status={statusByName[server.name]}
-                  runtimeOn={savedEnabled}
-                  statusAvailable={statusAvailable}
-                  unsaved={
-                    !same(
-                      server,
-                      saved.find((s) => s.name === server.name),
-                    )
-                  }
-                  online={online}
-                  offline={offline}
-                  reasonId={reasonId}
-                  busy={busy}
-                  error={rowErrors[server.name]}
-                  onConnect={() => void connect(server.name)}
-                  onAuthorize={() => void authorize(server.name)}
-                  onDisconnect={() => void disconnect(server.name)}
-                  onSignOut={() => void signOut(server.name)}
-                  onEdit={() => openEdit(server)}
-                  onRemove={() => setRemoving(server.name)}
-                />
-              </li>
-            ))}
+          <ul role="list" className="set-list">
+            <Rows>
+              {servers.map((server) => (
+                <Row key={server.name}>
+                  <ServerRow
+                    server={server}
+                    status={statusByName[server.name]}
+                    runtimeOn={savedEnabled}
+                    statusAvailable={statusAvailable}
+                    unsaved={
+                      !same(
+                        server,
+                        saved.find((s) => s.name === server.name),
+                      )
+                    }
+                    online={online}
+                    offline={offline}
+                    reasonId={reasonId}
+                    busy={busy}
+                    error={rowErrors[server.name]}
+                    onConnect={() => void connect(server.name)}
+                    onAuthorize={() => void authorize(server.name)}
+                    onDisconnect={() => void disconnect(server.name)}
+                    onSignOut={() => void signOut(server.name)}
+                    onEdit={() => openEdit(server)}
+                    onRemove={() => setRemoving(server.name)}
+                  />
+                </Row>
+              ))}
+            </Rows>
           </ul>
         )}
         {!same(enabled, savedEnabled) || !same(servers, saved) ? (
@@ -547,11 +550,11 @@ function ServerRow({
   const rowBusy = busy?.endsWith(`:${server.name}`) ?? false
 
   return (
-    <div className="flex flex-col gap-2 px-4 py-3.5 transition-colors duration-[var(--duration-fast)] hover:bg-surface-2/50">
+    <div className="flex flex-col gap-2 px-box py-3.5 transition-colors duration-[var(--duration-fast)] hover:bg-well">
       <div className="flex flex-wrap items-start gap-3">
         <span
           className={cn(
-            'relative grid size-9 shrink-0 place-items-center rounded-control bg-surface-2 text-text-muted shadow-highlight',
+            'relative grid size-9 shrink-0 place-items-center rounded-xl bg-soft text-text-muted',
             state.tone === 'connected' && 'text-ok',
           )}
           aria-hidden
@@ -752,10 +755,10 @@ function AddServer({ draft, servers, onChange, ...props }: ServerFormProps) {
     <label
       key={id}
       className={cn(
-        'press flex min-h-11 cursor-pointer items-center gap-3 rounded-control border px-3 py-2 has-focus-visible:ring-2 has-focus-visible:ring-ring',
+        'press flex min-h-11 cursor-pointer items-center gap-3 border px-3.5 py-2 has-focus-visible:ring-2 has-focus-visible:ring-ring',
         id === choice
-          ? 'border-accent/60 bg-accent-tint'
-          : 'border-border bg-surface-1 hover:bg-surface-2',
+          ? 'rounded-well border-accent/60 bg-accent-tint'
+          : 'well border-transparent hover:bg-soft',
       )}
     >
       <input
@@ -944,7 +947,7 @@ function ServerForm({ draft, servers, onChange, onClose, onSave }: ServerFormPro
             />
           </Field>
           {draft.transport === 'streamable_http' ? (
-            <div className="flex items-start justify-between gap-4 rounded-control border border-border bg-surface-2/60 px-3 py-2.5">
+            <div className="well flex items-start justify-between gap-4 px-3 py-2.5">
               <div className="min-w-0">
                 <label htmlFor={`${id}-oauth`} className="font-medium">
                   {t('webSetCapabilities.mcpFieldOAuth')}

@@ -111,10 +111,7 @@ export function StatusMenu({ row = false }: { row?: boolean }) {
         collisionPadding={8}
         className="chat-menu w-72"
       >
-        <div
-          className="mb-1 flex gap-2.5 rounded-md border border-border bg-surface-2 px-2.5 py-2 shadow-highlight"
-          data-testid="truth-summary"
-        >
+        <div className="well mb-1 flex gap-2.5 px-2.5 py-2" data-testid="truth-summary">
           <span aria-hidden className={cn('mt-1.5 flex', TONE_CLASS[tone])}>
             <span className="status-dot size-2" />
           </span>

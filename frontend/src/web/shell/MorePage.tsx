@@ -5,7 +5,6 @@ import { Link, useLocation } from 'react-router'
 import { useRpc } from '@/app/providers'
 import { t } from '@/i18n'
 import '@/i18n/en/webShell'
-import { AgentSwitcher } from './AgentSwitcher'
 import { atPath, PAGES } from './pages'
 import { usePhonePage } from './phone-page'
 import { fetchSessions, SESSIONS_QUERY_KEY, SESSIONS_REFRESH_MS } from './session-data'
@@ -81,7 +80,6 @@ function MoreLink({
       <Link
         to={to}
         replace
-        viewTransition
         onClick={(event) => onChoose(event, to)}
         aria-current={atPath(pathname, to) ? 'page' : undefined}
         aria-description={description}
@@ -95,15 +93,17 @@ function MoreLink({
   )
 }
 
-/** The phone's More: the agent, search, every page the bar does not hold, Settings and status. */
+/** The phone's More: search, every page the bar does not hold, Settings and status. */
 export function MorePage() {
   const { close } = usePhonePage()
   const setPaletteOpen = useShell((s) => s.setPaletteOpen)
   return (
     <div onKeyDown={onListKeyDown} className="flex min-h-0 flex-1 flex-col">
-      <h2 className="px-4 pt-3 pb-2 text-section leading-7">{t('webShell.railMore')}</h2>
+      <h2 className="more-title px-5 pt-3 pb-2 text-section leading-7">
+        <span aria-hidden className="shell-brand-mark" />
+        {t('webShell.railMore')}
+      </h2>
       <div className="more-list scroll-contained">
-        <AgentSwitcher row />
         <button
           type="button"
           className="more-row press"

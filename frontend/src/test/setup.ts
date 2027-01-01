@@ -82,3 +82,9 @@ afterEach(() => {
   cleanup()
   vi.clearAllMocks()
 })
+
+// A browser stamps its events on the clock of performance.now(); jsdom has one of its own.
+Object.defineProperty(Event.prototype, 'timeStamp', {
+  configurable: true,
+  get: () => performance.now(),
+})

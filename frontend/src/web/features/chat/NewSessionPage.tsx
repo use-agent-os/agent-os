@@ -31,6 +31,7 @@ import { outgoingAttachment, readPromptFromUrl } from '@/views/chat/logic'
 import { ErrorState } from '@/web/components/ui/states'
 import { createSessionOptimistic, discardEmptySession, useAgents } from '@/web/shell/session-data'
 import { sessionKeyToPath } from '@/web/shell/session-url'
+import { CREATED } from '@/web/shell/use-destination'
 import { useShell } from '@/web/shell/shell-store'
 import { useDisplayedConnection } from '@/web/shell/use-displayed-connection'
 import { useMediaQuery } from '@/web/shell/use-media-query'
@@ -85,7 +86,7 @@ export function NewSessionPage() {
   const navigate = useNavigate()
   const [params, setParams] = useSearchParams()
   const agents = useAgents()
-  const activeAgent = useShell((s) => s.activeAgent)
+  const filteredAgent = useShell((s) => s.filters.agent)
   const connection = useDisplayedConnection()
   const sendShortcut = usePreferences((s) => s.sendShortcut)
   const touch = useMediaQuery('(pointer: coarse)')
@@ -169,7 +170,7 @@ export function NewSessionPage() {
   const loading = agents.isPending
   const isAgent = (id: string | null | undefined): id is string =>
     Boolean(id) && Boolean(agents.data?.some((a) => a.id === id))
-  const chosenAgent = [agent, activeAgent].find(isAgent) ?? agents.data?.[0]?.id ?? null
+  const chosenAgent = [agent, filteredAgent].find(isAgent) ?? agents.data?.[0]?.id ?? null
   const listError = agents.error
   const uploading = attachments.attachments.some(
     (a) => a.kind === 'uploading' || a.kind === 'inline_pending',
@@ -275,7 +276,7 @@ export function NewSessionPage() {
       })
       emptyKey.current = null
       setCreated(null)
-      navigate(sessionKeyToPath(key))
+      navigate(sessionKeyToPath(key), { state: CREATED })
     } catch (e) {
       // Only an answer from the gateway says the message was refused: a send
       // lost with the connection may have arrived, so its session is kept.
@@ -460,7 +461,7 @@ export function NewSessionPage() {
             <button
               key={label}
               type="button"
-              className="stage-suggestion target"
+              className="press btn-soft stage-suggestion target"
               // The prompt ends where the user carries on typing.
               onClick={() => fill(`${t(prompt)} `)}
             >

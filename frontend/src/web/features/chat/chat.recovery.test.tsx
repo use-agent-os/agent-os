@@ -151,7 +151,9 @@ describe('stop', () => {
     const stopNow = await screen.findByRole('button', { name: 'Stop now' })
     expect(stopNow).toBeEnabled()
     expect(screen.getByRole('button', { name: 'Queue' })).toBeInTheDocument()
-    expect(within(log()).getByText('Stopping…')).toBeInTheDocument()
+    const line = within(log()).getByText('Stopping…').closest('p')!
+    expect(line).toHaveAttribute('role', 'status')
+    expect(line.querySelector('.chat-dots')).not.toBeNull()
     expect(rpc.callsTo('chat.abort')).toHaveLength(1)
     await user.click(stopNow)
     const stopping = await screen.findByRole('button', { name: 'Stopping…' })
@@ -187,15 +189,16 @@ describe('stop', () => {
 })
 
 describe('restored parity', () => {
-  it('shows Working… between the send and the first output', async () => {
+  it('shows Working on it between the send and the first output', async () => {
     const user = userEvent.setup()
     const rpc = chatRpc()
     const { composer } = await openChat(rpc)
     await user.type(composer, 'hello{Enter}')
-    expect(await within(log()).findByText('Working…')).toBeInTheDocument()
+    expect(await within(log()).findByText('Working on it')).toBeInTheDocument()
+    expect(document.querySelector('p[role="status"] > .chat-dots')).not.toBeNull()
     emit(rpc, 'text_delta', { text: 'Hi there' })
     await within(log()).findByText('Hi there')
-    expect(within(log()).queryByText('Working…')).not.toBeInTheDocument()
+    expect(within(log()).queryByText('Working on it')).not.toBeInTheDocument()
   })
 
   it('offers the suggested next prompt after a turn and takes it with Tab', async () => {

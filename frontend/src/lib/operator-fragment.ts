@@ -64,7 +64,7 @@ export async function redeemUnlockNonce(
 }
 
 /**
- * Connect carrying what this tab holds. A link's nonce is taken from the
+ * Connect carrying what this browser holds. A link's nonce is taken from the
  * address first and redeemed after the first hello, never in the handshake.
  */
 export function connectUnlocked(
@@ -82,7 +82,5 @@ export function connectUnlocked(
       void redeemUnlockNonce(rpc, nonce, hello)
     })
   }
-  const proof = operatorAuthFor(url)
-  if (proof) rpc.connect(url, token || undefined, proof)
-  else rpc.connect(url, token || undefined)
+  rpc.connect(url, token || undefined, operatorAuthFor)
 }

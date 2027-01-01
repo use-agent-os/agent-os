@@ -7,7 +7,7 @@
  * proves themselves in one of two ways:
  *
  * - the gateway's operator secret (`<state>/wallets/operator.secret`), pasted
- *   into "Unlock approvals"; or
+ *   into "Unlock this browser"; or
  * - a link from `agentos console --unlock`, which carries a **single-use nonce**
  *   (`#unlock=<nonce>`, never the secret). The console redeems it over its own
  *   WebSocket (`operator-fragment.ts`) and the gateway answers with a
@@ -27,8 +27,8 @@
  * browser again. Never an HTTP request, a log line or a query string. The
  * gateway keeps only a digest of the proof, for 30 days after its last use
  * (`[setup] console_remember_days`); it is revoked from the console ("Forget")
- * and by `agentos console --lock-all`, and a refused one is dropped and the
- * console asks again. The trade-off is plain: **any process running as the same
+ * and by `agentos console --lock-all`. After a refusal the console asks again,
+ * and what is stored stays until a new one replaces it. The trade-off is plain: **any process running as the same
  * OS user can read this browser's storage**, so while the proof is valid it is
  * the operator's standing on this gateway. The desktop app proves itself
  * differently (its own in-memory spawn secret) and does not use this module.
@@ -81,14 +81,24 @@ export function proofAllowedFor(wsUrl: string, page: { protocol: string; host: s
   return u.protocol === 'ws:' && LOOPBACK.test(u.hostname)
 }
 
-/** The extra handshake credentials for `wsUrl`: what this tab holds, if the URL may have it. */
+// While the gateway has not answered to a secret that was just pasted, that is presented
+// alone: else a remembered proof could be what was accepted.
+let secretAlone = false
+export const presentSecretAlone = (alone: boolean): void => void (secretAlone = alone)
+
+/**
+ * The extra handshake credentials for `wsUrl`. The rule: a handshake presents what this
+ * browser holds NOW, and only to the console's own gateway. So `connect()` is given this
+ * function, not what it returns, and asks it at each handshake, the ones it makes by
+ * itself after a restart of the gateway too.
+ */
 export function operatorAuthFor(
   wsUrl: string,
   page: { protocol: string; host: string } = location,
 ): Record<string, string> | null {
   if (!proofAllowedFor(wsUrl, page)) return null
   const operatorSecret = readOperatorSecret()
-  const operatorProof = readOperatorProof()
+  const operatorProof = operatorSecret && secretAlone ? null : readOperatorProof()
   if (!operatorSecret && !operatorProof) return null
   return {
     ...(operatorSecret ? { operatorSecret } : {}),
@@ -97,13 +107,10 @@ export function operatorAuthFor(
 }
 
 /**
- * Reconnect this console's socket with the credentials it holds now (after
- * "Unlock approvals" stored a secret, or "Lock again" dropped it): the gateway
+ * Reconnect this console's socket at once with the credentials it holds now (after
+ * "Unlock this browser" stored a secret, or this browser was forgotten): the gateway
  * binds a connection once, at its handshake.
  */
-export function reauthenticate(
-  rpc: Pick<WsRpcClient, 'connect' | 'currentUrl'>,
-  auth: Record<string, string> | null,
-): void {
-  rpc.connect(rpc.currentUrl, readStoredToken() || undefined, auth)
+export function reauthenticate(rpc: Pick<WsRpcClient, 'connect' | 'currentUrl'>): void {
+  rpc.connect(rpc.currentUrl, readStoredToken() || undefined, operatorAuthFor)
 }

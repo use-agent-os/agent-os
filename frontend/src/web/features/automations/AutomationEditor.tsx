@@ -381,7 +381,7 @@ export function AutomationEditor({
           <div className="flex items-start gap-3 border-b border-border px-5 py-4">
             <span
               aria-hidden
-              className="grid size-9 shrink-0 place-items-center rounded-control border border-accent/20 bg-accent-tint text-accent shadow-highlight [&_svg]:size-4"
+              className="grid size-9 shrink-0 place-items-center rounded-xl bg-accent-tint text-accent [&_svg]:size-4"
             >
               {isEdit ? <Pencil /> : <CalendarPlus />}
             </span>
@@ -460,7 +460,6 @@ export function AutomationEditor({
                         size="sm"
                         variant="outline"
                         aria-pressed={form.cron.trim() === p.cron}
-                        className="rounded-full aria-pressed:border-accent/40 aria-pressed:bg-accent-tint aria-pressed:text-accent"
                         onClick={() => set('cron', p.cron)}
                       >
                         {p.label}
@@ -669,7 +668,7 @@ export function AutomationEditor({
               ) : null}
 
               {isScriptJob || (canRunScript && form.script.trim()) ? (
-                <p className="anim-fade-in flex items-start gap-2 rounded-card border border-danger/30 bg-danger/10 px-3 py-2.5 text-small">
+                <p className="anim-fade-in flex items-start gap-2 rounded-well border border-transparent bg-danger/10 px-3 py-2.5 text-small">
                   <ShieldAlert
                     className="mt-px size-4 shrink-0 text-danger"
                     aria-hidden
@@ -708,7 +707,7 @@ export function AutomationEditor({
                   {form.permissionMode === 'bypass' ? (
                     <p
                       role="alert"
-                      className="anim-fade-in flex items-start gap-2 rounded-card border border-danger/30 bg-danger/10 px-3 py-2.5 text-small"
+                      className="anim-fade-in flex items-start gap-2 rounded-well border border-transparent bg-danger/10 px-3 py-2.5 text-small"
                     >
                       <ShieldAlert
                         className="mt-px size-4 shrink-0 text-danger"
@@ -722,8 +721,8 @@ export function AutomationEditor({
               ) : null}
             </FormSection>
 
-            <details className="am-details group rounded-card border border-border bg-surface-1 shadow-card">
-              <summary className="press target flex cursor-pointer items-center gap-2 rounded-card px-4 py-3 font-medium hover:bg-surface-2">
+            <details className="am-details group box">
+              <summary className="press target flex cursor-pointer items-center gap-2 rounded-well px-4 py-3 font-medium hover:bg-well">
                 <Send className="size-4 shrink-0 text-text-muted" aria-hidden />
                 <span className="flex-1">{t('webPagesWork.deliverySection')}</span>
                 <ChevronRight className="am-chevron size-4 text-text-muted" aria-hidden />
@@ -890,7 +889,7 @@ export function AutomationEditor({
               </div>
             </details>
 
-            <label className="flex items-center justify-between gap-3 rounded-card border border-border bg-surface-1 px-4 py-3 font-medium shadow-card">
+            <label className="box flex items-center justify-between gap-3 px-4 py-3 font-medium">
               {t('webPagesWork.fieldEnabled')}
               <Switch checked={form.enabled} onCheckedChange={(on) => set('enabled', on)} />
             </label>
@@ -900,7 +899,7 @@ export function AutomationEditor({
             {error ? (
               <p
                 role="alert"
-                className="anim-fade-in flex items-start gap-2 rounded-control border border-danger/30 bg-danger/10 px-3 py-2"
+                className="anim-fade-in flex items-start gap-2 rounded-well border border-transparent bg-danger/10 px-3 py-2"
               >
                 <AlertTriangle
                   className="mt-0.5 size-4 shrink-0 text-danger"

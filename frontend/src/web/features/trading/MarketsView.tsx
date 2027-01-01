@@ -93,7 +93,7 @@ function PoolTable({
   return (
     <Card asChild padding="none" className="trd-table-wrap">
       <section aria-label={title}>
-        <CardHeader title={title} className="px-4 pt-4" />
+        <CardHeader title={title} className="px-box pt-5" />
         <table className="trd-table" aria-label={title}>
           <thead>
             <tr>
@@ -246,7 +246,7 @@ export function MarketsView({ chains }: { chains: readonly number[] }) {
             <span className="sr-only">{t('webTrading.marketsNetwork')}</span>
             <select
               id={chainPicker}
-              className="trd-select"
+              className="field trd-select"
               value={chainId}
               onChange={(e) => setChainId(Number(e.target.value))}
             >

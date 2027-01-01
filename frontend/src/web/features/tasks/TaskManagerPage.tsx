@@ -35,6 +35,7 @@ import {
   StaleBadge,
 } from '@/web/components/ui/states'
 import { PAGE_CLASS, STAT_CARD, STAT_FIGURE, STAT_LABEL } from '@/web/features/home/overview-ui'
+import { Row, Rows } from '@/web/motion/Rows'
 import { onSessionsChanged, useDocumentVisible } from '@/web/shell/session-data'
 import { sessionKeyToPath } from '@/web/shell/session-url'
 import { useDisplayedConnection } from '@/web/shell/use-displayed-connection'
@@ -154,107 +155,104 @@ function TaskItem({
   const neverStarted = !live && row.startedAt == null
   const titleId = useId()
   return (
-    <li
-      aria-labelledby={titleId}
-      data-task-id={row.taskId}
-      data-status={row.status}
-      className="flex flex-col gap-2 px-4 py-3 sm:flex-row sm:items-center sm:gap-4 sm:px-5"
-    >
-      <div className="flex min-w-0 flex-1 items-start gap-3">
-        <StatusGlyph state={state} label={status} title={status} className="mt-1.5 shrink-0" />
-        <div className="min-w-0 flex-1">
-          <div className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1">
-            <span id={titleId} className="truncate font-medium">
-              {title}
-            </span>
-            <Badge tone={row.kind === 'acp' || row.kind === 'subagent' ? 'info' : 'neutral'}>
-              {kind}
-            </Badge>
-            <span className="text-small text-text-muted">{status}</span>
-          </div>
-          {step ? (
-            <p className="mt-0.5 flex min-w-0 flex-wrap items-center gap-x-1.5 text-small text-text-muted">
-              {step.tool ? (
-                <span>
-                  {t('webTasks.stepUsing')}{' '}
-                  <code className="font-mono text-[0.8125rem] text-text">{step.tool}</code>
-                </span>
-              ) : (
-                <span>{step.text}</span>
-              )}
-              {step.since ? (
-                <span className="tabular-nums">
-                  {t('webTasks.stepToolFor', { duration: formatDuration(now - step.since) })}
-                </span>
+    <Row aria-labelledby={titleId} data-task-id={row.taskId} data-status={row.status}>
+      <div className="flex flex-col gap-2 px-box py-3 sm:flex-row sm:items-center sm:gap-4">
+        <div className="flex min-w-0 flex-1 items-start gap-3">
+          <StatusGlyph state={state} label={status} title={status} className="mt-1.5 shrink-0" />
+          <div className="min-w-0 flex-1">
+            <div className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1">
+              <span id={titleId} className="truncate font-medium">
+                {title}
+              </span>
+              <Badge tone={row.kind === 'acp' || row.kind === 'subagent' ? 'info' : 'neutral'}>
+                {kind}
+              </Badge>
+              <span className="text-small text-text-muted">{status}</span>
+            </div>
+            {step ? (
+              <p className="mt-0.5 flex min-w-0 flex-wrap items-center gap-x-1.5 text-small text-text-muted">
+                {step.tool ? (
+                  <span>
+                    {t('webTasks.stepUsing')}{' '}
+                    <code className="font-mono text-[0.8125rem] text-text">{step.tool}</code>
+                  </span>
+                ) : (
+                  <span>{step.text}</span>
+                )}
+                {step.since ? (
+                  <span className="tabular-nums">
+                    {t('webTasks.stepToolFor', { duration: formatDuration(now - step.since) })}
+                  </span>
+                ) : null}
+              </p>
+            ) : null}
+            <p className="mt-0.5 flex min-w-0 flex-wrap items-center gap-x-3 gap-y-0.5 text-small text-text-muted">
+              <span>{t('webTasks.agent', { agent: row.agentId })}</span>
+              <span className="tabular-nums">
+                {row.startedAt
+                  ? t('webTasks.startedAt', { time: clockTime(row.startedAt) })
+                  : t('webTasks.queuedAt', { time: clockTime(row.queuedAt) })}
+              </span>
+              <span className="tabular-nums" title={t('webTasks.usageHint')}>
+                {t('webTasks.usage', {
+                  tokens: formatNum(usage.totalTokens),
+                  cost: formatCost(usage.costUsd, { decimals: 2 }),
+                })}
+              </span>
+              {row.parentSessionKey ? (
+                <Link
+                  to={sessionKeyToPath(row.parentSessionKey)}
+                  title={t('webTasks.openParent')}
+                  className="target inline-flex min-w-0 items-center gap-1 text-accent underline-offset-2 hover:underline"
+                >
+                  <CornerLeftUp className="size-3.5 shrink-0" aria-hidden />
+                  <span className="truncate">
+                    {t('webTasks.from', { parent: sessionShortName(row.parentSessionKey) })}
+                  </span>
+                </Link>
               ) : null}
             </p>
+          </div>
+        </div>
+        <div className="flex shrink-0 items-center gap-2 pl-7 sm:pl-0">
+          <span
+            className={cn('min-w-[4.5rem] text-right text-small tabular-nums', live && 'text-text')}
+          >
+            {live ? (
+              <>
+                <span className="sr-only">{t('webTasks.elapsed')} </span>
+                {elapsed}
+              </>
+            ) : neverStarted ? (
+              t('webTasks.neverStarted')
+            ) : (
+              t('webTasks.ranFor', { duration: elapsed })
+            )}
+          </span>
+          <Button asChild size="sm" variant="ghost">
+            <Link
+              to={sessionKeyToPath(row.sessionKey)}
+              aria-label={t('webTasks.openTitle', { title })}
+            >
+              <ArrowUpRight aria-hidden />
+              {t('webTasks.open')}
+            </Link>
+          </Button>
+          {canStop ? (
+            <Button
+              size="sm"
+              variant="outline"
+              disabled={stopping}
+              aria-label={t('webTasks.stopTitle', { title, kind, status })}
+              onClick={() => onStop(row)}
+            >
+              <CircleStop aria-hidden />
+              {stopping ? t('webTasks.stopping') : t('webTasks.stop')}
+            </Button>
           ) : null}
-          <p className="mt-0.5 flex min-w-0 flex-wrap items-center gap-x-3 gap-y-0.5 text-small text-text-muted">
-            <span>{t('webTasks.agent', { agent: row.agentId })}</span>
-            <span className="tabular-nums">
-              {row.startedAt
-                ? t('webTasks.startedAt', { time: clockTime(row.startedAt) })
-                : t('webTasks.queuedAt', { time: clockTime(row.queuedAt) })}
-            </span>
-            <span className="tabular-nums" title={t('webTasks.usageHint')}>
-              {t('webTasks.usage', {
-                tokens: formatNum(usage.totalTokens),
-                cost: formatCost(usage.costUsd, { decimals: 2 }),
-              })}
-            </span>
-            {row.parentSessionKey ? (
-              <Link
-                to={sessionKeyToPath(row.parentSessionKey)}
-                title={t('webTasks.openParent')}
-                className="target inline-flex min-w-0 items-center gap-1 text-accent underline-offset-2 hover:underline"
-              >
-                <CornerLeftUp className="size-3.5 shrink-0" aria-hidden />
-                <span className="truncate">
-                  {t('webTasks.from', { parent: sessionShortName(row.parentSessionKey) })}
-                </span>
-              </Link>
-            ) : null}
-          </p>
         </div>
       </div>
-      <div className="flex shrink-0 items-center gap-2 pl-7 sm:pl-0">
-        <span
-          className={cn('min-w-[4.5rem] text-right text-small tabular-nums', live && 'text-text')}
-        >
-          {live ? (
-            <>
-              <span className="sr-only">{t('webTasks.elapsed')} </span>
-              {elapsed}
-            </>
-          ) : neverStarted ? (
-            t('webTasks.neverStarted')
-          ) : (
-            t('webTasks.ranFor', { duration: elapsed })
-          )}
-        </span>
-        <Button asChild size="sm" variant="ghost">
-          <Link
-            to={sessionKeyToPath(row.sessionKey)}
-            aria-label={t('webTasks.openTitle', { title })}
-          >
-            <ArrowUpRight aria-hidden />
-            {t('webTasks.open')}
-          </Link>
-        </Button>
-        {canStop ? (
-          <Button
-            size="sm"
-            variant="outline"
-            disabled={stopping}
-            aria-label={t('webTasks.stopTitle', { title, kind, status })}
-            onClick={() => onStop(row)}
-          >
-            <CircleStop aria-hidden />
-            {stopping ? t('webTasks.stopping') : t('webTasks.stop')}
-          </Button>
-        ) : null}
-      </div>
-    </li>
+    </Row>
   )
 }
 
@@ -281,17 +279,19 @@ function TaskList({
       <ul
         role="list"
         aria-label={t('webTasks.listLabel', { section: title, count: rows.length })}
-        className="divide-y divide-border overflow-hidden rounded-card border border-border bg-surface-1 shadow-card"
+        className="box divide-y divide-border overflow-hidden"
       >
-        {rows.map((row) => (
-          <TaskItem
-            key={row.taskId}
-            row={row}
-            now={now}
-            onStop={onStop}
-            stopping={stopping.has(row.taskId)}
-          />
-        ))}
+        <Rows>
+          {rows.map((row) => (
+            <TaskItem
+              key={row.taskId}
+              row={row}
+              now={now}
+              onStop={onStop}
+              stopping={stopping.has(row.taskId)}
+            />
+          ))}
+        </Rows>
       </ul>
     </section>
   )

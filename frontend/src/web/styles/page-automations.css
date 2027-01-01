@@ -81,18 +81,9 @@
   .am-next,
   .am-day {
     display: flex;
-    min-width: 0;
     flex-direction: column;
     gap: 0.875rem;
-    padding: 1.25rem;
-    border: 1px solid var(--border);
-    border-radius: var(--radius-card);
-    background: var(--surface-1);
-    box-shadow: var(--elevation-card);
-    animation: agentos-rise var(--duration-enter) var(--ease-enter) both;
-  }
-  .am-day {
-    animation-delay: var(--stagger-step);
+    padding: var(--box-pad);
   }
 
   /* The lead: a wash of the next job's tone from the top-left corner. */
@@ -198,9 +189,8 @@
     position: relative;
     display: block;
     height: 1.5rem;
-    border-radius: 6px;
-    background: var(--surface-inset);
-    box-shadow: var(--inset-shadow);
+    border-radius: 9999px;
+    background: var(--well);
   }
   .am-gridline {
     position: absolute;
@@ -223,11 +213,6 @@
   }
   .am-lane:first-child .am-tick:first-child {
     box-shadow: 0 0 0 3px color-mix(in oklab, var(--am-tone) 22%, transparent);
-  }
-  /* Ticks grow in lane by lane, once, when the page first loads. */
-  .am-timeline[data-animate] .am-tick {
-    animation: am-tick-in var(--duration-enter) var(--ease-spring) both;
-    animation-delay: calc(80ms + var(--lane-i, 0) * var(--stagger-step));
   }
   .am-axis-scale {
     position: relative;
@@ -315,10 +300,6 @@
 
   .am-list {
     overflow: hidden;
-    border: 1px solid var(--border);
-    border-radius: var(--radius-card);
-    background: var(--surface-1);
-    box-shadow: var(--elevation-card);
   }
   .am-list > li {
     container: am-row / inline-size;
@@ -342,7 +323,7 @@
       'reason reason';
     grid-template-rows: auto auto 1fr;
     column-gap: 1.5rem;
-    padding: 1rem 1.25rem;
+    padding: 1rem var(--box-pad);
     transition: background-color var(--duration-fast) var(--ease-out);
   }
   .am-row:hover {
@@ -427,12 +408,11 @@
     display: flex;
     align-items: flex-start;
     gap: 0.5rem;
-    padding: 0.5rem 0.75rem;
-    border-radius: var(--radius-control);
+    padding: 0.5rem 0.875rem;
+    border-radius: var(--radius-well);
     color: var(--danger);
     font-size: var(--text-small);
     background: color-mix(in oklab, var(--danger) 8%, transparent);
-    box-shadow: inset 0 0 0 1px color-mix(in oklab, var(--danger) 22%, transparent);
   }
   .am-row-status {
     grid-area: status;
@@ -496,11 +476,6 @@
       display: none;
     }
   }
-  @media (max-width: 639px) {
-    .am-row {
-      padding-inline: 1rem;
-    }
-  }
 
   /* ---- Zero state -------------------------------------------------------- */
 
@@ -534,13 +509,9 @@
     height: 3rem;
     margin-bottom: 0.25rem;
     place-items: center;
-    border-radius: var(--radius-card);
+    border-radius: var(--radius-well);
     color: var(--accent);
     background: var(--accent-tint);
-    box-shadow:
-      inset 0 0 0 1px color-mix(in oklab, var(--accent) 26%, transparent),
-      0 0 0 6px color-mix(in oklab, var(--accent) 5%, transparent),
-      0 8px 28px -8px var(--accent-glow);
   }
   .am-zero-mark > svg {
     width: 1.5rem;
@@ -557,10 +528,8 @@
     min-width: 0;
     flex-direction: column;
     gap: 0.75rem;
-    padding: 1.25rem;
-    border: 1px dashed var(--border-strong);
+    padding: var(--box-pad);
     border-radius: var(--radius-card);
-    background: color-mix(in oklab, var(--surface-1) 55%, transparent);
   }
   .am-zero-caption {
     color: var(--text-muted);
@@ -577,34 +546,21 @@
       grid-template-columns: repeat(3, minmax(0, 1fr));
     }
   }
-  /* A template card: lifts on hover, its tile takes colour, the arrow slides. */
+  /* A template: one button, its ground takes a step on hover and the arrow slides. */
   .am-template {
     display: flex;
     width: 100%;
     height: 100%;
     flex-direction: column;
     gap: 0.5rem;
-    padding: 1.125rem;
-    border: 1px solid var(--border);
-    border-radius: var(--radius-card);
+    padding: var(--box-pad);
     text-align: start;
-    background: var(--surface-1);
-    box-shadow: var(--elevation-card);
     cursor: pointer;
-    transition:
-      translate var(--duration-base) var(--ease-out),
-      box-shadow var(--duration-base) var(--ease-out),
-      border-color var(--duration-base) var(--ease-out);
   }
   @media (hover: hover) {
     .am-template:hover {
-      translate: 0 -2px;
-      border-color: color-mix(in oklab, var(--am-tone) 35%, var(--border-strong));
-      box-shadow: var(--elevation-card-hover);
+      background: linear-gradient(var(--well), var(--well)), var(--pane-bg);
     }
-  }
-  .am-template:active {
-    translate: 0 0;
   }
   .am-template:focus-visible {
     outline: 2px solid var(--ring);
@@ -618,9 +574,6 @@
     border-radius: 10px;
     color: var(--am-tone);
     background: color-mix(in oklab, var(--am-tone) 12%, transparent);
-    box-shadow:
-      inset 0 0 0 1px color-mix(in oklab, var(--am-tone) 24%, transparent),
-      var(--highlight);
     transition: scale var(--duration-base) var(--ease-spring);
   }
   .am-template:hover .am-template-tile {
@@ -736,19 +689,7 @@
   .am-explain {
     position: relative;
     overflow: hidden;
-    padding: 0.875rem 1rem;
-    border: 1px solid var(--border);
-    border-radius: var(--radius-card);
-    background: var(--surface-2);
-    box-shadow: var(--highlight);
-  }
-  .am-explain::before {
-    content: '';
-    position: absolute;
-    inset-block: 0;
-    inset-inline-start: 0;
-    width: 2px;
-    background: var(--accent);
+    padding: 0.875rem 1.125rem;
   }
   .am-explain-runs {
     display: flex;
@@ -761,16 +702,13 @@
     gap: 0.0625rem;
     min-width: 7.5rem;
     padding: 0.375rem 0.625rem;
-    border-radius: var(--radius-control);
-    background: var(--surface-inset);
-    box-shadow: var(--inset-shadow);
+    border-radius: 12px;
+    background: var(--btn-soft);
     font-size: var(--text-small);
     font-variant-numeric: tabular-nums;
   }
   .am-explain-runs > li:first-child {
-    box-shadow:
-      inset 0 0 0 1px color-mix(in oklab, var(--accent) 30%, transparent),
-      var(--inset-shadow);
+    background: var(--accent-tint);
   }
 }
 
@@ -801,7 +739,6 @@
     border: 1px solid CanvasText;
   }
   .am-next::before,
-  .am-explain::before,
   .am-row[data-failing]::before {
     display: none;
   }

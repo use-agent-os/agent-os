@@ -117,7 +117,7 @@ export function HistoryView({
       return (
         <Card asChild padding="none" key={day}>
           <section aria-label={label}>
-            <CardHeader title={label} as="h3" className="px-4 pt-4 pb-2" />
+            <CardHeader title={label} as="h3" className="px-box pt-5 pb-2" />
             <ul className="trd-rows">
               {entries.map((e) => (
                 <EntryRow key={e.id} e={e} />
@@ -162,7 +162,7 @@ export function HistoryView({
           <span className="sr-only">{t('webTrading.historyNetwork')}</span>
           <select
             id={pickerId}
-            className="trd-select"
+            className="field trd-select"
             value={chainId ?? ''}
             onChange={(e) => setChainId(e.target.value ? Number(e.target.value) : undefined)}
           >

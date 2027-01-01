@@ -4,6 +4,7 @@ import userEvent from '@testing-library/user-event'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { NO_DEVICE_GATE, useDeviceGate } from '@/lib/device-gate'
 import { useConnection } from '@/stores/connection'
+import { answersFree } from '@/test/render-web'
 import { renderShell, resetShellState, shellRpc } from '@/test/web-shell'
 import { oauthRedirect } from './mcp'
 
@@ -53,7 +54,9 @@ describe('Settings › Skills', () => {
     const rpc = skillsRpc()
     renderShell('/settings/skills', rpc)
     await user.click(await screen.findByRole('tab', { name: 'Community' }))
-    await user.click(await screen.findByRole('button', { name: 'Install notes' }))
+    const install = await screen.findByRole('button', { name: 'Install notes' })
+    await answersFree()
+    await user.click(install)
     await waitFor(() =>
       expect(rpc.callsTo('skills.install')).toEqual([
         { identifier: 'hub/notes', source: 'clawhub', force: false },
@@ -133,6 +136,21 @@ describe('Settings › Skills', () => {
       expect(rpc.callsTo('env.set')).toEqual([{ name: 'WEATHER_KEY', value: 's3cret' }]),
     )
     expect(rpc.signedCalls).toEqual(['env.set'])
+  })
+
+  it('marks the tab and the status that are chosen, each row with its own mark', async () => {
+    const user = userEvent.setup()
+    renderShell('/settings/skills', skillsRpc())
+    const filter = await screen.findByRole('group', { name: 'Filter by status' })
+    const marked = (menu: HTMLElement) =>
+      [...menu.querySelectorAll('.menu-mark')].map((mark) => mark.parentElement)
+    expect(marked(filter)).toEqual([within(filter).getByRole('button', { name: /^All/ })])
+    await user.click(within(filter).getByRole('button', { name: /^Ready/ }))
+    const ready = within(filter).getByRole('button', { name: /^Ready/, pressed: true })
+    expect(marked(filter)).toEqual([ready])
+    expect(marked(screen.getByRole('tablist'))).toEqual([
+      screen.getByRole('tab', { name: 'Installed', selected: true }),
+    ])
   })
 
   it('shows the partner brand marks with alt text', async () => {

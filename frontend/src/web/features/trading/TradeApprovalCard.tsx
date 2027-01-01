@@ -1,8 +1,8 @@
-import { ArrowLeftRight, ArrowRight, ArrowUpRight, Droplets, Hourglass, Repeat } from 'lucide-react'
+import { ArrowLeftRight, ArrowRight, Droplets, Hourglass, Repeat } from 'lucide-react'
 import type { ReactNode } from 'react'
-import { Link } from 'react-router'
 import { t } from '@/i18n'
 import '@/i18n/en/webTrading'
+import { agentOfSessionKey } from '@/lib/session-panel/session-rows'
 import { tradeApprovalKey, type TradeApproval } from '@/lib/trade-approvals'
 import { useNow } from '@/lib/useNow'
 import { cn } from '@/lib/utils'
@@ -25,9 +25,17 @@ import {
   type LpPlanAmount,
   type Order,
 } from '@/views/trading/types'
-import { sessionKeyToPath } from '@/web/shell/session-url'
+import { RequestCard, RequestSession, RequestTitle } from '@/web/shell/RequestCard'
+import { RequestOrigin } from '@/web/shell/RequestOrigin'
+import { askedBy } from '@/web/shell/request-words'
 import '@/web/styles/page-trading.css'
-import { approvalTitle, automationOf, canDecide, lpPositionLine } from './approval-words'
+import {
+  approvalTitle,
+  automationOf,
+  canDecide,
+  lpPositionLine,
+  tradeSentence,
+} from './approval-words'
 import {
   AutomationFacts,
   automationPlan,
@@ -323,25 +331,25 @@ export function TradeApprovalCard({
   const automation = automationOf(approval)
   const chainId = order?.chainId ?? automation?.item.chain.id
   const title = approvalTitle(approval)
+  const agent = agentOfSessionKey(sessionKey ?? '')
   const liquidity = order !== null && isLpKind(order.kind)
   return (
-    <li
+    <RequestCard
       data-trade-id={tradeApprovalKey(approval)}
       data-testid="trade-approval-card"
       aria-label={title}
-      className={cn(
-        'flex min-w-0 flex-col gap-2.5 rounded-card border border-border bg-surface-1 p-3 shadow-card',
-        className,
-      )}
+      className={className}
+      icon={liquidity ? <Droplets /> : automation ? <Repeat /> : <ArrowLeftRight />}
+      title={agent ? <RequestTitle {...askedBy(agent, tradeSentence(approval))} /> : <p>{title}</p>}
+      aside={
+        showSession && sessionKey ? (
+          <RequestSession sessionKey={sessionKey} label={t('webTrading.cardOpenSession')} />
+        ) : null
+      }
     >
-      <div className="flex min-w-0 items-center gap-2.5">
-        <span
-          aria-hidden
-          className="grid size-7 shrink-0 place-items-center rounded-full border border-border bg-surface-2 text-text-muted [&_svg]:size-3.5"
-        >
-          {liquidity ? <Droplets /> : automation ? <Repeat /> : <ArrowLeftRight />}
-        </span>
-        <div className="flex min-w-0 flex-1 flex-wrap items-center gap-2">
+      {showSession && sessionKey ? <RequestOrigin sessionKey={sessionKey} /> : null}
+      <div className="req-body flex min-w-0 flex-col gap-2.5">
+        <div className="flex min-w-0 flex-wrap items-center gap-2">
           <span className="font-semibold">{title}</span>
           {chainId === undefined ? null : <ChainChip chainId={chainId} />}
           {legs > 1 ? (
@@ -356,48 +364,27 @@ export function TradeApprovalCard({
             />
           ) : null}
         </div>
-      </div>
-      {order && liquidity ? <LiquidityTerms order={order} /> : null}
-      {order && !liquidity ? <OrderTerms order={order} legs={legs} /> : null}
-      {automation ? <AutomationTerms a={automation} /> : null}
-      <EngineNote text={order?.reason ?? automation?.item.statusReason} />
-      <EngineNote text={order?.note} />
-      <div className="flex min-w-0 flex-wrap items-center gap-2">
+        {order && liquidity ? <LiquidityTerms order={order} /> : null}
+        {order && !liquidity ? <OrderTerms order={order} legs={legs} /> : null}
+        {automation ? <AutomationTerms a={automation} /> : null}
+        <EngineNote text={order?.reason ?? automation?.item.statusReason} />
+        <EngineNote text={order?.note} />
         {left === null ? null : (
-          <span className="inline-flex items-center gap-1.5 text-small text-warn tabular-nums">
+          <p className="inline-flex items-center gap-1.5 text-small text-warn tabular-nums">
             <Hourglass aria-hidden className="size-3.5" />
             {expired
               ? t('webTrading.statusExpired')
               : left > 3600
                 ? t('webTrading.cardDecideBy', { time: formatWhen(expiresAt) })
                 : t('webTrading.cardExpires', { time: formatClock(left) })}
-          </span>
-        )}
-        {showSession && sessionKey ? (
-          <Link
-            to={sessionKeyToPath(sessionKey)}
-            viewTransition
-            className="target inline-flex items-center gap-0.5 text-small font-medium text-accent underline-offset-2 hover:underline"
-          >
-            {t('webTrading.cardOpenSession')}
-            <ArrowUpRight className="size-3.5" aria-hidden />
-          </Link>
-        ) : null}
-        {expired ? null : (
-          <div className="ml-auto">
-            {canWrite && canDecide(approval) ? (
-              <Decision
-                kind={approval.kind}
-                id={approval.id}
-                digest={approval.digest}
-                legs={legs}
-              />
-            ) : (
-              <p className="text-small text-text-muted">{t('webTrading.autoAwaitingDesktop')}</p>
-            )}
-          </div>
+          </p>
         )}
       </div>
-    </li>
+      {expired ? null : canWrite && canDecide(approval) ? (
+        <Decision card kind={approval.kind} id={approval.id} digest={approval.digest} legs={legs} />
+      ) : (
+        <p className="req-note">{t('webTrading.autoAwaitingDesktop')}</p>
+      )}
+    </RequestCard>
   )
 }

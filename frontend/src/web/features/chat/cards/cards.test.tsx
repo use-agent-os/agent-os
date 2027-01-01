@@ -263,7 +263,10 @@ describe('mobile chat layout', () => {
     expect(await within(header).findByRole('textbox')).toBeInTheDocument()
     // Inputs are at least 16px on touch so the browser does not zoom.
     expect(composer.className).toContain('touch:text-base')
-    expect(composer.closest('[class*="safe-area-inset-bottom"]')).not.toBeNull()
+    expect(composer.closest('.chat-foot')).not.toBeNull()
+    const css = readFileSync('src/web/styles/chat-stage.css', 'utf8')
+    for (const [, body] of css.matchAll(/\.chat-foot \{([^}]*)\}/g))
+      expect(body).toMatch(/padding-bottom: max\([^;]*env\(safe-area-inset-bottom\)/)
     void KEY
   })
 })

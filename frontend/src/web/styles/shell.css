@@ -7,14 +7,26 @@
 /* ---- Brand mark --------------------------------------------------------- */
 
 /* The AgentOS node mark, painted in the accent through a mask so it follows
-   the theme (lime on dark, olive on light) without an image request. */
+   the theme (lime on dark, olive on light) without an image request. In the menu
+   it is ink: New session stays the one bright thing there. */
 .shell-brand-mark {
   display: block;
   width: 18px;
   height: 18px;
-  background: var(--accent);
+  background: var(--mark-ink, var(--accent));
   mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24'%3E%3Cpath d='M12 13.5V5M12 13.5 4 19M12 13.5 20 19' stroke='black' stroke-width='1.7' stroke-linecap='round'/%3E%3Ccircle cx='12' cy='13.5' r='3.7'/%3E%3Ccircle cx='12' cy='4.4' r='2.2'/%3E%3Ccircle cx='3.8' cy='19.4' r='2.2'/%3E%3Ccircle cx='20.2' cy='19.4' r='2.2'/%3E%3C/svg%3E")
     center / contain no-repeat;
+}
+:is(.rail, .more-title) > .shell-brand-mark {
+  flex-shrink: 0;
+  width: 20px;
+  height: 20px;
+  --mark-ink: var(--text);
+}
+.rail > .shell-brand-mark {
+  width: 22px;
+  height: 22px;
+  margin-bottom: 10px;
 }
 
 /* ---- The menu ----------------------------------------------------------- */
@@ -62,7 +74,10 @@
   width: 44px;
   height: var(--rail-item, 44px);
   border-radius: var(--chat-radius-inner);
+  background-color: transparent;
   color: inherit;
+  position: relative;
+  isolation: isolate;
 }
 .rail-item svg {
   width: 21px;
@@ -73,11 +88,20 @@
   background-color: var(--rail-hover);
   color: var(--rail-hover-ink);
 }
-/* Where the user is, the one mark in the accent. */
+/* Where the user is, the one mark in the accent: behind the icon, and gliding from
+   item to item (motion/Mark.tsx). */
 .rail-item[aria-current],
 .rail-item[aria-current]:hover {
-  background-color: var(--rail-current);
+  background-color: transparent;
   color: var(--accent);
+}
+.rail-mark {
+  position: absolute;
+  inset: 0;
+  z-index: -1;
+  border-radius: var(--chat-radius-inner);
+  background: var(--rail-current);
+  pointer-events: none;
 }
 .rail-new {
   width: var(--rail-item);
@@ -85,23 +109,13 @@
   margin-top: 4px;
   border-radius: 9999px;
   background: var(--accent);
-  box-shadow: none;
 }
 .rail-new:hover {
   background: var(--accent-hover);
-  box-shadow: none;
 }
 .rail-new svg {
   width: 21px;
   height: 21px;
-}
-.rail-avatar {
-  background: linear-gradient(
-    160deg,
-    color-mix(in oklab, var(--surface-3), var(--text) 6%),
-    var(--surface-2)
-  );
-  box-shadow: 0 0 0 1px var(--border-strong);
 }
 /* The item's name, beside it: over the pane, never under it. */
 .rail-tip {
@@ -114,15 +128,20 @@
   font-weight: 600;
 }
 /* Too low for every item: first tighter (with a mouse, a finger needs its 44 px),
-   then the pages scroll between the head and the foot. */
-@media (max-height: 760px) and (not (pointer: coarse)) {
+   then without the mark, then the pages scroll between the head and the foot. */
+@media (max-height: 710px) and (not (pointer: coarse)) {
   .rail {
     gap: 0;
     padding-block: 8px;
     --rail-item: 38px;
   }
 }
-@media (max-height: 600px), (max-height: 720px) and (pointer: coarse) {
+@media (max-height: 590px), (max-height: 710px) and (pointer: coarse) {
+  .rail > .shell-brand-mark {
+    display: none;
+  }
+}
+@media (max-height: 560px), (max-height: 670px) and (pointer: coarse) {
   .rail-pages {
     flex-shrink: 1;
     min-height: 0;
@@ -143,6 +162,9 @@
   border-top: 1px solid var(--border);
   background: var(--surface-0);
   color: var(--text-muted);
+  /* Over the page that rises from behind it (motion/presets.ts). */
+  position: relative;
+  z-index: 21;
 }
 .phone-bar .rail-item {
   flex: 1;
@@ -152,6 +174,11 @@
 .phone-bar .rail-item:is(:hover, [aria-current], [data-new]) {
   background: none;
   color: inherit;
+}
+.phone-bar .rail-mark {
+  width: 54px;
+  height: 38px;
+  margin: auto;
 }
 /* A finger leaves its hover behind. */
 @media (hover: hover) {
@@ -175,6 +202,11 @@
   flex-direction: column;
   background: var(--surface-0);
 }
+/* The page under it is not drawn, whatever in it is said to be visible: nothing of it
+   shows through while this one comes in. It keeps its place and its scroll. */
+#main-content:has(+ .phone-page) {
+  clip-path: inset(100%);
+}
 /* The approval tray floats over the page's foot: the last row scrolls clear of it. */
 .phone-page .scroll-contained {
   padding-bottom: calc(12px + var(--tray-stack, 0px));
@@ -191,6 +223,12 @@
   background: var(--surface-0);
 }
 
+/* The mark and the name stand over the rows' icons and names. */
+.more-title {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+}
 .more-list {
   display: flex;
   flex: 1;
@@ -223,10 +261,6 @@
 .more-row > svg:last-child {
   width: 16px;
   height: 16px;
-}
-/* 28 px where the icons have 20: every name starts at the same place. */
-.more-row > .rail-avatar {
-  margin-inline: -4px;
 }
 .more-row:hover {
   background: color-mix(in oklab, var(--surface-2), transparent 20%);
@@ -336,6 +370,22 @@
   opacity: 1;
 }
 
+/* A group of sessions closes its own box when it goes (motion/Rows.tsx), so the space
+   around it and between its rows is inside the boxes: nothing is left to jump. */
+.session-group {
+  display: flex;
+  flex-direction: column;
+  padding-bottom: 15px;
+}
+.session-group > li {
+  padding-bottom: 1px;
+}
+/* A row far out of sight (motion/Rows.tsx) has nothing outside its box, so the browser
+   need not look into it for each frame in which others move. Not `content-visibility`:
+   that takes the row from assistive technology until the list is scrolled. */
+.session-list li[data-far] {
+  contain: content;
+}
 /* A date over its sessions. */
 .pane-group-label {
   display: flex;
@@ -382,12 +432,10 @@
 
 /* ---- Top bars ----------------------------------------------------------- */
 
-/* A slim notice bar above the page. It opens by growing its row (no measured
-   heights) and fades its content in; dismissal is instant. Tone comes from
-   --bar-tone. */
+/* A slim notice bar above the page. It is there at once, as the page under it can hold
+   the answers of a request, which nothing pushes slowly; its content fades in. Tone
+   comes from --bar-tone. */
 .shell-bar {
-  display: grid;
-  grid-template-rows: 1fr;
   background-color: var(--surface-1);
   background-image: linear-gradient(
     90deg,
@@ -396,7 +444,6 @@
     transparent 75%
   );
   border-bottom: 1px solid var(--border);
-  animation: shell-bar-open var(--duration-slow) var(--ease-enter) both;
 }
 /* The bar's icon in its tone, on a soft halo of the same tone. */
 .shell-bar-icon {
@@ -414,14 +461,7 @@
   height: 13px;
 }
 .shell-bar > * {
-  min-height: 0;
-  overflow: hidden;
   animation: agentos-fade-in var(--duration-slow) var(--ease-out) both;
-}
-@keyframes shell-bar-open {
-  from {
-    grid-template-rows: 0fr;
-  }
 }
 
 /* ---- The shell ----------------------------------------------------------- */
@@ -454,14 +494,6 @@
 }
 .app-shell[data-foot='bar'] {
   --shell-bottom: calc(var(--phone-bar) + env(safe-area-inset-bottom));
-}
-/* An approval card and a long message are together taller than what the keyboard
-   leaves: then the card goes under the composer, not Send under the keyboard. */
-.app-shell[data-foot='keyboard'] .chat-column:has(.chat-composer) {
-  position: sticky;
-  bottom: 0;
-  z-index: 1;
-  background: var(--surface-0);
 }
 /* The page under Sessions or More has no docked bar to keep clear. */
 .app-shell[data-covered] {
@@ -538,26 +570,6 @@
     margin-right: calc(var(--tray-width) + 2 * var(--float-inset));
   }
 }
-/* The tray body scrolls inside the capped height; an edge that hides cards
-   fades out (ApprovalTray.tsx sets data-scroll-fade), so a card cut by the
-   cap reads as "more below" rather than as a broken card. */
-.tray-body[data-scroll-fade] {
-  --fade-start: 0px;
-  --fade-end: 0px;
-  mask-image: linear-gradient(
-    to bottom,
-    transparent,
-    #000 var(--fade-start),
-    #000 calc(100% - var(--fade-end)),
-    transparent
-  );
-}
-.tray-body:is([data-scroll-fade='start'], [data-scroll-fade='both']) {
-  --fade-start: 1.25rem;
-}
-.tray-body:is([data-scroll-fade='end'], [data-scroll-fade='both']) {
-  --fade-end: 2.5rem;
-}
 @media (max-width: 639.98px) {
   .approval-tray:not([data-collapsed]) {
     left: var(--float-inset);
@@ -596,40 +608,15 @@
   outline-offset: 2px;
 }
 
-/* The approval tray arrives from below with a spring and a warn glow that
-   settles once: an approval is a high-attention moment. */
+/* The approval tray: a panel like the list pane, over the page. Its hairline and
+   shadow only part it from what it covers. It fades in where it stands: the answers in
+   it never move by an animation. */
 .approval-tray {
-  animation: approval-tray-in var(--duration-spring) var(--ease-spring) both;
+  background: var(--pane-bg);
   box-shadow:
-    var(--elevation-overlay),
-    0 0 0 1px color-mix(in oklab, var(--warn) 32%, transparent);
-}
-.approval-tray::before {
-  content: '';
-  position: absolute;
-  inset: -1px;
-  border-radius: inherit;
-  pointer-events: none;
-  box-shadow: 0 0 0 4px color-mix(in oklab, var(--warn) 22%, transparent);
-  opacity: 0;
-  animation: approval-tray-flare var(--duration-enter) var(--ease-out) var(--duration-base) both;
-}
-@keyframes approval-tray-in {
-  from {
-    opacity: 0;
-    transform: translateY(16px) scale(0.97);
-  }
-}
-@keyframes approval-tray-flare {
-  0% {
-    opacity: 0;
-  }
-  40% {
-    opacity: 1;
-  }
-  100% {
-    opacity: 0;
-  }
+    0 0 0 1px var(--border-strong),
+    0 8px 24px -12px hsl(var(--shadow-color) / 0.25);
+  animation: agentos-fade-in var(--duration-base) var(--ease-out) both;
 }
 
 /* ---- Command palette ---------------------------------------------------- */
@@ -638,16 +625,11 @@
 [data-slot='dialog-overlay']:has(+ [data-palette]) {
   backdrop-filter: blur(6px) saturate(1.1);
 }
-/* The highlighted result reads as a soft filled row: the gliding pill is an
-   accent wash over the raised step, and the row adds a short accent bar on
-   its leading edge (the 3:1 indicator; focus itself stays in the input). */
-.palette-track {
-  --glide-bg: color-mix(in oklab, var(--accent) 9%, var(--surface-3));
-}
-/* Until the pill has measured (or if it cannot), the row paints the same
-   fill itself, so a keyboard user always sees which result Enter opens. */
-.palette-track:not([data-glide]) .palette-item[data-selected='true'] {
-  background: var(--glide-bg);
+/* The highlighted result reads as a soft filled row: its mark is an accent wash
+   over the raised step, and the row adds a short accent bar on its leading edge
+   (the 3:1 indicator; focus itself stays in the input). */
+[data-palette] {
+  --mark: color-mix(in oklab, var(--accent) 9%, var(--surface-3));
 }
 .palette-item::before {
   content: '';
@@ -668,11 +650,6 @@
   opacity: 1;
   scale: 1 1;
 }
-/* The highlight glides between results at keyboard speed. */
-.palette-track[data-glide='animate']::before {
-  transition-duration: var(--duration-fast);
-  transition-timing-function: var(--ease-out);
-}
 /* The Enter hint slides in on the highlighted row only. */
 .palette-enter {
   opacity: 0;
@@ -684,6 +661,11 @@
 [cmdk-item][data-selected='true'] .palette-enter {
   opacity: 1;
   translate: 0 0;
+}
+/* A held key is on the next row before they would have come in. */
+[data-held] .palette-item::before,
+[data-held] .palette-enter {
+  transition: none;
 }
 /* Groups are separated by a hairline once more than one is shown. */
 [cmdk-group]:not([hidden]) ~ [cmdk-group]:not([hidden]) {
@@ -698,7 +680,7 @@
     forced-color-adjust: none;
     background: CanvasText;
   }
-  :is(.rail, .list-pane) {
+  :is(.rail, .list-pane, .approval-tray, .req-panel) {
     border: 1px solid CanvasText;
   }
   .palette-item[data-selected='true'] {
@@ -709,6 +691,9 @@
     forced-color-adjust: none;
     background: Highlight;
     color: HighlightText;
+  }
+  .rail-mark {
+    display: none;
   }
   .shell-bar {
     background-image: none;
@@ -768,21 +753,22 @@
 /* The session filter: a filled pill, with a border only while it has the focus. */
 .session-filter {
   height: 36px;
-  padding-inline: 34px 14px;
-  border-radius: 9999px;
-  background: color-mix(in oklab, var(--text) 6%, transparent);
-  box-shadow: none;
-}
-.session-filter:not(:focus) {
-  border-color: transparent;
-}
-span:has(+ .session-filter) {
-  left: 13px;
 }
 @media (pointer: coarse) {
   .session-filter {
     height: 44px;
   }
+}
+/* The filter by agent beside it, tinted while it filters. */
+.agent-filter {
+  background-color: color-mix(in oklab, var(--text) 6%, transparent);
+  color: var(--text-muted);
+}
+.agent-filter[data-on] {
+  background-color: var(--row-current);
+}
+.agent-filter:is(:hover, [aria-expanded='true']) {
+  color: var(--text);
 }
 /* The count beside the heading: a ringed pill. */
 .pane-count {
@@ -810,27 +796,6 @@ span:has(+ .session-filter) {
     padding-right: 28px;
   }
 }
-.session-row > button[aria-haspopup] {
-  border-radius: 9999px;
-}
-.session-rename {
-  height: 32px;
-  padding-inline: 12px;
-  border-radius: 9999px;
-}
-.session-row form > button {
-  border-radius: 9999px;
-}
-/* Empty and failed lists sit in a soft dashed card, as the thread's notes. */
-.session-list .empty-state {
-  margin: 8px 2px;
-  border: 1px dashed var(--border-strong);
-  border-radius: var(--chat-radius-card);
-  background: color-mix(in oklab, var(--surface-2), transparent 55%);
-}
-.session-list :is(.empty-state, .error-strip) button {
-  border-radius: 9999px;
-}
 .session-list .error-strip {
   border-radius: var(--chat-radius-inner);
 }
@@ -842,9 +807,6 @@ span:has(+ .session-filter) {
   border-color: color-mix(in oklab, var(--border-control), transparent 40%);
   background-color: color-mix(in oklab, var(--surface-overlay), transparent 4%);
   backdrop-filter: blur(18px) saturate(1.2);
-}
-.session-dialog button {
-  border-radius: 9999px;
 }
 .session-dialog-tile {
   display: grid;

@@ -12,17 +12,15 @@ function rail() {
 }
 
 describe('navigation rail', () => {
-  it('orders agent switcher, New session, Sessions, every page, then Search, Settings, status', async () => {
+  it('orders New session, Sessions, every page, then Search, Settings, status', async () => {
     renderShell()
     await screen.findByRole('navigation', { name: 'Main navigation' })
-    // The two rail menus load just after first paint.
-    await within(rail()).findByRole('button', { name: 'Agent: main' })
+    // The status menu loads just after first paint.
     await within(rail()).findByRole('button', { name: /^Status and account: / })
     const names = [...rail().querySelectorAll('button, a')].map((el) =>
       el.getAttribute('aria-label'),
     )
     expect(names.slice(0, -1)).toEqual([
-      'Agent: main',
       'New session',
       'Sessions',
       'Home',
@@ -39,10 +37,19 @@ describe('navigation rail', () => {
     expect(names.at(-1)).toMatch(/^Status and account: /)
   })
 
+  it('begins with the AgentOS mark, which is only to be seen', async () => {
+    renderShell()
+    await screen.findByRole('navigation', { name: 'Main navigation' })
+    const mark = rail().firstElementChild!
+    expect(mark).toHaveClass('shell-brand-mark')
+    expect(mark).toHaveAttribute('aria-hidden', 'true')
+    expect(mark).not.toHaveAttribute('tabindex')
+    expect(rail().querySelectorAll(':scope > .shell-brand-mark')).toHaveLength(1)
+  })
+
   it('labels every item and shows its name as a tooltip on keyboard focus', async () => {
     renderShell()
     await screen.findByRole('navigation', { name: 'Main navigation' })
-    await within(rail()).findByRole('button', { name: 'Agent: main' })
     await within(rail()).findByRole('button', { name: /^Status and account: / })
     for (const item of rail().querySelectorAll<HTMLElement>('button, a')) {
       act(() => item.focus())
@@ -66,35 +73,13 @@ describe('navigation rail', () => {
     expect(await screen.findByTestId('list-pane')).toBeInTheDocument()
   })
 
-  it('opens /new from New session with the active agent preselected', async () => {
+  it('opens /new from New session with the filtered agent preselected', async () => {
     const user = userEvent.setup()
     const { router } = renderShell()
-    useShell.getState().chooseAgent('research')
+    useShell.getState().setFilters({ agent: 'research' })
     await user.click(await within(rail()).findByRole('button', { name: 'New session' }))
     expect(router.state.location.pathname).toBe('/new')
     expect(router.state.location.search).toBe('?agent=research')
-  })
-
-  it('switching agent filters Sessions with a visible, clearable filter', async () => {
-    const user = userEvent.setup()
-    renderShell(
-      '/home',
-      shellRpc([
-        sessionRow('agent:main:webchat:a', { display_name: 'Main chat' }),
-        sessionRow('agent:research:webchat:b', { display_name: 'Research chat' }),
-      ]),
-    )
-    expect(await screen.findByText('Main chat')).toBeInTheDocument()
-    await user.click(await within(rail()).findByRole('button', { name: 'Agent: main' }))
-    await user.click(await screen.findByRole('menuitemradio', { name: 'research' }))
-    await waitFor(() => expect(screen.queryByText('Main chat')).not.toBeInTheDocument())
-    expect(screen.getByText('Research chat')).toBeInTheDocument()
-    const filters = screen.getByRole('group', { name: 'Active filters' })
-    expect(within(filters).getByText('Agent: research')).toBeInTheDocument()
-    await user.click(within(filters).getByRole('button', { name: 'Clear filters' }))
-    expect(await screen.findByText('Main chat')).toBeInTheDocument()
-    // New session still preselects the chosen agent.
-    expect(useShell.getState().activeAgent).toBe('research')
   })
 })
 

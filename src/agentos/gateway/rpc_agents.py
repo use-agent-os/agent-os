@@ -69,7 +69,7 @@ def _refuse_agent_caller(ctx: RpcContext, action: str, *, root: str = "agents") 
         raise RpcHandlerError(
             "agent.operator_required",
             f"{action} is the user's to do; an agent cannot change agent definitions or routing, "
-            "and a console that has not unlocked approvals cannot either. Ask the user to do it "
+            "and a console that is not unlocked cannot either. Ask the user to do it "
             "in the app or with `agentos agents`, or to unlock the console.",
             details=binding.to_dict() if binding is not None else None,
         ) from exc
@@ -524,7 +524,7 @@ def _refuse_foreign_agent_files(ctx: RpcContext, agent_id: str) -> None:
     raise RpcHandlerError(
         "agent.operator_required",
         "Writing another agent's files is the user's to do; an agent cannot, and a console "
-        "that has not unlocked approvals cannot either. Ask the user to do it in the app, or "
+        "that is not unlocked cannot either. Ask the user to do it in the app, or "
         "to unlock the console.",
         details=binding.to_dict(),
     )

@@ -305,14 +305,31 @@ def test_a_re_run_past_the_size_cap_adds_no_second_overflow_marker(
 def test_a_long_whitespace_run_in_the_destination_does_not_stall_the_merge(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """The paragraph-break pattern backtracked quadratically on a whitespace
-    run (7.7 s for 40k spaces). The ceiling is loose on purpose: it fails on a
-    regression of that shape, not on a slow runner."""
-    source = _openclaw_source(tmp_path, {"day-one.md": "Primary note.\n"})
-    _destination(tmp_path, monkeypatch, "Existing.\n" + " " * 40_000 + "tail\n")
+    """The paragraph-break pattern once backtracked quadratically on a
+    whitespace run: 5 s for 40,000 spaces, so about two minutes for the 200,000
+    here. The linear pattern needs milliseconds, and the bound sits far from
+    both.
 
-    start = time.perf_counter()
+    Only the merge is timed, in CPU time of this thread. The rest of a
+    migration is mostly imports on the first config save, and those alone can
+    take seconds on a busy machine."""
+    source = _openclaw_source(tmp_path, {"day-one.md": "Primary note.\n"})
+    _destination(tmp_path, monkeypatch, "Existing.\n" + " " * 200_000 + "tail\n")
+    merge = OpenClawMigrator._merge_blocks_preserving_existing
+    merge_cpu_s: list[float] = []
+
+    def _timed_merge(
+        self: OpenClawMigrator, existing: str, new_blocks: list[str]
+    ) -> tuple[str, int, int]:
+        start = time.thread_time()
+        merged = merge(self, existing, new_blocks)
+        merge_cpu_s.append(time.thread_time() - start)
+        return merged
+
+    monkeypatch.setattr(OpenClawMigrator, "_merge_blocks_preserving_existing", _timed_merge)
+
     item = _migrate(tmp_path, source)
 
     assert item["status"] == "migrated"
-    assert time.perf_counter() - start < 2.0
+    assert len(merge_cpu_s) == 1
+    assert merge_cpu_s[0] < 10.0

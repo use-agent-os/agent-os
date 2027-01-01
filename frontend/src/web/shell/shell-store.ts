@@ -27,8 +27,6 @@ function readPaneWidth(): number {
 interface ShellState {
   paneOpen: boolean
   paneWidth: number
-  /** The agent New session preselects. */
-  activeAgent: string | null
   filters: SessionFilters
   /** The chat being opened or displayed, read by empty-session cleanup. */
   openSession: string | null
@@ -39,9 +37,7 @@ interface ShellState {
   paletteReturnFocus: HTMLElement | null
   togglePane(): void
   setPaneWidth(width: number, persist?: boolean): void
-  chooseAgent(agent: string | null): void
   setFilters(patch: Partial<SessionFilters>): void
-  clearFilters(): void
   setPaletteOpen(open: boolean): void
   setSetupPromptShown(shown: boolean): void
 }
@@ -49,7 +45,6 @@ interface ShellState {
 export const useShell = create<ShellState>((set, get) => ({
   paneOpen: true,
   paneWidth: readPaneWidth(),
-  activeAgent: null,
   filters: NO_FILTERS,
   openSession: null,
   paletteOpen: false,
@@ -68,14 +63,8 @@ export const useShell = create<ShellState>((set, get) => ({
       /* storage unavailable: the width still applies to this tab */
     }
   },
-  chooseAgent(agent) {
-    set({ activeAgent: agent, filters: { ...get().filters, agent } })
-  },
   setFilters(patch) {
     set({ filters: { ...get().filters, ...patch } })
-  },
-  clearFilters() {
-    set({ filters: NO_FILTERS })
   },
   setPaletteOpen(paletteOpen) {
     if (paletteOpen && !get().paletteOpen) {
@@ -99,7 +88,6 @@ export function resetShellForTests(): void {
   useShell.setState({
     paneOpen: true,
     paneWidth: readPaneWidth(),
-    activeAgent: null,
     filters: NO_FILTERS,
     openSession: null,
     paletteOpen: false,

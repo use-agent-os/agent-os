@@ -87,8 +87,10 @@ import {
 import { Input } from '@/web/components/ui/input'
 import { SectionHeader } from '@/web/components/ui/section-header'
 import { EmptyState, ErrorState, LoadingRegion, Skeleton } from '@/web/components/ui/states'
+import { Row, Rows } from '@/web/motion/Rows'
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/web/components/ui/tabs'
-import { useGlide } from '@/web/components/ui/use-glide'
+import { Mark, Marks } from '@/web/motion/Mark'
+import { answerRow } from '@/web/shell/answer-press'
 import { useDisplayedConnection } from '@/web/shell/use-displayed-connection'
 import { SecretInput, useRegisterFields, useReveal } from '../fields'
 import { Notice, SectionActions, SettingsCard } from '../ui'
@@ -142,7 +144,7 @@ function PartnerMark({ partner, className }: { partner: Partner; className?: str
       alt={t('webSetCapabilities.skillsPartnerLogo', { name: partnerCopy(partner).name })}
       width={32}
       height={32}
-      className={cn('size-9 shrink-0 rounded-control object-contain shadow-highlight', className)}
+      className={cn('size-9 shrink-0 rounded-xl object-contain', className)}
     />
   )
 }
@@ -182,25 +184,44 @@ function AvailabilityChip({ skill }: { skill: RawSkill }) {
   )
 }
 
-/** A row of filter chips (aria-pressed buttons) with one gliding pill on the chosen one. */
+/** A row of filter chips with one mark that glides to the chosen one. */
 function FilterChips({ label, children }: { label: string; children: React.ReactNode }) {
-  const track = useGlide<HTMLDivElement>()
   return (
-    <div
-      ref={track}
-      role="group"
-      aria-label={label}
-      className="glide-track flex flex-wrap gap-1 [--glide-bg:var(--surface-3)] [--glide-radius:8px]"
-    >
-      {children}
-    </div>
+    <Marks>
+      <div
+        role="group"
+        aria-label={label}
+        className="flex flex-wrap gap-1 [--mark:var(--surface-3)]"
+      >
+        {children}
+      </div>
+    </Marks>
   )
 }
 
-function chipClass(active: boolean) {
-  return cn(
-    'gap-1.5 text-text-muted hover:text-text aria-pressed:text-text',
-    active && 'font-medium',
+function FilterChip({
+  active,
+  onClick,
+  children,
+}: {
+  active: boolean
+  onClick: () => void
+  children: React.ReactNode
+}) {
+  return (
+    <Button
+      size="sm"
+      variant="ghost"
+      className={cn(
+        'relative gap-1.5 text-text-muted hover:text-text aria-pressed:text-text',
+        active && 'font-medium',
+      )}
+      aria-pressed={active}
+      onClick={onClick}
+    >
+      {active ? <Mark radius={8} /> : null}
+      {children}
+    </Button>
   )
 }
 
@@ -212,7 +233,7 @@ function RowsSkeleton({ rows = 4 }: { rows?: number }) {
   return (
     <LoadingRegion className="set-list">
       {Array.from({ length: rows }, (_, i) => (
-        <div key={i} className="flex items-center gap-3 px-4 py-3">
+        <div key={i} className="flex items-center gap-3 px-box py-3">
           <Skeleton className="size-9 rounded-control" />
           <div className="flex flex-1 flex-col gap-1.5">
             <Skeleton className="h-4 w-40" />
@@ -564,17 +585,10 @@ function InstalledPanel({
           {filters
             .filter((f) => f.key !== 'disabled' || f.count > 0 || status === 'disabled')
             .map((f) => (
-              <Button
-                key={f.key}
-                size="sm"
-                variant="ghost"
-                className={chipClass(status === f.key)}
-                aria-pressed={status === f.key}
-                onClick={() => setStatus(f.key)}
-              >
+              <FilterChip key={f.key} active={status === f.key} onClick={() => setStatus(f.key)}>
                 {f.label}
                 <Count n={f.count} />
-              </Button>
+              </FilterChip>
             ))}
         </FilterChips>
       </div>
@@ -588,7 +602,7 @@ function InstalledPanel({
         <EmptyState
           icon={<Package />}
           title={installedEmptyMessage(text.trim(), status)}
-          className="set-card border-dashed py-10 shadow-none"
+          className="set-card py-10"
         />
       ) : (
         groups.map((g) => (
@@ -601,11 +615,13 @@ function InstalledPanel({
               <p className="mt-0.5 text-small text-text-muted">{g.help}</p>
             </div>
             <ul role="list" className="set-list">
-              {g.skills.map((skill) => (
-                <li key={skill.name}>
-                  <SkillRow skill={skill} onOpen={() => onOpen(String(skill.name))} />
-                </li>
-              ))}
+              <Rows quiet={`${status} ${text}`}>
+                {g.skills.map((skill) => (
+                  <Row key={skill.name}>
+                    <SkillRow skill={skill} onOpen={() => onOpen(String(skill.name))} />
+                  </Row>
+                ))}
+              </Rows>
             </ul>
           </section>
         ))
@@ -619,7 +635,7 @@ function SkillIcon({ skill }: { skill: RawSkill }) {
   if (isPartner(publisher)) return <PartnerMark partner={publisher} />
   return (
     <span
-      className="grid size-9 shrink-0 place-items-center rounded-control bg-surface-2 text-base shadow-highlight"
+      className="grid size-9 shrink-0 place-items-center rounded-xl bg-soft text-base"
       aria-hidden
     >
       {skill.emoji ? skill.emoji : <Package className="size-4 text-text-muted" />}
@@ -634,7 +650,7 @@ function SkillRow({ skill, onOpen }: { skill: RawSkill; onOpen: () => void }) {
       onClick={onOpen}
       // Named by its visible content (name, status, description): an aria-label
       // that drops the visible text fails WCAG 2.5.3, label in name.
-      className="group target flex w-full items-center gap-3 px-4 py-3 text-left transition-colors duration-[var(--duration-fast)] ease-[var(--ease-out)] hover:bg-surface-2 focus-visible:bg-surface-2"
+      className="group target flex w-full items-center gap-3 px-box py-3 text-left transition-colors duration-[var(--duration-fast)] ease-[var(--ease-out)] hover:bg-well focus-visible:bg-well"
     >
       <SkillIcon skill={skill} />
       <span className="min-w-0 flex-1">
@@ -857,7 +873,7 @@ function SkillDetails({
       {removeBlocked ? (
         <p className="text-small text-text-muted">{t('webSetCapabilities.skillsRemoveBlocked')}</p>
       ) : skill.file_path ? (
-        <p className="rounded-control bg-surface-inset px-3 py-2 font-mono text-small break-all text-text-muted shadow-inset">
+        <p className="well px-3 py-2 font-mono text-small break-all text-text-muted">
           {skill.file_path}
         </p>
       ) : null}
@@ -1065,17 +1081,10 @@ function CatalogPanel({
       {chips.length ? (
         <FilterChips label={t('webSetCapabilities.skillsCategories')}>
           {chips.map((c) => (
-            <Button
-              key={c.cat}
-              size="sm"
-              variant="ghost"
-              className={chipClass(c.active)}
-              aria-pressed={c.active}
-              onClick={() => setCategory(c.cat)}
-            >
+            <FilterChip key={c.cat} active={c.active} onClick={() => setCategory(c.cat)}>
               {c.label}
               <Count n={c.count} />
-            </Button>
+            </FilterChip>
           ))}
         </FilterChips>
       ) : null}
@@ -1092,7 +1101,7 @@ function CatalogPanel({
         <EmptyState
           icon={<SearchX />}
           title={registryEmptyMessage(source, text)}
-          className="set-card border-dashed py-10 shadow-none"
+          className="set-card py-10"
         />
       ) : (
         <ul role="list" aria-label={label} className="set-list">
@@ -1116,7 +1125,7 @@ function PartnerIntro({ partner, count }: { partner: Partner; count?: number }) 
         className="pointer-events-none absolute inset-0 bg-[radial-gradient(50%_100%_at_0%_0%,var(--accent-tint),transparent_70%)]"
       />
       <div className="relative flex items-start gap-3.5">
-        <PartnerMark partner={partner} className="size-11 rounded-card shadow-card" />
+        <PartnerMark partner={partner} className="size-11 rounded-xl" />
         <div className="min-w-0 flex-1">
           <h2 className="set-card-title">{copy.title}</h2>
           <p className="mt-0.5 text-text-muted">{copy.description}</p>
@@ -1153,12 +1162,12 @@ function CatalogRow({
   const category = item.category && item.category !== 'other' ? item.category : ''
 
   return (
-    <div className="flex items-start gap-3 px-4 py-3">
+    <div className="flex items-start gap-3 px-box py-3">
       {isPartner(source) ? (
         <PartnerMark partner={source} />
       ) : (
         <span
-          className="grid size-9 shrink-0 place-items-center rounded-control bg-surface-2 text-base shadow-highlight"
+          className="grid size-9 shrink-0 place-items-center rounded-xl bg-soft text-base"
           aria-hidden
         >
           {item.emoji ? item.emoji : <Package className="size-4 text-text-muted" />}
@@ -1196,31 +1205,34 @@ function CatalogRow({
           {t('webSetCapabilities.skillsInstalledBadge')}
         </Badge>
       ) : (
-        <Button
-          size="sm"
-          variant={action === 'force' ? 'danger' : 'primary'}
-          disabled={blocked.disabled || busy}
-          aria-describedby={blocked.reason ? reasonId : undefined}
-          aria-label={
-            action === 'force'
-              ? t('webSetCapabilities.skillsForceInstallNamed', { name: String(item.name) })
-              : t('webSetCapabilities.skillsInstallNamed', { name: String(item.name) })
-          }
-          onClick={() => void actions.install(key, installSource(item), action === 'force')}
-        >
-          {busy ? (
-            <Loader2 aria-hidden className="animate-spin" />
-          ) : action === 'force' ? (
-            <TriangleAlert aria-hidden />
-          ) : (
-            <Download aria-hidden />
-          )}
-          {busy
-            ? t('webSetCapabilities.skillsInstalling')
-            : action === 'force'
-              ? t('webSetCapabilities.skillsForceInstall')
-              : t('webSetCapabilities.skillsInstall')}
-        </Button>
+        // It turns into "Install anyway" where it stands (shell/answer-press.ts).
+        <div ref={answerRow} className="contents">
+          <Button
+            size="sm"
+            variant={action === 'force' ? 'danger' : 'primary'}
+            disabled={blocked.disabled || busy}
+            aria-describedby={blocked.reason ? reasonId : undefined}
+            aria-label={
+              action === 'force'
+                ? t('webSetCapabilities.skillsForceInstallNamed', { name: String(item.name) })
+                : t('webSetCapabilities.skillsInstallNamed', { name: String(item.name) })
+            }
+            onClick={() => void actions.install(key, installSource(item), action === 'force')}
+          >
+            {busy ? (
+              <Loader2 aria-hidden className="animate-spin" />
+            ) : action === 'force' ? (
+              <TriangleAlert aria-hidden />
+            ) : (
+              <Download aria-hidden />
+            )}
+            {busy
+              ? t('webSetCapabilities.skillsInstalling')
+              : action === 'force'
+                ? t('webSetCapabilities.skillsForceInstall')
+                : t('webSetCapabilities.skillsInstall')}
+          </Button>
+        </div>
       )}
     </div>
   )

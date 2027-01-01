@@ -16,21 +16,6 @@ export function useNow(active = true, ms = 1000): number {
   return now
 }
 
-/**
- * True until shortly after `ready` first turns true: put a one-time entrance
- * class on a list while it is, so rows rise in when the data first arrives and
- * never again on a refetch, a sort or a ticking value.
- */
-export function useArrival(ready: boolean, ms = 700): boolean {
-  const [settled, setSettled] = useState(false)
-  useEffect(() => {
-    if (!ready || settled) return
-    const id = window.setTimeout(() => setSettled(true), ms)
-    return () => window.clearTimeout(id)
-  }, [ready, settled, ms])
-  return !settled
-}
-
 /** A job's next run as epoch ms, or null when it has none (paused, running, unset). */
 export function nextRunAt(job: RawJob): number | null {
   if (!job.enabled || job.status === 'running' || !job.next_run) return null

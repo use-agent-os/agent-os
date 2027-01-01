@@ -75,7 +75,9 @@ import {
 } from '@/web/components/ui/dialog'
 import { Input, Select } from '@/web/components/ui/input'
 import { EmptyState, ErrorState, LoadingRegion, Skeleton } from '@/web/components/ui/states'
+import { Row, Rows } from '@/web/motion/Rows'
 import { Switch } from '@/web/components/ui/switch'
+import { answerRow } from '@/web/shell/answer-press'
 import { ChannelIcon } from '@/web/shell/channel-icon'
 import { useDisplayedConnection } from '@/web/shell/use-displayed-connection'
 import { useRestartNotice } from '../config-editor'
@@ -156,71 +158,75 @@ function PersonRow({
   })
   const busy = resolve.isPending
   return (
-    <li className="flex flex-col gap-1.5 px-3 py-2.5">
-      <div className="flex flex-wrap items-center gap-2.5">
-        <span
-          aria-hidden
-          className={cn(
-            'grid size-8 shrink-0 place-items-center rounded-full text-small font-semibold uppercase',
-            pending ? 'bg-warn/15 text-warn' : 'bg-surface-3 text-text-muted',
-          )}
-        >
-          {label.replace(/^@/, '').slice(0, 1) || '?'}
-        </span>
-        <div className="min-w-0 flex-1">
-          <p className="truncate font-medium">{label}</p>
-          <p className="truncate text-small text-text-muted">{senderMeta(item)}</p>
-        </div>
-        {pending ? (
-          <>
-            <Button
-              size="sm"
-              variant="primary"
-              disabled={write.disabled || locked || busy}
-              onClick={() => resolve.mutate(true)}
-            >
-              {busy && resolve.variables ? <Loader2 className="animate-spin" /> : <Check />}
-              {t('webSetAccess.chApprove')}
-            </Button>
-            <Button
-              size="sm"
-              variant="outline"
-              className="text-danger hover:bg-danger/10"
-              disabled={write.disabled || busy}
-              onClick={() => resolve.mutate(false)}
-            >
-              <X />
-              {t('webSetAccess.chDeny')}
-            </Button>
-          </>
-        ) : (
-          <Button
-            size="sm"
-            variant="ghost"
-            className="text-text-muted hover:text-danger"
-            disabled={write.disabled}
-            onClick={() => onRevoke({ channel, senderId, label })}
+    <Row>
+      <div className="flex flex-col gap-1.5 px-3 py-2.5">
+        <div className="flex flex-wrap items-center gap-2.5">
+          <span
+            aria-hidden
+            className={cn(
+              'grid size-8 shrink-0 place-items-center rounded-full text-small font-semibold uppercase',
+              pending ? 'bg-warn/15 text-warn' : 'bg-soft text-text-muted',
+            )}
           >
-            {t('webSetAccess.chRevoke')}
-          </Button>
-        )}
+            {label.replace(/^@/, '').slice(0, 1) || '?'}
+          </span>
+          <div className="min-w-0 flex-1">
+            <p className="truncate font-medium">{label}</p>
+            <p className="truncate text-small text-text-muted">{senderMeta(item)}</p>
+          </div>
+          {pending ? (
+            // The next one who waits comes to the same place (shell/answer-press.ts).
+            <div ref={answerRow} className="contents">
+              <Button
+                size="sm"
+                variant="primary"
+                disabled={write.disabled || locked || busy}
+                onClick={() => resolve.mutate(true)}
+              >
+                {busy && resolve.variables ? <Loader2 className="animate-spin" /> : <Check />}
+                {t('webSetAccess.chApprove')}
+              </Button>
+              <Button
+                size="sm"
+                variant="danger-soft"
+                disabled={write.disabled || busy}
+                onClick={() => resolve.mutate(false)}
+              >
+                <X />
+                {t('webSetAccess.chDeny')}
+              </Button>
+            </div>
+          ) : (
+            <Button
+              size="sm"
+              variant="ghost"
+              className="text-text-muted hover:text-danger"
+              disabled={write.disabled}
+              onClick={() => onRevoke({ channel, senderId, label })}
+            >
+              {t('webSetAccess.chRevoke')}
+            </Button>
+          )}
+        </div>
+        {error ? (
+          <p role="alert" className="ml-10 flex items-center gap-1.5 text-small text-danger">
+            <CircleAlert className="size-3.5 shrink-0" aria-hidden data-status-icon />
+            {error}
+          </p>
+        ) : null}
       </div>
-      {error ? (
-        <p role="alert" className="ml-10 flex items-center gap-1.5 text-small text-danger">
-          <CircleAlert className="size-3.5 shrink-0" aria-hidden data-status-icon />
-          {error}
-        </p>
-      ) : null}
-    </li>
+    </Row>
   )
 }
 
 function AccessPanel({
   channel,
+  steady,
   write,
   onRevoke,
 }: {
   channel: MergedChannel
+  steady: string | null
   write: Gate
   onRevoke: (target: PairingTarget) => void
 }) {
@@ -259,34 +265,29 @@ function AccessPanel({
         </span>
       </h4>
       {items.length ? (
-        <ul role="list" className="set-list shadow-none">
-          {items.map((item, i) => (
-            <PersonRow
-              key={`${String(item.sender_id ?? i)}`}
-              item={item}
-              channel={name}
-              pending={isPending}
-              write={write}
-              locked={locked}
-              onRevoke={onRevoke}
-            />
-          ))}
+        <ul role="list" className="set-list">
+          <Rows quiet={isPending ? JSON.stringify(items.map((item) => item.sender_id)) : steady}>
+            {items.map((item, i) => (
+              <PersonRow
+                key={`${String(item.sender_id ?? i)}`}
+                item={item}
+                channel={name}
+                pending={isPending}
+                write={write}
+                locked={locked}
+                onRevoke={onRevoke}
+              />
+            ))}
+          </Rows>
         </ul>
       ) : (
-        <p className="rounded-control border border-dashed border-border px-3 py-2 text-small text-text-muted">
-          {empty}
-        </p>
+        <p className="px-3 py-2 text-small text-text-muted">{empty}</p>
       )}
     </section>
   )
 
   return (
-    <div
-      className={cn(
-        'flex flex-col gap-3 rounded-control border p-3',
-        pending.length ? 'border-warn/30 bg-warn/5' : 'border-border bg-surface-2',
-      )}
-    >
+    <div className={cn('well flex flex-col gap-3 p-4', pending.length ? 'bg-warn/10' : null)}>
       <div className="flex items-start gap-2">
         <UserCheck className="mt-0.5 size-4 shrink-0 text-text-muted" aria-hidden />
         <div className="min-w-0">
@@ -312,12 +313,15 @@ function AccessPanel({
 function ChannelCard({
   channel,
   guided,
+  steady,
   write,
   onConfigure,
   onRevoke,
 }: {
   channel: MergedChannel
   guided: boolean | null
+  /** While someone waits to be let in: differs with each change, and then nothing moves. */
+  steady: string | null
   write: Gate
   onConfigure: () => void
   onRevoke: (target: PairingTarget) => void
@@ -331,64 +335,68 @@ function ChannelCard({
     name: d.name,
   })
   return (
-    <li>
-      <Card asChild className="flex flex-col gap-3.5">
-        <article aria-label={t('webSetAccess.chCardLabel', { name: d.name })}>
-          <header className="flex flex-wrap items-center gap-3">
-            <span
-              aria-hidden
-              className="grid size-9 shrink-0 place-items-center rounded-control bg-surface-2 text-text-muted shadow-highlight"
-            >
-              <ChannelIcon channel={String(channel.type || '')} />
-            </span>
-            <div className="min-w-0 flex-1">
-              <p className="truncate font-medium">{d.name}</p>
-              <p className="font-mono text-small text-text-muted">
-                {channel.type || t('webSetAccess.chTypeUnknown')}
-              </p>
-            </div>
-            <Badge tone={STATUS_TONE[d.tone]} dot live={d.tone === 'ok'} className="font-mono">
-              {d.status}
-            </Badge>
-            {guided === false ? (
-              <Button asChild size="sm" variant="outline">
-                <Link to="/settings/advanced">
+    <Row>
+      <div className="pb-3">
+        <Card asChild className="flex flex-col gap-3.5">
+          <article aria-label={t('webSetAccess.chCardLabel', { name: d.name })}>
+            <header className="flex flex-wrap items-center gap-3">
+              <span
+                aria-hidden
+                className="grid size-9 shrink-0 place-items-center rounded-xl bg-soft text-text-muted"
+              >
+                <ChannelIcon channel={String(channel.type || '')} />
+              </span>
+              <div className="min-w-0 flex-1">
+                <p className="truncate font-medium">{d.name}</p>
+                <p className="font-mono text-small text-text-muted">
+                  {channel.type || t('webSetAccess.chTypeUnknown')}
+                </p>
+              </div>
+              <Badge tone={STATUS_TONE[d.tone]} dot live={d.tone === 'ok'} className="font-mono">
+                {d.status}
+              </Badge>
+              {guided === false ? (
+                <Button asChild size="sm" variant="outline">
+                  <Link to="/settings/advanced">
+                    <Settings2 />
+                    {t('webSetAccess.chAdvanced')}
+                  </Link>
+                </Button>
+              ) : (
+                <Button
+                  size="sm"
+                  variant="outline"
+                  disabled={guided === null}
+                  onClick={onConfigure}
+                >
                   <Settings2 />
-                  {t('webSetAccess.chAdvanced')}
-                </Link>
-              </Button>
-            ) : (
-              <Button size="sm" variant="outline" disabled={guided === null} onClick={onConfigure}>
-                <Settings2 />
-                {t('webSetAccess.chConfigure')}
-              </Button>
-            )}
-          </header>
-          <dl className="grid grid-cols-2 gap-px overflow-hidden rounded-control border border-border bg-border text-small">
-            <div className="bg-surface-2 px-3 py-2">
-              <dt className="text-label text-text-muted">{t('webSetAccess.chConnectedSince')}</dt>
-              <dd className="font-mono tabular-nums">
-                {channel.connected_since ? relTime(channel.connected_since) : '—'}
-              </dd>
-            </div>
-            <div className="bg-surface-2 px-3 py-2">
-              <dt className="text-label text-text-muted">{t('webSetAccess.chRestarts')}</dt>
-              <dd className="font-mono tabular-nums">{d.attempts}</dd>
-            </div>
-          </dl>
-          <p className="text-small text-text-muted">{hint}</p>
-          <AccessPanel channel={channel} write={write} onRevoke={onRevoke} />
-          <Disclosure summary={t('webSetAccess.chAdapterConfig')} className="text-small">
-            <pre
-              tabIndex={0}
-              className="max-h-64 overflow-auto rounded-control bg-surface-inset p-3 font-mono text-small shadow-inset"
-            >
-              {d.configJson}
-            </pre>
-          </Disclosure>
-        </article>
-      </Card>
-    </li>
+                  {t('webSetAccess.chConfigure')}
+                </Button>
+              )}
+            </header>
+            <dl className="grid grid-cols-2 gap-px overflow-hidden rounded-well text-small">
+              <div className="bg-well px-3.5 py-2">
+                <dt className="text-label text-text-muted">{t('webSetAccess.chConnectedSince')}</dt>
+                <dd className="font-mono tabular-nums">
+                  {channel.connected_since ? relTime(channel.connected_since) : '—'}
+                </dd>
+              </div>
+              <div className="bg-well px-3.5 py-2">
+                <dt className="text-label text-text-muted">{t('webSetAccess.chRestarts')}</dt>
+                <dd className="font-mono tabular-nums">{d.attempts}</dd>
+              </div>
+            </dl>
+            <p className="text-small text-text-muted">{hint}</p>
+            <AccessPanel channel={channel} steady={steady} write={write} onRevoke={onRevoke} />
+            <Disclosure summary={t('webSetAccess.chAdapterConfig')} className="text-small">
+              <pre tabIndex={0} className="well max-h-64 overflow-auto p-3 font-mono text-small">
+                {d.configJson}
+              </pre>
+            </Disclosure>
+          </article>
+        </Card>
+      </div>
+    </Row>
   )
 }
 
@@ -736,19 +744,19 @@ function ChannelSetupDialog({
                   }
                 }}
                 className={cn(
-                  'press target flex items-center gap-3 rounded-control border px-3 py-2.5 text-left disabled:opacity-50',
+                  'press target flex items-center gap-3 border px-3.5 py-2.5 text-left disabled:opacity-50',
                   type === candidate.type
-                    ? 'border-accent/60 bg-accent-tint shadow-[0_0_0_1px_var(--accent-tint)] forced-colors:border-[Highlight]'
-                    : 'border-border bg-surface-2 hover:border-border-strong hover:bg-surface-3',
+                    ? 'rounded-well border-accent/60 bg-accent-tint forced-colors:border-[Highlight]'
+                    : 'well border-transparent hover:bg-soft',
                 )}
               >
                 <span
                   aria-hidden
                   className={cn(
-                    'grid size-8 shrink-0 place-items-center rounded-control',
+                    'grid size-8 shrink-0 place-items-center rounded-xl',
                     type === candidate.type
                       ? 'bg-accent-tint text-accent'
-                      : 'bg-surface-3 text-text-muted',
+                      : 'bg-soft text-text-muted',
                   )}
                 >
                   <ChannelIcon channel={candidate.type} />
@@ -973,6 +981,12 @@ export function ChannelsSection() {
 
   const channels = channelsQuery.data ?? []
   const stats = channelStats(channels)
+  // Who waits to be let in is a request: no animation moves its answers.
+  const steady = stats.pendingAccess
+    ? JSON.stringify(
+        channels.map(({ name, access }) => [name, access?.paired?.map((one) => one.sender_id)]),
+      )
+    : null
   const guidedTypes = new Set((snapshotQuery.data?.catalog?.channels ?? []).map((s) => s.type))
 
   return (
@@ -1026,7 +1040,7 @@ export function ChannelsSection() {
           <div
             role="group"
             aria-label={t('webSetAccess.chStats')}
-            className="anim-stagger grid grid-cols-2 gap-3 @lg:grid-cols-3 @2xl:grid-cols-5"
+            className="grid grid-cols-2 gap-3 @lg:grid-cols-3 @2xl:grid-cols-5"
           >
             <StatCard
               className={STAT_CARD_DENSE}
@@ -1080,7 +1094,7 @@ export function ChannelsSection() {
           ) : null}
           {channels.length === 0 ? (
             <EmptyState
-              className="set-card border-dashed shadow-none"
+              className="set-card"
               icon={<MessagesSquare />}
               title={t('webSetAccess.chEmptyTitle')}
               description={t('webSetAccess.chEmptyBody')}
@@ -1092,23 +1106,22 @@ export function ChannelsSection() {
               }
             />
           ) : (
-            <ul
-              role="list"
-              className="anim-stagger flex flex-col gap-3"
-              data-field-id="channels.pairing"
-            >
-              {channels.map((channel, i) => (
-                <ChannelCard
-                  key={String(channel.name || channel.id || i)}
-                  channel={channel}
-                  guided={
-                    snapshotQuery.isPending ? null : guidedTypes.has(String(channel.type || ''))
-                  }
-                  write={write}
-                  onConfigure={() => openSetup(String(channel.name || ''))}
-                  onRevoke={setRevoking}
-                />
-              ))}
+            <ul role="list" className="-mb-3 flex flex-col" data-field-id="channels.pairing">
+              <Rows quiet={steady}>
+                {channels.map((channel, i) => (
+                  <ChannelCard
+                    key={String(channel.name || channel.id || i)}
+                    channel={channel}
+                    guided={
+                      snapshotQuery.isPending ? null : guidedTypes.has(String(channel.type || ''))
+                    }
+                    write={write}
+                    onConfigure={() => openSetup(String(channel.name || ''))}
+                    steady={steady}
+                    onRevoke={setRevoking}
+                  />
+                ))}
+              </Rows>
             </ul>
           )}
         </>

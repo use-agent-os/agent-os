@@ -37,6 +37,7 @@ import {
 import { Badge, StatusDot } from '@/web/components/ui/badge'
 import { Button } from '@/web/components/ui/button'
 import { Input } from '@/web/components/ui/input'
+import { Row, Rows } from '@/web/motion/Rows'
 import { connectGateway, useConnectAttempt } from '@/web/shell/connection-gate'
 import { useDisplayedConnection } from '@/web/shell/use-displayed-connection'
 import { useRegisterFields, useReveal } from '../fields'
@@ -70,7 +71,7 @@ function formatUptime(ms: number): string {
 
 function Detail({ label, value }: { label: string; value: React.ReactNode }) {
   return (
-    <div className="grid grid-cols-[11rem_minmax(0,1fr)] items-baseline gap-3 px-5 py-2.5 max-sm:grid-cols-1 max-sm:gap-0.5">
+    <div className="grid grid-cols-[11rem_minmax(0,1fr)] items-baseline gap-3 px-box py-2.5 max-sm:grid-cols-1 max-sm:gap-0.5">
       <dt className="text-small text-text-muted">{label}</dt>
       <dd className="min-w-0 break-all tabular-nums">{value}</dd>
     </div>
@@ -96,12 +97,12 @@ function ConnectionDetails({ url }: { url: string }) {
   return (
     <section aria-labelledby="gateway-details" className="set-card px-0 pb-1">
       <CardHeader
-        className="mb-0 px-5 pb-2"
+        className="mb-0 px-box pb-2"
         icon={<Server />}
         headingId="gateway-details"
         title={t('webSetSystem.gatewayDetails')}
       />
-      {switched && <p className="px-5 pb-3 text-small">{t('webSetSystem.switchedGateway')}</p>}
+      {switched && <p className="px-box pb-3 text-small">{t('webSetSystem.switchedGateway')}</p>}
       <dl data-field-id="gatewayUrl" className="divide-y divide-border border-t border-border">
         <Detail
           label={t('webSetSystem.gatewayState')}
@@ -143,7 +144,7 @@ function ConnectionDetails({ url }: { url: string }) {
         />
       </dl>
       {status.isError ? (
-        <p className="border-t border-border px-5 pt-2.5 pb-1.5 text-small text-text-muted">
+        <p className="border-t border-border px-box pt-2.5 pb-1.5 text-small text-text-muted">
           {t('webSetSystem.gatewayStatusFailed')}
         </p>
       ) : null}
@@ -485,7 +486,7 @@ function PairedDevices() {
   return (
     <section aria-labelledby="gateway-devices" className="set-card px-0 pb-1">
       <CardHeader
-        className="mb-0 px-5 pb-2"
+        className="mb-0 px-box pb-2"
         icon={<Fingerprint />}
         headingId="gateway-devices"
         title={t('webConnection.devicesTitle')}
@@ -499,67 +500,71 @@ function PairedDevices() {
         }
       />
       {list.isError ? (
-        <p className="border-t border-border px-5 pt-2.5 pb-1.5 text-small text-text-muted">
+        <p className="border-t border-border px-box pt-2.5 pb-1.5 text-small text-text-muted">
           {t('webConnection.devicesUnavailable')}
         </p>
       ) : data?.state === 'tampered' ? (
         <p
           role="alert"
-          className="border-t border-border px-5 pt-2.5 pb-1.5 text-small text-danger"
+          className="border-t border-border px-box pt-2.5 pb-1.5 text-small text-danger"
         >
           {t('webConnection.devicesTampered')}
         </p>
       ) : data && data.devices.length === 0 ? (
-        <p className="border-t border-border px-5 pt-2.5 pb-1.5 text-small text-text-muted">
+        <p className="border-t border-border px-box pt-2.5 pb-1.5 text-small text-text-muted">
           {t('webConnection.devicesEmpty')}
         </p>
       ) : null}
       <ul className="divide-y divide-border border-t border-border">
-        {(data?.devices ?? []).map((device) => (
-          <li
-            key={device.deviceId}
-            data-device-id={device.deviceId}
-            className="flex flex-wrap items-center gap-x-3 gap-y-2 px-5 py-2.5"
-          >
-            <div className="min-w-0 flex-1">
-              <p className="flex flex-wrap items-center gap-2">
-                <span className="truncate font-medium">{device.label}</span>
-                {device.current ? <Badge tone="ok">{t('webConnection.devicesThis')}</Badge> : null}
-              </p>
-              <p className="text-small text-text-muted">
-                {deviceKind(device)} · <span className="font-mono">{device.deviceId}</span> ·{' '}
-                {device.lastUsedAt
-                  ? t('webConnection.devicesLastUsed', {
-                      when: new Date(device.lastUsedAt).toLocaleString(),
-                    })
-                  : t('webConnection.devicesNeverUsed')}
-              </p>
-            </div>
-            <Button
-              variant={confirming === device.deviceId ? 'danger' : 'secondary'}
-              size="sm"
-              disabled={
-                revoke.isPending ||
-                via === 'device_session' ||
-                (via === 'device' && !device.current)
-              }
-              onClick={() => {
-                if (confirming === device.deviceId) revoke.mutate(device.deviceId)
-                else setConfirming(device.deviceId)
-              }}
-              onBlur={() => setConfirming((id) => (id === device.deviceId ? null : id))}
-            >
-              {confirming === device.deviceId
-                ? t('webConnection.devicesRevokeConfirm', { label: device.label })
-                : t('webConnection.devicesRevoke')}
-            </Button>
-          </li>
-        ))}
+        {data ? (
+          <Rows>
+            {data.devices.map((device) => (
+              <Row key={device.deviceId} data-device-id={device.deviceId}>
+                <div className="flex flex-wrap items-center gap-x-3 gap-y-2 px-box py-2.5">
+                  <div className="min-w-0 flex-1">
+                    <p className="flex flex-wrap items-center gap-2">
+                      <span className="truncate font-medium">{device.label}</span>
+                      {device.current ? (
+                        <Badge tone="ok">{t('webConnection.devicesThis')}</Badge>
+                      ) : null}
+                    </p>
+                    <p className="text-small text-text-muted">
+                      {deviceKind(device)} · <span className="font-mono">{device.deviceId}</span> ·{' '}
+                      {device.lastUsedAt
+                        ? t('webConnection.devicesLastUsed', {
+                            when: new Date(device.lastUsedAt).toLocaleString(),
+                          })
+                        : t('webConnection.devicesNeverUsed')}
+                    </p>
+                  </div>
+                  <Button
+                    variant={confirming === device.deviceId ? 'danger' : 'secondary'}
+                    size="sm"
+                    disabled={
+                      revoke.isPending ||
+                      via === 'device_session' ||
+                      (via === 'device' && !device.current)
+                    }
+                    onClick={() => {
+                      if (confirming === device.deviceId) revoke.mutate(device.deviceId)
+                      else setConfirming(device.deviceId)
+                    }}
+                    onBlur={() => setConfirming((id) => (id === device.deviceId ? null : id))}
+                  >
+                    {confirming === device.deviceId
+                      ? t('webConnection.devicesRevokeConfirm', { label: device.label })
+                      : t('webConnection.devicesRevoke')}
+                  </Button>
+                </div>
+              </Row>
+            ))}
+          </Rows>
+        ) : null}
       </ul>
       {message ? (
         <p
           role={message.tone === 'error' ? 'alert' : 'status'}
-          className={`px-5 pt-2.5 pb-1.5 text-small ${message.tone === 'error' ? 'text-danger' : 'text-text-muted'}`}
+          className={`px-box pt-2.5 pb-1.5 text-small ${message.tone === 'error' ? 'text-danger' : 'text-text-muted'}`}
         >
           {message.text}
         </p>
@@ -584,7 +589,7 @@ export function GatewaySection() {
   ])
 
   return (
-    <div className="anim-stagger flex flex-col gap-4">
+    <div className="flex flex-col gap-4">
       <ConnectionDetails url={url} />
       <Credentials url={url} defaultUrl={defaultUrl} />
       <PairedDevices />

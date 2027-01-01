@@ -280,7 +280,7 @@
     width: 100%;
     margin-top: 2px;
     padding: 6px 8px;
-    border-radius: 10px;
+    border-radius: 9999px;
     color: var(--accent);
     font-size: 0.78125rem;
     font-weight: 500;
@@ -290,7 +290,7 @@
   }
   @media (hover: hover) {
     .ws-session-more:not(:disabled):hover {
-      background: var(--surface-3);
+      background: var(--btn-soft);
     }
   }
   .ws-session-note {
@@ -337,7 +337,7 @@
   }
   @media (hover: hover) {
     .ws-back:hover {
-      background: var(--surface-3);
+      background: var(--btn-soft);
       color: var(--text);
     }
   }

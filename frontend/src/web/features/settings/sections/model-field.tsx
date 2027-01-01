@@ -100,10 +100,10 @@ export function ModelField({
         title={value || undefined}
         className={cn(
           fieldVariants(),
-          'flex cursor-pointer items-center justify-between gap-2 text-left shadow-inset',
+          'flex cursor-pointer items-center justify-between gap-2 text-left',
         )}
       >
-        <span className={cn('truncate', value ? 'font-mono text-small' : 'text-text-muted')}>
+        <span className={cn('truncate', value ? 'font-mono text-small' : 'text-(--field-hint)')}>
           {value || emptyLabel || t('webSetConfig.modelChoose')}
         </span>
         <ChevronDown className="size-4 shrink-0 text-text-muted" aria-hidden />

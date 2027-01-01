@@ -1,15 +1,15 @@
-/* Semantic design tokens for the web console ("refined with depth").
+/* Semantic design tokens for the web console ("flat grounds").
  *
  * One token set per theme. Components use the semantic names (surface, text,
  * accent, status) through the Tailwind mapping at the bottom, never raw hex.
  * Every text, control-boundary and focus pair below is asserted against its
  * WCAG threshold by tokens.test.ts — change a value there and here together.
  *
- * Depth comes from layers, not boxes: surfaces step up from the canvas, borders
- * are low-alpha hairlines, raised surfaces carry a 1px inner top highlight in
- * dark, and anything floating gets a layered shadow. `--border-control` stays a
- * solid 3:1 boundary on purpose (an accessibility contract); inputs read as
- * refined through their inset fill, radius, inner shadow and focus glow.
+ * Nothing in a page is raised: a box is a ground with a large corner (`.box`), what
+ * lies inside it a soft wash (`.well`), a field a stronger one (`--field`), and only
+ * what floats over the page has a shadow. Lines are low-alpha hairlines between rows.
+ * `--border-control` stays a solid 3:1 boundary: a field has it as soon as the system
+ * asks for more contrast.
  *
  * The theme is selected by `data-theme` on <html> (stores/theme.ts, applied
  * before first paint by public/theme-bootstrap.js). The dark block doubles as
@@ -38,7 +38,6 @@
   --accent-hover: #d9ff40;
   --accent-tint: rgb(204 255 0 / 0.08); /* active nav, selected row wash */
   --accent-glow: rgb(204 255 0 / 0.3);
-  --accent-gradient: linear-gradient(180deg, #dbff4d 0%, #ccff00 55%, #bdec00 100%);
 
   --ok: #4ade80;
   --ok-fg: #0e0f12;
@@ -50,7 +49,6 @@
   --info-fg: #0e0f12;
 
   --ring: var(--accent);
-  --focus-glow: 0 0 0 4px rgb(204 255 0 / 0.14);
   --scrim: rgb(3 4 6 / 0.62);
   --code-bg: #0f1114;
   --code-text: #e4e7eb;
@@ -76,12 +74,25 @@
   --elevation-overlay:
     inset 0 1px 0 0 rgb(255 255 255 / 0.06), 0 4px 8px rgb(0 0 0 / 0.3),
     0 20px 48px -8px rgb(0 0 0 / 0.6);
-  --elevation-primary: inset 0 1px 0 0 rgb(255 255 255 / 0.45), 0 1px 2px rgb(0 0 0 / 0.4);
-  --elevation-primary-hover:
-    inset 0 1px 0 0 rgb(255 255 255 / 0.5), 0 1px 2px rgb(0 0 0 / 0.4),
-    0 4px 18px -2px rgb(204 255 0 / 0.3);
 
-  /* The list pane beside the menu, and the tint of its current row. */
+  /* The fill of a button that is not the primary one: a wash, so it lies on the
+     page, a panel, a strip and a dialog alike. Red for one that asks to refuse
+     or delete, with its own ink. */
+  --btn-soft: rgb(236 238 241 / 0.09);
+  --btn-soft-hover: rgb(236 238 241 / 0.15);
+  --danger-soft: rgb(248 113 113 / 0.13);
+  --danger-soft-hover: rgb(248 113 113 / 0.21);
+  --danger-soft-fg: #fca5a5;
+  --segment: #3b4047; /* the choice in a segmented control */
+  /* Where one types: a step over a soft button. And what lies inside a box. */
+  --field: rgb(236 238 241 / 0.12);
+  --field-hover: rgb(236 238 241 / 0.15);
+  --field-hint: #b2b8c0; /* a placeholder: muted text is too weak there */
+  --well: rgb(236 238 241 / 0.05);
+
+  /* The ground of a box and of the list pane beside the menu, and the tint of the
+     current row. */
+  --pane-top: #1b1d10; /* what sticks to the top of a box */
   --pane-bg: linear-gradient(180deg, #1b1d10 0%, #101210 45%, #181e1c 100%) #101210;
   --row-current: rgb(204 255 0 / 0.08);
 
@@ -126,7 +137,6 @@
   --accent-hover: #435900;
   --accent-tint: rgb(77 102 0 / 0.08);
   --accent-glow: rgb(77 102 0 / 0.24);
-  --accent-gradient: linear-gradient(180deg, #5b7a00 0%, #4d6600 60%, #455c00 100%);
 
   --ok: #166534;
   --ok-fg: #ffffff;
@@ -138,7 +148,6 @@
   --info-fg: #ffffff;
 
   --ring: var(--accent);
-  --focus-glow: 0 0 0 4px rgb(77 102 0 / 0.14);
   --scrim: rgb(22 24 29 / 0.32);
   --code-bg: #f3f4ef;
   --code-text: #1f2328;
@@ -159,11 +168,19 @@
   --elevation-card: 0 1px 2px rgb(23 25 20 / 0.05), 0 1px 1px rgb(23 25 20 / 0.02);
   --elevation-card-hover: 0 2px 4px rgb(23 25 20 / 0.04), 0 12px 28px -8px rgb(23 25 20 / 0.14);
   --elevation-overlay: 0 4px 8px rgb(23 25 20 / 0.05), 0 18px 44px -8px rgb(23 25 20 / 0.18);
-  --elevation-primary: inset 0 1px 0 0 rgb(255 255 255 / 0.18), 0 1px 2px rgb(23 25 20 / 0.18);
-  --elevation-primary-hover:
-    inset 0 1px 0 0 rgb(255 255 255 / 0.2), 0 1px 2px rgb(23 25 20 / 0.18),
-    0 4px 16px -2px rgb(77 102 0 / 0.3);
 
+  --btn-soft: rgb(22 24 29 / 0.07);
+  --btn-soft-hover: rgb(22 24 29 / 0.12);
+  --danger-soft: rgb(185 28 28 / 0.1);
+  --danger-soft-hover: rgb(185 28 28 / 0.16);
+  --danger-soft-fg: #991b1b;
+  --segment: #ffffff;
+  --field: rgb(22 24 29 / 0.105);
+  --field-hover: rgb(22 24 29 / 0.135);
+  --field-hint: #4f555f;
+  --well: rgb(22 24 29 / 0.045);
+
+  --pane-top: #ffffff;
   --pane-bg: #ffffff;
   --row-current: rgb(77 102 0 / 0.13);
 
@@ -213,7 +230,7 @@
   --duration-slow: 300ms; /* overlays and panels */
   --duration-exit: 140ms; /* overlay and popover exits */
   --duration-enter: 300ms; /* page / section entrance */
-  --duration-spring: 420ms; /* spring-eased pops (dialogs, indicators) */
+  --duration-spring: 420ms; /* spring-eased pops (indicators, badges) */
   --stagger-step: 30ms; /* per item; capped at 5 steps (see .anim-stagger) */
   --pulse-period: 1.8s; /* live-status loop (not an interface transition) */
   --caret-period: 1s; /* streaming caret blink */
@@ -225,8 +242,13 @@
   --ease-spring: cubic-bezier(0.34, 1.3, 0.64, 1); /* replaced by linear() below */
 
   --radius-control: 8px;
-  --radius-card: 12px;
-  --radius-overlay: 16px;
+  --radius-well: 16px;
+  --radius-card: 24px;
+  --radius-overlay: 24px;
+  /* From the edge of a box to what is in it (`px-box`). */
+  --box-pad: 24px;
+  --box-bg: var(--pane-bg);
+  --box-radius: var(--radius-card);
 
   /* The count on the Inbox item: lime in both themes. */
   --badge-bg: #ccff00;
@@ -240,6 +262,12 @@
   --list-pane-max: 420px;
   --list-pane-default: 288px;
   --target-min: 24px;
+}
+
+@media (width < 40rem) {
+  :root {
+    --box-pad: 18px;
+  }
 }
 
 /* A damped spring (zeta 0.72, ~4% overshoot) where linear() is supported. */
@@ -314,6 +342,10 @@
   --color-border: var(--border);
   --color-border-strong: var(--border-strong);
   --color-border-control: var(--border-control);
+  --spacing-box: var(--box-pad);
+
+  --color-soft: var(--btn-soft);
+  --color-well: var(--well);
   --color-accent: var(--accent);
   --color-accent-fg: var(--accent-fg);
   --color-accent-soft: var(--accent-soft);
@@ -351,11 +383,8 @@
   --shadow-1: var(--elevation-1);
   --shadow-2: var(--elevation-2);
   --shadow-3: var(--elevation-3);
-  --shadow-card: var(--elevation-card);
-  --shadow-card-hover: var(--elevation-card-hover);
   --shadow-overlay: var(--elevation-overlay);
   --shadow-highlight: var(--highlight);
-  --shadow-inset: var(--inset-shadow);
 
   /* Chat prose, composer, tool rows and side panels scale with the text-size
      preference; interface chrome (text-ui) does not. */
@@ -368,10 +397,11 @@
   --radius-lg: 12px;
   --radius-xl: 16px;
   --radius-2xl: 20px;
-  /* Semantic radii (also plain vars in :root above): rounded-control/card/overlay. */
+  /* Semantic radii (also plain vars in :root above): rounded-control/well/card/overlay. */
   --radius-control: 8px;
-  --radius-card: 12px;
-  --radius-overlay: 16px;
+  --radius-well: 16px;
+  --radius-card: 24px;
+  --radius-overlay: 24px;
 
   --text-ui: 0.875rem;
   --text-ui--line-height: 1.45;

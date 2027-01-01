@@ -4,7 +4,6 @@ import userEvent from '@testing-library/user-event'
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
 import { t } from '@/i18n'
 import { useOperatorStanding } from '@/lib/operator-standing'
-import { useSetupProposals } from '@/lib/setup-proposals-store'
 import type { WorkEvent, WorkStatusResult, WorkTicket } from '@/lib/protocol/work.generated'
 import { change } from '@/test/web-change'
 import { coded, event, FakeWork, move, status, T0, ticket } from '@/test/web-github'
@@ -73,7 +72,6 @@ beforeAll(async () => {
 beforeEach(() => {
   resetShellState()
   standing(true)
-  useSetupProposals.setState({ unlockWanted: 0 })
 })
 afterEach(() => setVisibility('visible'))
 
@@ -1051,11 +1049,15 @@ describe('stopping a ticket', () => {
     expect(within(dialog).getByText('agentos console --unlock')).toBeVisible()
     expect(within(dialog).queryByRole('button', { name: 'Stop ticket' })).toBeNull()
     await userEvent.click(within(dialog).getByRole('button', { name: 'Unlock this browser' }))
-    // The shell's own unlock bar, and the keyboard in it.
+    // The shell's own unlock dialog, and the keyboard in it.
     await waitFor(() => expect(screen.getByLabelText('Owner secret')).toHaveFocus())
+    expect(screen.getByRole('dialog', { name: 'Unlock this browser' })).toBeVisible()
     expect(work.rpc.callsTo('work.stop')).toEqual([])
     act(() => standing(true))
-    await waitFor(() => expect(screen.queryByLabelText('Owner secret')).toBeNull())
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
+    // Back at the ticket: nothing was stopped by unlocking.
+    await waitFor(() => expect(document.querySelector('button[data-ticket="t7"]')).toHaveFocus())
+    expect(work.rpc.callsTo('work.stop')).toEqual([])
   })
 
   it('explains the same when only the gateway knew it would refuse', async () => {

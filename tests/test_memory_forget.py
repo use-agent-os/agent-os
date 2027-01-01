@@ -25,6 +25,7 @@ from agentos.gateway.access import CONTROL_ONLY
 from agentos.gateway.config import GatewayConfig, MemoryConfig
 from agentos.gateway.http_rpc import HTTP_RPC_METHODS
 from agentos.gateway.rpc import RpcContext, get_dispatcher
+from agentos.memory import lineage
 from agentos.memory.curated import ENTRY_DELIMITER
 from agentos.memory.evidence import MemoryEvidenceStore, text_hash
 from agentos.memory.lineage import FORGET_NOT_COVERED
@@ -40,6 +41,7 @@ from agentos.session.storage import SessionStorage
 from agentos.tools.builtin.memory_tools import create_memory_tools
 from agentos.tools.registry import ToolRegistry
 from agentos.tools.types import ToolContext, current_tool_context
+from agentos.util import checked_open
 
 NOTE = "memory/2026-11-18.md"
 
@@ -389,6 +391,60 @@ async def test_a_note_holding_only_the_forgotten_block_is_deleted(agent: _Agent)
 
     assert not (agent.workspace / "memory/solo.md").exists()
     assert "memory/solo.md" not in await agent.store.list_paths()
+
+
+@pytest.mark.parametrize("dir_fd", [True, False], ids=["here", "compare"])
+async def test_a_note_is_not_deleted_through_a_directory_swapped_after_the_check(
+    agent: _Agent, monkeypatch: pytest.MonkeyPatch, dir_fd: bool
+) -> None:
+    if not dir_fd:  # as on a system without descriptor-relative deletes
+        monkeypatch.setattr(checked_open, "_HAS_DIR_FD", False)
+    notes, aside, outside = (agent.workspace / "memory", agent.tmp / "aside", agent.tmp / "outside")
+    outside.mkdir()
+    (outside / "solo.md").write_text("not a note", encoding="utf-8")
+    try:
+        (agent.tmp / "probe").symlink_to(outside, target_is_directory=True)
+    except OSError:
+        pytest.skip("no symlinks here")
+    s1 = await agent.session("s1")
+    await agent.tool(s1, "memory_save", content="only this", path="memory/solo.md")
+    cut = lineage.remove_spans
+
+    def swap_and_cut(text: str, spans: Any) -> str:
+        notes.rename(aside)
+        notes.symlink_to(outside, target_is_directory=True)
+        return cut(text, spans)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(lineage, "remove_spans", swap_and_cut)
+        report = await agent.forget_ok(s1.session_id)
+
+    assert (outside / "solo.md").read_text(encoding="utf-8") == "not a note"
+    assert (aside / "solo.md").is_file()
+    assert [(e["code"], e["target"]) for e in report["errors"]] == [
+        ("note_write_failed", "memory/solo.md")
+    ]
+    # Its origin was kept, so once the directory is back it can be forgotten.
+    notes.unlink()
+    aside.rename(notes)
+    await agent.forget_ok(s1.session_id)
+    assert not (notes / "solo.md").exists()
+
+
+async def test_forgetting_a_note_that_is_a_link_keeps_what_it_leads_to(agent: _Agent) -> None:
+    s1 = await agent.session("s1")
+    await agent.tool(s1, "memory_save", content="only this", path="memory/solo.md")
+    note, target = agent.workspace / "memory/solo.md", agent.workspace / "real.md"
+    note.rename(target)
+    try:
+        note.symlink_to(target)
+    except OSError:
+        pytest.skip("no symlinks here")
+
+    await agent.forget_ok(s1.session_id)
+
+    assert not note.is_symlink()
+    assert target.read_text(encoding="utf-8") == "only this"
 
 
 async def test_a_hand_edited_note_block_is_unmatched_and_left_alone(agent: _Agent) -> None:

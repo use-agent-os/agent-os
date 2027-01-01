@@ -129,9 +129,9 @@ select:where(:not([multiple], [size])) {
   appearance: none;
   background-image: var(--select-chevron);
   background-repeat: no-repeat;
-  background-position: right 0.55rem center;
+  background-position: right 0.75rem center;
   background-size: 16px 16px;
-  padding-inline-end: 2rem;
+  padding-inline-end: 2.25rem;
   text-overflow: ellipsis;
 }
 
@@ -155,30 +155,56 @@ input[type='search']::-webkit-search-decoration {
   appearance: none;
 }
 
-/* Text fields and selects drawn with the control boundary: inner shadow,
-   a hover step and a ring-plus-glow focus. */
-:is(input, textarea, select):where(.border-border-control) {
-  box-shadow: var(--inset-shadow);
-  transition:
-    border-color var(--duration-fast) var(--ease-out),
-    box-shadow var(--duration-fast) var(--ease-out),
-    background-color var(--duration-fast) var(--ease-out);
+/* A field (`field` in components/ui/input.tsx and on those a page draws by hand) is a
+   ground, not an edge: a pill, a textarea a large corner. Focus is the ring, an error a
+   red edge, a locked field has no ground but a dashed edge. Who asks the system for more
+   contrast gets the 3:1 edge, forced colours one of their own. */
+:is(.field, .ws-field) {
+  border: 1px solid transparent;
+  border-radius: 9999px;
+  background-color: var(--field);
+  transition: background-color var(--duration-fast) var(--ease-out);
+}
+textarea.field {
+  border-radius: 18px;
+}
+/* The grip, a little in from the round corner it would lie on. */
+textarea.field::-webkit-resizer {
+  background: linear-gradient(
+      -45deg,
+      transparent 2px,
+      var(--text-muted) 2px 3px,
+      transparent 3px 5px,
+      var(--text-muted) 5px 6px,
+      transparent 6px
+    )
+    2px 2px / 8px 8px no-repeat;
+}
+:is(.field, .ws-field)::placeholder {
+  color: var(--field-hint);
 }
 @media (hover: hover) {
-  :is(input, textarea, select):where(.border-border-control):where(
-      :hover:not(:disabled, :focus, [aria-invalid='true'])
-    ) {
-    border-color: color-mix(in oklab, var(--border-control), var(--text) 28%);
+  :is(.field, .ws-field):hover {
+    background-color: var(--field-hover);
   }
 }
-:is(input, textarea, select):where(.border-border-control):focus-visible {
+@media (prefers-contrast: more) {
+  :is(.field, .ws-field) {
+    border-color: var(--border-control);
+  }
+}
+.field[aria-invalid='true'] {
+  border-color: var(--danger);
+}
+:is(.field, .ws-field):focus-visible {
   outline: 2px solid var(--ring);
   outline-offset: -1px;
-  box-shadow: var(--inset-shadow), var(--focus-glow);
 }
-:is(input, textarea, select):where(.border-border-control):disabled {
+:is(.field, .ws-field):disabled {
   cursor: not-allowed;
-  opacity: 0.6;
+  border: 1px dashed var(--border-control);
+  background: none;
+  color: var(--text-muted);
 }
 
 /* ---- Page header and page atmosphere ------------------------------------ */
@@ -269,41 +295,16 @@ input[type='search']::-webkit-search-decoration {
 }
 /* ---- Empty and error states (components/ui/states.tsx) ------------------ */
 
-/* The empty-state mark: the icon in a round, softly lit disc inside two
-   hairline halo rings that fade outwards, composed on the canvas instead of
-   inside a box. */
+/* The empty-state mark: the icon in a round, soft ground. */
 .empty-mark {
-  position: relative;
   display: grid;
   place-items: center;
   width: 48px;
   height: 48px;
-  margin-bottom: 28px;
+  margin-bottom: 18px;
   border-radius: 9999px;
   color: var(--text-muted);
-  background: linear-gradient(
-    180deg,
-    color-mix(in oklab, var(--surface-3), var(--text) 3%),
-    var(--surface-1)
-  );
-  box-shadow:
-    var(--highlight),
-    0 0 0 1px var(--border-strong),
-    0 8px 24px -10px hsl(var(--shadow-color) / 0.3);
-}
-.empty-mark::before,
-.empty-mark::after {
-  content: '';
-  position: absolute;
-  inset: -10px;
-  border-radius: inherit;
-  border: 1px solid var(--border-strong);
-  pointer-events: none;
-}
-.empty-mark::after {
-  inset: -22px;
-  border-color: var(--border);
-  mask-image: linear-gradient(to bottom, #000 20%, transparent 85%);
+  background: var(--btn-soft);
 }
 .empty-mark svg {
   width: 20px;
@@ -324,13 +325,7 @@ input[type='search']::-webkit-search-decoration {
 .empty-state[data-size='sm'] .empty-mark {
   width: 38px;
   height: 38px;
-  margin-bottom: 18px;
-}
-.empty-state[data-size='sm'] .empty-mark::before {
-  inset: -7px;
-}
-.empty-state[data-size='sm'] .empty-mark::after {
-  display: none;
+  margin-bottom: 14px;
 }
 .empty-state[data-size='sm'] .empty-mark svg {
   width: 17px;
@@ -347,8 +342,7 @@ input[type='search']::-webkit-search-decoration {
 /* An error notice: a soft danger tint with an inner hairline, not an
    outlined slab. */
 .error-strip {
-  background: color-mix(in oklab, var(--danger) 7%, transparent);
-  box-shadow: inset 0 0 0 1px color-mix(in oklab, var(--danger) 16%, transparent);
+  background: color-mix(in oklab, var(--danger) 10%, transparent);
 }
 
 /* The page's own older wash would double the lime under the header. */
@@ -356,18 +350,105 @@ input[type='search']::-webkit-search-decoration {
   background-image: none;
 }
 
-/* The outlined button family (button.tsx secondary and outline): the 3:1
-   control boundary, warming towards the text colour on hover. A component
-   layer, so a caller's utilities still win. */
+/* Boxes and wells, then the button family (button.tsx, and the buttons drawn by hand in chat-stage.css
+   and beside it): flat pills and circles without an outline. A fill says how it
+   rests, is under the pointer or pressed, holds a menu open, or is switched on.
+   A component layer, so a caller's utilities still win. */
 @layer components {
-  .btn-outline {
-    border: 1px solid var(--border-control);
-    background-color: transparent;
+  /* A box: what a page is made of. The ground of the list pane and a large corner, no
+     edge, no shadow, nothing raised. The outline is for forced colours, which draw
+     it. Never on what has the focus: this layer comes after that of the ring, and would
+     take it away. */
+  .box,
+  .set-card,
+  .set-list,
+  .set-grid,
+  .set-disclosure[data-variant='card'],
+  .ib-list,
+  .am-next,
+  .am-day,
+  .am-list,
+  .am-template,
+  .us-lead,
+  .us-panel,
+  .us-table-wrap,
+  .sp-card {
+    min-width: 0;
+    border-radius: var(--box-radius);
+    background: var(--box-bg);
+    &:not(:focus-visible) {
+      outline: 1px solid transparent;
+      outline-offset: -1px;
+    }
+  }
+  /* A box in a box, and one in a dialog or a sheet, is a well. */
+  :is(.box, .set-card, .us-panel, .sp-card) > *,
+  :is([data-slot='dialog-content'], [data-slot='sheet-content']) {
+    --box-bg: var(--well);
+    --box-radius: var(--radius-well);
+  }
+  /* And a list in a well only its lines. */
+  .well > * {
+    --box-bg: transparent;
+  }
+  /* What lies inside a box and is a thing of its own: a log, code, a note. Never a
+     second frame. */
+  .well {
+    min-width: 0;
+    border-radius: var(--radius-well);
+    background-color: var(--well);
+    &:not(:focus-visible) {
+      outline: 1px solid transparent;
+      outline-offset: -1px;
+    }
+  }
+
+  .btn-soft {
+    background-color: var(--btn-soft);
     color: var(--text);
   }
-  .btn-outline:hover {
-    border-color: color-mix(in oklab, var(--border-control), var(--text) 28%);
-    background-color: var(--surface-3);
+  .btn-danger-soft {
+    background-color: var(--danger-soft);
+    color: var(--danger-soft-fg);
+  }
+  .btn-ghost {
+    color: var(--text);
+  }
+  .btn-ghost:hover {
+    background-color: var(--btn-soft);
+  }
+  .btn-soft:hover,
+  :is(.btn-soft, .btn-ghost):is(
+    :active,
+    [data-state='open'],
+    [aria-haspopup][aria-expanded='true']
+  ) {
+    background-color: var(--btn-soft-hover);
+  }
+  .btn-danger-soft:is(:hover, :active) {
+    background-color: var(--danger-soft-hover);
+  }
+  /* The mark of the current item of a menu (motion/Mark.tsx): inside that item, and
+     behind what every item says, also on its way from one to the next. An item must be
+     positioned and not isolated. Its colour: --mark. */
+  [data-marks] {
+    isolation: isolate;
+  }
+  .menu-mark {
+    position: absolute;
+    inset: 0;
+    z-index: -1;
+    background: var(--mark, var(--surface-overlay));
+    pointer-events: none;
+  }
+  /* A segmented control: one soft pill, the choice on a lighter one inside it. */
+  .segmented {
+    --mark: var(--segment);
+    background-color: var(--btn-soft);
+  }
+  :is(.btn-soft, .btn-ghost)[aria-pressed='true'] {
+    background-color: var(--accent-soft);
+    color: var(--accent);
   }
 }
 
@@ -413,7 +494,9 @@ input[type='search']::-webkit-search-decoration {
   }
 
   /* Pressed state for anything clickable: a quick shrink that confirms the
-     press. Uses the `scale` property so it composes with transforms. */
+     press. Uses the `scale` property so it composes with transforms. Not an item of a
+     menu with a mark: while it has a scale it is a stacking context, and its mark would
+     lie over what the items before it say. */
   .press {
     transition:
       scale var(--duration-press) var(--ease-out),
@@ -422,7 +505,7 @@ input[type='search']::-webkit-search-decoration {
       color var(--duration-fast) var(--ease-out),
       box-shadow var(--duration-fast) var(--ease-out);
   }
-  .press:active:not(:disabled, [aria-disabled='true']) {
+  .press:active:not(:disabled, [aria-disabled='true'], [data-marks] *) {
     scale: 0.97;
   }
 
@@ -469,13 +552,18 @@ input[type='search']::-webkit-search-decoration {
 
   /* ---- Motion: entrances ---------------------------------------------- */
 
-  /* Arrival: fade plus a small rise. For a page's main column, a section
-     that appears, a newly inserted card. Plays once on mount. */
+  /* Arrival: fade plus a small rise, once, for something that comes alone. What is
+     there when a page opens comes in with the page (motion/presets.ts). */
   .anim-enter {
     animation: agentos-rise var(--duration-enter) var(--ease-enter) both;
   }
   .anim-fade-in {
     animation: agentos-fade-in var(--duration-base) var(--ease-out) both;
+  }
+  /* What is resolved fades where it stands, out of reach; then its place closes. */
+  .anim-leave {
+    pointer-events: none;
+    animation: agentos-fade-out var(--duration-exit) var(--ease-in) both;
   }
   /* A one-shot scale-in from the element's own transform-origin (set
      `origin-*` to point it at its trigger). */
@@ -521,7 +609,7 @@ input[type='search']::-webkit-search-decoration {
     animation: agentos-fade-out var(--duration-exit) var(--ease-in) both;
   }
   .anim-dialog-in[data-state='open'] {
-    animation: agentos-dialog-in var(--duration-spring) var(--ease-spring);
+    animation: agentos-dialog-in var(--duration-slow) var(--ease-enter);
   }
   .anim-dialog-in[data-state='closed'] {
     animation: agentos-dialog-out var(--duration-exit) var(--ease-in) both;
@@ -540,8 +628,7 @@ input[type='search']::-webkit-search-decoration {
   }
 
   /* Menus, popovers and tooltips grow out of their trigger: the origin comes
-     from Radix's per-component transform-origin variable, and the content
-     drifts in from the side it opened on. */
+     from Radix's per-component transform-origin variable. */
   .anim-pop {
     transform-origin: var(
       --radix-dropdown-menu-content-transform-origin,
@@ -553,18 +640,6 @@ input[type='search']::-webkit-search-decoration {
         )
       )
     );
-  }
-  .anim-pop[data-side='bottom'] {
-    --pop-y: -4px;
-  }
-  .anim-pop[data-side='top'] {
-    --pop-y: 4px;
-  }
-  .anim-pop[data-side='right'] {
-    --pop-x: -4px;
-  }
-  .anim-pop[data-side='left'] {
-    --pop-x: 4px;
   }
   .anim-pop:is([data-state='open'], [data-state='delayed-open'], [data-state='instant-open']) {
     animation: agentos-pop-in var(--duration-slow) var(--ease-enter);
@@ -623,48 +698,6 @@ input[type='search']::-webkit-search-decoration {
     background: var(--accent);
     animation: agentos-caret var(--caret-period) steps(2, jump-none) infinite;
   }
-
-  /* ---- Gliding active indicator ---------------------------------------- */
-
-  /* A track (tabs, segmented control, nav list) whose active item is marked
-     by one pill that glides between items. The `useGlide()` hook measures the
-     active item into --glide-x/y/w/h and sets data-glide; until it has (or
-     without JS) the active item paints its own background, so nothing is
-     ever missing. Pill colour: --glide-bg; radius: --glide-radius. */
-  .glide-track {
-    position: relative;
-    isolation: isolate;
-  }
-  .glide-track::before {
-    content: '';
-    position: absolute;
-    inset: 0;
-    z-index: -1;
-    pointer-events: none;
-    background: var(--glide-bg, var(--surface-overlay));
-    clip-path: inset(
-      var(--glide-y, 0px) calc(100% - var(--glide-x, 0px) - var(--glide-w, 0px))
-        calc(100% - var(--glide-y, 0px) - var(--glide-h, 0px)) var(--glide-x, 0px) round
-        var(--glide-radius, 6px)
-    );
-    opacity: 0;
-  }
-  .glide-track[data-glide]::before {
-    opacity: 1;
-  }
-  .glide-track[data-glide='animate']::before {
-    transition: clip-path var(--duration-spring) var(--ease-spring);
-  }
-  .glide-track:not([data-glide])
-    > :is(
-      [data-state='active'],
-      [aria-pressed='true'],
-      [aria-current='page'],
-      [aria-selected='true'],
-      [data-active='true']
-    ) {
-    background: var(--glide-bg, var(--surface-overlay));
-  }
 }
 
 @keyframes agentos-fade-in {
@@ -692,7 +725,7 @@ input[type='search']::-webkit-search-decoration {
 @keyframes agentos-dialog-in {
   from {
     opacity: 0;
-    transform: translateY(8px) scale(0.96);
+    transform: scale(0.98);
   }
 }
 @keyframes agentos-dialog-out {
@@ -704,7 +737,7 @@ input[type='search']::-webkit-search-decoration {
 @keyframes agentos-pop-in {
   from {
     opacity: 0;
-    transform: translate(var(--pop-x, 0), var(--pop-y, 0)) scale(0.96);
+    transform: scale(0.97);
   }
 }
 @keyframes agentos-pop-out {
@@ -767,61 +800,9 @@ input[type='search']::-webkit-search-decoration {
     opacity: 0;
   }
 }
-@keyframes agentos-vt-out {
-  to {
-    opacity: 0;
-  }
-}
-@keyframes agentos-vt-in {
-  from {
-    opacity: 0;
-    transform: translateY(8px);
-  }
-}
 
-/* Page transitions (View Transitions API, opted into per link with
-   react-router's `viewTransition`). Only the main content area moves: the
-   menu, list pane and everything else are captured in the root snapshot,
-   which swaps without animation. */
-#main-content {
-  view-transition-name: agentos-main;
-}
-/* Floating layers that overlap the main area need their own name, or the
-   main area's snapshot paints over them while it animates: the toaster here,
-   the approval tray through its `[view-transition-name:agentos-tray]` class. */
-[data-sonner-toaster] {
-  view-transition-name: agentos-toasts;
-}
-/* On a phone the page that Sessions or More opened covers the main area, and the
-   bar is below it: without a name of their own the main area would flash over them. */
-.phone-page {
-  view-transition-name: agentos-phone-page;
-}
-.phone-bar {
-  view-transition-name: agentos-phone-bar;
-}
-::view-transition-group(agentos-phone-page),
-::view-transition-group(agentos-phone-bar),
-::view-transition-old(agentos-phone-bar),
-::view-transition-new(agentos-phone-bar) {
-  animation: none;
-}
-::view-transition-old(agentos-phone-page) {
-  animation: agentos-vt-out var(--duration-exit) var(--ease-in) both;
-}
-::view-transition-old(root),
-::view-transition-new(root) {
-  animation: none;
-}
-::view-transition-old(agentos-main) {
-  animation: agentos-vt-out var(--duration-exit) var(--ease-in) both;
-}
-::view-transition-new(agentos-main) {
-  animation: agentos-vt-in var(--duration-enter) var(--ease-enter) both;
-}
-
-/* Reduced motion: dialogs, sheets, panels, entrances, page transitions,
-   smooth scrolling and message entry become instant, and nothing waits on a
+/* Reduced motion: dialogs, sheets, panels, entrances, smooth scrolling and
+   message entry become instant, and nothing waits on a
    delay. A running indicator is status, not decoration, so it keeps a (slow,
    opacity-only) pulse via .motion-status. */
 @media (prefers-reduced-motion: reduce) {
@@ -834,11 +815,6 @@ input[type='search']::-webkit-search-decoration {
     transition-duration: 0s !important;
     transition-delay: 0s !important;
     scroll-behavior: auto !important;
-  }
-  ::view-transition-group(*),
-  ::view-transition-old(*),
-  ::view-transition-new(*) {
-    animation: none !important;
   }
   .motion-status {
     animation-duration: 2s !important;
@@ -868,7 +844,8 @@ input[type='search']::-webkit-search-decoration {
   [role='tab'],
   input,
   textarea,
-  select {
+  select,
+  .btn {
     border: 1px solid ButtonText;
   }
   [data-status-icon],
@@ -882,36 +859,19 @@ input[type='search']::-webkit-search-decoration {
     forced-color-adjust: none;
     background: CanvasText;
   }
-  .glide-track:not([data-glide])
-    > :is(
-      [data-state='active'],
-      [aria-pressed='true'],
-      [aria-current='page'],
-      [aria-selected='true'],
-      [data-active='true']
-    ),
-  .glide-track
-    > :is(
-      [data-state='active'],
-      [aria-pressed='true'],
-      [aria-current='page'],
-      [aria-selected='true'],
-      [data-active='true']
-    ) {
+  [data-marks] > :has(> .menu-mark) {
     forced-color-adjust: none;
     background: Highlight;
     color: HighlightText;
   }
-  .glide-track::before,
+  .menu-mark {
+    display: none;
+  }
   .bg-atmosphere,
   #main-content:has([data-page-header]),
   #main-content:has(.set-pane),
   .set-pane {
     background: none;
-  }
-  .empty-mark::before,
-  .empty-mark::after {
-    display: none;
   }
   .page-title {
     forced-color-adjust: none;

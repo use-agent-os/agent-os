@@ -11,8 +11,9 @@ import {
 } from '@/lib/operator-remember'
 import { reauthenticate } from '@/lib/operator-proof'
 import { Button } from '@/web/components/ui/button'
+import { Row, Rows } from '@/web/motion/Rows'
 import '@/web/styles/setup-proposal.css'
-import { useUnlock } from './UnlockApprovals'
+import { UnlockApprovalsButton, useUnlock } from './unlock'
 
 function when(ms: number, options: Intl.DateTimeFormatOptions): string {
   return new Intl.DateTimeFormat(getLocale(), options).format(new Date(ms))
@@ -68,7 +69,7 @@ export function RememberedBrowsers() {
     setError(null)
     try {
       await forgetRemembered(rpc, browser)
-      if (browser.current) reauthenticate(rpc, null)
+      if (browser.current) reauthenticate(rpc)
       else await load()
     } catch (e) {
       setError(t('webSetup.forgetFailed', { message: e instanceof Error ? e.message : String(e) }))
@@ -78,7 +79,12 @@ export function RememberedBrowsers() {
   }
 
   if (!proved) {
-    return <p className="text-small text-text-muted">{t('webSetup.rememberedUnavailable')}</p>
+    return (
+      <div className="flex flex-wrap items-center gap-x-3 gap-y-2">
+        <p className="text-small text-text-muted">{t('webSetup.rememberedUnavailable')}</p>
+        {state === 'unknown' ? null : <UnlockApprovalsButton />}
+      </div>
+    )
   }
   if (!list) {
     return error ? (
@@ -98,35 +104,39 @@ export function RememberedBrowsers() {
         <p className="text-small">{t('webSetup.rememberedNone')}</p>
       ) : (
         <ul role="list" className="sp-remembered-list">
-          {list.sessions.map((b) => (
-            <li key={b.id} data-current={b.current || undefined}>
-              <div className="min-w-0 flex-1">
-                <p className="font-medium">
-                  {b.label}
-                  {b.current ? (
-                    <span className="sp-this"> · {t('webSetup.rememberedThis')}</span>
-                  ) : null}
-                </p>
-                <p className="text-small text-text-muted">
-                  {t('webSetup.rememberedLastUsed', {
-                    time: when(b.lastUsedAt, { dateStyle: 'medium', timeStyle: 'short' }),
-                  })}
-                  {' · '}
-                  {t('webSetup.rememberedExpires', {
-                    date: when(b.expiresAt, { dateStyle: 'medium' }),
-                  })}
-                </p>
-              </div>
-              <Button
-                size="sm"
-                variant="outline"
-                disabled={busy !== null}
-                onClick={() => void forget(b)}
-              >
-                {busy === b.id ? t('webSetup.forgetting') : t('webSetup.forget')}
-              </Button>
-            </li>
-          ))}
+          <Rows>
+            {list.sessions.map((b) => (
+              <Row key={b.id}>
+                <div className="sp-remembered-one" data-current={b.current || undefined}>
+                  <div className="min-w-0 flex-1">
+                    <p className="font-medium">
+                      {b.label}
+                      {b.current ? (
+                        <span className="sp-this"> · {t('webSetup.rememberedThis')}</span>
+                      ) : null}
+                    </p>
+                    <p className="text-small text-text-muted">
+                      {t('webSetup.rememberedLastUsed', {
+                        time: when(b.lastUsedAt, { dateStyle: 'medium', timeStyle: 'short' }),
+                      })}
+                      {' · '}
+                      {t('webSetup.rememberedExpires', {
+                        date: when(b.expiresAt, { dateStyle: 'medium' }),
+                      })}
+                    </p>
+                  </div>
+                  <Button
+                    size="sm"
+                    variant="outline"
+                    disabled={busy !== null}
+                    onClick={() => void forget(b)}
+                  >
+                    {busy === b.id ? t('webSetup.forgetting') : t('webSetup.forget')}
+                  </Button>
+                </div>
+              </Row>
+            ))}
+          </Rows>
         </ul>
       )}
       {error ? (

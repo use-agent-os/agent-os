@@ -245,7 +245,7 @@ function SourceBadge({ badge }: { badge: CostSourceBadge }) {
 function ModelBreakdown({ row }: { row: UsageRow }) {
   const data = sessionExpandRows(row)
   return (
-    <div className="flex flex-col gap-2 border-t border-border bg-surface-inset px-4 py-3 shadow-inset">
+    <div className="flex flex-col gap-2 border-t border-border bg-well px-4 py-3">
       <p className="text-small text-text-muted">
         {tPlural('webPagesOverview.usageBreakdownModels', data.count, {
           tokens: formatNumber(data.totalTokens),
@@ -284,7 +284,7 @@ function ModelBreakdown({ row }: { row: UsageRow }) {
 
 // Cells carry data-col (the layout hooks in page-usage.css) and, for the
 // narrow card layout, data-label (the column name shown above the value).
-const CELL = 'px-2 py-2.5 first:pl-4 last:pr-4'
+const CELL = 'px-2 py-2.5 first:pl-box last:pr-box'
 
 const COL_ID: Record<Column['key'], string> = {
   session: 'session',
@@ -346,7 +346,7 @@ function SessionsTable({ rows }: { rows: UsageRow[] }) {
                       col.sortable && active ? (sortAsc ? 'ascending' : 'descending') : undefined
                     }
                     className={cn(
-                      'px-2 py-2 font-medium whitespace-nowrap first:pl-4 last:pr-4',
+                      'px-2 py-2 font-medium whitespace-nowrap first:pl-box last:pr-box',
                       col.numeric && 'text-right',
                     )}
                   >
@@ -390,8 +390,8 @@ function SessionsTable({ rows }: { rows: UsageRow[] }) {
                 <Fragment key={key || `row-${index}`}>
                   <tr
                     className={cn(
-                      'border-t border-border transition-colors duration-[var(--duration-fast)] first:border-t-0 hover:bg-surface-2',
-                      open && 'bg-surface-2',
+                      'border-t border-border transition-colors duration-[var(--duration-fast)] first:border-t-0 hover:bg-well',
+                      open && 'bg-well',
                     )}
                   >
                     <td className={CELL} {...cellProps('session')}>
@@ -455,7 +455,7 @@ function SessionsTable({ rows }: { rows: UsageRow[] }) {
                           aria-expanded={open}
                           title={modelDisplayLabel(row)}
                           onClick={() => toggle(key)}
-                          className="press target -mx-1.5 inline-flex max-w-full items-center gap-1 rounded-control px-1.5 text-small hover:bg-surface-3"
+                          className="press btn-ghost target -mx-2 inline-flex max-w-full items-center gap-1 rounded-full px-2 text-small"
                         >
                           <span className="truncate">{modelDisplayLabel(row)}</span>
                           <ChevronDown
@@ -479,7 +479,7 @@ function SessionsTable({ rows }: { rows: UsageRow[] }) {
                   {canExpand && open ? (
                     <tr data-breakdown>
                       <td colSpan={COLUMNS.length} className="p-0">
-                        <div className="anim-enter">
+                        <div className="anim-fade-in">
                           <ModelBreakdown row={row} />
                         </div>
                       </td>
@@ -771,7 +771,7 @@ function AgentsTable({ grid }: { grid: AgentGrid }) {
               <tr
                 key={agent.agentId || 'unattributed'}
                 data-agent={agent.agentId}
-                className="border-t border-border transition-colors duration-[var(--duration-fast)] hover:bg-surface-2"
+                className="border-t border-border transition-colors duration-[var(--duration-fast)] hover:bg-well"
               >
                 <th scope="row" className={cn(cell, 'max-w-[14rem] font-normal')}>
                   <span className="flex min-w-0 items-center gap-2">
@@ -860,7 +860,7 @@ function AgentsPanel({
       <AgentsTable grid={grid} />
     )
   return (
-    <section aria-labelledby="usage-agents-title" className="us-panel us-rise">
+    <section aria-labelledby="usage-agents-title" className="us-panel">
       <header className="flex flex-wrap items-baseline gap-x-3 gap-y-1">
         <h2 id="usage-agents-title" className="text-section">
           {t('webPagesOverview.usageAgentsTitle')}
@@ -1175,7 +1175,7 @@ function UsageBody({
       {exact && coverage ? <DailyChart daily={exact} coverage={coverage} /> : null}
 
       {visible.length === 0 ? (
-        <div className="us-range-empty anim-enter">
+        <div className="us-range-empty anim-fade-in">
           <p className="text-section">{t('webPagesOverview.usageRangeEmpty')}</p>
           <p className="text-text-muted">{t('webPagesOverview.usageRangeEmptyHint')}</p>
           {range !== 'all' ? (
@@ -1201,7 +1201,7 @@ function UsageBody({
 
           <section
             aria-labelledby="usage-sessions-title usage-sessions-count"
-            className="us-rise flex flex-col gap-3"
+            className="flex flex-col gap-3"
           >
             <header className="flex flex-wrap items-baseline gap-x-3 gap-y-1">
               <h2 id="usage-sessions-title" className="text-section">
@@ -1258,7 +1258,7 @@ function UsageZero() {
   const titleId = useId()
   return (
     <section data-slot="empty-state" aria-labelledby={titleId} className="us-zero">
-      <div className="us-zero-copy anim-enter">
+      <div className="us-zero-copy">
         <span aria-hidden className="us-zero-mark">
           <BarChart3 />
         </span>
@@ -1275,7 +1275,7 @@ function UsageZero() {
           </Link>
         </Button>
       </div>
-      <figure aria-hidden className="us-zero-preview anim-fade-in">
+      <figure aria-hidden className="us-zero-preview">
         <figcaption className="text-small text-text-muted">
           {t('webPagesOverview.usageEmptyPreview')}
         </figcaption>
@@ -1460,7 +1460,7 @@ export function UsagePage() {
         }
       />
 
-      <QuotaCard pollMs={visibleTab ? USAGE_POLL_MS : 0} />
+      <QuotaCard pollMs={visibleTab ? USAGE_POLL_MS : 0} className="box px-box py-5" />
 
       {query.isError ? (
         <ErrorState

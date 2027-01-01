@@ -19,6 +19,7 @@ import {
   useState,
   type DragEvent,
   type KeyboardEvent,
+  type MouseEvent,
   type ReactNode,
 } from 'react'
 import { Link, useHref, useLocation, useNavigate } from 'react-router'
@@ -68,10 +69,13 @@ import {
 } from '@/web/components/ui/dropdown-menu'
 import { Input } from '@/web/components/ui/input'
 import { EmptyState, ErrorState, LoadingRegion, Skeleton } from '@/web/components/ui/states'
+import { Row, Rows } from '@/web/motion/Rows'
+import { AgentFilter } from './AgentFilter'
 import { ChannelIcon } from './channel-icon'
 import { exportSessionMarkdown } from './session-actions'
 import { SESSIONS_QUERY_KEY, useSessionsList, type SessionsListData } from './session-data'
 import {
+  NO_FILTERS,
   PINS_KEY,
   groupSessions,
   hasActiveFilters,
@@ -249,7 +253,7 @@ export function SessionList({ phone = false }: { phone?: boolean }) {
   const sessions = useSessionsList()
   const filters = useShell((s) => s.filters)
   const setFilters = useShell((s) => s.setFilters)
-  const clearFilters = useShell((s) => s.clearFilters)
+  const field = useRef<HTMLInputElement>(null)
   const [pinOrder, setPins] = usePins()
   const { pathname } = useLocation()
   const { onChoose } = usePhonePage()
@@ -276,10 +280,18 @@ export function SessionList({ phone = false }: { phone?: boolean }) {
     [tree, currentKey],
   )
 
+  // What was pressed is gone with its filter: a keyboard goes on in the field.
+  const clear = (e: MouseEvent, patch: Partial<SessionFilters> = NO_FILTERS) => {
+    setFilters(patch)
+    if (e.detail === 0) field.current?.focus()
+  }
+
   // What a parent closed by hand under a filter is closed for: that filter.
   const reveal = active ? JSON.stringify(filters) : null
 
-  const stagger = useFirstLoadStagger(!sessions.isPending && sections.length > 0)
+  const firstLoad = useFirstLoadStagger(!sessions.isPending && sections.length > 0)
+  // The phone's page comes in as a whole (PhonePages.tsx): not its rows once more.
+  const stagger = firstLoad && !phone
 
   return (
     <div className="session-list">
@@ -297,7 +309,6 @@ export function SessionList({ phone = false }: { phone?: boolean }) {
           <Link
             to="/sessions"
             replace={phone}
-            viewTransition
             onClick={(e) => onChoose(e, '/sessions')}
             aria-label={t('webShell.sessionsAllLabel')}
             aria-current={pathname === '/sessions' ? 'page' : undefined}
@@ -306,22 +317,26 @@ export function SessionList({ phone = false }: { phone?: boolean }) {
             {t('webShell.sessionsAll')}
           </Link>
         </div>
-        <label className="block">
-          <span className="sr-only">{t('webShell.sessionsFilter')}</span>
-          <Input
-            type="search"
-            size="sm"
-            icon={<Search />}
-            value={filters.text}
-            onChange={(e) => setFilters({ text: e.target.value })}
-            placeholder={t('webShell.sessionsFilter')}
-            className="session-filter touch:h-11"
-          />
-        </label>
-        {active ? <ActiveFilters filters={filters} onClear={clearFilters} /> : null}
+        <div className="flex items-center gap-2">
+          <label className="block min-w-0 flex-1">
+            <span className="sr-only">{t('webShell.sessionsFilter')}</span>
+            <Input
+              ref={field}
+              type="search"
+              size="sm"
+              icon={<Search />}
+              value={filters.text}
+              onChange={(e) => setFilters({ text: e.target.value })}
+              placeholder={t('webShell.sessionsFilter')}
+              className="session-filter touch:h-11"
+            />
+          </label>
+          <AgentFilter field={field} />
+        </div>
+        {active ? <ActiveFilters filters={filters} onSet={clear} /> : null}
       </div>
 
-      <div className="scroll-contained min-h-0 flex-1 px-2 pb-3">
+      <div className="scroll-contained min-h-0 flex-1 px-2 pt-1">
         {sessions.isPending ? (
           <LoadingRegion className="pt-2">
             {Array.from({ length: 7 }, (_, i) => (
@@ -342,7 +357,7 @@ export function SessionList({ phone = false }: { phone?: boolean }) {
               title={t('webShell.sessionsNoMatch')}
               description={<FilterSummary filters={filters} />}
               action={
-                <Button size="sm" variant="outline" onClick={clearFilters}>
+                <Button size="sm" variant="outline" onClick={(e) => clear(e)}>
                   {t('webShell.sessionsClearFilters')}
                 </Button>
               }
@@ -356,35 +371,35 @@ export function SessionList({ phone = false }: { phone?: boolean }) {
             />
           )
         ) : (
-          sections.map((section) => (
-            <section
-              key={section.id}
-              aria-label={sectionTitle(section)}
-              className="mt-4 first:mt-1"
-            >
-              <h3 className="pane-group-label">{sectionTitle(section)}</h3>
-              <ul
-                role="list"
-                className={stagger ? 'anim-stagger flex flex-col gap-px' : 'flex flex-col gap-px'}
-              >
-                {section.nodes.map((node, index) => (
-                  <SessionItem
-                    key={node.row.key}
-                    node={node}
-                    depth={0}
-                    currentKey={currentKey}
-                    openTo={openTo}
-                    reveal={reveal}
-                    pins={pins}
-                    setPins={setPins}
-                    pinnedIndex={section.id === 'pinned' ? index : -1}
-                    phone={phone}
-                    onChoose={onChoose}
-                  />
-                ))}
-              </ul>
-            </section>
-          ))
+          <Rows quiet={reveal}>
+            {sections.map((section) => (
+              <Row as="section" key={section.id} aria-label={sectionTitle(section)}>
+                <h3 className="pane-group-label">{sectionTitle(section)}</h3>
+                <ul
+                  role="list"
+                  className={stagger ? 'session-group anim-stagger' : 'session-group'}
+                >
+                  <Rows quiet={reveal}>
+                    {section.nodes.map((node, index) => (
+                      <SessionItem
+                        key={node.row.key}
+                        node={node}
+                        depth={0}
+                        currentKey={currentKey}
+                        openTo={openTo}
+                        reveal={reveal}
+                        pins={pins}
+                        setPins={setPins}
+                        pinnedIndex={section.id === 'pinned' ? index : -1}
+                        phone={phone}
+                        onChoose={onChoose}
+                      />
+                    ))}
+                  </Rows>
+                </ul>
+              </Row>
+            ))}
+          </Rows>
         )}
       </div>
     </div>
@@ -416,8 +431,13 @@ function filterChips(filters: SessionFilters) {
   return chips
 }
 
-function ActiveFilters({ filters, onClear }: { filters: SessionFilters; onClear: () => void }) {
-  const setFilters = useShell((s) => s.setFilters)
+function ActiveFilters({
+  filters,
+  onSet,
+}: {
+  filters: SessionFilters
+  onSet: (e: MouseEvent, patch?: Partial<SessionFilters>) => void
+}) {
   return (
     <div
       role="group"
@@ -428,14 +448,14 @@ function ActiveFilters({ filters, onClear }: { filters: SessionFilters; onClear:
         <button
           key={chip.key}
           type="button"
-          onClick={() => setFilters({ [chip.key]: chip.key === 'text' ? '' : null })}
-          className="press target inline-flex items-center gap-1 rounded-full border border-accent/30 bg-accent-tint px-2 text-small text-text hover:border-accent/60"
+          onClick={(e) => onSet(e, { [chip.key]: NO_FILTERS[chip.key] })}
+          className="press btn-soft target inline-flex max-w-full items-center gap-1 rounded-full px-2.5 text-small"
         >
-          {chip.label}
-          <X className="size-3" aria-hidden />
+          <span className="truncate">{chip.label}</span>
+          <X className="size-3 shrink-0" aria-hidden />
         </button>
       ))}
-      <Button size="sm" variant="link" onClick={onClear} className="h-6 px-1">
+      <Button size="sm" variant="link" onClick={(e) => onSet(e)} className="h-6 px-1">
         {t('webShell.sessionsClearFilters')}
       </Button>
     </div>
@@ -687,7 +707,8 @@ function SessionItem(props: ItemProps) {
     pinnedIndex >= 0
       ? {
           draggable: true,
-          onDragStart: (e: DragEvent) => {
+          // As the event comes down: `onDragStart` of a `Row` is the library's own, for its type.
+          onDragStartCapture: (e: DragEvent) => {
             e.dataTransfer.setData('text/x-agentos-pin', row.key)
             e.dataTransfer.effectAllowed = 'move'
           },
@@ -757,7 +778,7 @@ function SessionItem(props: ItemProps) {
     </span>
   )
   return (
-    <li data-session-key={row.key} {...dragProps}>
+    <Row data-session-key={row.key} {...dragProps}>
       <ContextMenu>
         <ContextMenuTrigger asChild>
           <div
@@ -783,7 +804,7 @@ function SessionItem(props: ItemProps) {
                   aria-label={
                     expanded ? t('webShell.sessionCollapse') : t('webShell.sessionExpand')
                   }
-                  className="target inline-flex items-center justify-center rounded text-text-muted hover:text-text"
+                  className="target inline-flex items-center justify-center rounded-full text-text-muted hover:text-text"
                 >
                   <ChevronRight
                     className={cn(
@@ -818,7 +839,7 @@ function SessionItem(props: ItemProps) {
                   disabled={busy}
                   aria-invalid={error ? true : undefined}
                   aria-describedby={error ? `${row.key}-error` : undefined}
-                  className="session-rename h-8 min-w-0 flex-1 rounded-md border border-border-control bg-surface-inset px-2 text-ui"
+                  className="h-8 min-w-0 field flex-1 px-3.5 text-ui"
                 />
                 <Button size="sm" variant="primary" type="submit" disabled={busy}>
                   {t('webShell.renameSave')}
@@ -828,7 +849,6 @@ function SessionItem(props: ItemProps) {
               <Link
                 to={href}
                 replace={props.phone}
-                viewTransition
                 onClick={(e) => {
                   if (e.metaKey || e.ctrlKey || e.shiftKey || e.button !== 0) return
                   // Protect this row while React loads the destination. An
@@ -923,7 +943,7 @@ function SessionItem(props: ItemProps) {
                     variant="ghost"
                     aria-label={t('webShell.rowActions', { title })}
                     disabled={busy}
-                    className="absolute top-[3px] right-1 h-6 opacity-0 group-focus-within:opacity-100 group-hover:opacity-100 hover:bg-surface-overlay focus-visible:opacity-100 data-[state=open]:bg-surface-overlay data-[state=open]:opacity-100 touch:static touch:h-11 touch:opacity-100"
+                    className="absolute top-[3px] right-1 h-6 opacity-0 group-focus-within:opacity-100 group-hover:opacity-100 focus-visible:opacity-100 data-[state=open]:opacity-100 touch:static touch:h-11 touch:opacity-100"
                   >
                     <MoreHorizontal />
                   </Button>
@@ -956,15 +976,17 @@ function SessionItem(props: ItemProps) {
       ) : null}
       {expanded && node.children.length > 0 ? (
         <ul role="list">
-          {node.children.map((child) => (
-            <SessionItem
-              key={child.row.key}
-              {...props}
-              node={child}
-              depth={depth + 1}
-              pinnedIndex={-1}
-            />
-          ))}
+          <Rows quiet={reveal}>
+            {node.children.map((child) => (
+              <SessionItem
+                key={child.row.key}
+                {...props}
+                node={child}
+                depth={depth + 1}
+                pinnedIndex={-1}
+              />
+            ))}
+          </Rows>
         </ul>
       ) : null}
       <ResetSessionDialog
@@ -1009,6 +1031,6 @@ function SessionItem(props: ItemProps) {
           </AlertDialogFooter>
         </AlertDialogContent>
       </AlertDialog>
-    </li>
+    </Row>
   )
 }

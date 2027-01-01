@@ -21,10 +21,10 @@ export function NotFound() {
         }
         action={
           <div className="flex gap-2">
-            <Link to="/home" viewTransition className={buttonVariants({ variant: 'secondary' })}>
+            <Link to="/home" className={buttonVariants({ variant: 'secondary' })}>
               {t('webShell.notFoundHome')}
             </Link>
-            <Link to="/chat" viewTransition className={buttonVariants({ variant: 'primary' })}>
+            <Link to="/chat" className={buttonVariants({ variant: 'primary' })}>
               {t('webShell.notFoundChat')}
             </Link>
           </div>

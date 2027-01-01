@@ -1,7 +1,7 @@
 import { t } from '@/i18n'
 import '@/i18n/en/webSetup'
 import { blockedBecause, gate, requireConnection, type Gate } from '@/lib/disabled-reason'
-import { useUnlock } from '@/web/features/setup/UnlockApprovals'
+import { useUnlock } from '@/web/features/setup/unlock'
 import { useDisplayedConnection } from '@/web/shell/use-displayed-connection'
 
 /**

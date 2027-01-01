@@ -256,19 +256,19 @@ export function LogsSection() {
         className="grid grid-cols-2 gap-2.5 sm:grid-cols-4"
       >
         {stats.map((s) => (
-          <li key={s.label} className="set-card px-3.5 py-2.5">
+          <li key={s.label} className="set-card px-4 py-3">
             <span className="block text-label text-text-muted">{s.label}</span>
             <strong className={cn('text-lg font-semibold tabular-nums', s.tone)}>{s.value}</strong>
           </li>
         ))}
       </ul>
 
-      <section className="set-log overflow-hidden">
-        <div className="sticky top-0 z-[1] flex flex-wrap items-center gap-2 border-b border-border bg-surface-1 px-2.5 py-2 font-sans text-ui">
+      <section className="box set-log overflow-hidden">
+        <div className="sticky top-0 z-[1] flex flex-wrap items-center gap-2 border-b border-border px-3.5 py-2.5 font-sans text-ui">
           <div
             role="group"
             aria-label={t('webSetSystem.logLevels')}
-            className="flex flex-wrap gap-0.5 rounded-control bg-surface-inset p-0.5"
+            className="flex flex-wrap gap-0.5 rounded-full bg-soft p-0.5"
           >
             {LEVELS.map((level) => (
               <Button
@@ -281,7 +281,7 @@ export function LogsSection() {
                 className={cn(
                   'h-6 px-2 font-mono text-small',
                   levels.has(level)
-                    ? 'bg-surface-3 shadow-highlight'
+                    ? 'bg-surface-3 text-text'
                     : 'text-text-muted line-through decoration-text-muted/60',
                 )}
               >
@@ -338,7 +338,7 @@ export function LogsSection() {
             </div>
           ) : filtered.length === 0 ? (
             <div className="flex flex-col items-center gap-3 py-16 font-sans text-text-muted">
-              <span className="grid size-10 place-items-center rounded-card bg-surface-2 shadow-highlight">
+              <span className="grid size-10 place-items-center rounded-xl bg-soft">
                 <ScrollText className="size-5" aria-hidden />
               </span>
               {lines.length ? t('webSetSystem.logNoMatch') : t('webSetSystem.logEmpty')}
@@ -349,7 +349,7 @@ export function LogsSection() {
             ))
           )}
         </div>
-        <footer className="flex items-center gap-2 border-t border-border bg-surface-1 px-3 py-1.5 font-sans text-small text-text-muted">
+        <footer className="flex items-center gap-2 border-t border-border px-box py-2 font-sans text-small text-text-muted">
           <StatusDot tone={error ? 'warn' : 'ok'} live={!error && follow} className="size-1.5" />
           {t('webSetSystem.logCadence')}
         </footer>

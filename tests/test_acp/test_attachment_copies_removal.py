@@ -32,6 +32,7 @@ from agentos.session.manager import SessionManager
 from agentos.session.models import SessionIntent, SessionNode
 from agentos.session.storage import SessionStorage
 from agentos.tools.builtin import sessions as sessions_tool
+from agentos.tools.types import ToolError
 
 PNG = b"\x89PNG\r\n\x1a\n" + b"\x00" * 16
 #: Expired by every maintenance rule (epoch ms).
@@ -352,3 +353,52 @@ async def test_the_gateway_wires_the_cleanup_at_boot(tmp_path: Path) -> None:
         assert not copies.exists()
     finally:
         await svc.close()
+
+
+@pytest.mark.parametrize("cancelled", [False, True], ids=["goes_on", "cancelled"])
+async def test_a_session_removed_while_its_spawn_writes_the_image_leaves_no_folder(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, cancelled: bool
+) -> None:
+    writing, removed, discarded = threading.Event(), threading.Event(), threading.Event()
+    write, delete = acp_att.write_snapshot, acp_att._delete_snapshot
+
+    def held_write(*args: Any, **kwargs: Any) -> str:
+        writing.set()
+        assert removed.wait(60), "the session was never removed"
+        return write(*args, **kwargs)
+
+    def seen_delete(path: Path) -> None:
+        delete(path)
+        discarded.set()
+
+    monkeypatch.setattr(acp_att, "write_snapshot", held_write)
+    monkeypatch.setattr(acp_att, "_delete_snapshot", seen_delete)
+    async with acp_rig(tmp_path) as rig:
+        rig.sessions.attach_task_runtime(rig.task_runtime)
+        (rig.workspace / "diagram.png").write_bytes(PNG)
+        held_before = acp_att.held_snapshot_bytes()
+        spawn = asyncio.create_task(
+            sessions_tool.sessions_spawn(
+                runtime="acp", task="look", acp_agent="claude", attachments=["diagram.png"]
+            )
+        )
+        try:
+            assert await asyncio.to_thread(writing.wait, 60)
+            keys = [row["session_key"] for row in await rig.sessions.list_sessions()]
+            [child] = [key for key in keys if ":acp:" in key]
+            if cancelled:
+                spawn.cancel()
+                with pytest.raises(asyncio.CancelledError):
+                    await spawn
+            await rig.sessions.delete(child)
+        finally:
+            removed.set()
+        if not cancelled:
+            with pytest.raises(ToolError, match="nothing was started"):
+                await spawn
+
+        assert await asyncio.to_thread(discarded.wait, 60)
+        copies = media_root_from_config(rig.config) / "acp-attachments"
+        assert list(copies.iterdir()) == []
+        assert acp_att.held_snapshot_bytes() == held_before
+        assert rig.task_runtime._tasks == {}

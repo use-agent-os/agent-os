@@ -77,7 +77,6 @@ import { TicketName, TO_TICKET } from '@/web/features/github/waiting'
 import {
   IconTile,
   PAGE_CLASS,
-  staggerStyle,
   usePresence,
   type OverviewTone,
   type Presence,
@@ -86,6 +85,7 @@ import { useMask } from '@/web/features/trading/safety'
 import { approvalLine, approvalTitle } from '@/web/features/trading/approval-words'
 import { TradeApprovalCard } from '@/web/features/trading/TradeApprovalCard'
 import { ApprovalCard } from '@/web/shell/ApprovalTray'
+import { answerRow } from '@/web/shell/answer-press'
 import { SetupProposalCard } from '@/web/features/setup/SetupProposalCard'
 import { sessionKeyToPath } from '@/web/shell/session-url'
 import { StatusGlyph, activityStateLabel, type ActivityState } from '@/views/activity/StatusGlyph'
@@ -101,7 +101,7 @@ import '@/web/styles/page-inbox.css'
 // pairing requests are approved or denied (after a confirmation) in place;
 // runtime issues carry their own actions (an MCP server waiting for a
 // sign-in offers Sign in). GitHub tickets are dealt with on the GitHub page, so
-// their rows are links. A resolved row folds away.
+// their rows are links. A resolved row fades out.
 
 /** Platform names for the pairing channel types (product names: not translated). */
 const PAIRING_PLATFORMS: Record<string, string> = {
@@ -290,8 +290,7 @@ function RowHead({
   )
 }
 
-const ROW_HEAD =
-  'ib-row-head target flex w-full min-w-0 items-center gap-3 px-4 py-3 text-left sm:px-5'
+const ROW_HEAD = 'ib-row-head target flex w-full min-w-0 items-center gap-3 px-box py-3 text-left'
 
 /**
  * One waiting item as a compact row. The row's head toggles its body, which
@@ -330,7 +329,7 @@ function ItemRow({
       </button>
       <div id={bodyId} className="collapsible" data-open={open}>
         <div>
-          <div className="flex min-w-0 flex-col gap-3 px-4 pb-4 sm:pr-5 sm:pl-[4.25rem]">
+          <div className="flex min-w-0 flex-col gap-3 px-box pb-5 sm:pl-[calc(var(--box-pad)+3rem)]">
             {children}
           </div>
         </div>
@@ -350,7 +349,7 @@ function HeldItem({ item, held }: { item: AttentionItem; held: HeldChanges }) {
       data-ov-tone="warn"
       className="ib-row"
     >
-      <Link to="/github" viewTransition className={ROW_HEAD}>
+      <Link to="/github" className={ROW_HEAD}>
         <RowHead
           item={item}
           title={title}
@@ -378,7 +377,7 @@ function TicketItem({ item, ticket }: { item: AttentionItem; ticket: WorkTicket 
       data-ov-tone={tone}
       className="ib-row"
     >
-      <Link to={ticketPath(ticket)} state={TO_TICKET} viewTransition className={ROW_HEAD}>
+      <Link to={ticketPath(ticket)} state={TO_TICKET} className={ROW_HEAD}>
         <RowHead
           item={item}
           title={<TicketName ticket={ticket} />}
@@ -441,17 +440,13 @@ function ApprovalItem({
       open={open}
       onToggle={onToggle}
     >
-      <ul role="list" className="flex flex-col divide-y divide-border">
+      <ul role="list" className="req-inline">
         {item.members.map((member) =>
           member.approval ? (
             <ApprovalCard
               key={member.id}
               item={member.approval}
               highlighted={member.approval.id === highlight}
-              className={cn(
-                'rounded-control border-0 bg-transparent px-0 py-3 shadow-none first:pt-0 last:pb-0',
-                member.approval.id === highlight && 'px-3 first:pt-3 last:pb-3',
-              )}
             />
           ) : null,
         )}
@@ -481,12 +476,8 @@ function TradeItem({ item, open, onToggle }: RowProps) {
       open={open}
       onToggle={onToggle}
     >
-      <ul role="list">
-        <TradeApprovalCard
-          approval={trade}
-          showSession
-          className="rounded-control border-0 bg-transparent p-0 shadow-none"
-        />
+      <ul role="list" className="req-inline">
+        <TradeApprovalCard approval={trade} showSession />
       </ul>
     </ItemRow>
   )
@@ -584,25 +575,27 @@ function PairingItem({
         </p>
       ) : null}
       <div className="flex flex-wrap items-center gap-2">
-        <Button
-          size="sm"
-          variant="primary"
-          disabled={answer.disabled || busy !== null}
-          onClick={() => void decide(true)}
-        >
-          {busy === 'approve' ? <Loader2 className="animate-spin" /> : <Check />}
-          {t('webActivity.pairingApprove')}
-        </Button>
-        <Button
-          size="sm"
-          variant="outline"
-          className="text-danger hover:bg-danger/10"
-          disabled={answer.disabled || busy !== null}
-          onClick={() => setConfirming(true)}
-        >
-          <X />
-          {t('webActivity.pairingDeny')}
-        </Button>
+        {/* Without a box of its own: only these two are answers (shell/answer-press.ts). */}
+        <div ref={answerRow} className="contents">
+          <Button
+            size="sm"
+            variant="primary"
+            disabled={answer.disabled || busy !== null}
+            onClick={() => void decide(true)}
+          >
+            {busy === 'approve' ? <Loader2 className="animate-spin" /> : <Check />}
+            {t('webActivity.pairingApprove')}
+          </Button>
+          <Button
+            size="sm"
+            variant="danger-soft"
+            disabled={answer.disabled || busy !== null}
+            onClick={() => setConfirming(true)}
+          >
+            <X />
+            {t('webActivity.pairingDeny')}
+          </Button>
+        </div>
         {answer.reason ? <span className="text-small text-text-muted">{answer.reason}</span> : null}
         <Link
           to="/settings/channels"
@@ -852,14 +845,14 @@ function IssueItem({
     >
       {issue.detail ? <p className="text-text-muted break-words">{issue.detail}</p> : null}
       {issue.findingId ? (
-        <code className="self-start rounded-sm bg-surface-2 px-1.5 py-0.5 font-mono text-small text-text-muted">
+        <code className="self-start rounded-md bg-soft px-1.5 py-0.5 font-mono text-small text-text-muted">
           {issue.findingId}
         </code>
       ) : null}
       {stepsOpen && issue.fixSteps.length > 0 ? (
         <ol
           aria-label={t('webPagesOverview.inboxFixSteps')}
-          className="anim-enter flex flex-col gap-3 rounded-control border border-border bg-surface-inset p-3 shadow-inset"
+          className="well anim-fade-in flex flex-col gap-3 p-3"
         >
           {issue.fixSteps.map((step, i) => (
             <li key={`${i}:${step.label ?? ''}`} className="flex gap-2.5">
@@ -869,7 +862,7 @@ function IssueItem({
               <div className="min-w-0 flex-1">
                 {step.label ? <p className="font-medium">{step.label}</p> : null}
                 {step.command ? (
-                  <div className="mt-1 flex max-w-full items-center gap-1 rounded-control border border-border bg-surface-1 pl-3">
+                  <div className="well mt-1 flex max-w-full items-center gap-1 pl-3">
                     <code
                       tabIndex={0}
                       className="block min-w-0 flex-1 overflow-x-auto py-1 font-mono text-small whitespace-pre"
@@ -988,7 +981,7 @@ function ActivityRowItem({ item, open, onToggle }: RowProps) {
         <figcaption className="text-small text-text-muted">
           {child ? t('webActivity.lastReply') : t('webActivity.agentText')}
         </figcaption>
-        <p className="max-h-40 overflow-auto rounded-control border border-border bg-surface-1/60 px-3 py-2 text-small break-words whitespace-pre-wrap">
+        <p className="well max-h-40 overflow-auto px-3 py-2 text-small break-words whitespace-pre-wrap">
           {activity.preview || t('webActivity.noReply')}
         </p>
       </figure>
@@ -1043,7 +1036,7 @@ function ZeroState({
       aria-label={
         live ? t('webPagesOverview.inboxCaughtUp') : t('webPagesOverview.inboxEmptyUnknown')
       }
-      className="anim-enter flex flex-col items-center gap-5 px-4 pt-10 pb-6 text-center sm:pt-16"
+      className="anim-fade-in flex flex-col items-center gap-5 px-4 pt-10 pb-6 text-center sm:pt-16"
     >
       {live ? (
         <span aria-hidden className="ib-done">
@@ -1080,7 +1073,7 @@ function ZeroState({
           {GROUPS.map((group) => (
             <li
               key={group.kind}
-              className="inline-flex items-center gap-1.5 rounded-full border border-border bg-surface-1/60 py-1 pr-3 pl-2 text-small text-text-muted"
+              className="inline-flex items-center gap-1.5 rounded-full bg-soft py-1 pr-3 pl-2 text-small text-text-muted"
             >
               <span aria-hidden className="flex [&_svg]:size-3.5">
                 {group.icon}
@@ -1096,6 +1089,31 @@ function ZeroState({
         {t('webPagesOverview.inboxRecheck')}
       </Button>
     </section>
+  )
+}
+
+/**
+ * A group of the Inbox: one that comes later fades in as a whole, and a row that comes to
+ * it after that by itself. It fades out with its last row.
+ */
+function GroupPresence({
+  entries,
+  children,
+}: {
+  entries: Presence<AttentionItem>[]
+  children: (isLate: (item: AttentionItem) => boolean) => ReactNode
+}) {
+  const [late] = useState(() => entries.every((e) => e.late))
+  const [first] = useState(() => new Set(entries.map((e) => e.item.id)))
+  const leaving = entries.every((e) => e.leaving)
+  return (
+    <div
+      className={cn('ib-presence', leaving ? 'anim-leave' : late && 'anim-fade-in')}
+      aria-hidden={leaving || undefined}
+      inert={leaving}
+    >
+      {children((item) => !first.has(item.id))}
+    </div>
   )
 }
 
@@ -1222,78 +1240,72 @@ export function InboxPage() {
         <ZeroState live={live} rechecking={rechecking} onRecheck={() => void recheck()} />
       ) : (
         <section aria-label={t('webPagesOverview.inboxList')} className="-mb-7 flex flex-col">
-          {groups.map((group, gi) => {
+          {groups.map((group) => {
             const count = group.entries
               .filter((e) => !e.leaving)
               .reduce((n, e) => n + e.item.members.length, 0)
-            let shown = 0
-            // A group whose last row is leaving folds away with it.
-            const leaving = group.entries.every((e) => e.leaving)
             return (
-              <div
-                key={group.kind}
-                className="ib-presence"
-                data-leaving={leaving || undefined}
-                aria-hidden={leaving || undefined}
-                inert={leaving}
-                style={staggerStyle(gi)}
-              >
-                <section
-                  aria-labelledby={`inbox-group-${group.kind}`}
-                  className="flex flex-col gap-2.5 pb-7"
-                  data-ov-tone={group.tone}
-                >
-                  <header className="flex min-w-0 items-center gap-2.5 px-1">
-                    <span aria-hidden className="ib-group-dot" />
-                    <h2
-                      id={`inbox-group-${group.kind}`}
-                      className="flex items-center gap-2 text-section"
-                    >
-                      {group.title()}
-                      <span className="ib-count tabular-nums">
-                        {more && group.kind === 'github' ? (
-                          <>
-                            <span className="sr-only">
-                              {t('webPagesOverview.countAtLeast', { count })}
-                            </span>
-                            <span aria-hidden>
-                              <Counted value={count} />+
-                            </span>
-                          </>
-                        ) : (
-                          <Counted value={count} />
-                        )}
-                      </span>
-                    </h2>
-                    <p className="ml-auto hidden truncate text-small text-text-muted sm:block">
-                      {group.hint()}
-                    </p>
-                  </header>
-                  <div className="ib-list">
-                    {group.entries.map((entry) => {
-                      const { item, leaving } = entry
-                      const index = leaving ? -1 : shown++
-                      return (
-                        // One wrapper per row: it rises in, and when the item
-                        // is resolved it fades while the list closes up over it.
-                        <div
-                          key={item.id}
-                          className="ib-presence"
-                          data-leaving={leaving || undefined}
-                          aria-hidden={leaving || undefined}
-                          inert={leaving}
-                          onAnimationEnd={(e) => {
-                            if (leaving && e.target === e.currentTarget) done(item.id)
-                          }}
-                          style={staggerStyle(gi + Math.max(index, 0))}
-                        >
-                          <div>{renderItem(item, !leaving && isOpen(entry, index))}</div>
-                        </div>
-                      )
-                    })}
-                  </div>
-                </section>
-              </div>
+              <GroupPresence key={group.kind} entries={group.entries}>
+                {(isLate) => (
+                  <section
+                    aria-labelledby={`inbox-group-${group.kind}`}
+                    className="flex flex-col gap-2.5 pb-7"
+                    data-ov-tone={group.tone}
+                  >
+                    <header className="flex min-w-0 items-center gap-2.5 px-1">
+                      <span aria-hidden className="ib-group-dot" />
+                      <h2
+                        id={`inbox-group-${group.kind}`}
+                        className="flex items-center gap-2 text-section"
+                      >
+                        {group.title()}
+                        <span className="ib-count tabular-nums">
+                          {more && group.kind === 'github' ? (
+                            <>
+                              <span className="sr-only">
+                                {t('webPagesOverview.countAtLeast', { count })}
+                              </span>
+                              <span aria-hidden>
+                                <Counted value={count} />+
+                              </span>
+                            </>
+                          ) : (
+                            <Counted value={count} />
+                          )}
+                        </span>
+                      </h2>
+                      <p className="ml-auto hidden truncate text-small text-text-muted sm:block">
+                        {group.hint()}
+                      </p>
+                    </header>
+                    <div className="ib-list">
+                      {group.entries.map((entry, i) => {
+                        const { item, leaving } = entry
+                        return (
+                          // One wrapper per row: one that comes later fades in, and a
+                          // resolved one fades where it stands before it is gone.
+                          <div
+                            key={item.id}
+                            className={cn(
+                              'ib-presence',
+                              leaving ? 'anim-leave' : isLate(item) && 'anim-fade-in',
+                            )}
+                            aria-hidden={leaving || undefined}
+                            inert={leaving}
+                            onAnimationEnd={(e) => {
+                              if (leaving && e.target === e.currentTarget) done(item.id)
+                            }}
+                          >
+                            {/* One that leaves keeps its place and stays as open as it was: the
+                              next one opens when it is gone, so what is below moves once. */}
+                            <div>{renderItem(item, isOpen(entry, i))}</div>
+                          </div>
+                        )
+                      })}
+                    </div>
+                  </section>
+                )}
+              </GroupPresence>
             )
           })}
         </section>

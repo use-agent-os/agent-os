@@ -116,14 +116,10 @@
     align-items: center;
     gap: 6px;
   }
-  .ws-panel-head :where(button) {
-    --radius-control: 9999px;
-  }
 
-  /* Pills on a gliding pill, like the composer's chips. */
+  /* Pills, and the mark of the open one. */
   .ws-tabs {
-    --glide-bg: var(--surface-3);
-    --glide-radius: 9999px;
+    --mark: var(--surface-3);
     display: flex;
     flex: 1;
     gap: 4px;
@@ -155,6 +151,10 @@
     border-color: color-mix(in oklab, var(--accent), transparent 60%);
     color: var(--text);
     font-weight: 500;
+  }
+  /* Under the tab's border too. */
+  .ws-tab > .menu-mark {
+    inset: -1px;
   }
   .ws-tab[data-active='true'] svg {
     color: var(--accent);
@@ -422,7 +422,7 @@
   }
   @media (hover: hover) {
     .ws-icon-button:not(:disabled):hover {
-      background: var(--surface-3);
+      background: var(--btn-soft);
       color: var(--text);
     }
   }
@@ -445,14 +445,8 @@
     min-width: 0;
     height: 32px;
     padding-inline: 32px 12px;
-    border: 1px solid color-mix(in oklab, var(--border-control), transparent 30%);
-    border-radius: 9999px;
-    background: color-mix(in oklab, var(--surface-2), transparent 40%);
     color: var(--text);
     font-size: 0.8125rem;
-  }
-  .ws-field::placeholder {
-    color: var(--text-muted);
   }
   /* The filter has its own clear button. */
   .ws-field::-webkit-search-cancel-button,
@@ -740,12 +734,12 @@
     align-items: center;
   }
   .ws-crumb {
-    padding: 3px 6px;
-    border-radius: 8px;
+    padding: 3px 8px;
+    border-radius: 9999px;
     color: var(--text-muted);
   }
   button.ws-crumb:hover {
-    background: var(--surface-3);
+    background: var(--btn-soft);
     color: var(--text);
   }
   .ws-crumb[aria-current] {
@@ -933,7 +927,6 @@
     font-family: var(--font-sans, inherit);
   }
   .ws-btabs {
-    --glide-bg: var(--surface-3);
     display: flex;
     flex-shrink: 0;
     gap: 4px;

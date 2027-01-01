@@ -29,6 +29,7 @@ from typing import Any
 
 import structlog
 
+from agentos.display_text import quoted
 from agentos.gateway.approval_queue import denial_message
 from agentos.tools.registry import tool
 from agentos.tools.types import (
@@ -64,6 +65,10 @@ _TERMINAL = frozenset({"done", "failed", "cancelled"})
 #: How far back flow_publish looks for a run that made images.
 _PUBLISH_RUNS_SCANNED = 30
 _MAX_INPUT_CHARS = 8_000
+#: Longest override value taken (the longest in the bundled model list has 37).
+_MAX_OVERRIDE_CHARS = 100
+#: What an approval warning shows of all the overrides.
+_CHANGES_CHARS = 300
 
 
 # ---------------------------------------------------------------------------
@@ -590,19 +595,32 @@ def _clean_overrides(raw: Any) -> dict[str, dict[str, Any]]:
                 )
             if isinstance(value, bool) or not isinstance(value, (str, int, float)):
                 raise ToolError(f"overrides.{node_id}.{key} must be a string or a number")
+            text = str(value)
+            if len(text) > _MAX_OVERRIDE_CHARS or not text.isprintable():
+                raise ToolError(
+                    f"overrides.{node_id}.{key} must be one line of at most "
+                    f"{_MAX_OVERRIDE_CHARS} characters, without line breaks or hidden characters"
+                )
             row[key] = value
         cleaned[node_id.strip()] = row
     return cleaned
 
 
 def _override_text(overrides: dict[str, dict[str, Any]] | None) -> str:
+    """What this run changes, for the warning; the approval's ``args`` hold all of it."""
     if not overrides:
         return ""
-    parts = [
-        f"{node_id}: " + ", ".join(f"{k} {v}" for k, v in fields.items())
-        for node_id, fields in overrides.items()
-    ]
-    return f" (this run only: {'; '.join(parts)})"
+    parts: list[str] = []
+    for node_id, fields in overrides.items():
+        part = f"node {quoted(node_id)}: " + ", ".join(
+            f"{key} {quoted(value) if isinstance(value, str) else value}"
+            for key, value in fields.items()
+        )
+        if parts and len("; ".join([*parts, part])) > _CHANGES_CHARS:
+            parts.append(f"and {len(overrides) - len(parts)} more")
+            break
+        parts.append(part)
+    return f", this run only: {'; '.join(parts)}"
 
 
 def price_text(price: Any) -> str:
@@ -631,32 +649,44 @@ def _approval_params(
     declined_minutes_ago: int | None = None,
     overrides: dict[str, dict[str, Any]] | None = None,
 ) -> dict[str, Any]:
-    """The approval row. ``estimateUsd`` is the upper bound the run is capped at."""
+    """The approval row. ``estimateUsd`` is the upper bound the run is capped at.
+
+    An agent can choose the flow's name and the overrides, so the warning and
+    the command line (all a chat channel shows) state the price, the limit and an
+    earlier "no" before any of them.
+    """
     from agentos.flows.types import price_upper_usd
 
-    name = str(doc.get("name") or doc["id"]) + _override_text(overrides)
     estimate_usd = price_upper_usd(total) if total else None
-    shown = price_text(total) if estimate_usd is not None else "unknown"
-    if declined_minutes_ago is not None:
-        when = "just now" if declined_minutes_ago < 1 else f"{declined_minutes_ago} min ago"
-        cost = "cost unknown" if estimate_usd is None else f"estimated {shown}"
-        warning = (
-            f"You declined a run of the Image Flow {name!r} {when}. The agent asks to "
-            f"run it again ({cost}). Approve only if you want it run now."
-        )
-    elif estimate_usd is None:
-        warning = (
-            f"Runs the Image Flow {name!r}. Its cost cannot be estimated; agents may "
-            f"spend up to {_usd(limit_usd)} per run without asking."
+    limit = _usd(limit_usd)
+    if estimate_usd is None:
+        shown = "cost unknown"
+        cost = (
+            "the cost of this run cannot be estimated; agents may spend up to "
+            f"{limit} per run without asking"
         )
     else:
-        warning = (
-            f"Runs the Image Flow {name!r} for an estimated {shown}, above the "
-            f"{_usd(limit_usd)} agents may spend per run without asking."
+        shown = price_text(total)
+        costs = "is free" if shown == "free" else f"costs an estimated {shown}"
+        side = "above" if estimate_usd > limit_usd else "within"
+        cost = f"this run {costs}, {side} the {limit} agents may spend per run without asking"
+    facts = f"{shown}, limit {limit}"
+    if declined_minutes_ago is None:
+        said = f"{cost[0].upper()}{cost[1:]}."
+    else:
+        when = "just now" if declined_minutes_ago < 1 else f"{declined_minutes_ago} min ago"
+        facts += f", declined {when}"
+        said = (
+            f"You declined a run of this Image Flow {when} and the agent asks again: {cost}. "
+            "Approve only if you want it run now."
         )
+    name = quoted(str(doc.get("name") or doc["id"]))
+    warning = f"{said} Image Flow {name}{_override_text(overrides)}."
+    # Channels put the command between backticks: the name must not close them.
+    in_code = name.replace("`", "\\x60")
     return {
         "toolName": _APPROVAL_TOOL,
-        "command": f"flow_run {doc.get('name') or doc['id']}",
+        "command": f"flow_run ({facts}) {in_code}",
         "args": _approval_args(doc, inputs, overrides),
         "estimateUsd": estimate_usd,
         "limitUsd": limit_usd,

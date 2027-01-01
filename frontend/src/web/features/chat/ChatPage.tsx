@@ -288,9 +288,13 @@ function ChatWorkspace({ sessionKey }: { sessionKey: string }) {
                 onLoadOlder={session.loadOlder}
                 followSignal={followSignal}
               />
-              <ApprovalDock sessionKey={sessionKey} />
-              <TradeDock sessionKey={sessionKey} />
               <Composer
+                requests={
+                  <>
+                    <ApprovalDock sessionKey={sessionKey} />
+                    <TradeDock sessionKey={sessionKey} />
+                  </>
+                }
                 sessionKey={sessionKey}
                 running={running}
                 ready={!session.loading}

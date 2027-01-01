@@ -4,6 +4,7 @@ import userEvent from '@testing-library/user-event'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { useApprovals } from '@/services/approval-monitor'
 import { useConnection } from '@/stores/connection'
+import { answersFree } from '@/test/render-web'
 import { renderShell, resetShellState, shellRpc } from '@/test/web-shell'
 
 // Settings › Channels, Agents, Approvals and Environment (overhaul-control-ui
@@ -79,6 +80,7 @@ describe('Channels', () => {
     const card = await screen.findByRole('article', { name: 'Channel tg' })
     await within(card).findByText('@alice')
     expect(within(card).getByRole('button', { name: 'Deny' })).toBeEnabled()
+    await answersFree()
     await userEvent.setup().click(within(card).getByRole('button', { name: 'Approve' }))
     await waitFor(() =>
       expect(rpc.callsTo('channels.pairing.approve')).toEqual([{ channel: 'tg', senderId: '42' }]),
@@ -114,6 +116,7 @@ describe('Channels', () => {
       expect(within(card).queryByText(/Group messaging/)).toBeNull()
       const telegram = await screen.findByRole('article', { name: 'Channel tg' })
       expect(within(telegram).getByRole('heading', { name: 'Pairing' })).toBeInTheDocument()
+      await answersFree()
       await userEvent.setup().click(within(card).getByRole('button', { name: 'Approve' }))
       await waitFor(() =>
         expect(rpc.callsTo('channels.pairing.approve')).toEqual([
@@ -435,6 +438,16 @@ describe('Approvals', () => {
     expect(screen.queryByText(/Automations permission mode/)).not.toBeInTheDocument()
     await userEvent.setup().click(screen.getByText('Full arguments'))
     expect(screen.getByText(/"cwd": "\/srv\/app"/)).toBeVisible()
+    // Its answers never move by an animation: what they are in only fades, and the
+    // section opened first comes in with the page.
+    const pane = screen.getByRole('region', { name: 'Approvals settings' })
+    const around: string[] = []
+    for (let el = screen.getByText('Full arguments').parentElement!; el !== pane;) {
+      around.push(el.className)
+      el = el.parentElement!
+    }
+    expect(around.at(-1)).toContain('max-w-[52rem]')
+    expect(around.join(' ')).not.toMatch(/anim-(?!fade-in)/)
   })
 
   it('warns on Bypass permissions and saves the choice as permissions.mode', async () => {

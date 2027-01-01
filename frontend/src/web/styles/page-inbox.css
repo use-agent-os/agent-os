@@ -1,8 +1,8 @@
 /* Inbox: triage by kind. Each group is one card of compact rows that expand
- * in place; a resolved row fades while the list closes up over it; the empty
- * inbox draws a check in a ring. Durations and easings come from tokens.css;
- * the global reduced-motion rule in base.css makes all of it instant, and
- * every element rests in its final state. */
+ * in place; a resolved row fades where it stands, and then the list closes up
+ * in one step; the empty inbox draws a check in a ring. Durations and easings
+ * come from tokens.css; the global reduced-motion rule in base.css makes all of
+ * it instant, and every element rests in its final state. */
 
 @layer components {
   /* ---- Group header ------------------------------------------------------ */
@@ -28,47 +28,26 @@
     background: color-mix(in oklab, var(--ov-tone) 13%, transparent);
   }
 
-  /* ---- The list: one raised card per group, rows split by hairlines ------ */
+  /* ---- The list: one box per group, rows split by hairlines --------------- */
 
   .ib-list {
     overflow: hidden;
-    border: 1px solid var(--border);
-    border-radius: var(--radius-card);
-    background: var(--surface-1);
-    box-shadow: var(--elevation-card);
   }
   .ib-list > .ib-presence + .ib-presence > * {
     border-top: 1px solid var(--border);
   }
 
-  /* A row: a tone stripe on its leading edge while open. */
+  /* A row: its tone is in the icon, the badge and the dot. */
   .ib-row {
     position: relative;
     transition: background-color var(--duration-base) var(--ease-out);
-  }
-  .ib-row::before {
-    content: '';
-    position: absolute;
-    inset-block: 0;
-    inset-inline-start: 0;
-    width: 2px;
-    pointer-events: none;
-    background: var(--ov-tone);
-    opacity: 0;
-    transition: opacity var(--duration-base) var(--ease-out);
-  }
-  .ib-row[data-open] {
-    background: color-mix(in oklab, var(--surface-2) 45%, transparent);
-  }
-  .ib-row[data-open]::before {
-    opacity: 1;
   }
   .ib-row-head {
     border-radius: 0;
     transition: background-color var(--duration-fast) var(--ease-out);
   }
   .ib-row-head:hover {
-    background: var(--surface-2);
+    background: var(--well);
   }
   .ib-row-head:focus-visible {
     outline-offset: -2px;
@@ -80,27 +59,17 @@
     rotate: 180deg;
   }
 
-  /* ---- Rows (and whole groups) enter and leave ---------------------------- */
+  /* ---- Rows (and whole groups) ------------------------------------------- */
 
-  /* minmax(0, 1fr): a row's one-line preview must not widen the list. */
+  /* They only fade (`anim-fade-in`, `anim-leave`), and a gap closes in one step: most of
+     them hold answers, which never move by an animation.
+     minmax(0, 1fr): a row's one-line preview must not widen the list. */
   .ib-presence {
     display: grid;
     grid-template-columns: minmax(0, 1fr);
-    grid-template-rows: 1fr;
   }
   .ib-presence > * {
     min-width: 0;
-    min-height: 0;
-    animation: agentos-rise var(--duration-enter) var(--ease-enter) both;
-    animation-delay: calc(var(--stagger-i, 0) * var(--stagger-step));
-  }
-  .ib-presence[data-leaving] {
-    pointer-events: none;
-    animation: ib-collapse var(--duration-base) var(--ease-in) both;
-  }
-  .ib-presence[data-leaving] > * {
-    overflow: hidden;
-    animation: ib-leave var(--duration-exit) var(--ease-in) both;
   }
 
   /* ---- All caught up ----------------------------------------------------- */
@@ -170,6 +139,17 @@
   display: none;
 }
 
+/* A row opens and closes in one step and its content fades in: the row below may hold
+   answers, which nothing pushes slowly. Unlayered: `.collapsible` is a utility, and its
+   own transition would win over this in a layer, whatever the selector. */
+.ib-row > .collapsible,
+.ib-row > .collapsible > * {
+  transition: none;
+}
+.ib-row > .collapsible[data-open='true'] > * {
+  animation: agentos-fade-in var(--duration-base) var(--ease-out);
+}
+
 @keyframes ib-draw {
   from {
     stroke-dashoffset: 100;
@@ -178,22 +158,8 @@
     stroke-dashoffset: 0;
   }
 }
-@keyframes ib-collapse {
-  to {
-    grid-template-rows: 0fr;
-  }
-}
-@keyframes ib-leave {
-  to {
-    opacity: 0;
-    transform: scale(0.98);
-  }
-}
 
 @media (forced-colors: active) {
-  .ib-row::before {
-    display: none;
-  }
   .ib-group-dot,
   .ib-count {
     forced-color-adjust: none;

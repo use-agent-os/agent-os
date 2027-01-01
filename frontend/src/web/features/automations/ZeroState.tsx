@@ -89,7 +89,7 @@ export function ZeroState({
   return (
     <section data-slot="empty-state" aria-labelledby={titleId} className="am-zero">
       <div className="am-zero-hero">
-        <div className="am-zero-copy anim-enter">
+        <div className="am-zero-copy">
           <span aria-hidden className="am-zero-mark">
             <CalendarClock />
           </span>
@@ -118,7 +118,7 @@ export function ZeroState({
         </div>
         <figure className="am-zero-preview anim-fade-in">
           <figcaption className="am-zero-caption">{t('webPagesWork.templatesPreview')}</figcaption>
-          <Timeline lanes={lanes} from={from} span="week" animate ghost />
+          <Timeline lanes={lanes} from={from} span="week" ghost />
         </figure>
       </div>
 
@@ -126,7 +126,7 @@ export function ZeroState({
         <h3 id={galleryId} className="am-eyebrow">
           {t('webPagesWork.templatesTitle')}
         </h3>
-        <ul role="list" className="am-templates anim-stagger">
+        <ul role="list" className="am-templates">
           {list.map((tpl) => (
             <li key={tpl.expression} className="min-w-0">
               <button

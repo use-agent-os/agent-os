@@ -1,3 +1,4 @@
+import { readFileSync } from 'node:fs'
 import '@/test/web'
 import { act, fireEvent, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
@@ -201,7 +202,9 @@ describe('keyboard (A3)', () => {
     await screen.findByRole('combobox', { name: 'Switch agent' })
     // The tooltip owns data-state on this button, so the styling keys on aria-expanded.
     expect(button).toHaveAttribute('aria-expanded', 'true')
-    expect(button).toHaveClass('aria-expanded:bg-surface-2', 'aria-expanded:border-border-strong')
+    const css = readFileSync('src/web/styles/base.css', 'utf8')
+    const open = /([^{}]*)\{\s*background-color: var\(--btn-soft-hover\)/.exec(css)![1]!
+    expect(button.matches(open.replace(/\/\*[^]*?\*\//g, '').trim())).toBe(true)
     expect(button.querySelector('svg')).toHaveClass('group-aria-expanded/trigger:rotate-180')
   })
 
@@ -285,13 +288,13 @@ describe('choosing an agent in a session (A5)', () => {
     expect(router.state.location.pathname).toBe(CHAT_PATH)
   })
 
-  it('does not touch the rail filter, which is now called "Filter by agent"', async () => {
+  it('does not touch the filter of the Sessions list, "Filter by agent"', async () => {
     const user = userEvent.setup()
     await openChat(rpcWith())
     await openSwitcher(user)
     await user.click(screen.getByRole('option', { name: /^Research/ }))
-    await user.click(await screen.findByRole('button', { name: /^Agent: main$/ }))
-    expect(await screen.findByText('Filter by agent')).toBeInTheDocument()
+    await user.click(await screen.findByRole('button', { name: 'Filter by agent' }))
+    expect(await screen.findByRole('menuitemradio', { name: 'All agents' })).toBeChecked()
     expect(screen.queryByText('Switch agent')).toBeNull()
   })
 })
@@ -567,7 +570,7 @@ describe('New agent… (A6)', () => {
     await openSwitcher(user)
     const button = screen.getByRole('button', { name: 'New agent…' })
     expect(button).toHaveAttribute('aria-disabled', 'true')
-    expect(button).toHaveAccessibleDescription(/Unlock approvals to edit agents/)
+    expect(button).toHaveAccessibleDescription(/Unlock this browser to edit agents/)
     await user.click(button)
     expect(rpc.callsTo('agents.create')).toEqual([])
     expect(router.state.location.pathname).toBe(CHAT_PATH)

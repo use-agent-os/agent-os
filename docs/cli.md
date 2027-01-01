@@ -74,6 +74,15 @@ delete`, `agents team create`, `checkpoints restore`, `env
 get --reveal`, `env unset`, `wallet remove`, `cron run|remove`, `channels
 start|restart|logout`, `trade approve`, `trade dca|trigger|bracket approve`.
 
+### A config file that does not load
+
+When `config.toml` is not valid TOML, or a setting in it or in an
+`AGENTOS_GATEWAY_*` variable has a value that is not allowed, a command that
+needs the config prints the reason and exits 2. It names the line, or each
+setting, and not the value. With `--json` the error is
+`{"error": {"code": "CONFIG_ERROR", ...}}`; the `gateway` commands and `config
+reload` print text. `gateway run` exits 78, `config reload` and `acp run` exit 1.
+
 ## Run Surfaces
 
 Web UI and gateway:
@@ -880,6 +889,22 @@ For security, interactive approvals are:
   sender, or a child spawned before a gateway restart) only
   `setup_approvers` may decide; with none configured the prompt carries no buttons and says to
   approve in the console.
+- **What it shows (exec approvals)**: the tool's name and the command, both as code that they cannot
+  close, so nothing an agent writes there reads as AgentOS's own words, a link or a mention. These are
+  written as codes: control, format, unassigned and private characters (`\r` for a carriage return,
+  `\u202e` for a direction mark), every space but the ordinary one (`\xa0` for a no-break space), and
+  the characters that Unicode defines as blank or that are known to be drawn as nothing. That includes
+  the joiners that Persian and Hindi use between letters, the signs that stack Khmer and Burmese
+  letters, and the selectors and joiners inside an emoji: `❤️` is shown as `❤\ufe0f`. How any other
+  character looks depends on the font of the chat app. On Telegram, and in email, backticks are shown
+  as they are; on Slack, Discord and Teams three or more in a row are written as `\x60` each, because
+  they would end the code block. A message with such a code says so.
+- **Long commands (exec approvals)**: a command that does not fit in one message comes in up to eight
+  parts, with the buttons under the last. Each part names the approval by a short id and its number,
+  and says so when it continues the same line. Two prompts in one chat never mix their parts. A
+  longer command is not shown whole: the chat gets the first part and a message with **Deny** only.
+  Read and approve it in the web console or the desktop app. If the approval is answered or expires
+  while its parts are being sent, the rest is not sent.
 - **Setup proposals are DM-only**: the card for an agent's setup proposal goes only to the direct
   message of each `setup_approvers` entry, and a press from anywhere else is refused. See
   [`channels.md`](channels.md#approve-setup-proposals-from-chat).
@@ -2142,9 +2167,9 @@ unbound until the gateway accepts it as you:
   within the ~2-minute window could race it, and `agentos console --lock-all`
   revokes every session proof.
 - **The gateway's owner secret.** Pasting `<state>/wallets/operator.secret` (mode 0600,
-  new at every gateway boot) into **Unlock approvals** puts it in the WebSocket
-  `connect` as `auth.operatorSecret`. The secret is never in a URL; the console trades
-  it for a remembered proof (`operator.session.remember`) and drops it.
+  new at every gateway boot) into the console's **Unlock this browser** dialog puts it in
+  the WebSocket `connect` as `auth.operatorSecret`. The secret is never in a URL; the
+  console trades it for a remembered proof (`operator.session.remember`) and drops it.
 
 The console sends either only to the gateway it is served from: a loopback or
 `wss` URL with the page's own host and port, never a user-configured remote or
@@ -2173,7 +2198,7 @@ any agent binding for another agent's files, an unbound console included; an age
 may still write its own. A console that proved it is you,
 the desktop app and the CLI are not refused. Behaviour change: an unproved
 loopback console could write these before; it now reads them and shows
-"Unlock approvals to edit agents". Other settings (providers, channels' other
+"Unlock this browser to edit agents". Other settings (providers, channels' other
 fields, budgets) are unchanged for it.
 
 Refusals carry `details.reason`: `setup.hash_mismatch`, `setup.already_decided`,
@@ -2215,7 +2240,7 @@ Events: `setup.proposal.created` and `setup.proposal.decided`, each `{proposal}`
 with the same shape as `get`. They go only to your own (owner) connections: Control
 connections with no agent binding. A Control connection that proves no owner
 secret (`unbound`) does not receive them, because it cannot decide a proposal
-either; a console that has not unlocked approvals lists proposals by polling
+either; a console that is not unlocked lists proposals by polling
 `setup.proposals.list` instead. The console and the desktop app show each proposal
 as a card (`docs/web-ui.md#setup-requests`, `docs/desktop-app.md#setup-requests`).
 

@@ -158,10 +158,9 @@
   .gh-notice {
     display: flex;
     gap: 0.875rem;
-    padding: 1rem;
+    padding: 1.125rem var(--box-pad);
     border-radius: var(--radius-card);
-    background: color-mix(in oklab, var(--ov-tone) 5%, transparent);
-    box-shadow: inset 0 0 0 1px color-mix(in oklab, var(--ov-tone) 20%, transparent);
+    background: color-mix(in oklab, var(--ov-tone) 9%, transparent);
   }
   .gh-notice-body {
     display: flex;
@@ -301,8 +300,8 @@
     overflow-x: auto;
     margin-top: 0.625rem;
     padding: 0.625rem 0.875rem;
-    border: 1px solid var(--border);
-    border-radius: var(--radius-control);
+    border-radius: var(--radius-well);
+    background: var(--well);
     font-family: var(--font-mono);
     font-size: 0.8125rem;
     line-height: 1.6;
@@ -355,8 +354,7 @@
     position: relative;
     isolation: isolate;
     overflow: hidden;
-    padding: 1rem 1rem 0.5rem;
-    animation: agentos-rise var(--duration-enter) var(--ease-enter) both;
+    padding: 1rem var(--box-pad) 0.5rem;
   }
   .gh-needs::before {
     content: '';
@@ -411,7 +409,7 @@
   }
   @container gh-page (min-width: 38rem) {
     .gh-needs {
-      padding: 1.25rem 1.5rem 0.625rem;
+      padding-block: 1.25rem 0.625rem;
     }
   }
 
@@ -590,6 +588,8 @@
     .gh-ticket-row {
       gap: 0.5rem;
     }
+  }
+  @container gh-page (max-width: 18rem) {
     .gh-needs {
       padding-inline: 0.75rem;
     }
@@ -729,6 +729,9 @@
 }
 
 @media (forced-colors: active) {
+  .gh-code {
+    border: 1px solid CanvasText;
+  }
   .gh-needs::before,
   .gh-needs::after {
     display: none;

@@ -13,7 +13,7 @@ import { SegmentedControl } from './segmented-control'
 import { useCountUp } from './use-count-up'
 
 describe('fields', () => {
-  it('draws inputs, textareas and selects with the control boundary base.css refines', () => {
+  it('draws inputs, textareas and selects as the field of base.css', () => {
     render(
       <>
         <Input aria-label="Name" aria-invalid />
@@ -29,7 +29,7 @@ describe('fields', () => {
       screen.getByRole('textbox', { name: 'Notes' }),
       screen.getByRole('combobox', { name: 'Agent' }),
     ]) {
-      expect(el).toHaveClass('border-border-control', 'aria-[invalid=true]:border-danger')
+      expect(el).toHaveClass('field')
     }
     expect(screen.getByRole('combobox', { name: 'Agent' })).toHaveValue('b')
   })
@@ -37,7 +37,7 @@ describe('fields', () => {
   it('puts a decorative leading icon in a wrapper that takes the layout classes', () => {
     render(<Input aria-label="Search" icon={<Search />} wrapperClassName="flex-1" />)
     const input = screen.getByRole('textbox', { name: 'Search' })
-    expect(input).toHaveClass('pl-8')
+    expect(input).toHaveClass('pl-9.5')
     expect(input.parentElement).toHaveClass('relative', 'flex-1')
     expect(input.parentElement!.querySelector('[aria-hidden]')).not.toBeNull()
   })
@@ -64,13 +64,16 @@ describe('SegmentedControl', () => {
     const user = userEvent.setup()
     render(<Choice kind="radio" />)
     const group = screen.getByRole('radiogroup', { name: 'Range' })
-    expect(group).toHaveClass('glide-track')
+    expect(group.querySelectorAll('.menu-mark')).toHaveLength(1)
     expect(group).toHaveAttribute('data-segmented')
     await user.click(screen.getByRole('radio', { name: 'Week' }))
     expect(screen.getByRole('radio', { name: 'Week' })).toBeChecked()
     const label = screen.getByRole('radio', { name: 'Week' }).closest('label')!
     expect(label).toHaveAttribute('data-active', 'true')
     expect(label.className).toMatch(/forced-colors:bg-\[Highlight\]/)
+    expect([...group.querySelectorAll('.menu-mark')].map((mark) => mark.parentElement)).toEqual([
+      label,
+    ])
   })
 
   it('renders aria-pressed buttons as a toggle group', async () => {
@@ -86,13 +89,15 @@ describe('SegmentedControl', () => {
 describe('Card and StatCard', () => {
   it('renders the child element with card styling via asChild', () => {
     render(
-      <Card asChild variant="interactive">
+      <Card asChild className="px-4">
         <a href="/x">Open</a>
       </Card>,
     )
     const link = screen.getByRole('link', { name: 'Open' })
     expect(link).toHaveAttribute('data-slot', 'card')
-    expect(link).toHaveClass('lift', 'rounded-card')
+    // The margin a caller asks for takes the place of the box's own.
+    expect(link).toHaveClass('box', 'px-4')
+    expect(link).not.toHaveClass('px-box')
   })
 
   it('names the section by its label and shows a formatted numeric figure', () => {

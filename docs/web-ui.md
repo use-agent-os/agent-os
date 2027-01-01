@@ -111,17 +111,62 @@ non-root mounts such as `/console/` work without rebuilding. Root, `/api`, and
   `DisabledReason` wrapper. A transient busy state is not a reason; a
   spinner already says that.
 - **Motion has a job and a budget.** Animation shows where something came
-  from, confirms an action, shows live status or guides the eye on arrival;
-  only live-status indicators loop. Interface transitions (hover, press,
-  state changes, overlays and panels) take at most 300 ms; entrance
+  from, where it went, confirms an action, shows live status or guides the eye
+  on arrival; only live-status indicators loop. Interface transitions (hover,
+  press, state changes, overlays and panels) take at most 300 ms; entrance
   choreography (a page or section arriving, spring-eased pops, a staggered
   list) at most 450 ms in total, duration plus stagger. Exits are never
   slower than their entrances. Durations and easings are tokens in
-  `frontend/src/web/styles/tokens.css`, never literals, and
-  `styles/motion.test.tsx` enforces all of this. Under reduced motion
-  everything is instant (no delays either) except a slow opacity pulse on
-  running indicators, and page transitions (the View Transitions API, main
-  area only) are switched off.
+  `frontend/src/web/styles/tokens.css`, never literals in a component. CSS
+  moves most of the console, and `styles/motion.test.tsx` enforces the budget
+  there. Motion for React moves what CSS cannot: the mark that glides from
+  item to item of a menu (`Mark`), the rows of a list that come, go and
+  change places (`Rows`), and the entrance of a page, a conversation and
+  what the phone's bar opens (`useEntrance`). All of that is in
+  `frontend/src/web/motion/`, with every number in `presets.ts`
+  (`presets.test.ts` holds those to the tokens), and an eslint rule stops any
+  other file of `src/web` from importing the library. It loads after the first
+  paint. Until then, and under reduced motion, the mark, a row and a page are
+  at once where they belong, and a row that goes is gone at once. A row on its
+  way out cannot be clicked or focused. Under reduced motion everything else
+  is instant too (no delays either), except a slow opacity pulse on running
+  indicators.
+- **A list shows what changed in it.** A row that goes closes its gap, a new one
+  makes its room, and one that moves up fades in where the others made room. In
+  the table of the Sessions page a row fades, and then the gap closes in one
+  step. That holds for both lists of sessions, **Scheduled jobs**, the **Task
+  Manager** and, in Settings, for agents, channels and who is paired with them,
+  MCP servers, skills, memory, the environment, learned habits, paired devices
+  and remembered browsers. The first rows, the result of a filter, a sort or
+  **Show more**, and a change of more than four rows are there at once. When a
+  page opens, its lists and sections come in with it, not one by one.
+- **One mark to a menu.** What shows the current item of a menu (tabs, a
+  segmented control, a list of links, the palette) is a `Mark` drawn inside that
+  item, with `Marks` around the menu (`frontend/src/web/motion/Mark.tsx`). It
+  glides to the next item and never to another menu. Its colour is `--mark`; an
+  item of the menu is positioned and makes no stacking context.
+- **The answers of a request never move by an animation.** What holds them (the
+  composer's panel, the approval tray, the Inbox, a page) only fades. When a row
+  of the Inbox or a notice above the page comes, opens, closes or goes, what is
+  below it is in its new place at once, and so are the channels in Settings while
+  someone waits to be paired with one. A resolved request keeps its place while it
+  fades, and the next one opens when it is gone. `motion/requests.test.ts` and
+  `motion/lists.test.tsx` check it.
+- **One look for boxes and fields.** A page is made of boxes (`box`, or `Card`): the
+  ground of the Sessions pane and a 24 px corner, without an edge, a shadow or a
+  lift. Its inner margin is `px-box`, 24 px and 18 px on a phone. What lies inside a
+  box or a dialog is a `well`, a soft ground with a 16 px corner; a list there keeps
+  its hairlines, and an empty state has no ground. Where one types is a `field`: a
+  ground one step stronger than a button, a pill, or an 18 px corner when it has
+  several lines. Focus is its ring, an error its red edge, and a locked one has a
+  dashed edge and no ground. With more contrast a field has its edge again, and forced
+  colours draw that of boxes, wells and fields. What is a box itself and has the focus
+  shows the ring.
+  All of it is in `styles/base.css` and `styles/tokens.css`; `styles/boxes.test.ts`
+  fails when a stylesheet or the classes of one element give an edge to a surface, or a
+  stylesheet a shadow, and names who may; `styles/tokens.test.ts` holds the contrast.
+  Only what floats over the page (menus, dialogs, toasts, the approval tray) has a
+  shadow. The chat and its side panel have a look of their own.
 - **Every RPC method the console calls is listed** in
   `frontend/src/lib/required-methods.ts` (the desktop's extra ones in
   `desktop/src/renderer/src/lib/required-methods.ts`). A vitest fails when a
@@ -134,7 +179,7 @@ non-root mounts such as `/console/` work without rebuilding. Root, `/api`, and
 
 The console is chat-first. On screens 768 px wide and wider it has three columns:
 
-- **Menu** (the rail at the left edge): the agent filter,
+- **Menu** (the rail at the left edge): the AgentOS mark,
   **New session**, **Sessions** and one item for every page: **Home**,
   **Inbox** (with a badge counting approvals, trades, agent questions and
   runtime issues), **Task Manager**, **GitHub**, **Scheduled jobs**, **Usage**,
@@ -143,8 +188,8 @@ The console is chat-first. On screens 768 px wide and wider it has three columns
   item's name appears beside it on hover and on keyboard focus. One item is
   marked in the accent colour: the page you are on. In a chat, on New session
   and on the Sessions page that is **Sessions**. In a low window the items stand closer
-  together, and when they still do not fit, the pages scroll between New
-  session and Search.
+  together, in a lower one the mark is left out, and when they still do not fit, the
+  pages scroll between New session and Search.
 - **List pane**: the Sessions list. **Sessions** in the menu, or Ctrl+B (⌘B on
   macOS), hides and shows it. **View all** at its head opens the Sessions page.
   Drag its edge (or focus the edge and use the arrow keys) to resize it; the
@@ -162,8 +207,9 @@ Ctrl/⌘-click opens the session in a new tab. A row shows the session's title
 with its short id beside the agent) on a line of its own, its channel as an icon,
 and below the title its agent and when it was last updated, plus a running indicator while a task is queued or
 running. The filter box matches titles, keys, agents and channels (and a
-subagent's label), so typing `telegram` lists the Telegram sessions; the menu's
-agent filter narrows the list to one agent; **Clear filters** resets both. A row's ⋯ menu
+subagent's label), so typing `telegram` lists the Telegram sessions; the button
+beside it, **Filter by agent**, narrows the list to one agent and then shows that
+agent's face. **Clear filters** resets both. A row's ⋯ menu
 (also right-click, or Shift+F10 on a focused row) holds Open in new tab, Rename,
 Pin/Unpin (and Move up/down for pinned rows, which can also be dragged), Reset and Delete (both confirmed first), Export as Markdown and Copy
 session key. The list refreshes on `sessions.changed` and every 5 seconds while the
@@ -199,7 +245,7 @@ entry carries neither a name nor a task keeps the title it had.
   to its sibling opens the parent again. What is open is not stored: a fresh
   load starts closed, apart from the open session's parents.
 - **Filters keep the tree.** A child that matches the filter box or the
-  menu's agent filter stays under its parent, which is kept
+  agent filter stays under its parent, which is kept
   to carry it even when it does not match itself, and opened; children that
   do not match are left out, and the count is of what is shown. A parent
   closed by hand under a filter is closed for that filter: change the filter
@@ -218,21 +264,23 @@ entry carries neither a name nor a task keeps the title it had.
   The nesting rule is one module shared with the desktop app
   (`frontend/src/lib/session-tree.ts`).
 
-Picking an agent in the menu's **Filter by agent** list makes it the default for New session
-and filters the Sessions list to it until the filter is cleared.
+Picking an agent under **Filter by agent** filters the Sessions list to it and makes it the
+default for New session. **All agents** or **Clear filters** ends both, and so does deleting
+the agent. With a single agent there is no such button; Settings › Agents manages agents.
 
 Below 768 px a bar at the bottom takes the place of the menu and the pane:
 **Sessions**, **Home**, **New session**, **Inbox** (with its badge) and
 **More**. It is part of the layout, so it covers nothing of the page.
 
 - **Sessions** opens the list as a page above the bar; so does a rightward swipe
-  from the left edge. **More** opens the agent filter, **Search**, the pages the
-  bar does not hold (**Sessions** there is the Sessions page, with the number of
-  sessions and a live dot while one runs), **Settings** and the status menu.
+  from the left edge. **More** has the AgentOS mark beside its title and opens
+  **Search**, the pages the bar does not hold (**Sessions** there is the Sessions page,
+  with the number of sessions and a live dot while one runs), **Settings** and the status
+  menu.
 - The same item again, `Escape` and the browser's Back close such a page.
   Choosing a session or a page closes it too and leaves nothing behind in the
-  history: Back then goes to where you were before. Choosing an agent or a
-  theme keeps More open.
+  history: Back then goes to where you were before. Choosing a theme
+  keeps More open, and choosing an agent to filter by keeps Sessions open.
 - While the on-screen keyboard is open the bar steps aside, so the composer sits
   right above the keyboard. The console takes the keyboard for open while a text
   field has the focus and at least 120 px of the window are covered or, on a
@@ -243,7 +291,7 @@ Below 768 px a bar at the bottom takes the place of the menu and the pane:
 A pending approval from a session other than the one on screen appears in the
 approval tray at the bottom right of every page. It can collapse to a count but
 stays until every request is resolved. It starts collapsed on phones and on
-chat pages (the open session has its own approval card above the composer, and
+chat pages (the open session has its own requests on the composer's panel, and
 the expanded tray would cover the newest lines); once you expand or collapse
 it, that choice holds as you move between pages. In a window at least 1440 px
 wide the expanded tray stands beside the page, which gets narrower to make
@@ -251,7 +299,7 @@ room; in a smaller window it floats over the page's lower right corner.
 
 A coding agent's question (a harness asking in the middle of its turn, see
 [ACP harnesses](acp-agents.md#permission-modes)) comes through the same card,
-in the tray, the chat's approval card and the Inbox, as a short form: pick or
+in the tray, the chat and the Inbox, as a short form: pick or
 type the answers and choose **Send answer**, or **Decline**. A browser step
 shows its link and **Continue**.
 
@@ -618,7 +666,7 @@ connected.
 The inbox groups items by kind, with a count in each group's header. Each item
 is a compact row (its title, a one-line preview and when it started waiting)
 that opens in place to the decision; the first row of each group, and the
-approval a notification points at, start open. A resolved item folds away.
+approval a notification points at, start open. A resolved item fades out.
 
 Finished work and scheduled runs come from the gateway's inbox
 (`activity.inbox`, read on every connect and again when the gateway sends
@@ -656,7 +704,7 @@ When an agent files a setup proposal (`propose_setup`, see
 [`agents.md`](agents.md#set-up-agents-from-chat)) it appears in three places: as a
 card in the chat that asked, at the point of the tool call; as a **Setup requests**
 group in the Inbox, counted in its badge; and nowhere else. The cards
-and the unlock bar load on demand (the initial bundle carries only the connect
+and the unlock dialog load on demand (the initial bundle carries only the connect
 plumbing; the store the badge reads loads after the first paint). A gateway that predates `setup.proposals.*` does not list
 them in its hello, and the console then shows nothing.
 
@@ -664,7 +712,8 @@ A card shows the agent's summary as plain text in a box labelled "Agent's words,
 verified", the gateway's risk notes in a warning box, the operations, the agents
 (with avatars) and channels affected, the exact diff (before and after, signed
 lines, raw JSON in a disclosure), the requester, a live countdown, and the
-status. **Approve** sends the id and content hash, **Deny** an optional reason,
+status. **Approve** sends the id and content hash, **Deny** an optional reason (which
+presses they take is the same as for the [answers to an approval](#approvals)),
 **Edit** opens Settings › Agents prefilled (agent creation only). Results:
 applied (with **Restart now**, a safe restart, when one is needed), denied, failed
 with the reason, expired, and out of date with **Ask the agent to propose again**.
@@ -674,16 +723,18 @@ visible and on every reconnect.
 
 ![The Inbox's Setup requests group with a pending card](assets/setup-approvals/web-pending-list-dark.png)
 
-![The Inbox in a locked browser: one Unlock approvals bar under the header for every card, whose buttons are disabled](assets/setup-approvals/web-card-locked-unlock-prompt-dark.png)
+![A setup request in the Inbox of a locked browser: the card says that this browser is locked and the request cannot be decided yet, with Unlock beside it, and its buttons are disabled](assets/setup-approvals/web-card-locked-unlock-prompt-dark.png)
 
-![Several setup requests under the page's one unlock bar](assets/setup-approvals/web-inbox-locked-one-unlock-bar-dark.png)
+![The Unlock this browser dialog: a command to copy for a link, and a field for the owner secret](assets/setup-approvals/web-unlock-dialog-dark.png)
 
-**Unlock approvals.** The loopback console proves nothing by default, so it can
-read proposals but not decide them, and Settings › Agents is read-only ("Unlock
-approvals to edit agents"; so is creating an agent from the new-session dialog).
-The page carries **one** unlock bar for all of it, under the header, whenever a
-request waits or a page needs it; cards and forms point at it ("Unlock approvals
-above") instead of each holding a form. Two ways in:
+**Unlock this browser.** The loopback console proves nothing by default, so it can
+read proposals but not decide them, and Settings › Agents is read-only ("Unlock this
+browser to edit agents"; so is creating an agent from the new-session dialog,
+which says so too). Your answer to an agent's command approval needs no such unlock.
+**One** dialog, **Unlock this browser**, unlocks all of it. These open it: **Unlock** in
+Settings › Agents and Settings › Approvals, on a setup request and beside **Undo**, and
+the button of the dialog's own name in [GitHub](#github). The dialog closes by itself once the gateway knows this browser is
+yours, and the keyboard goes on where you opened it. Two ways in:
 
 - Run `agentos console --unlock` in your own terminal and copy the link it prints
   into your browser (`--unlock` never opens a browser itself, and `--unlock --open` is
@@ -696,17 +747,25 @@ above") instead of each holding a form. Two ways in:
   terminal output and address bar during those two minutes: the gateway refuses to
   redeem it for a connection it recognizes as an agent's, but not for an unbound
   process that could read it. `agentos console --lock-all` forgets every remembered
-  browser. A link used twice, or expired, says so and asks for a new one.
+  browser. For a link that was used already, has expired or was opened in a console that is
+  connected to another gateway, the dialog opens by itself on the page the link leads to,
+  once, and says so.
 - Or paste the gateway's owner secret (the file `wallets/operator.secret` in the
-  state folder) into the bar. The console trades it at once for the same remembered
-  proof and drops the secret, which changes at every gateway restart.
+  state folder) into the dialog. Once the gateway accepts it, the console trades it for the
+  same remembered proof and drops the secret, which changes at every gateway restart. The
+  new proof takes the place of an older one, which the gateway then forgets; a secret that
+  is refused changes nothing. If the trade fails, only this tab is unlocked, until it is
+  closed or the gateway restarts. The same holds for a secret the gateway had not answered,
+  because an agent ran a command, when you reloaded the tab or connected it to another
+  gateway: it can unlock the tab later, but it is not traded then.
 
 Both go only in the WebSocket handshake, and only to the gateway the console is served
-from (a loopback or `wss` URL on the page's own host and port; never a gateway address
+from. Each handshake carries what the browser holds then, also when a tab connects again
+by itself (the gateway's address is a loopback or `wss` URL on the page's own host and port; never one
 you typed into Settings). While an agent runs a command the gateway will not trust
 the connection ("An agent command is running"): try again when it finishes. A proof the
-gateway no longer knows (forgotten, expired, or `--lock-all`) is refused and the bar
-asks again.
+gateway no longer knows (forgotten, expired, or `--lock-all`) is refused: the browser is
+locked again, and the dialog says that it was not accepted.
 
 #### Remembered browsers
 
@@ -718,8 +777,7 @@ unlocked until **30 days after its last use** (each connect slides that forward;
 `[setup] console_remember_days` changes it, 1 to 90), and never longer than **90 days
 after you unlocked it**: after that the browser asks to be unlocked again however often
 it is used. At most 32 browsers are remembered; a new one replaces the least recently
-used. The unlock bar then says **This
-browser is remembered** with **Forget**, and **Settings › Approvals** lists every
+used. **Settings › Approvals** lists every
 remembered browser (this one marked, last used, remembered until) with a **Forget** for
 each. `agentos console --lock-all` forgets all of them, and works while the gateway is
 stopped too (it then deletes the stored proofs from the gateway's database). An agent's
@@ -746,7 +804,7 @@ Settings › Approvals also holds **Setup requests from chat**, three cards for
 (`all`) and **Always ask** (`never`), and how long a browser stays remembered. With `operator`, a change to an agent's own access, or one that
 widens session access, still shows as a pending card with one click to approve.
 
-![The same Inbox after opening the single-use link: the bar is gone and the cards can be decided](assets/setup-approvals/web-inbox-unlocked-by-link-dark.png)
+![The Inbox after opening the single-use link: the cards can be decided](assets/setup-approvals/web-inbox-unlocked-by-link-dark.png)
 
 ![Opening the same link a second time: it was already used](assets/setup-approvals/web-unlock-link-used-dark.png)
 
@@ -904,7 +962,7 @@ the steps and an example. The page cannot save the setup.
   first. If no answer comes for ten seconds you can close the question; how it
   ended is still told. Later tickets in the thread start without its earlier
   comments and replies. A browser that has not proved it is yours cannot stop one: the page
-  then offers the [unlock bar](#attention-inbox).
+  then offers the unlock dialog (see [Setup requests](#setup-requests)).
 
 ### Reviewing a change
 
@@ -1404,7 +1462,8 @@ like the loaded list, so an older session may still be missed. Closing the
 switcher while it waits cancels the move. **New chat** on a row (or `Mod+Enter`)
 always starts a fresh session, also while a lookup waits (the lookup is
 dropped). The current session is left as it is. On `/new` choosing an agent
-re-aims the page and keeps the draft. The switcher does not change the menu's agent filter.
+re-aims the page and keeps the draft. The switcher does not change the agent filter of the
+Sessions list.
 **New agent…** opens Settings › Agents with the new-agent form (`?new=1`); on a
 console that has not proved the operator it is disabled with the reason and
 makes no request. **Manage agents** opens Settings › Agents. With only `main`
@@ -1423,7 +1482,7 @@ A turn the gateway resumed after a restart shows the note "The gateway
 restarted during this reply; the agent picked it up again." above the reply,
 instead of the instruction the gateway sent to resume it.
 
-Between sending and the first output the transcript shows **Working…**.
+Between sending and the first output the transcript shows **Working on it**.
 Messages waiting on the gateway (queued from another tab or channel, or about
 to be added to the running turn) are listed below the conversation.
 
@@ -1758,11 +1817,13 @@ tab reads, is drawn in
 
 ### Approvals
 
-When the open session's turn needs an approval, the request docks above the
-composer with the decisions it allows, and the turn shows **Waiting for
-approval**. Requests from other sessions appear in the approval tray.
+When the open session's turn needs an approval, the request is the upper part
+of the composer's panel, with a line between it and the field, and the turn
+shows **Waiting for approval**. Several requests stand below each other, each
+with its own decisions, and scroll when they need more than their share of the
+window. Requests from other sessions appear in the approval tray.
 
-Anything the chat's agent asked the trading engine for that waits for you docks
+Anything the chat's agent asked the trading engine for that waits for you stands
 there too, each with its own terms and the time left to decide:
 
 - **Orders**: a swap over the approval threshold, any send or bridge, with what
@@ -1947,26 +2008,61 @@ browser for every new approval, even with the console closed (HTTPS or
 `localhost` only); see
 [Approvals and Permissions](approvals-and-permissions.md#where-a-prompt-reaches-you).
 
-Every approval card (the tray, the card docked above the composer, Settings ›
-Approvals and the Inbox) names the requesting agent when the request says
-which, and offers **Copy command** for a command. **Allow and switch to Auto** is
-offered only for a request raised under Ask: under Auto or Bypass permissions
-it would change nothing, since Auto still asks before what cannot be undone
-and before secret files. Neither it nor **Always allow** is offered where the
-gateway marks the request as one it would take and then ignore: **Always
-allow** where nothing reads the answer back (Ask with the sandbox off, a
-patch), and the switch where the turn is capped below Auto (a paired
-browser's locked chat, whose cap only its passkey unlock lifts: use **Allow
-and unlock this chat** there). On a coding harness's card the switch is for
-that harness session's turn, not for the chat
-([ACP agents](acp-agents.md#permission-modes)). While the gateway connection
-is down the cards stay listed, with their buttons disabled and the reason
-shown, since an answer could not be delivered. A pending approval from another
-session waits in the approval tray at the bottom right of every page; it can
-collapse to a count but stays until every request is resolved, so the rest of
-the console and its shortcuts stay usable. Deciding several approvals in quick
-succession sends every decision. The [attention inbox](#attention-inbox) lists
-the same approvals next to agent questions and runtime issues.
+Every approval card (the tray, the chat's own requests, Settings › Approvals and the
+Inbox) begins with a sentence that says who wants what: "**builder** wants to run a
+command", "wants to write a file", "wants to run an Image Flow". A tool the console
+has no sentence for is named. Of a request made over the gateway's API the card
+tells only the tool the caller named ("A connected program wants to use deploy"),
+and the agent and the session it names as the caller's word, since the gateway does
+not say who called. **Details** at the end of that line shows the tool's name and,
+unless a caller only claims it, the session. When the request is not of the chat on
+screen, a line says where it comes from, such as *Telegram · Ops group*, beside
+**Open session**. The command stands below, with **Copy command**, then the folder
+it runs in and the variables it is given, then the gate's warning. Each variable has
+a line of its own, and what wraps of it is indented. What a browser would not draw
+is a sign: a line break, a control character, a blank other than a space, and more
+than three spaces in a row, with their count (`␣×300`). In the command its own line
+breaks and the indentation of its lines stay as they are; **Copy command** always
+gives the command unchanged. A value shows only its length when the variable's name
+says that it is a secret, such as `API_TOKEN` or `DB_PASSWORD`, and it looks like
+one; **Show** beside it shows it. A path that begins with `/`, `~/`, `./` or `../`,
+a URL without a password, a reference such as `$HOME`, anything with a space in it and
+anything longer than 8,000 characters are always there to read, and so is every
+other value. The full arguments in Settings › Approvals mask nothing. A command or a
+list of variables that needs more room than five lines says how long it is: **Show
+all 24 lines** opens it in place. Of one with more than 10,000 characters only the
+first part is drawn before that, with `…` at its end, and the button gives the
+characters. The gate's warning is never cut. **Allow once** and the
+other ways to allow are at the start of the row, **Add a reason** and **Deny** at
+its end. Where the card is narrow, on a phone and in the tray, they stand in columns
+with **Deny** first; Tab follows what one sees in both. **Add a reason** opens a
+field and closes it again; a reason goes out only with **Deny**, and only while its
+field is open. An answer takes a press only when it has stood in its place for half
+a second, and when no other press was made in that time: no click or tap, and no
+**Enter**, **Space** or **Escape**. A press that is not taken starts that half
+second anew and leaves the focus where it was. So the second click of a double
+click, on an attachment that goes away for example, cannot answer what slid under
+it, nor can the next **Enter**. When the focus came to an answer without **Tab** and
+without a click on it, as it does when a dialog closes, or with a **Tab** in that
+same half second, the first key press there after a pause is not taken either; the
+next is. The buttons on the Trading page work the same way. **Allow and switch to
+Auto** is offered only for a request raised under Ask: under Auto or Bypass
+permissions it would change nothing, since Auto still asks before what cannot be
+undone and before secret files. Neither it nor **Always allow** is offered where the
+gateway marks the request as one it would take and then ignore: **Always allow**
+where nothing reads the answer back (Ask with the sandbox off, a patch), and the
+switch where the turn is capped below Auto (a paired browser's locked chat, whose
+cap only its passkey unlock lifts: use **Allow and unlock this chat** there). On a
+coding harness's card the switch is for that harness session's turn, not for the
+chat ([ACP agents](acp-agents.md#permission-modes)). While the gateway connection is
+down the cards stay listed, with their buttons disabled and the reason shown, since
+an answer could not be delivered. A pending approval from another session waits in
+the approval tray at the bottom right of every page; it can collapse to a count but
+stays until every request is resolved, so the rest of the console and its shortcuts
+stay usable. Deciding several approvals one after another sends every decision made
+more than half a second after the one before. The [attention
+inbox](#attention-inbox) lists the same approvals next to agent questions and
+runtime issues.
 
 ## Scheduled jobs
 

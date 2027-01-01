@@ -87,12 +87,6 @@
     }
   }
 
-  /* Entrance: each block rises in its own turn (style="--stagger-i: n"). */
-  .hm-rise {
-    animation: agentos-rise var(--duration-enter) var(--ease-enter) both;
-    animation-delay: calc(var(--stagger-i, 0) * var(--stagger-step));
-  }
-
   /* ---- Needs you --------------------------------------------------------- */
 
   /* The page's one raised surface. Its rows follow its own width. */
@@ -104,7 +98,7 @@
   .hm-need,
   .hm-needs-gap,
   .hm-needs-foot {
-    padding-inline: 1rem;
+    padding-inline: var(--box-pad);
   }
   .hm-needs-head {
     display: flex;
@@ -192,13 +186,6 @@
     transform: translateX(2px);
   }
   @container hm-needs (min-width: 34rem) {
-    .hm-needs-head,
-    .hm-needs-label,
-    .hm-need,
-    .hm-needs-gap,
-    .hm-needs-foot {
-      padding-inline: 1.5rem;
-    }
     /* One line each: what it is, then how it ended. */
     .hm-need[data-quiet] .hm-need-text {
       flex-direction: row;
@@ -438,7 +425,6 @@
        value changes (backwards fill: the element's own value wins once the
        animation ends). */
     animation: hm-ring-draw var(--duration-spring) var(--ease-enter) backwards;
-    animation-delay: calc(var(--stagger-i, 0) * var(--stagger-step));
   }
   .hm-ring[data-empty] .hm-ring-fill {
     opacity: 0;
@@ -580,16 +566,14 @@
     position: relative;
     display: block;
     height: 1.25rem;
-    border: 1px solid var(--border);
-    border-radius: var(--radius-control);
+    border-radius: 9999px;
     background:
       repeating-linear-gradient(
         to right,
         transparent 0 calc(100% / 6 - 1px),
         var(--border) calc(100% / 6 - 1px) calc(100% / 6)
       ),
-      var(--surface-inset);
-    box-shadow: var(--inset-shadow);
+      var(--well);
   }
   .hm-day > span {
     position: absolute;

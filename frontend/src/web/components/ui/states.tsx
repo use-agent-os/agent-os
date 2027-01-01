@@ -97,7 +97,7 @@ export function EmptyState({
       data-slot="empty-state"
       data-size={size}
       className={cn(
-        'empty-state anim-enter mx-auto flex max-w-md flex-col items-center text-center',
+        'empty-state anim-fade-in mx-auto flex max-w-md flex-col items-center text-center',
         size === 'sm' ? 'px-4 py-8' : 'px-6 py-16',
         className,
       )}
@@ -139,7 +139,7 @@ export function ErrorState({
     <div data-slot="error-state" className={className}>
       <div
         role="alert"
-        className="error-strip anim-fade-in flex items-center gap-3 rounded-card py-2.5 pr-2.5 pl-3"
+        className="error-strip anim-fade-in flex items-center gap-3 rounded-well py-2.5 pr-2.5 pl-3"
       >
         <span className="grid size-7 shrink-0 place-items-center self-start rounded-full bg-danger/12 text-danger">
           <AlertTriangle className="size-3.5" aria-hidden data-status-icon />

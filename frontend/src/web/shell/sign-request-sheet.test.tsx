@@ -1,5 +1,5 @@
 import '@/test/web'
-import { render, screen } from '@testing-library/react'
+import { cleanup, render, screen } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { useSignPrompt, type SignPrompt } from '@/lib/sign-prompt'
@@ -64,6 +64,17 @@ describe('SignRequestSheet', () => {
     expect(terms).toHaveTextContent('<b>Note</b>: [x](javascript:1)')
     expect(screen.getByText(/^The exact values being signed/)).toBeInTheDocument()
     expect(screen.getByTestId('sign-rows')).toHaveTextContent('ord_1')
+  })
+
+  it('keeps Confirm in view: what is signed has a limit and scrolls', () => {
+    const rows = Array.from({ length: 40 }, (_, i) => ({ path: `value.${i}`, value: 'on' }))
+    open({ rows })
+    expect(screen.getByTestId('sign-rows')).toHaveClass('well', 'max-h-[40vh]', 'overflow-auto')
+    cleanup()
+    // Beside the terms in words it has less room.
+    open({ rows, lines: ['Approve this order:'] })
+    expect(screen.getByTestId('sign-terms')).toHaveClass('well', 'max-h-[40vh]', 'overflow-auto')
+    expect(screen.getByTestId('sign-rows')).toHaveClass('well', 'max-h-[16vh]', 'overflow-auto')
   })
 
   it('cannot be confirmed before a nonce is held or while the passkey is asked', () => {

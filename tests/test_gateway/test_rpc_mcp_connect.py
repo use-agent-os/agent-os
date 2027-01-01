@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 from typing import Any
 
+import httpx
 import pytest
 
 import agentos.gateway.rpc_config  # noqa: F401 - registers config.*
@@ -40,6 +41,14 @@ class _Client(MCPClient):
     async def list_tools(self) -> list[MCPToolDef]:
         names = ("search", "read", "delete_all")
         return [MCPToolDef(name=n, description=n, input_schema={"type": "object"}) for n in names]
+
+    def has_capability(self, name: str) -> bool:
+        return name == "resources" and self.config.name == "library"
+
+    async def request(self, method: str, params: dict[str, Any] | None = None) -> dict[str, Any]:
+        if self.fails is not None:
+            raise self.fails
+        return {"resources": [{"uri": "docs://readme"}]}
 
     async def call_tool(self, name: str, arguments: dict[str, Any]) -> Any:
         raise AssertionError("no tool is called")
@@ -198,3 +207,63 @@ async def test_the_log_of_a_failed_connection_has_no_secrets(
     assert set(said.values()) == {
         "Client error '403 Forbidden' for url 'https://mcp.example.com/…'"
     }
+
+
+@pytest.mark.parametrize(
+    ("error", "said"),
+    [
+        (
+            RuntimeError(f"Client error '403 Forbidden' for url '{_DOCS['url']}': header-secret"),
+            "Client error '403 Forbidden' for url 'https://mcp.example.com/…': [redacted]",
+        ),
+        (TimeoutError(), "timed out"),
+    ],
+)
+async def test_the_log_of_a_failed_tool_refresh_has_no_secrets(
+    ctx: RpcContext, monkeypatch: pytest.MonkeyPatch, error: Exception, said: str
+) -> None:
+    import structlog
+    from structlog.testing import capture_logs
+
+    await _call(ctx, "mcp.connect", name="docs")
+    [entry] = [e for e in discovery.active_clients_snapshot() if e.server_name == "docs"]
+
+    async def _fails(_client: MCPClient, _registry: ToolRegistry) -> None:
+        raise error
+
+    monkeypatch.setattr(discovery, "log", structlog.get_logger())
+    monkeypatch.setattr(discovery, "refresh_tools", _fails)
+    monkeypatch.setattr(discovery, "TOOLS_CHANGED_DEBOUNCE_SECONDS", 0)
+    with capture_logs() as logs:
+        await discovery._refresh_after_debounce(entry.client, ctx.tool_registry)
+
+    [line] = [entry for entry in logs if entry["event"] == "mcp.tools_refresh_failed"]
+    assert line["error"] == said
+
+
+async def test_a_failed_resource_request_is_said_without_its_secrets(
+    ctx: RpcContext, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A lost connection is opened again inside the request, and that can fail as well."""
+    config = MCPServerConfig(**{**_DOCS, "name": "library"})
+    await discovery.discover_and_register(config, ctx.tool_registry)
+    listing = ctx.tool_registry.get("mcp_library_resources_list")
+    assert listing is not None
+    try:
+        assert "docs://readme" in await listing.handler()
+        request = httpx.Request("POST", _DOCS["url"])
+        error = httpx.HTTPStatusError(
+            f"Client error '403 Forbidden' for url '{_DOCS['url']}'",
+            request=request,
+            response=httpx.Response(403, request=request),
+        )
+        monkeypatch.setattr(_Client, "fails", error)
+
+        with pytest.raises(discovery.MCPToolError) as failed:
+            await listing.handler()
+    finally:
+        await discovery.disconnect_and_unregister("library", ctx.tool_registry)
+
+    said = failed.value.user_message
+    assert "Client error '403 Forbidden' for url 'https://mcp.example.com/…'" in said
+    assert not [secret for secret in _SECRETS if secret in said]

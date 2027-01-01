@@ -61,7 +61,7 @@ export function WebShortcuts() {
     },
     'mod+shift+o': (e) => {
       e.preventDefault()
-      const agent = useShell.getState().activeAgent
+      const agent = useShell.getState().filters.agent
       navigate(agent ? `/new?agent=${encodeURIComponent(agent)}` : '/new')
     },
   }

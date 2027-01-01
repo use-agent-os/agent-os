@@ -383,8 +383,10 @@ and decides from the transcript what to do:
 The resume is a short internal continuation message, not a replay of the
 user's message, and its reply goes where a normal reply would: the web
 console and the desktop app show it in the session, a channel turn's reply is
-sent to the same chat or thread. A turn from a paired channel is resumed only
-while that sender's pairing still stands. Each interrupted turn gets at most
+sent to the same chat or thread. When the turn was one the gateway started
+because subagents had finished, its reply goes to the chat whose message began
+the work. A turn from a paired channel is resumed only while that sender's
+pairing still stands. Each interrupted turn gets at most
 three attempts (counted across restarts, with backoff); after that, or for a
 turn older than 24 hours, the session gets a note asking the user to send a
 message to continue. A new message on the session cancels a resume that has

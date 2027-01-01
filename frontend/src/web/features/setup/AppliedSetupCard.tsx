@@ -15,9 +15,10 @@ import { ensureProposal, rpcErrorCode, undoProposal } from '@/lib/setup-sync'
 import { Badge } from '@/web/components/ui/badge'
 import { Button } from '@/web/components/ui/button'
 import { SubagentAvatar } from '@/web/features/chat/panels/session/SubagentAvatar'
+import { answerRow } from '@/web/shell/answer-press'
 import '@/web/styles/setup-proposal.css'
 import { DiffView, RestartBanner } from './SetupProposalCard'
-import { focusUnlockBar, useUnlock } from './UnlockApprovals'
+import { UnlockApprovalsButton, useUnlock } from './unlock'
 
 /** Whether this proposal reads as "applied at once" (or its undo), not as a request to decide. */
 export function isAppliedCard(proposal: SetupProposal): boolean {
@@ -113,7 +114,13 @@ export function AppliedSetupCard({ proposal }: { proposal: SetupProposal }) {
     true
   const state = undone ? 'undone' : 'applied'
   return (
-    <article className="sp-card sp-applied" data-state={state} aria-labelledby={titleId}>
+    <article
+      className="sp-card sp-applied"
+      data-state={state}
+      aria-labelledby={titleId}
+      tabIndex={-1}
+      data-unlock-place={proposal.id}
+    >
       <header className="sp-head">
         <span className="sp-icon sp-icon-ok" aria-hidden>
           {undone ? <Undo2 /> : <CheckCircle2 />}
@@ -171,12 +178,10 @@ export function AppliedSetupCard({ proposal }: { proposal: SetupProposal }) {
             <div className="sp-locked" role="note">
               <Lock aria-hidden className="size-4 shrink-0" />
               <p className="min-w-0 flex-1 text-small">{t('webSetup.undoLocked')}</p>
-              <Button size="sm" variant="outline" onClick={focusUnlockBar}>
-                {t('webSetup.unlockHere')}
-              </Button>
+              <UnlockApprovalsButton />
             </div>
           ) : null}
-          <div className="flex flex-wrap items-center gap-2">
+          <div ref={answerRow} className="flex flex-wrap items-center gap-2">
             <Button
               variant="outline"
               disabled={!proved || busy}

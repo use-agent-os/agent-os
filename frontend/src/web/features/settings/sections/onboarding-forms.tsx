@@ -269,7 +269,7 @@ function FormNotices({
         <Notice
           role="status"
           tone="warn"
-          className="anim-enter mb-3"
+          className="anim-fade-in mb-3"
           actions={
             <Button size="sm" variant="outline" onClick={onReload}>
               {t('webSettings.reload')}
@@ -437,12 +437,7 @@ export function CommandLine({
   className?: string
 }) {
   return (
-    <div
-      className={cn(
-        'flex min-w-0 items-center gap-2 rounded-control border border-border bg-surface-inset pl-3 shadow-inset',
-        className,
-      )}
-    >
+    <div className={cn('well flex min-w-0 items-center gap-2 pl-3', className)}>
       <Terminal className="size-3.5 shrink-0 text-text-muted" aria-hidden />
       <code
         tabIndex={0}
@@ -602,7 +597,7 @@ export function SpecForm({
         </SpecRow>
       ) : null}
       {aside || spec?.whatYouNeed?.length ? (
-        <div className="mb-1 flex flex-col gap-1 rounded-control bg-surface-2 px-3 py-2 text-small empty:hidden">
+        <div className="well mb-1 flex flex-col gap-1 px-3 py-2 text-small empty:hidden">
           {aside?.(spec)}
           {spec?.whatYouNeed?.length ? (
             <p className="text-text-muted">
