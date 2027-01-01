@@ -85,7 +85,7 @@ export function NewSessionPage() {
   const navigate = useNavigate()
   const [params, setParams] = useSearchParams()
   const agents = useAgents()
-  const activeAgent = useShell((s) => s.activeAgent)
+  const filteredAgent = useShell((s) => s.filters.agent)
   const connection = useDisplayedConnection()
   const sendShortcut = usePreferences((s) => s.sendShortcut)
   const touch = useMediaQuery('(pointer: coarse)')
@@ -169,7 +169,7 @@ export function NewSessionPage() {
   const loading = agents.isPending
   const isAgent = (id: string | null | undefined): id is string =>
     Boolean(id) && Boolean(agents.data?.some((a) => a.id === id))
-  const chosenAgent = [agent, activeAgent].find(isAgent) ?? agents.data?.[0]?.id ?? null
+  const chosenAgent = [agent, filteredAgent].find(isAgent) ?? agents.data?.[0]?.id ?? null
   const listError = agents.error
   const uploading = attachments.attachments.some(
     (a) => a.kind === 'uploading' || a.kind === 'inline_pending',

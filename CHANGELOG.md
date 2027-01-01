@@ -11,6 +11,9 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
   The rail at the left edge is now a rounded menu with an item for each page, with
   Search, Settings and the status menu at its foot, and marks the page you are on. The
   AgentOS mark is still at its top, and on a phone beside the title of **More**. The
+  filter by agent, which was an initial at the top of that rail, is a button beside
+  **Filter sessions** now: it names an agent only while it filters by one, and ending
+  the filter also takes that agent from **New session**. The
   **Pages** pane is gone; **View all** at the head of the Sessions list opens the
   Sessions page. In that list a title has the whole first line, with the time below
   it. Below 768 px a flat bar at the bottom (Sessions, Home, New session, Inbox,

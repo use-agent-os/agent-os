@@ -134,7 +134,7 @@ non-root mounts such as `/console/` work without rebuilding. Root, `/api`, and
 
 The console is chat-first. On screens 768 px wide and wider it has three columns:
 
-- **Menu** (the rail at the left edge): the AgentOS mark, the agent filter,
+- **Menu** (the rail at the left edge): the AgentOS mark,
   **New session**, **Sessions** and one item for every page: **Home**,
   **Inbox** (with a badge counting approvals, trades, agent questions and
   runtime issues), **Task Manager**, **GitHub**, **Scheduled jobs**, **Usage**,
@@ -162,8 +162,9 @@ Ctrl/⌘-click opens the session in a new tab. A row shows the session's title
 with its short id beside the agent) on a line of its own, its channel as an icon,
 and below the title its agent and when it was last updated, plus a running indicator while a task is queued or
 running. The filter box matches titles, keys, agents and channels (and a
-subagent's label), so typing `telegram` lists the Telegram sessions; the menu's
-agent filter narrows the list to one agent; **Clear filters** resets both. A row's ⋯ menu
+subagent's label), so typing `telegram` lists the Telegram sessions; the button
+beside it, **Filter by agent**, narrows the list to one agent and then shows that
+agent's face. **Clear filters** resets both. A row's ⋯ menu
 (also right-click, or Shift+F10 on a focused row) holds Open in new tab, Rename,
 Pin/Unpin (and Move up/down for pinned rows, which can also be dragged), Reset and Delete (both confirmed first), Export as Markdown and Copy
 session key. The list refreshes on `sessions.changed` and every 5 seconds while the
@@ -199,7 +200,7 @@ entry carries neither a name nor a task keeps the title it had.
   to its sibling opens the parent again. What is open is not stored: a fresh
   load starts closed, apart from the open session's parents.
 - **Filters keep the tree.** A child that matches the filter box or the
-  menu's agent filter stays under its parent, which is kept
+  agent filter stays under its parent, which is kept
   to carry it even when it does not match itself, and opened; children that
   do not match are left out, and the count is of what is shown. A parent
   closed by hand under a filter is closed for that filter: change the filter
@@ -218,21 +219,23 @@ entry carries neither a name nor a task keeps the title it had.
   The nesting rule is one module shared with the desktop app
   (`frontend/src/lib/session-tree.ts`).
 
-Picking an agent in the menu's **Filter by agent** list makes it the default for New session
-and filters the Sessions list to it until the filter is cleared.
+Picking an agent under **Filter by agent** filters the Sessions list to it and makes it the
+default for New session. **All agents** or **Clear filters** ends both, and so does deleting
+the agent. With a single agent there is no such button; Settings › Agents manages agents.
 
 Below 768 px a bar at the bottom takes the place of the menu and the pane:
 **Sessions**, **Home**, **New session**, **Inbox** (with its badge) and
 **More**. It is part of the layout, so it covers nothing of the page.
 
 - **Sessions** opens the list as a page above the bar; so does a rightward swipe
-  from the left edge. **More** has the AgentOS mark beside its title and opens the
-  agent filter, **Search**, the pages the bar does not hold (**Sessions** there is the Sessions page, with the number of
-  sessions and a live dot while one runs), **Settings** and the status menu.
+  from the left edge. **More** has the AgentOS mark beside its title and opens
+  **Search**, the pages the bar does not hold (**Sessions** there is the Sessions page,
+  with the number of sessions and a live dot while one runs), **Settings** and the status
+  menu.
 - The same item again, `Escape` and the browser's Back close such a page.
   Choosing a session or a page closes it too and leaves nothing behind in the
-  history: Back then goes to where you were before. Choosing an agent or a
-  theme keeps More open.
+  history: Back then goes to where you were before. Choosing a theme
+  keeps More open, and choosing an agent to filter by keeps Sessions open.
 - While the on-screen keyboard is open the bar steps aside, so the composer sits
   right above the keyboard. The console takes the keyboard for open while a text
   field has the focus and at least 120 px of the window are covered or, on a
@@ -1414,7 +1417,8 @@ like the loaded list, so an older session may still be missed. Closing the
 switcher while it waits cancels the move. **New chat** on a row (or `Mod+Enter`)
 always starts a fresh session, also while a lookup waits (the lookup is
 dropped). The current session is left as it is. On `/new` choosing an agent
-re-aims the page and keeps the draft. The switcher does not change the menu's agent filter.
+re-aims the page and keeps the draft. The switcher does not change the agent filter of the
+Sessions list.
 **New agent…** opens Settings › Agents with the new-agent form (`?new=1`); on a
 console that has not proved the operator it is disabled with the reason and
 makes no request. **Manage agents** opens Settings › Agents. With only `main`
