@@ -1,4 +1,4 @@
-import { answerRow } from '@/lib/answer-press'
+import { answerRow, HOLD_MS } from '@/lib/answer-press'
 
 const TAG = 'answer-press'
 
@@ -28,16 +28,17 @@ export function asAnswer(button: HTMLButtonElement): HTMLElement {
   return row
 }
 
-/**
- * For a button of a card that can be pressed again. An answer is a new one then: it has to
- * have stood there, enabled, and the hand brings the focus to it once more.
- */
-export function enableAnew(button: HTMLButtonElement): void {
+/** Since when a button that was disabled can be pressed again. */
+const enabledAt = new WeakMap<Element, number>()
+
+/** The button stays the same one, so that the next Tab goes on from it. */
+export function enable(button: HTMLButtonElement): void {
+  if (!button.disabled) return
   button.disabled = false
-  const row = button.parentElement
-  if (!(row instanceof AnswerPress)) return
-  const focused = document.activeElement === button
-  const anew = button.cloneNode(true) as HTMLButtonElement
-  row.replaceWith(asAnswer(anew))
-  if (focused) anew.focus()
+  enabledAt.set(button, performance.now())
+}
+
+/** Whether *button* could be pressed for as long as an answer has to stand. */
+export function stoodEnabled(button: Element): boolean {
+  return performance.now() - (enabledAt.get(button) ?? -Infinity) >= HOLD_MS
 }

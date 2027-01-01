@@ -73,6 +73,12 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
   macOS app does not change.
 
 ### Fixed
+- **Usage history: two rare ways to lose or hold up rows are closed.** The first model call
+  written to a new `usage.db` was lost when something else was writing to that file at that
+  moment; it waits up to 5 seconds now, as every later one does. And when a log line
+  of the thread that writes the history failed, for example because the log's output had
+  been closed, the thread could end and no call was recorded any more until a restart. Now
+  it goes on with the rows that wait.
 - **Web console: the sheet that asks for your passkey can be used by key.** It takes the
   focus when it opens, and no button in it does, so an Enter that was on its way neither
   signs nor cancels. Tab stays in the sheet. What gets signed can be reached with Tab and

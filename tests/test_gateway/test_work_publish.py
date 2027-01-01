@@ -1977,6 +1977,9 @@ async def test_nothing_goes_out_before_this_machine_was_looked_at(
 
         await _until(_enough)
 
+    async def _ended() -> bool:
+        return desk.service.change_runs.looked
+
     async def _over() -> bool:
         return await desk.where() == OVER
 
@@ -1994,6 +1997,8 @@ async def test_nothing_goes_out_before_this_machine_was_looked_at(
             await _until(_over)
         else:
             looked.set()
+            # It ends in a loop of its own, perhaps some rounds later.
+            await _until(_ended)
         if answer == "it can":
             await _until(_done)
             return await _one_of_each(desk, shown)

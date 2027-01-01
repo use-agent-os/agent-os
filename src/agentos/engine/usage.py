@@ -816,6 +816,32 @@ class _UsageRecordWriter:
         return left == 0
 
     def _run(self) -> None:
+        try:
+            while True:
+                try:
+                    self._work()
+                    return
+                except BaseException as e:
+                    # ``_work`` catches ``Exception`` where it writes; anything past that,
+                    # or a log line that fails, ends the thread and the next row starts a
+                    # new one. Not while rows wait: no row may come, and ``flush`` and
+                    # ``close`` would wait for these in vain. Each round takes a batch off
+                    # the queue first, so this comes to an end.
+                    with self._lock:
+                        if not self._rows:
+                            self._thread = None
+                            raise
+                    # Most likely to fail again: what failed may have been the log.
+                    with suppress(BaseException):
+                        log.warning("usage_tracker.usage_record_writer_interrupted", error=repr(e))
+        finally:
+            # However it ends, the next row finds no thread. Unless it has started one.
+            with self._lock:
+                if self._thread is threading.current_thread():
+                    self._thread = None
+
+    def _work(self) -> None:
+        """Write what is queued, batch by batch, until idle or closed."""
         while True:
             with self._changed:
                 if not self._rows and not self._closed:
@@ -832,11 +858,8 @@ class _UsageRecordWriter:
                 try:
                     self._write(batch)
                 except BaseException:
-                    # ``_write`` catches ``Exception``; anything past that ends the
-                    # thread, so let the next row start a new one.
                     with self._changed:
                         self._note_missed(batch)
-                        self._thread = None
                     raise
                 finally:
                     with self._changed:
@@ -899,12 +922,17 @@ class _UsageRecordWriter:
     def _insert(self, batch: list[tuple[Any, ...]]) -> Exception | None:
         """Write ``batch`` in one transaction; the error, with the file closed, if not."""
         try:
-            conn = sqlite3.connect(self._path, timeout=5.0)
+            conn = sqlite3.connect(self._path, timeout=0.0)
         except Exception as e:
             return e
         try:
-            conn.execute("PRAGMA journal_mode=WAL")
-            conn.execute("PRAGMA synchronous=NORMAL")
+            # Changes a new file once. SQLite refuses that at once while another write is
+            # under way, whatever the timeout, so it is only tried: the rows are written
+            # without WAL then, and the next batch tries again.
+            with suppress(sqlite3.OperationalError):
+                conn.execute("PRAGMA journal_mode=WAL")
+                conn.execute("PRAGMA synchronous=NORMAL")
+            conn.execute("PRAGMA busy_timeout=5000")
             with conn:
                 conn.executemany(_INSERT_USAGE_RECORD, batch)
         except Exception as e:
