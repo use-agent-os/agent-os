@@ -76,7 +76,18 @@ describe('a message', () => {
     await waitFor(() => expect(rpc.callsTo('chat.history').length).toBeGreaterThan(1))
     await act(async () => {})
     // The very element: one that was drawn anew would come in a second time.
-    expect(within(log()).getByText('Go on').closest('[data-role="user"]')).toBe(bubble)
+    const now = () => within(log()).getByText('Go on').closest('[data-role="user"]')
+    expect(now()).toBe(bubble)
+    // Nor when the next one starts: drawn anew, it has a guessed height for a moment.
+    await user.type(field(), 'And then{Enter}')
+    await within(log()).findByText('And then')
+    expect(now()).toBe(bubble)
+    // It is skipped out of sight from now on, at the height it had: it said so before.
+    const [first, second] = log().querySelectorAll('article')
+    expect(first!.className).toContain('content-visibility:auto')
+    expect(second!.className).not.toContain('content-visibility:auto')
+    for (const turn of [first!, second!])
+      expect(turn.className).toContain('contain-intrinsic-size:auto_200px')
   })
 
   it('does not come in when it was there before one looked, nor does a turn that runs', async () => {
@@ -199,6 +210,34 @@ describe('the queue', () => {
     expect(seen).toEqual(['queue', 'chat'])
     expect(tops).toEqual([...tops].sort((a, b) => a - b))
     expect(view.scrollTop).toBe(end())
+  })
+})
+
+describe('a reader who scrolled up', () => {
+  it('is not pulled down by a queued message that goes out, but by one he sends', async () => {
+    const rpc = chatRpc([userRow('u1', 'go')])
+    const { user } = await queued(rpc, 'And this')
+    const view = log()
+    let top = 900
+    Object.defineProperties(view, {
+      clientHeight: { get: () => 400 },
+      scrollHeight: { get: () => 1300 },
+      scrollTop: { get: () => top, set: (to) => (top = Math.min(to, 900)) },
+    })
+    view.scrollTo = ((to: ScrollToOptions) => (view.scrollTop = to.top!)) as typeof view.scrollTo
+    act(() => {
+      view.dispatchEvent(new WheelEvent('wheel', { deltaY: -100 }))
+      view.scrollTop = 500
+      view.dispatchEvent(new Event('scroll'))
+    })
+    done(rpc)
+    await waitFor(() => expect(rpc.callsTo('chat.send')).toHaveLength(1), { timeout: 3000 })
+    await act(async () => {})
+    expect(view.scrollTop).toBe(500)
+    expect(screen.getByRole('button', { name: 'Latest' })).toBeVisible()
+    done(rpc)
+    await user.type(field(), 'By hand{Enter}')
+    await waitFor(() => expect(view.scrollTop).toBe(900))
   })
 })
 

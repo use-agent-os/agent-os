@@ -104,9 +104,10 @@ export function TranscriptView(props: TranscriptViewProps) {
 
   // The newest turn finishing on screen (live → done): its work folds away
   // instead of snapping shut, and what the reader had open in it stays open.
-  // Settling swaps the live turn for its history copy, with a new id, so until
-  // the next turn goes live the newest one keeps the key it ran with. A turn
-  // loaded from history is never marked.
+  // Settling swaps the live turn for its history copy, with a new id: it keeps
+  // the key it ran with for good. Drawn anew it would be laid out at a guessed
+  // height, and the text move under a reader. A turn loaded from history is
+  // never marked.
   const lastTurn = state.turns.at(-1)
   const lastLive = lastTurn?.status === 'live'
   const [wasLive, setWasLive] = useState(lastLive)
@@ -124,6 +125,11 @@ export function TranscriptView(props: TranscriptViewProps) {
   // what comes while one looks.
   const [there, setThere] = useState<string | null>()
   if (!loading && there === undefined) setThere(lastTurn?.id ?? null)
+
+  const [keys, setKeys] = useState<Record<string, string>>({})
+  const settledId = state.turns[settlingIndex]?.id
+  if (settledId && settleKey && keys[settledId] !== settleKey)
+    setKeys({ ...keys, [settledId]: settleKey })
 
   const lastUserIndex = state.turns.reduce((acc, turn, i) => (turn.userMessage ? i : acc), -1)
 
@@ -166,7 +172,7 @@ export function TranscriptView(props: TranscriptViewProps) {
               ) : (
                 state.turns.map((turn, i) => (
                   <TurnView
-                    key={i === settlingIndex ? settleKey! : turn.id}
+                    key={keys[turn.id] ?? turn.id}
                     turn={turn}
                     answered={i < lastUserIndex}
                     waitingApproval={waitingApproval}

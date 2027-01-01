@@ -103,7 +103,7 @@ export interface ComposerProps {
   onNote?(text: string): void
   /** A message to put back in the composer (Edit message). */
   editRequest?: { text: string; nonce: number } | null
-  /** Called after a send so the transcript follows again. */
+  /** Called after a send by hand, so the transcript follows again. */
   onSent?(): void
 }
 
@@ -218,16 +218,14 @@ export function Composer(props: ComposerProps) {
   const deliver = useCallback(
     async (raw: string, atts: PendingAttachment[], intent: string | null) => {
       const body = unescapeSlash(raw).trim()
-      const ok = await onSend({
+      return onSend({
         text: body || t('webChat.attachmentsPrompt'),
         displayText: body,
         attachments: atts.length ? atts.map(outgoingAttachment) : undefined,
         intent,
       })
-      onSent?.()
-      return ok
     },
-    [onSend, onSent],
+    [onSend],
   )
 
   const queue = useQueue(sessionKey)
@@ -348,6 +346,7 @@ export function Composer(props: ComposerProps) {
     if (!normalized) return
     clearComposer()
     await deliver(normalized.text, normalized.attachments, intentRef.current)
+    onSent?.()
   }
 
   const removeQueued = (index: number) =>

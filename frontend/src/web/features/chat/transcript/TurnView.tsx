@@ -499,8 +499,10 @@ export const TurnView = memo(function TurnView({
     <article
       data-turn-status={turn.status}
       className={cn(
-        'chat-turn',
-        !live && !last && '[content-visibility:auto] [contain-intrinsic-size:auto_200px]',
+        // The browser notes the height of a turn that says how high it would be while it
+        // is skipped, so the newest one keeps its own when another comes after it.
+        'chat-turn [contain-intrinsic-size:auto_200px]',
+        !live && !last && '[content-visibility:auto]',
       )}
     >
       {turn.userMessage ? <UserBubble turn={turn} live={live} there={there} /> : null}
