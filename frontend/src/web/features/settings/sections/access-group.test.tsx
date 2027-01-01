@@ -4,6 +4,7 @@ import userEvent from '@testing-library/user-event'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { useApprovals } from '@/services/approval-monitor'
 import { useConnection } from '@/stores/connection'
+import { answersFree } from '@/test/render-web'
 import { renderShell, resetShellState, shellRpc } from '@/test/web-shell'
 
 // Settings › Channels, Agents, Approvals and Environment (overhaul-control-ui
@@ -79,6 +80,7 @@ describe('Channels', () => {
     const card = await screen.findByRole('article', { name: 'Channel tg' })
     await within(card).findByText('@alice')
     expect(within(card).getByRole('button', { name: 'Deny' })).toBeEnabled()
+    await answersFree()
     await userEvent.setup().click(within(card).getByRole('button', { name: 'Approve' }))
     await waitFor(() =>
       expect(rpc.callsTo('channels.pairing.approve')).toEqual([{ channel: 'tg', senderId: '42' }]),
@@ -114,6 +116,7 @@ describe('Channels', () => {
       expect(within(card).queryByText(/Group messaging/)).toBeNull()
       const telegram = await screen.findByRole('article', { name: 'Channel tg' })
       expect(within(telegram).getByRole('heading', { name: 'Pairing' })).toBeInTheDocument()
+      await answersFree()
       await userEvent.setup().click(within(card).getByRole('button', { name: 'Approve' }))
       await waitFor(() =>
         expect(rpc.callsTo('channels.pairing.approve')).toEqual([

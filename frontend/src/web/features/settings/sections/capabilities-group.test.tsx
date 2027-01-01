@@ -4,6 +4,7 @@ import userEvent from '@testing-library/user-event'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { NO_DEVICE_GATE, useDeviceGate } from '@/lib/device-gate'
 import { useConnection } from '@/stores/connection'
+import { answersFree } from '@/test/render-web'
 import { renderShell, resetShellState, shellRpc } from '@/test/web-shell'
 import { oauthRedirect } from './mcp'
 
@@ -53,7 +54,9 @@ describe('Settings › Skills', () => {
     const rpc = skillsRpc()
     renderShell('/settings/skills', rpc)
     await user.click(await screen.findByRole('tab', { name: 'Community' }))
-    await user.click(await screen.findByRole('button', { name: 'Install notes' }))
+    const install = await screen.findByRole('button', { name: 'Install notes' })
+    await answersFree()
+    await user.click(install)
     await waitFor(() =>
       expect(rpc.callsTo('skills.install')).toEqual([
         { identifier: 'hub/notes', source: 'clawhub', force: false },

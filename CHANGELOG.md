@@ -63,6 +63,13 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
   The macOS app does not change.
 
 ### Fixed
+- **Web console: a double press on Approve no longer lets in the next person too.** When
+  two people waited to be let in to a channel, the second came to the place of the first
+  as soon as that one was answered, and the second press of a double click approved them.
+  In the Inbox and in Settings › Channels these answers now take a press only when it was
+  meant for them, as the answers to other requests do; the same holds for **Deny** in
+  Settings › Channels. In Settings › Skills, a double click on **Install** no longer goes
+  on to **Install anyway** when the security scan has blocked the skill.
 - **Approval prompts: an agent's text can no longer pass for AgentOS's own.** In a chat, a
   command with a backtick could end the code it was shown in, and on Telegram a second line
   was enough: the rest could read as an approval, a link or, on Slack, a mention. The command

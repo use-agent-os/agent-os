@@ -977,6 +977,7 @@ describe('Inbox: channel pairing requests, MCP sign-in and the job link', () => 
     expect(within(row).getByText('Alice <b>not markup</b>')).toBeInTheDocument()
     expect(screen.getByText('1 waiting')).toBeInTheDocument()
 
+    await answersFree()
     await user.click(within(row).getByRole('button', { name: 'Approve' }))
     await waitFor(() =>
       expect(rpc.callsTo('channels.pairing.approve')).toEqual([{ channel: 'tg', senderId: '42' }]),
@@ -994,12 +995,14 @@ describe('Inbox: channel pairing requests, MCP sign-in and the job link', () => 
     renderShell('/inbox', rpc)
     const row = await screen.findByRole('article', { name: /@alice/ })
 
+    await answersFree()
     await user.click(within(row).getByRole('button', { name: 'Deny' }))
     let confirm = await screen.findByRole('alertdialog', { name: 'Deny @alice?' })
     await user.click(within(confirm).getByRole('button', { name: 'Cancel' }))
     await waitFor(() => expect(screen.queryByRole('alertdialog')).toBeNull())
     expect(rpc.callsTo('channels.pairing.deny')).toEqual([])
 
+    await answersFree()
     await user.click(within(row).getByRole('button', { name: 'Deny' }))
     confirm = await screen.findByRole('alertdialog', { name: 'Deny @alice?' })
     await user.click(within(confirm).getByRole('button', { name: 'Deny request' }))
@@ -1029,6 +1032,7 @@ describe('Inbox: channel pairing requests, MCP sign-in and the job link', () => 
     })
     renderShell('/inbox', rpc)
     const row = await screen.findByRole('article', { name: /@alice/ })
+    await answersFree()
     await user.click(within(row).getByRole('button', { name: 'Approve' }))
     expect(await within(row).findByRole('alert')).toHaveTextContent('locked for one hour')
     // The list was read again and still has the request: the row stays, with its reason.
@@ -1047,6 +1051,7 @@ describe('Inbox: channel pairing requests, MCP sign-in and the job link', () => 
     })
     renderShell('/inbox', rpc)
     const row = await screen.findByRole('article', { name: /@alice/ })
+    await answersFree()
     await user.click(within(row).getByRole('button', { name: 'Approve' }))
     await waitFor(() =>
       expect(screen.queryByRole('region', { name: /^Channel access/ })).toBeNull(),
