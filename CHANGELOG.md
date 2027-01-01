@@ -80,6 +80,14 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
   has a bar at its edge. With the system's "increase contrast" a field has its
   outline again. What each control does, its text and its size have not changed. The
   macOS app does not change.
+- **Web console: the chat and its side panel are flat, too.** Cards, live and opened
+  work, code, attachments and the side panel have a ground and no outline or shadow;
+  your own message has a flat tint, and a table or a quotation in a reply only its
+  lines. In the dark theme a request or a question stands out from the cards around it
+  by its ground. In the light theme what lies inside a box has a warmer ground, on every
+  page. With "increase contrast" the composer has an outline. What each control does,
+  the text and the size of the controls have not changed. The macOS app does not
+  change. See [`docs/web-ui.md`](docs/web-ui.md).
 
 ### Fixed
 - **Usage history: two rare ways to lose or hold up rows are closed.** The first model call

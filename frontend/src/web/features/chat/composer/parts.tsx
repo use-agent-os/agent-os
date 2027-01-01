@@ -50,7 +50,7 @@ function Chips({ attachments, rejection, onRemove }: TrayProps) {
             key={att.local_id}
             data-id={att.local_id}
             data-attachment-state={att.kind}
-            className="chat-chip anim-scale-in origin-bottom-left"
+            className="well chat-chip anim-scale-in origin-bottom-left"
           >
             <span className="chat-chip-thumb" aria-hidden>
               {isUploading(att) ? (

@@ -1,8 +1,7 @@
 /* The chat's workspace panel: one tabbed panel beside (or below, or over) the
- * conversation, hosting Files, Browser and transcript item tabs. It is the
- * same floating glass card as the composer and the old side panel, with the
- * thread's pill tabs and round icon actions. Imported by the panel and its
- * tools (chat chunk only).
+ * conversation, hosting Files, Browser and transcript item tabs. It is a box
+ * (base.css), as flat as the list pane, with pill tabs and round icon actions.
+ * Imported by the panel and its tools (chat chunk only).
  *
  * It comes and goes by motion/Rows.tsx. */
 
@@ -19,10 +18,9 @@
     flex-direction: column;
   }
 
-  /* ---- The panel card ----------------------------------------------- */
+  /* ---- The panel ---------------------------------------------------- */
 
   .ws-panel {
-    --ws-radius: 24px;
     /* The tab strip compacts itself by the panel's own width. */
     container: ws-panel / inline-size;
     position: relative;
@@ -33,23 +31,7 @@
     min-height: 0;
     margin: 10px;
     margin-inline-start: 0;
-    border: 1px solid color-mix(in oklab, var(--border-control), transparent 50%);
-    border-radius: var(--ws-radius);
-    background-color: color-mix(in oklab, var(--surface-1), transparent 8%);
-    background-image: linear-gradient(
-      180deg,
-      color-mix(in oklab, var(--surface-2), transparent 40%),
-      transparent 160px
-    );
-    backdrop-filter: blur(18px) saturate(1.2);
-    box-shadow:
-      var(--highlight),
-      0 18px 44px -20px hsl(var(--shadow-color) / 0.6);
-  }
-  :root[data-theme='light'] .ws-panel {
-    box-shadow:
-      var(--highlight),
-      0 14px 36px -18px hsl(var(--shadow-color) / 0.22);
+    border: 1px solid transparent; /* keeps what is in it where it was */
   }
   .ws-panel[data-presentation='bottom'] {
     margin: 0 10px 10px;
@@ -60,9 +42,7 @@
     inset: 10px;
     z-index: var(--z-sticky);
     margin: 0;
-    /* Opaque: the covered conversation must not show through. */
-    background-color: var(--surface-1);
-    backdrop-filter: none;
+    box-shadow: var(--elevation-overlay);
   }
   /* Phones: a full-screen sheet, as the side panel always was. */
   .ws-panel[data-presentation='sheet'] {
@@ -72,7 +52,6 @@
     margin: 0;
     border: 0;
     border-radius: 0;
-    background-color: var(--surface-1);
     padding-top: env(safe-area-inset-top);
     padding-bottom: env(safe-area-inset-bottom);
   }
@@ -119,7 +98,7 @@
 
   /* Pills, and the mark of the open one. */
   .ws-tabs {
-    --mark: var(--surface-3);
+    --mark: var(--btn-soft);
     display: flex;
     flex: 1;
     gap: 4px;
@@ -138,17 +117,16 @@
     align-items: center;
     max-width: 220px;
     min-height: 32px;
-    border: 1px solid var(--border);
+    border: 1px solid transparent; /* for forced colours */
     border-radius: 9999px;
     color: var(--text-muted);
     font-size: max(0.75rem, calc(0.8125rem * var(--text-scale)));
     transition:
       color var(--duration-fast) var(--ease-out),
-      border-color var(--duration-fast) var(--ease-out),
+      background-color var(--duration-fast) var(--ease-out),
       opacity var(--duration-fast) var(--ease-out);
   }
   .ws-tab[data-active='true'] {
-    border-color: color-mix(in oklab, var(--accent), transparent 60%);
     color: var(--text);
     font-weight: 500;
   }
@@ -161,8 +139,10 @@
   }
   @media (hover: hover) {
     .ws-tab:hover {
-      border-color: var(--border-strong);
       color: var(--text);
+    }
+    .ws-tab[data-active='false']:hover {
+      background: var(--btn-soft);
     }
   }
   .ws-tab[data-dragging] {
@@ -228,7 +208,7 @@
     }
   }
   .ws-tab-close:hover {
-    background: var(--surface-overlay);
+    background: var(--btn-soft-hover);
     color: var(--text);
   }
   .ws-tab[data-active='true'] .ws-tab-close svg {
@@ -268,8 +248,8 @@
     flex-direction: column;
     min-height: 0;
     overflow: hidden;
-    border-end-start-radius: var(--ws-radius);
-    border-end-end-radius: var(--ws-radius);
+    border-end-start-radius: inherit;
+    border-end-end-radius: inherit;
   }
   .ws-tabpanel {
     display: flex;
@@ -294,7 +274,7 @@
     margin-bottom: 14px;
   }
 
-  /* Nothing open yet: the tools, as two quiet cards. */
+  /* Nothing open yet: the tools. */
   .ws-launcher {
     width: min(100%, 360px);
     margin: auto;
@@ -313,6 +293,7 @@
   }
   .ws-launcher-list {
     display: grid;
+    grid-template-columns: minmax(0, 1fr);
     gap: 8px;
     margin-top: 20px;
   }
@@ -321,15 +302,11 @@
     align-items: center;
     gap: 12px;
     width: 100%;
-    padding: 10px 12px;
-    border: 1px solid var(--border);
-    border-radius: var(--chat-radius-inner);
-    background: color-mix(in oklab, var(--surface-2), transparent 50%);
+    padding: 11px 13px;
   }
   @media (hover: hover) {
     .ws-launch:not(:disabled):hover {
-      border-color: var(--border-strong);
-      background: var(--surface-2);
+      background: var(--btn-soft);
     }
   }
   .ws-launch:disabled {
@@ -481,7 +458,7 @@
     gap: 8px;
     margin: 10px 12px 0;
     padding: 8px 12px;
-    border-radius: 12px;
+    border-radius: var(--radius-well);
     background: color-mix(in oklab, var(--warn), transparent 90%);
     color: var(--text);
     font-size: 0.78125rem;
@@ -501,7 +478,7 @@
     color: var(--danger);
   }
   .ws-note[data-tone='info'] {
-    background: color-mix(in oklab, var(--surface-3), transparent 30%);
+    background: var(--well);
     color: var(--text-muted);
   }
   .ws-note[data-tone='info'] > svg {
@@ -519,10 +496,7 @@
     display: block;
     max-width: 100%;
     margin-top: 12px;
-    padding: 8px 12px;
-    border: 1px solid var(--border);
-    border-radius: 12px;
-    background: var(--surface-inset);
+    padding: 9px 14px;
     color: var(--text);
     font-family: var(--font-mono);
     font-size: 0.75rem;
@@ -534,15 +508,14 @@
 }
 
 @media (forced-colors: active) {
-  .ws-panel,
-  .ws-tab,
-  .ws-launch {
-    border: 1px solid CanvasText;
-  }
-  .ws-tab[data-active='true'] {
+  .ws-btab[aria-selected='true'] {
     forced-color-adjust: none;
     background: Highlight;
     color: HighlightText;
+  }
+  .ws-tree-row[aria-selected='true'] {
+    outline: 2px solid Highlight;
+    outline-offset: -2px;
   }
   .ws-resize::after {
     background: CanvasText;
@@ -601,8 +574,7 @@
     }
   }
   .ws-tree-row[aria-selected='true'] {
-    background: var(--accent-tint);
-    box-shadow: inset 2px 0 0 var(--ring);
+    background: var(--row-current);
   }
   .ws-tree-row:focus-visible {
     outline: 2px solid var(--ring);
@@ -767,18 +739,17 @@
     min-height: 0;
     padding: 0 12px 12px;
   }
+  /* A well whose ground is opaque: the line numbers stay in place over long lines. */
   .ws-code {
+    --nd-gutter-bg: var(--well-solid);
     display: flex;
     flex: 1;
     min-height: 0;
-    border: 1px solid var(--border);
-    border-radius: var(--chat-radius-inner);
-    background: var(--code-bg);
+    background: var(--well-solid);
     color: var(--code-text);
     font-family: var(--font-mono);
     font-size: 0.78125rem;
     line-height: 1.65;
-    box-shadow: var(--inset-shadow);
   }
   .ws-code:focus-visible {
     outline: 2px solid var(--ring);
@@ -805,7 +776,7 @@
     flex-shrink: 0;
     padding-inline: 14px 12px !important;
     border-inline-end: 1px solid var(--border);
-    background: var(--code-bg);
+    background: inherit;
     color: var(--text-muted);
     text-align: end;
     user-select: none;
@@ -856,10 +827,7 @@
     flex: 1;
     place-items: center;
     min-height: 0;
-    padding: 16px;
-    border: 1px solid var(--border);
-    border-radius: var(--chat-radius-inner);
-    background-color: var(--surface-inset);
+    padding: 17px;
     background-image:
       linear-gradient(45deg, var(--surface-2) 25%, transparent 25%),
       linear-gradient(-45deg, var(--surface-2) 25%, transparent 25%),
@@ -877,7 +845,6 @@
     max-height: 100%;
     object-fit: contain;
     border-radius: 6px;
-    box-shadow: var(--elevation-2);
   }
   .ws-viewer-tile {
     width: 32px;
@@ -921,14 +888,12 @@
     align-items: center;
     gap: 6px;
     max-width: 200px;
-    padding: 4px 12px;
-    border: 1px solid var(--border);
+    padding: 5px 13px;
     border-radius: 9999px;
     color: var(--text-muted);
     font-size: 0.78125rem;
     transition:
       color var(--duration-fast) var(--ease-out),
-      border-color var(--duration-fast) var(--ease-out),
       background-color var(--duration-fast) var(--ease-out);
   }
   .ws-btab > svg {
@@ -937,8 +902,7 @@
     height: 13px;
   }
   .ws-btab[aria-selected='true'] {
-    border-color: color-mix(in oklab, var(--accent), transparent 60%);
-    background: var(--surface-3);
+    background: var(--btn-soft);
     color: var(--text);
     font-weight: 500;
   }
@@ -947,7 +911,7 @@
   }
   @media (hover: hover) {
     .ws-btab:hover {
-      border-color: var(--border-strong);
+      background: var(--btn-soft);
       color: var(--text);
     }
   }
@@ -958,16 +922,14 @@
     flex-direction: column;
     min-height: 0;
     margin: 10px 12px 0;
+    padding: 6px; /* the page ends somewhere, also a white one on a white panel */
     overflow: auto;
-    border: 1px solid var(--border);
-    border-radius: var(--chat-radius-inner);
-    background: var(--surface-inset);
-    box-shadow: var(--inset-shadow);
   }
   .ws-browser-image {
     display: block;
     width: 100%;
     height: auto;
+    border-radius: 10px;
     background: #fff;
     user-select: none;
   }
@@ -1031,9 +993,8 @@
 }
 
 /* Unlayered, like the header's own icon actions: the toggle reads as on
- * while the panel shows. */
+ * while the panel shows, as any button that is switched on. */
 .chat-head-action.chat-panel-toggle[data-active] {
-  color: var(--text);
-  background: var(--surface-3);
-  box-shadow: inset 0 0 0 1px color-mix(in oklab, var(--accent), transparent 55%);
+  color: var(--accent);
+  background: var(--accent-soft);
 }

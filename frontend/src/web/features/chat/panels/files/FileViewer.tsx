@@ -131,7 +131,7 @@ function SourceView({
       role="region"
       aria-label={label}
       tabIndex={0}
-      className={cn('ws-code scroll-contained', wrap && 'ws-code--wrap')}
+      className={cn('well ws-code scroll-contained', wrap && 'ws-code--wrap')}
     >
       {wrap ? null : (
         <pre className="ws-code-gutter" aria-hidden>
@@ -272,7 +272,7 @@ export function FileViewer(props: ViewerProps) {
         <Notice title={t('webPanel.filesImageFailed')} tone="danger" />
       ) : (
         <div
-          className="ws-image-stage scroll-contained"
+          className="well ws-image-stage scroll-contained"
           tabIndex={0}
           role="region"
           aria-label={name}

@@ -316,6 +316,58 @@ describe('design tokens', () => {
     },
   )
 
+  // The conversation: code is a well on the page or in a box, and in one's own message it
+  // has the ground of the page; what is said stands on the tint of that message, on a
+  // well in a quiet box and on the tints of a warning and an error.
+  function threadViolations(css: string, theme: Theme): string[] {
+    const { value, over } = reader(css, theme)
+    const page = value('--surface-0')
+    const quiet =
+      value('--quiet-box') === value('--well') ? over('--well', page) : value('--quiet-box')
+    const boxes = [quiet, ...value('--pane-bg').match(/#[0-9a-f]{6}/gi)!]
+    // At its strongest the wash at the top of a page.
+    const washed = over(/rgb\([^)]*\)/.exec(value('--canvas-atmosphere'))![0], page)
+    const wells = [page, washed, ...boxes].map((ground) => over('--well', ground))
+    const out: string[] = []
+    const check = (what: string, ink: string, ground: string, min: number) => {
+      const ratio = contrast(value(ink), ground)
+      if (ratio < min) out.push(`${what} ${ink}: ${ratio.toFixed(2)} on ${ground}`)
+    }
+    for (const ink of CODE_TOKENS)
+      for (const ground of [...wells, page, value('--well-solid')]) check('code', ink, ground, TEXT)
+    const mine = over('--rail-current', page)
+    for (const ground of [mine, over('--btn-soft', mine)])
+      check('my message', '--text', ground, TEXT)
+    check('link in my message', '--accent', mine, TEXT)
+    for (const ground of wells) check('well', '--text-muted', ground, TEXT)
+    for (const tone of ['--warn', '--danger'])
+      for (const ground of [page, ...boxes]) {
+        const tint = mix(value(tone), ground, tone === '--danger' ? 0.07 : 0.1)
+        check(`on ${tone}`, '--text-muted', tint, TEXT)
+        check('icon', tone, tint, MARK)
+      }
+    check(
+      'the mark of the stage',
+      '--accent',
+      value(theme === 'dark' ? '--accent-soft' : '--surface-1'),
+      MARK,
+    )
+    return out
+  }
+
+  it.each(['dark', 'light'] as const)(
+    'a conversation can be read on each of its grounds, %s theme',
+    (theme) => {
+      expect(threadViolations(tokensCss, theme)).toEqual([])
+      // One's own message is told from the page, and from a box, at a glance.
+      const { value, over } = reader(tokensCss, theme)
+      const mine = over('--rail-current', value('--surface-0'))
+      expect(contrast(mine, value('--surface-0'))).toBeGreaterThan(1.15)
+      const broken = tokensCss.replace(/--hl-comment: #\w+;/g, '--hl-comment: #7c8490;')
+      expect(threadViolations(broken, theme).join()).toMatch(/code --hl-comment: /)
+    },
+  )
+
   it.each(['dark', 'light'] as const)(
     'the menu and the list pane can be read on all of their ground, %s theme',
     (theme) => expect(groundViolations(tokensCss, theme)).toEqual([]),

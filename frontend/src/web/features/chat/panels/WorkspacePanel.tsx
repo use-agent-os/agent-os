@@ -146,7 +146,7 @@ function ArtifactTextView({ artifact, sessionKey }: { artifact: Artifact; sessio
     )
   }
   return (
-    <pre tabIndex={0} className="chat-well chat-side-well">
+    <pre tabIndex={0} className="well chat-well chat-side-well">
       {query.data}
     </pre>
   )
@@ -176,7 +176,7 @@ function ItemBody({ item, sessionKey }: { item: Item | undefined; sessionKey: st
   if (!item) return <p className="text-text-muted">{t('webChat.panelEmpty')}</p>
   if (item.kind === 'toolCall') {
     return (
-      <pre tabIndex={0} className="chat-well chat-side-well">
+      <pre tabIndex={0} className="well chat-well chat-side-well">
         {item.result ?? ''}
       </pre>
     )
@@ -263,7 +263,7 @@ function Launcher({ methods }: { methods: readonly string[] | null }) {
                 type="button"
                 disabled={!available}
                 onClick={(e) => openTool(tool.kind, e.currentTarget)}
-                className="ws-launch press target"
+                className="well ws-launch press target"
               >
                 <span className="chat-tile" data-tone="accent" aria-hidden>
                   <Icon />
@@ -770,7 +770,7 @@ export function WorkspacePanel(props: WorkspacePanelProps) {
           data-presentation={presentation}
           onKeyDown={onKeyDown}
           style={style}
-          className="ws-panel"
+          className="box ws-panel"
         >
           {docked ? (
             <Resizer

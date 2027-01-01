@@ -17,11 +17,7 @@ export function AgentAvatar({ size = 24, className }: AgentAvatarProps) {
       aria-hidden
       data-slot="agent-avatar"
       style={{ width: size, height: size, borderRadius: Math.round(size * 0.3) }}
-      className={cn(
-        'inline-grid shrink-0 place-items-center border border-border shadow-highlight',
-        'bg-[linear-gradient(180deg,var(--surface-2),color-mix(in_oklab,var(--surface-1),var(--accent)_7%))]',
-        className,
-      )}
+      className={cn('inline-grid shrink-0 place-items-center bg-accent-tint', className)}
     >
       <span
         className="shell-brand-mark"
