@@ -120,8 +120,8 @@ non-root mounts such as `/console/` work without rebuilding. Root, `/api`, and
   `frontend/src/web/styles/tokens.css`, never literals in a component. CSS
   moves most of the console, and `styles/motion.test.tsx` enforces the budget
   there. Motion for React moves what CSS cannot: the mark that glides from
-  item to item of the menu (`Mark`), the rows of the Sessions list that come,
-  go and change places (`Rows`), and the entrance of a page, a conversation and
+  item to item of the menu (`Mark`), the rows of a list that come, go and
+  change places (`Rows`), and the entrance of a page, a conversation and
   what the phone's bar opens (`useEntrance`). All of that is in
   `frontend/src/web/motion/`, with every number in `presets.ts`
   (`presets.test.ts` holds those to the tokens), and an eslint rule stops any
@@ -131,11 +131,21 @@ non-root mounts such as `/console/` work without rebuilding. Root, `/api`, and
   way out cannot be clicked or focused. Under reduced motion everything else
   is instant too (no delays either), except a slow opacity pulse on running
   indicators.
+- **A list shows what changed in it.** A row that goes closes its gap, a new one
+  makes its room, and one that moves up fades in where the others made room. In
+  the table of the Sessions page a row fades, and then the gap closes in one
+  step. That holds for both lists of sessions, **Scheduled jobs**, the **Task
+  Manager** and, in Settings, for agents, channels and who is paired with them,
+  MCP servers, skills, memory, the environment, learned habits, paired devices
+  and remembered browsers. The first rows, the result of a filter, a sort or
+  **Show more**, and a change of more than four rows are there at once. When a
+  page opens, its lists and sections come in with it, not one by one.
 - **The answers of a request never move by an animation.** What holds them (the
   composer's panel, the approval tray, the Inbox, a page) only fades. When a row
   of the Inbox or a notice above the page comes, opens, closes or goes, what is
-  below it is in its new place at once. `motion/requests.test.ts` checks the
-  styles for it.
+  below it is in its new place at once, and so are the channels in Settings while
+  someone waits to be paired with one. `motion/requests.test.ts` and
+  `motion/lists.test.tsx` check it.
 - **Every RPC method the console calls is listed** in
   `frontend/src/lib/required-methods.ts` (the desktop's extra ones in
   `desktop/src/renderer/src/lib/required-methods.ts`). A vitest fails when a

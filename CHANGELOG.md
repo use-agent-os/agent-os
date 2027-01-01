@@ -46,6 +46,12 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
   A request, and what holds it, only fades: its answers never move by an animation.
   Dialogs and menus open without a bounce. With the system's "reduce motion" everything
   is there at once. The macOS app does not change.
+- **Web console: the other lists show what goes and what comes, too.** Scheduled jobs, the
+  Task Manager and the lists of Settings (agents, channels, MCP servers, skills, memory,
+  environment, learned habits, devices) close the gap of what is removed and make room for
+  what is new. On the Sessions page a row fades before its gap closes. A filter and a sort
+  show their result at once. When a page opens, its parts come in together with it instead
+  of one after the other. The macOS app does not change.
 
 ### Fixed
 - **Approval prompts: an agent's text can no longer pass for AgentOS's own.** In a chat, a
