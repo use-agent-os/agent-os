@@ -365,7 +365,7 @@ async def test_slack_socket_mode_reports_its_own_drop_and_return(
     assert seen == [False, True]
 
 
-async def test_discord_reports_that_its_reconnects_ran_out() -> None:
+async def test_discord_reports_that_its_link_is_down_and_that_its_reconnects_ran_out() -> None:
     channel = DiscordChannel(
         DiscordChannelConfig(token="token", reconnect_max_retries=2, reconnect_base_delay_s=0)
     )
@@ -377,12 +377,11 @@ async def test_discord_reports_that_its_reconnects_ran_out() -> None:
     channel._do_reconnect = fails  # type: ignore[method-assign]
     seen = _count_reports(channel)
 
-    await channel._reconnect()
-    assert seen == []  # still trying
     with pytest.raises(OSError):
         await channel._reconnect()
     await channel._reconnect()
-    assert seen == [False]
+    # The first failure (still trying), then the last one.
+    assert seen == [True, False]
 
 
 async def test_email_reports_a_failed_poll_once_until_one_succeeds(
@@ -421,6 +420,8 @@ class _Polls:
         self.up = True
         self.channel = TelegramChannel(TelegramChannelConfig(token="t", poll_idle_sleep_s=0))
         monkeypatch.setattr("agentos.channels.telegram._monotonic", lambda: self.now, raising=False)
+        # The clock is not the one the wait after a failed poll sleeps on.
+        monkeypatch.setattr("agentos.channels.telegram._POLL_RETRY_MIN_S", 0)
         monkeypatch.setattr(self.channel, "_api", self._api)
 
     async def _api(self, method: str, payload: dict[str, Any] | None = None) -> Any:

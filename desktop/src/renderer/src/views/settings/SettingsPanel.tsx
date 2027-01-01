@@ -18,6 +18,7 @@ import {
   Route,
   Search,
   Server,
+  ShieldCheck,
   SlidersHorizontal,
   Wrench,
   type LucideIcon,
@@ -35,6 +36,7 @@ import { AboutPane } from './panes/AboutPane'
 import { AdvancedPane } from './panes/AdvancedPane'
 import { AgentsPane } from './panes/AgentsPane'
 import { AppearancePane } from './panes/AppearancePane'
+import { ApprovalsPane } from './panes/ApprovalsPane'
 import { BehaviourPane } from './panes/BehaviourPane'
 import { CapabilitiesPane } from './panes/CapabilitiesPane'
 import { ChannelsPane } from './panes/ChannelsPane'
@@ -61,6 +63,7 @@ const PANE: Record<SettingsSection, () => React.JSX.Element> = {
   skills: SkillsPane,
   mcp: McpPane,
   agents: AgentsPane,
+  approvals: ApprovalsPane,
   channels: ChannelsPane,
   environment: EnvironmentPane,
   trading: TradingPane,
@@ -86,6 +89,7 @@ const ICON: Record<SettingsSection, LucideIcon> = {
   skills: Puzzle,
   mcp: Plug,
   agents: Bot,
+  approvals: ShieldCheck,
   channels: MessagesSquare,
   environment: KeyRound,
   trading: CandlestickChart,

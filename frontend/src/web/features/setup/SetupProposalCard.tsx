@@ -54,8 +54,9 @@ import { Input } from '@/web/components/ui/input'
 import { sendOnce } from '@/web/features/chat/send'
 import { SubagentAvatar } from '@/web/features/chat/panels/session/SubagentAvatar'
 import { sessionKeyToPath } from '@/web/shell/session-url'
+import { answerRow } from '@/web/shell/answer-press'
 import '@/web/styles/setup-proposal.css'
-import { focusUnlockBar, useUnlock } from './UnlockApprovals'
+import { UnlockApprovalsButton, useUnlock } from './unlock'
 
 const STATUS_TONE: Record<ProposalState, 'warn' | 'ok' | 'danger' | 'neutral' | 'info'> = {
   pending: 'warn',
@@ -343,9 +344,7 @@ function Actions({ proposal, editable }: { proposal: SetupProposal; editable: bo
             <p className="font-medium">{t('webSetup.lockedTitle')}</p>
             <p className="text-small text-text-muted">{t('webSetup.lockedBody')}</p>
           </div>
-          <Button size="sm" variant="outline" onClick={focusUnlockBar}>
-            {t('webSetup.unlockHere')}
-          </Button>
+          <UnlockApprovalsButton />
         </div>
       ) : null}
 
@@ -361,7 +360,7 @@ function Actions({ proposal, editable }: { proposal: SetupProposal; editable: bo
             onChange={(e) => setReason(e.target.value)}
             autoFocus
           />
-          <div className="flex flex-wrap gap-2">
+          <div ref={answerRow} className="flex flex-wrap gap-2">
             <Button variant="danger" disabled={busy !== null} onClick={() => void run('deny')}>
               {t('webSetup.denyConfirm')}
             </Button>
@@ -371,7 +370,7 @@ function Actions({ proposal, editable }: { proposal: SetupProposal; editable: bo
           </div>
         </div>
       ) : (
-        <div className="flex flex-wrap items-center gap-2">
+        <div ref={answerRow} className="flex flex-wrap items-center gap-2">
           <Button
             variant="primary"
             disabled={!proved || busy !== null}
@@ -724,6 +723,8 @@ export function SetupProposalCard({
       className={cn('sp-card', context === 'inbox' && 'sp-card-flat')}
       data-state={view.state}
       aria-labelledby={titleId}
+      tabIndex={-1}
+      data-unlock-place={proposal.id}
     >
       <header className="sp-head">
         <span className="sp-icon" aria-hidden>

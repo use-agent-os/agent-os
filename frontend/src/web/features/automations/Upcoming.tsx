@@ -37,7 +37,7 @@ function Countdown({ ts, className }: { ts: number; className?: string }) {
   return <span className={className}>{humanCountdown(new Date(ts), now)}</span>
 }
 
-export function Upcoming({ jobs, animate }: { jobs: RawJob[]; animate: boolean }) {
+export function Upcoming({ jobs }: { jobs: RawJob[] }) {
   const titleId = useId()
   const lanesId = useId()
   // The window moves once a minute; the countdowns tick on their own.
@@ -139,13 +139,7 @@ export function Upcoming({ jobs, animate }: { jobs: RawJob[]; animate: boolean }
           </p>
         </header>
         {lanes.length ? (
-          <Timeline
-            lanes={lanes}
-            from={minute}
-            span="day"
-            animate={animate}
-            label={t('webPagesWork.next24')}
-          />
+          <Timeline lanes={lanes} from={minute} span="day" label={t('webPagesWork.next24')} />
         ) : (
           <p className="text-small text-text-muted">{t('webPagesWork.upNextNoneBody')}</p>
         )}

@@ -59,6 +59,7 @@ from pathlib import Path
 from types import ModuleType
 from typing import Any
 
+from agentos.display_text import HIDDEN_CATEGORIES, quoted
 from agentos.env_policy import SKILL_SIGNING_KEY_ENV
 from agentos.tools.env_passthrough import SIGNING_KEYS_HELD_ENV, build_subprocess_env
 
@@ -182,7 +183,7 @@ def _lex(command: str) -> list[list[list[tuple[str, str]]]] | None:
     for ch in command:
         if ch in " \t\n":
             continue
-        if unicodedata.category(ch) in ("Cc", "Cf", "Zl", "Zp", "Co", "Cs", "Cn"):
+        if unicodedata.category(ch) in HIDDEN_CATEGORIES:
             # Control, format (BIDI overrides, zero-width) and unassigned
             # characters can make the approval card read differently from
             # what runs.
@@ -447,11 +448,14 @@ def _classify_script(
     base: dict[str, Any] = {"skill": skill, "entry": script, "argv": argv, "key_env": key_env}
     if script == "lp_write.py" and parsed.get("broadcast"):
         recipient = parsed.get("recipient")
-        to = f" Payout recipient: {recipient}." if isinstance(recipient, str) else ""
+        to = f" Payout recipient: {quoted(recipient)}." if isinstance(recipient, str) else ""
         return SigningInvocation(
             **base,
             needs_approval=True,
-            action=f"{label}: signs with {key_env} and broadcasts a transaction.{to}",
+            action=(
+                f"{skill} {script}: signs with {key_env} and broadcasts a transaction. "
+                f"Command: {quoted(sub)}.{to}"
+            ),
         )
     if script == "ratchet.py":
         if sub == "arm" and parsed.get("confirm"):
@@ -460,8 +464,8 @@ def _classify_script(
                 **base,
                 needs_approval=True,
                 action=(
-                    f"{label}: arms ratchet mandate {confirm}, which lets the unattended "
-                    f"tick withdraw and redeploy that position with {key_env}."
+                    f"{label}: lets the unattended tick withdraw and redeploy a position "
+                    f"with {key_env}. Ratchet mandate it arms: {quoted(confirm)}."
                 ),
                 mandate_to_record=confirm if _MANDATE_ID_RE.match(confirm) else None,
             )
@@ -497,10 +501,13 @@ def _classify_gmgn(command: str, args: list[str]) -> SigningInvocation | None:
             break
         path.append(arg)
     words = tuple(path)
-    moves = any(words[: len(p)] == p for p in _GMGN_MOVES_FUNDS)
-    reads = any(words[: len(p)] == p for p in _GMGN_READS)
-    if not moves and not reads:
+    known = next(
+        (p for p in (*_GMGN_MOVES_FUNDS, *_GMGN_READS) if words[: len(p)] == p),
+        None,
+    )
+    if known is None:
         return None  # needs no key; runs as an ordinary command
+    moves = known in _GMGN_MOVES_FUNDS
     node, index_js = _resolve_gmgn()
     return SigningInvocation(
         skill="gmgn",
@@ -509,7 +516,7 @@ def _classify_gmgn(command: str, args: list[str]) -> SigningInvocation | None:
         key_env="GMGN_PRIVATE_KEY",
         needs_approval=moves,
         action=(
-            f"gmgn-cli {' '.join(words)}: signs with GMGN_PRIVATE_KEY and "
+            f"gmgn-cli {' '.join(known)}: signs with GMGN_PRIVATE_KEY and "
             + ("submits a real trade or order." if moves else "reads order state.")
         ),
     )

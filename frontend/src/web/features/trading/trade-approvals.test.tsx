@@ -8,10 +8,12 @@ import { NO_DEVICE_GATE, useDeviceGate } from '@/lib/device-gate'
 import { needsYouSessions } from '@/lib/needs-you'
 import { useTradeApprovals, type TradeApproval } from '@/lib/trade-approvals'
 import type { FakeRpc } from '@/test/fake-rpc'
+import { answersFree, renderWeb } from '@/test/render-web'
 import { chatRpc, KEY, openChat, resetChatState } from '@/test/web-chat'
 import { renderShell, shellRpc } from '@/test/web-shell'
 import { bracket, lpAddOrder, mandate, order, tradeApproval, trigger } from '@/test/web-trading'
 import type { Order } from '@/views/trading/types'
+import { TradeApprovalCard } from './TradeApprovalCard'
 import { reloadBalancePrivacy } from './safety'
 import { DECISIONS } from './writes'
 
@@ -109,6 +111,7 @@ describe('above the composer', () => {
     expect(rpc.callsTo(LIST)[0]).toEqual({})
 
     withApprovals(rpc, [])
+    await answersFree()
     fireEvent.click(within(shown).getByRole('button', { name: 'Approve' }))
     await waitFor(() =>
       expect(rpc.callsTo('trading.orders.approve')).toEqual([
@@ -132,12 +135,15 @@ describe('above the composer', () => {
       for (const term of terms) expect(shown).toHaveTextContent(term)
       // A day to decide: a time, not a countdown of 1,380 minutes.
       expect(shown).toHaveTextContent(/Decide by/)
+      await answersFree()
       fireEvent.click(within(shown).getByRole('button', { name: 'Approve' }))
       await waitFor(() =>
         expect(rpc.callsTo(approve)).toEqual([{ ...params, approvalDigest: approval.digest }]),
       )
       expect(rpc.signedCalls).toEqual([approve])
-      fireEvent.click(await within(shown).findByRole('button', { name: 'Reject' }))
+      const refuse = await within(shown).findByRole('button', { name: 'Reject' })
+      await answersFree()
+      fireEvent.click(refuse)
       await waitFor(() => expect(rpc.callsTo(reject)).toEqual([params]))
     },
   )
@@ -176,7 +182,12 @@ describe('above the composer', () => {
   it('rejects without a signature', async () => {
     const rpc = withOrders(chatRpc(), [waiting()]).handle('trading.orders.reject', {})
     await openChat(rpc)
-    fireEvent.click(within(await card()).getByRole('button', { name: 'Reject' }))
+    const shown = await card()
+    // At once it is not taken: the card has just come.
+    fireEvent.click(within(shown).getByRole('button', { name: 'Reject' }))
+    await answersFree()
+    expect(rpc.callsTo('trading.orders.reject')).toEqual([])
+    fireEvent.click(within(shown).getByRole('button', { name: 'Reject' }))
     await waitFor(() => expect(rpc.callsTo('trading.orders.reject')).toEqual([{ orderId: 'w1' }]))
     expect(rpc.signedCalls).toEqual([])
   })
@@ -241,6 +252,51 @@ describe('above the composer', () => {
   })
 })
 
+describe('the head of its card', () => {
+  const orderOf = (kind: Order['kind']) => tradeApproval('order', waiting({ kind }))
+  const alert = tradeApproval('trigger', trigger({ ...proposed('d'), kind: 'alert' }))
+  it.each<[string, TradeApproval, string]>([
+    ['swap', orderOf('swap'), 'wants to swap tokens'],
+    ['bridge', orderOf('bridge'), 'wants to bridge tokens to another chain'],
+    ['send', orderOf('send'), 'wants to send tokens'],
+    ['revoke', orderOf('revoke'), 'wants to revoke a token approval'],
+    ['lp_add', orderOf('lp_add'), 'wants to add liquidity'],
+    ['lp_remove', orderOf('lp_remove'), 'wants to remove liquidity'],
+    ['lp_collect', orderOf('lp_collect'), 'wants to collect liquidity fees'],
+    ['an unknown order', orderOf('mint' as Order['kind']), 'asks for a decision'],
+    ['dca', AUTOMATIONS.dca.approval, 'wants to start a DCA plan'],
+    ['trigger', AUTOMATIONS.trigger.approval, 'wants to set a price trigger'],
+    ['alert', alert, 'wants to set a price alert'],
+    ['bracket', AUTOMATIONS.bracket.approval, 'wants to set a bracket order'],
+  ])('says who wants what: %s', (_, approval, wants) => {
+    renderWeb(<TradeApprovalCard approval={approval} />)
+    const agent = KEY.split(':')[1]
+    expect(document.querySelector('.req-title')).toHaveTextContent(`${agent} ${wants}`)
+  })
+
+  it('puts its answers in the order they are seen in, each with its place', () => {
+    pair('device_session')
+    renderWeb(<TradeApprovalCard approval={orderOf('swap')} />)
+    const answers = [...document.querySelectorAll<HTMLElement>('.req-acts > button')]
+    expect(answers.map((b) => [b.dataset.act, b.textContent])).toEqual([
+      ['deny', 'Reject'],
+      ['once', 'Approve'],
+    ])
+  })
+
+  it('says in the Inbox which session it comes from', () => {
+    renderWeb(<TradeApprovalCard approval={orderOf('swap')} showSession />)
+    expect(document.querySelector('.req-origin')).toHaveTextContent('Web chat · t1')
+  })
+
+  it('names only the order when no agent asked for it', () => {
+    renderWeb(
+      <TradeApprovalCard approval={tradeApproval('order', waiting({ sessionKey: null }))} />,
+    )
+    expect(document.querySelector('.req-title')).toHaveTextContent(/^Swap$/)
+  })
+})
+
 describe('in the Inbox', () => {
   it('lists an order from any chat, with a way to it', async () => {
     const rpc = withOrders(shellRpc(), [waiting()]).handle('trading.orders.approve', {})
@@ -251,6 +307,7 @@ describe('in the Inbox', () => {
       'href',
       expect.stringContaining('/chat/main/webchat/t1'),
     )
+    await answersFree()
     fireEvent.click(within(row).getByRole('button', { name: 'Approve' }))
     await waitFor(() => expect(rpc.signedCalls).toEqual(['trading.orders.approve']))
   })

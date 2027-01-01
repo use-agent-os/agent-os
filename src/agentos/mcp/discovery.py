@@ -9,6 +9,7 @@ from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, replace
 from typing import Any
 
+import httpx
 import structlog
 
 from agentos.mcp.client import MCPClient
@@ -271,6 +272,13 @@ def filter_tools(config: MCPServerConfig, tools: list[MCPToolDef]) -> list[MCPTo
     return kept
 
 
+def _shown_error(config: MCPServerConfig, error: str) -> str:
+    """:func:`agentos.mcp.supervisor.shown_error`; the supervisor imports this module."""
+    from agentos.mcp.supervisor import shown_error
+
+    return shown_error(config, error)
+
+
 def _mcp_error_message(server_name: str, tool_name: str, text: str) -> str:
     detail = text.strip()
     if len(detail) > _MCP_ERROR_TEXT_MAX_CHARS:
@@ -474,6 +482,9 @@ def _register_utility_tools(
                 )
             except MCPToolError:
                 raise
+            except httpx.HTTPError as exc:  # the connection's own words quote its whole URL
+                said = _shown_error(config, str(exc))
+                raise MCPToolError(_mcp_error_message(server, short, said)) from exc
             except Exception as exc:  # noqa: BLE001 - a JSON-RPC error is the server's answer.
                 raise MCPToolError(_mcp_error_message(server, short, str(exc))) from exc
             return _wrap_untrusted(text, server, short) if text else text
@@ -778,7 +789,12 @@ async def _refresh_after_debounce(client: MCPClient, registry: ToolRegistry) -> 
     except asyncio.CancelledError:
         raise
     except Exception as exc:  # noqa: BLE001 - the old catalog stays registered.
-        log.warning("mcp.tools_refresh_failed", server=client.config.name, error=str(exc))
+        error = "timed out" if isinstance(exc, TimeoutError) else str(exc)
+        log.warning(
+            "mcp.tools_refresh_failed",
+            server=client.config.name,
+            error=_shown_error(client.config, error),
+        )
 
 
 async def refresh_tools(client: MCPClient, registry: ToolRegistry) -> list[str] | None:

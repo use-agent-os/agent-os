@@ -77,7 +77,7 @@ export function UnlockButton({
       aria-label={`${label} ${unlocked ? t('webChat.unlockLock') : t('webChat.unlockAction')}`}
       title={label}
       onClick={onClick}
-      className="chat-tool-chip chat-tool-action chat-unlock target"
+      className="btn-soft chat-tool-chip chat-tool-action chat-unlock target"
     >
       {unlocked ? <LockOpen aria-hidden /> : <Lock aria-hidden />}
       <span className="chat-tool-chip-label chat-unlock-state" aria-hidden>

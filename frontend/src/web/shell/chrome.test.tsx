@@ -1,14 +1,13 @@
+import { answersFree } from '@/test/render-web'
 import '@/test/web'
 import { readFileSync } from 'node:fs'
-import { act, fireEvent, screen, waitFor, within } from '@testing-library/react'
+import { act, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { usePairingRequests } from '@/lib/pairing-requests'
 import { usePendingQuestions } from '@/lib/pending-questions'
 import { useApprovals, type Approval } from '@/services/approval-monitor'
-import { stubMatchMedia } from '@/test/web'
 import { NOW, renderShell, resetShellState, sessionRow, shellRpc } from '@/test/web-shell'
-import { useShell } from './shell-store'
 
 const originalMatchMedia = window.matchMedia
 
@@ -19,10 +18,6 @@ afterEach(() => {
   vi.unstubAllGlobals()
 })
 
-function phone() {
-  stubMatchMedia((q) => q.includes('max-width: 768px') || q.includes('prefers-reduced-motion'))
-}
-
 const approval = (extra: Partial<Approval> = {}): Approval => ({
   id: 'ap1',
   namespace: 'exec',
@@ -30,52 +25,6 @@ const approval = (extra: Partial<Approval> = {}): Approval => ({
   sessionKey: 'agent:main:webchat:a',
   command: 'rm -rf build',
   ...extra,
-})
-
-describe('mobile drawer', () => {
-  it('opens from the header, closes on navigation and focuses the main area', async () => {
-    phone()
-    const user = userEvent.setup()
-    const { router } = renderShell(
-      '/home',
-      shellRpc([sessionRow('agent:main:webchat:a', { display_name: 'Phone chat' })]),
-    )
-    expect(screen.queryByRole('navigation', { name: 'Main navigation' })).not.toBeInTheDocument()
-    await user.click(screen.getByRole('button', { name: 'Open navigation' }))
-    const drawer = await screen.findByRole('dialog', { name: 'Navigation' })
-    await user.click(await within(drawer).findByRole('link', { name: /Phone chat/ }))
-    expect(router.state.location.pathname).toBe('/chat/main/webchat/a')
-    await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument())
-    await waitFor(() => expect(document.getElementById('main-content')).toHaveFocus())
-  })
-
-  it('closes on Escape and keeps New session in the header', async () => {
-    phone()
-    const user = userEvent.setup()
-    renderShell('/home')
-    expect(screen.getByRole('button', { name: 'New session' })).toBeInTheDocument()
-    await user.click(screen.getByRole('button', { name: 'Open navigation' }))
-    await screen.findByRole('dialog', { name: 'Navigation' })
-    await user.keyboard('{Escape}')
-    await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument())
-  })
-
-  it('opens on a rightward swipe from the left edge', async () => {
-    phone()
-    renderShell('/home')
-    fireEvent.touchStart(document, { touches: [{ clientX: 5, clientY: 300 }] })
-    fireEvent.touchMove(document, { touches: [{ clientX: 90, clientY: 305 }] })
-    expect(useShell.getState().drawerOpen).toBe(true)
-  })
-
-  it('stays closed while the user scrolls vertically', () => {
-    phone()
-    renderShell('/home')
-    fireEvent.touchStart(document, { touches: [{ clientX: 10, clientY: 300 }] })
-    fireEvent.touchMove(document, { touches: [{ clientX: 40, clientY: 420 }] })
-    fireEvent.touchMove(document, { touches: [{ clientX: 120, clientY: 430 }] })
-    expect(useShell.getState().drawerOpen).toBe(false)
-  })
 })
 
 describe('inbox attention badge', () => {
@@ -183,6 +132,7 @@ describe('approval tray', () => {
     for (const name of ['Allow once', 'Always allow', 'Allow and switch to Auto', 'Deny']) {
       expect(within(tray).getByRole('button', { name })).toBeInTheDocument()
     }
+    await answersFree()
     await user.click(within(tray).getByRole('button', { name: 'Deny' }))
     await waitFor(() => expect(fetchMock).toHaveBeenCalled())
     const [url, init] = fetchMock.mock.calls[0] as unknown as [string, RequestInit]
@@ -203,12 +153,14 @@ describe('approval tray', () => {
     act(() => useApprovals.getState().upsert(approval()))
     const tray = await screen.findByRole('complementary', { name: 'Pending approvals' })
     expect(within(tray).queryByRole('textbox')).not.toBeInTheDocument()
+    await answersFree()
     await user.click(within(tray).getByRole('button', { name: 'Add a reason' }))
     const box = within(tray).getByRole('textbox', {
       name: 'Why you deny it (the agent reads this)',
     })
     expect(box).toHaveAttribute('maxlength', '300')
     await user.type(box, 'keep the build dir')
+    await answersFree()
     await user.click(within(tray).getByRole('button', { name: 'Deny' }))
     await waitFor(() => expect(fetchMock).toHaveBeenCalled())
     const [, init] = fetchMock.mock.calls[0] as unknown as [string, RequestInit]

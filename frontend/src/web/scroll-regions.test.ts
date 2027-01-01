@@ -22,7 +22,8 @@ function unfocusableTextScrollers(text: string): string[] {
   const tags = /<(pre|code|div)\b((?:[^<>]|=>)*?)>/g
   for (const m of text.matchAll(tags)) {
     const [tag, name, attrs] = m as unknown as [string, string, string]
-    if (!SCROLLS.test(attrs) || /tabIndex=\{0\}/.test(attrs)) continue
+    // `cut ? 0 : undefined`, either way round, is for one that does not always scroll.
+    if (!SCROLLS.test(attrs) || /tabIndex=\{(?:[^{}]*[?:] )?0\b[^{}]*\}/.test(attrs)) continue
     // Divs only count when they are logs: everything else holds controls.
     if (name === 'div' && !/role="log"/.test(attrs)) continue
     found.push(tag.replace(/\s+/g, ' ').slice(0, 120))
@@ -35,6 +36,11 @@ describe('text scroll boxes', () => {
     expect(unfocusableTextScrollers('<pre className="max-h-64 overflow-auto">')).toHaveLength(1)
     expect(unfocusableTextScrollers('<pre tabIndex={0} className="overflow-auto">')).toEqual([])
     expect(unfocusableTextScrollers('<div className="overflow-y-auto">')).toEqual([])
+    const now = (index: string) =>
+      unfocusableTextScrollers(`<pre tabIndex={${index}} className="scroll-contained">`)
+    expect(now('cut ? 0 : undefined')).toEqual([])
+    expect(now('cut ? undefined : undefined')).toHaveLength(1)
+    expect(now('-1')).toHaveLength(1)
     expect(
       unfocusableTextScrollers('<div role="log" className="h-72 overflow-y-auto">'),
     ).toHaveLength(1)

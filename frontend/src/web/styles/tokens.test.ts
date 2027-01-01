@@ -111,6 +111,191 @@ describe('design tokens', () => {
     )
   })
 
+  // In the dark theme the menu and the list pane are gradients: what stands on
+  // them holds on every stop. A tint counts as it looks on the ground below it.
+  const TEXT = 4.5
+  const MARK = 3
+  type Pair = [name: string, ink: string, min: number, tint?: string]
+  const ON_MENU: Pair[] = [
+    ['icon', '--rail-ink', MARK],
+    ['icon under the pointer', '--rail-hover-ink', MARK, '--rail-hover'],
+    ['marked item', '--accent', MARK, '--rail-current'],
+    ['New session on the menu', '--accent', MARK],
+    ['focus ring', '--ring', MARK],
+    ...['--ok', '--warn', '--danger', '--text-muted'].map((tone): Pair => [
+      `status dot ${tone}`,
+      tone,
+      MARK,
+    ]),
+  ]
+  const ON_FILL: [string, string, string, number][] = [
+    ['the plus of New session', '--accent-fg', '--accent', MARK],
+    ['tooltip', '--accent-fg', '--accent', TEXT],
+    ['badge', '--badge-ink', '--badge-bg', TEXT],
+  ]
+  const ON_PANE: Pair[] = [
+    ['title', '--text', TEXT],
+    ['second line', '--text-muted', TEXT],
+    ['open title', '--accent', TEXT, '--row-current'],
+    ['second line of the open one', '--text-muted', TEXT, '--row-current'],
+  ]
+
+  /** Two solid colours mixed, *part* of the first. */
+  const mix = (a: string, b: string, part: number) =>
+    `#${[1, 3, 5]
+      .map((i) => {
+        const [x, y] = [a, b].map((c) => parseInt(c.slice(i, i + 2), 16))
+        return Math.round(x! * part + y! * (1 - part))
+          .toString(16)
+          .padStart(2, '0')
+      })
+      .join('')}`
+
+  function reader(css: string, theme: Theme) {
+    const shared = /\/\* Theme-independent scales\. \*\/\s*:root\s*\{([^}]*)\}/.exec(css)![1]!
+    const raw = parseTheme(css, theme)
+    const value = (name: string) =>
+      raw[name] ?? new RegExp(`${name}:\\s*([^;]+);`).exec(shared)?.[1] ?? name
+    /** `rgb(r g b / a)` laid over a solid colour. */
+    const over = (tint: string, ground: string) => {
+      const [r, g, b, alpha] = value(tint)
+        .match(/[\d.]+/g)!
+        .map(Number)
+      const mixed = [r!, g!, b!].map((c, i) => {
+        const below = parseInt(ground.slice(1 + 2 * i, 3 + 2 * i), 16)
+        return Math.round(c * alpha! + below * (1 - alpha!))
+      })
+      return `#${mixed.map((c) => c.toString(16).padStart(2, '0')).join('')}`
+    }
+    return { value, over }
+  }
+
+  function groundViolations(css: string, theme: Theme): string[] {
+    const { value, over } = reader(css, theme)
+    const out: string[] = []
+    const check = (what: string, ink: string, ground: string, min: number) => {
+      const ratio = contrast(value(ink), ground)
+      if (ratio < min) out.push(`${what}: ${ratio.toFixed(2)} on ${ground}`)
+    }
+    for (const [ground, pairs] of [
+      ['--rail-bg', ON_MENU],
+      ['--pane-bg', ON_PANE],
+    ] as const) {
+      const stops = value(ground).match(/#[0-9a-f]{6}/gi)
+      if (!stops) throw new Error(`no colour in ${ground}`)
+      for (const stop of stops) {
+        for (const [what, ink, min, tint] of pairs) {
+          check(what, ink, tint ? over(tint, stop) : stop, min)
+        }
+      }
+    }
+    for (const [what, ink, fill, min] of ON_FILL) check(what, ink, value(fill), min)
+    return out
+  }
+
+  // A button has no outline: its label and its icon are what is recognised, so they
+  // hold on its fill wherever it lies. Grounds: every surface, the panels' stops, and
+  // strips tinted with a tone over the page, a card and a raised one.
+  const SOFT: Pair[] = [
+    ['neutral', '--text', TEXT, '--btn-soft'],
+    ['neutral, hover and open', '--text', TEXT, '--btn-soft-hover'],
+    ['refuse', '--danger-soft-fg', TEXT, '--danger-soft'],
+    ['refuse, hover', '--danger-soft-fg', TEXT, '--danger-soft-hover'],
+    ['ghost', '--text', TEXT],
+    ['quiet icon', '--text-muted', MARK, '--btn-soft'],
+    ['quiet icon, hover', '--text-muted', MARK, '--btn-soft-hover'],
+  ]
+  // The composer's and the header's chips have a quieter label; they lie on the
+  // panel and on the page only.
+  const CHIP: Pair[] = [
+    ['chip', '--text-muted', TEXT, '--btn-soft'],
+    ['chip, action', '--accent', TEXT, '--btn-soft'],
+  ]
+  const SOLID: [string, string, string, number][] = [
+    ['primary', '--accent-fg', '--accent', TEXT],
+    ['primary, hover', '--accent-fg', '--accent-hover', TEXT],
+    ['delete', '--danger-fg', '--danger', TEXT],
+    ['switched on', '--accent', '--accent-soft', TEXT],
+    ['choice of a segmented control', '--text', '--segment', TEXT],
+  ]
+
+  function buttonViolations(css: string, theme: Theme): string[] {
+    const { value, over } = reader(css, theme)
+    const pane = value('--pane-bg').match(/#[0-9a-f]{6}/gi)!
+    const strips = ['--warn', '--danger', '--accent', '--info'].flatMap((tone) =>
+      ['--surface-0', '--surface-1', '--surface-2'].map((s) => mix(value(tone), value(s), 0.1)),
+    )
+    const everywhere = [...SURFACES.map(value), ...pane, ...strips]
+    const out: string[] = []
+    const check = (what: string, ink: string, ground: string, min: number) => {
+      const ratio = contrast(value(ink), ground)
+      if (ratio < min) out.push(`${what}: ${ratio.toFixed(2)} on ${ground}`)
+    }
+    for (const [pairs, grounds] of [
+      [SOFT, everywhere],
+      [CHIP, [value('--surface-0'), ...pane]],
+    ] as const) {
+      for (const ground of grounds) {
+        for (const [what, ink, min, tint] of pairs) {
+          check(what, ink, tint ? over(tint, ground) : ground, min)
+        }
+      }
+    }
+    for (const [what, ink, fill, min] of SOLID) check(what, ink, value(fill), min)
+    return out
+  }
+
+  it.each(['dark', 'light'] as const)(
+    'every button can be read wherever it lies, %s theme',
+    (theme) => {
+      expect(buttonViolations(tokensCss, theme)).toEqual([])
+      // Without its own ink, the red of the text tokens is too weak on a red fill.
+      const broken = tokensCss.replace(
+        /--danger-soft-fg: #\w+;/g,
+        '--danger-soft-fg: var(--danger);',
+      )
+      expect(buttonViolations(broken, theme).join()).toMatch(/refuse, hover: /)
+    },
+  )
+
+  it.each(['dark', 'light'] as const)(
+    'a button shows its hover and its pressed state, %s theme',
+    (theme) => {
+      const { value, over } = reader(tokensCss, theme)
+      for (const [rest, used] of [
+        ['--btn-soft', '--btn-soft-hover'],
+        ['--danger-soft', '--danger-soft-hover'],
+      ]) {
+        const ground = value('--surface-1')
+        expect(contrast(over(rest!, ground), over(used!, ground))).toBeGreaterThan(1.05)
+        expect(contrast(over(rest!, ground), ground)).toBeGreaterThan(1.1)
+      }
+    },
+  )
+
+  it.each(['dark', 'light'] as const)(
+    'the menu and the list pane can be read on all of their ground, %s theme',
+    (theme) => expect(groundViolations(tokensCss, theme)).toEqual([]),
+  )
+
+  it('the menu follows the theme: the light one has no dark ground', () => {
+    expect(parseTheme(tokensCss, 'light')['--rail-bg']).toBe('#ffffff')
+    const dark = /--rail-bg: (linear-gradient[^;]+);/.exec(tokensCss)![1]!
+    const broken = tokensCss.replace('--rail-bg: var(--pane-bg);', `--rail-bg: ${dark};`)
+    expect(broken).not.toBe(tokensCss)
+    expect(groundViolations(broken, 'light').join()).toMatch(/icon: .*marked item: /)
+    // Nor by another way: the menu takes no theme's block, and its rules no colour of their own.
+    expect(tokensCss).not.toMatch(/\.rail\b/)
+    const shellCss = readFileSync('src/web/styles/shell.css', 'utf8')
+    const rules = [...shellCss.matchAll(/^\.rail[^{]*\{([^}]*)\}/gm)]
+    expect(rules.length).toBeGreaterThan(8)
+    for (const [rule, body] of rules)
+      expect(body, rule).not.toMatch(/#[0-9a-f]{3}|\b(rgb|hsl)a?\(/i)
+    expect(shellCss).toMatch(
+      /^\.rail-tip \{[^}]*background: var\(--accent\);\s*color: var\(--accent-fg\);/m,
+    )
+  })
+
   it('uses lime on dark and olive on light as the accent', () => {
     expect(parseTheme(tokensCss, 'dark')['--accent']).toBe('#ccff00')
     expect(parseTheme(tokensCss, 'light')['--accent']).toBe('#4d6600')

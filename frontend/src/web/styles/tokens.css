@@ -21,7 +21,7 @@
   color-scheme: dark;
 
   --surface-0: #0b0c0e; /* canvas */
-  --surface-1: #111316; /* rail, list pane, cards */
+  --surface-1: #111316; /* cards */
   --surface-2: #171a1e; /* raised cards, wells */
   --surface-3: #1f2328; /* hover, pressed, selected rows */
   --surface-inset: #0e1013; /* input and well fill, sunk below its card */
@@ -38,7 +38,6 @@
   --accent-hover: #d9ff40;
   --accent-tint: rgb(204 255 0 / 0.08); /* active nav, selected row wash */
   --accent-glow: rgb(204 255 0 / 0.3);
-  --accent-gradient: linear-gradient(180deg, #dbff4d 0%, #ccff00 55%, #bdec00 100%);
 
   --ok: #4ade80;
   --ok-fg: #0e0f12;
@@ -76,10 +75,27 @@
   --elevation-overlay:
     inset 0 1px 0 0 rgb(255 255 255 / 0.06), 0 4px 8px rgb(0 0 0 / 0.3),
     0 20px 48px -8px rgb(0 0 0 / 0.6);
-  --elevation-primary: inset 0 1px 0 0 rgb(255 255 255 / 0.45), 0 1px 2px rgb(0 0 0 / 0.4);
-  --elevation-primary-hover:
-    inset 0 1px 0 0 rgb(255 255 255 / 0.5), 0 1px 2px rgb(0 0 0 / 0.4),
-    0 4px 18px -2px rgb(204 255 0 / 0.3);
+
+  /* The fill of a button that is not the primary one: a wash, so it lies on the
+     page, a panel, a strip and a dialog alike. Red for one that asks to refuse
+     or delete, with its own ink. */
+  --btn-soft: rgb(236 238 241 / 0.09);
+  --btn-soft-hover: rgb(236 238 241 / 0.15);
+  --danger-soft: rgb(248 113 113 / 0.13);
+  --danger-soft-hover: rgb(248 113 113 / 0.21);
+  --danger-soft-fg: #fca5a5;
+  --segment: #3b4047; /* the choice in a segmented control */
+
+  /* The list pane beside the menu, and the tint of its current row. */
+  --pane-bg: linear-gradient(180deg, #1b1d10 0%, #101210 45%, #181e1c 100%) #101210;
+  --row-current: rgb(204 255 0 / 0.08);
+
+  /* The menu: its ground, its icons, one under the pointer and the marked one. */
+  --rail-bg: linear-gradient(180deg, #23260c 0%, #0b0c06 45%, #232c29 100%) #0b0c06;
+  --rail-ink: #a3ad74;
+  --rail-hover: rgb(255 255 255 / 0.08);
+  --rail-hover-ink: #ffffff;
+  --rail-current: rgb(204 255 0 / 0.14);
 
   /* The page atmosphere under a page header (base.css): dot grid, lime wash
      and a cooler second wash. Decorative only. */
@@ -115,7 +131,6 @@
   --accent-hover: #435900;
   --accent-tint: rgb(77 102 0 / 0.08);
   --accent-glow: rgb(77 102 0 / 0.24);
-  --accent-gradient: linear-gradient(180deg, #5b7a00 0%, #4d6600 60%, #455c00 100%);
 
   --ok: #166534;
   --ok-fg: #ffffff;
@@ -148,10 +163,22 @@
   --elevation-card: 0 1px 2px rgb(23 25 20 / 0.05), 0 1px 1px rgb(23 25 20 / 0.02);
   --elevation-card-hover: 0 2px 4px rgb(23 25 20 / 0.04), 0 12px 28px -8px rgb(23 25 20 / 0.14);
   --elevation-overlay: 0 4px 8px rgb(23 25 20 / 0.05), 0 18px 44px -8px rgb(23 25 20 / 0.18);
-  --elevation-primary: inset 0 1px 0 0 rgb(255 255 255 / 0.18), 0 1px 2px rgb(23 25 20 / 0.18);
-  --elevation-primary-hover:
-    inset 0 1px 0 0 rgb(255 255 255 / 0.2), 0 1px 2px rgb(23 25 20 / 0.18),
-    0 4px 16px -2px rgb(77 102 0 / 0.3);
+
+  --btn-soft: rgb(22 24 29 / 0.07);
+  --btn-soft-hover: rgb(22 24 29 / 0.12);
+  --danger-soft: rgb(185 28 28 / 0.1);
+  --danger-soft-hover: rgb(185 28 28 / 0.16);
+  --danger-soft-fg: #991b1b;
+  --segment: #ffffff;
+
+  --pane-bg: #ffffff;
+  --row-current: rgb(77 102 0 / 0.13);
+
+  --rail-bg: var(--pane-bg);
+  --rail-ink: var(--text-muted);
+  --rail-hover: rgb(22 24 29 / 0.06); /* a wash of --text */
+  --rail-hover-ink: var(--text);
+  --rail-current: var(--row-current);
 
   --page-dot: rgb(23 26 30 / 0.12);
   --page-wash: rgb(150 200 0 / 0.14);
@@ -193,7 +220,7 @@
   --duration-slow: 300ms; /* overlays and panels */
   --duration-exit: 140ms; /* overlay and popover exits */
   --duration-enter: 300ms; /* page / section entrance */
-  --duration-spring: 420ms; /* spring-eased pops (dialogs, indicators) */
+  --duration-spring: 420ms; /* spring-eased pops (indicators, badges) */
   --stagger-step: 30ms; /* per item; capped at 5 steps (see .anim-stagger) */
   --pulse-period: 1.8s; /* live-status loop (not an interface transition) */
   --caret-period: 1s; /* streaming caret blink */
@@ -208,8 +235,15 @@
   --radius-card: 12px;
   --radius-overlay: 16px;
 
-  --rail-width: 56px;
-  --list-pane-min: 240px;
+  /* The count on the Inbox item: lime in both themes. */
+  --badge-bg: #ccff00;
+  --badge-ink: #0f1400;
+
+  /* The rounded panels at the left edge and the gap around them. */
+  --rail-width: 60px;
+  --panel-gap: 10px;
+  --panel-radius: 24px;
+  --phone-bar: 57px;
   --list-pane-max: 420px;
   --list-pane-default: 288px;
   --target-min: 24px;

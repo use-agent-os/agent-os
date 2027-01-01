@@ -137,8 +137,9 @@ agentos channels status --json
   back is retried with backoff) and runs each overdue cron job once. A
   5-minute health sweep restarts channels that are `disconnected`, `stuck`,
   `start_failed` or `stale-socket` (not a Telegram channel that is still
-  polling, which reconnects by itself); one stopped on bad credentials
-  (`terminal`) waits for you — doctor shows the fix.
+  polling or a Discord channel that is still reconnecting: both come back by
+  themselves); one stopped on bad credentials (`terminal`) waits for you —
+  doctor shows the fix.
 - **Missed jobs.** Agent jobs missed while the gateway was down run
   `[scheduler] startup_agent_delay_seconds` (default 120) after boot; see
   [`scheduling.md`](scheduling.md).

@@ -99,7 +99,9 @@ Write the marker on its own line: prose that merely mentions it is ignored.
 
 **1. Write the JSON inside the workspace.** Scripts run with the workspace as
 their working directory, so a bare filename lands in the right place.
-`publish_artifact` rejects anything outside the workspace, so an absolute path
+`publish_artifact` follows the same rules for protected files as the other file
+tools and has no prompt of its own, so it refuses what `read_file` would ask about.
+It also rejects anything outside the workspace, so an absolute path
 like `/tmp/chart.json` fails *after* the data has already been fetched.
 
 **2. Publish it with the mime spelled out.**

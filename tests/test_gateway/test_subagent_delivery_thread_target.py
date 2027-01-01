@@ -57,9 +57,7 @@ async def _announce(channel_name: str, channel_id: str | None, thread_id: str | 
     adapter = _Adapter()
     await _announce_to_parent_channel(
         {"child_session_key": "agent:main:child", "status": "succeeded", "result": {"text": "ok"}},
-        parent=SimpleNamespace(
-            last_channel=channel_name, last_to=channel_id, last_thread_id=thread_id
-        ),
+        route=(channel_name, channel_id, thread_id),
         channel_manager=_ChannelManager(adapter),
     )
     return adapter
@@ -240,7 +238,7 @@ async def test_a_held_notice_keeps_the_route_from_when_it_was_held() -> None:
         },
         cancel_source=None,
         parent_session_id="s1",
-        parent=parent,
+        route=(parent.last_channel, parent.last_to, parent.last_thread_id),
         channel_manager=SimpleNamespace(get=adapters.get),
         session_manager=_Sessions(),
         task_runtime=_Runtime(),

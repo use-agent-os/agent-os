@@ -1,8 +1,9 @@
 // Shared item classes for the dropdown and context menus. Menus float on the
 // overlay surface with a hairline and a layered shadow, and grow out of their
-// trigger (`anim-pop` reads Radix's transform-origin variable).
+// trigger (`anim-pop` reads Radix's transform-origin variable). One that is higher
+// than the room beside its trigger scrolls: Radix measures that room.
 export const menuContentClass = [
-  'z-[var(--z-popover)] min-w-48 overflow-hidden rounded-[12px] border border-border bg-surface-overlay p-1 text-text shadow-overlay',
+  'z-[var(--z-popover)] max-h-[var(--radix-popper-available-height)] min-w-48 overflow-x-hidden overflow-y-auto overscroll-contain rounded-[12px] border border-border bg-surface-overlay p-1 text-text shadow-overlay',
   'anim-pop',
 ].join(' ')
 

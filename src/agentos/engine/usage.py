@@ -9,7 +9,7 @@ import threading
 import time
 import uuid
 from collections import deque
-from collections.abc import Callable, Iterable, Iterator
+from collections.abc import Callable, Iterable, Iterator, Mapping
 from contextlib import contextmanager, suppress
 from contextvars import ContextVar
 from dataclasses import dataclass
@@ -444,6 +444,13 @@ so is every DST transition, so a quarter-hour slot never straddles a local
 midnight: the per-day split is exact in any zone while SQLite still does the
 summing."""
 
+_UTC_DAY_MS = 86_400_000
+
+_LEDGER_SLACK_USD = 1e-6
+"""How far a day's ledger spend may be above its rows before it means a lost call.
+
+Both add up the same per-call costs, so only float rounding is allowed for."""
+
 MAX_DAILY_RANGE_DAYS = 400
 """Longest date range :py:meth:`UsageTracker.daily_usage` answers for."""
 
@@ -506,6 +513,22 @@ def _ensure_usage_records(conn: sqlite3.Connection) -> None:
         conn.execute(
             "CREATE INDEX IF NOT EXISTS idx_usage_records_created_at ON usage_records (created_at)"
         )
+
+
+def _saved_missed_slots(conn: sqlite3.Connection, low_ms: int, high_ms: int) -> list[int]:
+    """The quarter hours in ``low_ms``..``high_ms`` (exclusive) the file has lost rows for."""
+    # Absent from a file that could not be written when the gateway started.
+    if not conn.execute(
+        "SELECT 1 FROM sqlite_master WHERE name = 'missed_usage_records'"
+    ).fetchone():
+        return []
+    return [
+        slot
+        for (slot,) in conn.execute(
+            "SELECT slot FROM missed_usage_records WHERE slot >= ? AND slot < ?",
+            (low_ms // _DAY_SLOT_MS, high_ms // _DAY_SLOT_MS),
+        )
+    ]
 
 
 def _create_usage_records(path: str) -> None:
@@ -2059,6 +2082,92 @@ class UsageTracker:
         )
         return int(first) if first is not None else None
 
+    def _ledger_spend(self) -> dict[int, float]:
+        """The gateway's spend per UTC day (its first millisecond), from the budget ledger."""
+        if not self._ledger_db_path:
+            return {}
+        try:
+            conn = self._connect(self._ledger_db_path)
+            try:
+                rows = conn.execute(
+                    "SELECT day, cost_usd FROM spend_ledger "
+                    "WHERE scope_kind = 'gateway' AND scope_id = 'global'"
+                ).fetchall()
+            finally:
+                conn.close()
+            return {self._date_bounds_ms(day, None)[0]: float(cost) for day, cost in rows}
+        except Exception as e:  # noqa: BLE001 - only a hint about gaps; the history still answers
+            log.warning("usage_tracker.ledger_query_failed", error=str(e))
+            return {}
+
+    def _settled_ledger_spend(self) -> dict[int, float]:
+        """:py:meth:`_ledger_spend` that the rows on file can be held against.
+
+        Read before the queue is flushed, so a call made meanwhile can only add
+        a row. Empty when rows are still waiting: they are not lost.
+        """
+        spend = self._ledger_spend()
+        return spend if self.flush_records(timeout=1.0) else {}
+
+    @staticmethod
+    def _unrecorded_utc_days(
+        conn: sqlite3.Connection, spend: Mapping[int, float], low_ms: int, high_ms: int
+    ) -> list[int]:
+        """The UTC days (first millisecond) touching the window with more spend than rows.
+
+        The budget ledger is a file of its own that versions without this
+        history write too, so spend it has and the rows do not is a call that
+        was never recorded. Only days after the one with the first row count:
+        that one may have begun before the history did, or be cut by the
+        retention.
+        """
+        days = [day for day in sorted(spend) if low_ms - _UTC_DAY_MS < day < high_ms]
+        if not days:
+            return []
+        (since,) = conn.execute("SELECT MIN(created_at) FROM usage_records").fetchone()
+        if since is None:
+            return []
+        lost = []
+        for day in days:
+            if day < since:
+                continue
+            # The ledger takes its day just before the row takes its time, so a
+            # call at midnight may have its row in the first moments of the next.
+            (recorded,) = conn.execute(
+                f"SELECT SUM({_EFFECTIVE_COST_SQL}) FROM usage_records "
+                "WHERE created_at >= ? AND created_at < ?",
+                (day, day + _UTC_DAY_MS + 60_000),
+            ).fetchone()
+            if spend[day] > float(recorded or 0.0) + _LEDGER_SLACK_USD:
+                lost.append(day)
+        return lost
+
+    def missed_calls(self, *, start_date: str | None = None, end_date: str | None = None) -> bool:
+        """Whether a call made in the range (UTC days, as in ``query_usage``) has its row lost.
+
+        Only the time of a lost row is kept, so this cannot be narrowed to a
+        session, agent, channel, tool or skill. A day the budget ledger has more
+        spend for than the rows counts too (:py:meth:`_unrecorded_utc_days`).
+        False without a ``db_path``.
+        """
+        if self._records is None:
+            return False
+        low_ms, last_ms = self._date_bounds_ms(start_date, end_date)
+        high_ms = last_ms + 1
+        spend = self._settled_ledger_spend()
+        # Taken before the file is read: one saved in between is then in both.
+        unsaved = self._records.missed_slots()
+        if any(low_ms <= slot * _DAY_SLOT_MS < high_ms for slot in unsaved):
+            return True
+
+        def read(conn: sqlite3.Connection) -> bool:
+            if _saved_missed_slots(conn, low_ms, high_ms):
+                return True
+            days = self._unrecorded_utc_days(conn, spend, low_ms, high_ms)
+            return any(low_ms <= day < high_ms for day in days)
+
+        return bool(self._read_records(read))
+
     def daily_usage(self, *, start: date, end: date, tz: tzinfo) -> dict[str, Any] | None:
         """Usage from ``usage_records`` for ``start``..``end``, days cut at midnight in ``tz``.
 
@@ -2072,6 +2181,10 @@ class UsageTracker:
         A day's ``missedCalls`` is true when a call was made on it whose row
         was lost (a failed write, a full queue): with no rows either, its
         zeros mean "not recorded", not "no calls"; with some, they are too low.
+        It is also true for calls only the budget ledger knows of, such as those
+        an older version made after a downgrade. The ledger has only the UTC day
+        of a call. In another zone two local days share it, and a day is marked
+        only when nothing was recorded on it: its zero cannot be vouched for.
 
         ``agents`` splits the same window by the agent each call ran under,
         costliest first (then most calls, then agent id). Its token, call and
@@ -2131,16 +2244,16 @@ class UsageTracker:
             ).fetchone()
             (recorded_since,) = conn.execute("SELECT MIN(created_at) FROM usage_records").fetchone()
             missed = {day_of(slot) for slot in unsaved}
-            # Absent from a file that could not be written when the gateway started.
-            if conn.execute(
-                "SELECT 1 FROM sqlite_master WHERE name = 'missed_usage_records'"
-            ).fetchone():
+            missed.update(day_of(slot) for slot in _saved_missed_slots(conn, low_ms, high_ms))
+            for utc_day in self._unrecorded_utc_days(conn, spend, low_ms, high_ms):
+                first = day_of(utc_day // _DAY_SLOT_MS)
+                last = day_of((utc_day + _UTC_DAY_MS - 1) // _DAY_SLOT_MS)
+                # The other local day may be the one it was lost on, so a day with
+                # rows is marked only when it holds the whole UTC day.
                 missed.update(
-                    day_of(slot)
-                    for (slot,) in conn.execute(
-                        "SELECT slot FROM missed_usage_records WHERE slot >= ? AND slot < ?",
-                        (low_ms // _DAY_SLOT_MS, high_ms // _DAY_SLOT_MS),
-                    )
+                    key
+                    for key in {first, last}
+                    if key in per_day and (first == last or not per_day[key][-1])
                 )
             return {
                 "days": [
@@ -2155,7 +2268,7 @@ class UsageTracker:
                 "rangeEndMs": high_ms,
             }
 
-        self.flush_records(timeout=1.0)
+        spend = self._settled_ledger_spend()
         # Taken before the file is read: one saved in between is then in both.
         unsaved = self._records.missed_slots() if self._records is not None else set()
         return self._read_records(read)

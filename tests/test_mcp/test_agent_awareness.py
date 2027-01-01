@@ -9,7 +9,6 @@ from __future__ import annotations
 
 import asyncio
 import sys
-import time
 from pathlib import Path
 from typing import Any
 
@@ -590,12 +589,34 @@ async def test_one_server_failing_or_timing_out_does_not_affect_the_others(
     broken = _fake("broken", [_tool("x")], connect_error=ConnectionError("refused"))
     hung = _fake("hung", [_tool("y")], connect_delay=30)
     _install(monkeypatch, broken, hung, good)
-    config = _boot_config(tmp_path, ["broken", "hung", "good"], connect_timeout_seconds=0.3)
+    # Only the hung server has a short timeout: a runner that stands still for longer
+    # than that must not let the healthy one time out as well.
+    config = _boot_config(tmp_path, ["broken", "hung", "good"], connect_timeout_seconds=60)
+    config.mcp.servers[1].connect_timeout_seconds = 0.1
 
-    started = time.perf_counter()
+    # Whether "hung" was still connecting when "good" began, instead of timing the boot.
+    hanging = False
+    began_beside_hung: list[bool] = []
+
+    async def connect_hung(original=hung.connect) -> None:
+        nonlocal hanging
+        hanging = True
+        try:
+            await original()
+        finally:
+            hanging = False
+
+    async def connect_good(original=good.connect) -> None:
+        began_beside_hung.append(hanging)
+        await original()
+
+    monkeypatch.setattr(hung, "connect", connect_hung)
+    monkeypatch.setattr(good, "connect", connect_good)
+
     await _discover_configured_mcp_servers(config, registry)
 
-    assert time.perf_counter() - started < 2
+    assert began_beside_hung == [True]
+    # A boot that waited for "hung" would have connected it, and registered it here.
     assert [e.server_name for e in discovery.active_clients_snapshot()] == ["good"]
     assert registry.get("mcp_lookup") is not None
     supervisor = supervisor_mod.get_supervisor()

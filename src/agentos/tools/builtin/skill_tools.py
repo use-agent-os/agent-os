@@ -7,7 +7,9 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import io
 import json
+import os
 import re
 import shlex
 from pathlib import Path
@@ -32,9 +34,11 @@ from agentos.skills.install_kinds import (
     normalize_install_kind,
 )
 from agentos.skills.types import SkillInstallSpec, SkillLayer
-from agentos.tools.builtin.filesystem import gate_confined_write
+from agentos.text_encoding import BOM_PROBE_BYTES, bom_encoding
+from agentos.tools.builtin.filesystem import _write_checked, gate_confined_write
 from agentos.tools.registry import tool
-from agentos.tools.types import ToolError
+from agentos.tools.types import SafeToolError, ToolError
+from agentos.util.checked_open import PathChangedError, open_checked, remove_tree_checked
 
 if TYPE_CHECKING:
     from agentos.skills.loader import SkillLoader
@@ -58,6 +62,11 @@ _INSTALL_TIMEOUT_SECONDS = 120.0
 def _sanitize_yaml_value(value: str) -> str:
     """Strip characters that could inject YAML structure."""
     return value.replace("\n", " ").replace("\r", " ").strip()
+
+
+def _text_bytes(text: str) -> bytes:
+    """*text* as a file opened in text mode has it, with this system's line endings."""
+    return text.replace("\n", os.linesep).encode("utf-8")
 
 
 def _render_skill_md(
@@ -1292,11 +1301,14 @@ def create_skill_tools(loader: SkillLoader) -> None:
 
         skill_dir = workspace_dir / name
         skill_file = skill_dir / "SKILL.md"
-        gate_confined_write("skill_create", skill_file, str(skill_file))
-        skill_dir.mkdir(parents=True, exist_ok=True)
+        # Resolved before the check: a link found on it later was not checked.
+        source = skill_file.resolve()
+        gate_confined_write("skill_create", source, str(skill_file))
 
         skill_md = _render_skill_md(name, description, content, triggers)
-        skill_file.write_text(skill_md, encoding="utf-8")
+        await _write_checked(
+            "skill_create", source, _text_bytes(skill_md), str(skill_file), parents=True
+        )
 
         # Invalidate loader cache so new skill is discoverable
         _loader.invalidate_cache()
@@ -1373,8 +1385,19 @@ def create_skill_tools(loader: SkillLoader) -> None:
         if not skill_file.exists():
             raise ToolError(f"Skill file missing: {skill_file}")
 
-        gate_confined_write("skill_edit", skill_file, str(skill_file))
-        existing_raw = skill_file.read_text(encoding="utf-8")
+        source = skill_file.resolve()
+        gate_confined_write("skill_edit", source, str(skill_file))
+        try:
+            with os.fdopen(open_checked(source), "rb") as handle:
+                # As the loader reads it: a byte-order mark names the encoding.
+                encoding = bom_encoding(handle.read(BOM_PROBE_BYTES))
+                handle.seek(0)
+                existing_raw = io.TextIOWrapper(handle, encoding=encoding).read()
+        except PathChangedError as exc:
+            raise SafeToolError(
+                f"skill_edit blocked: {skill_file} changed while it was being read;"
+                " nothing was written. Retry."
+            ) from exc
         skill_md = _update_skill_md(
             existing_raw,
             name=name,
@@ -1382,7 +1405,7 @@ def create_skill_tools(loader: SkillLoader) -> None:
             content=content,
             triggers=triggers,
         )
-        skill_file.write_text(skill_md, encoding="utf-8")
+        await _write_checked("skill_edit", source, _text_bytes(skill_md), str(skill_file))
 
         _loader.invalidate_cache()
 
@@ -1404,8 +1427,6 @@ def create_skill_tools(loader: SkillLoader) -> None:
         defer_loading=True,
     )
     async def skill_delete(name: str) -> str:
-        import shutil
-
         if _loader is None:
             raise ToolError("Skill loader not available")
 
@@ -1426,9 +1447,18 @@ def create_skill_tools(loader: SkillLoader) -> None:
         if not skill_dir.exists():
             raise ToolError(f"Skill directory missing: {skill_dir}")
 
-        gate_confined_write("skill_delete", skill_dir / "SKILL.md", str(skill_dir))
-        shutil.rmtree(skill_dir)
-        _loader.invalidate_cache()
+        # Not resolved to its end: a skill directory that is a link is refused.
+        source = skill_dir.parent.resolve() / skill_dir.name
+        gate_confined_write("skill_delete", source / "SKILL.md", str(skill_dir))
+        try:
+            remove_tree_checked(source)
+        except PathChangedError as exc:
+            raise SafeToolError(
+                f"skill_delete blocked: a directory or link on {skill_dir} changed while it was"
+                " being deleted. Check the path, then retry."
+            ) from exc
+        finally:
+            _loader.invalidate_cache()
 
         logger.info("skill_delete.success", name=name)
         return f"Skill '{name}' deleted from workspace layer"

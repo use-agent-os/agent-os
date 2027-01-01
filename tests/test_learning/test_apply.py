@@ -104,6 +104,22 @@ def test_skill_patch_keeps_previous_version_for_undo(env):
     assert (env.skills / "notes" / "SKILL.md").read_text(encoding="utf-8") == before
 
 
+@pytest.mark.parametrize("encoding", ["utf-8-sig", "utf-16"])
+def test_skill_patch_keeps_the_frontmatter_after_a_byte_order_mark(env, encoding):
+    make_skill(env.skills, "notes", "old body")
+    path = env.skills / "notes" / "SKILL.md"
+    path.write_text(path.read_text(encoding="utf-8"), encoding=encoding)
+    env.loader.invalidate_cache()
+    description = env.loader.get_by_name("notes").description
+    p = _pending(env, "skill_patch", {"name": "notes", "content": "new body"})
+    env.applier.apply(p)
+    patched = env.loader.get_by_name("notes")
+    assert (patched.description, patched.content) == (description, "new body")
+    env.applier.undo(p)
+    undone = env.loader.get_by_name("notes")
+    assert (undone.description, undone.content) == (description, "old body")
+
+
 def test_undo_refuses_after_later_edit_unless_forced(env):
     make_skill(env.skills, "notes", "old body")
     p = _pending(env, "skill_patch", {"name": "notes", "content": "new body"})

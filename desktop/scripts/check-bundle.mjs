@@ -21,6 +21,9 @@
  * RENDERER_BUDGETS, and fails when one of those files is not there. Raise a
  * budget in the same change that needs it, and say why in the pull request.
  *
+ * And it fails when out/LICENSES.txt, the license texts the app carries, is
+ * missing or incomplete (scripts/license-bundle.mjs).
+ *
  *   node scripts/check-bundle.mjs [--budget=warn] [root]   # root defaults to desktop/
  *
  * --budget=warn (the release workflow) prints budget errors as GitHub Actions
@@ -30,6 +33,7 @@ import { existsSync, readdirSync, readFileSync, statSync } from 'node:fs'
 import { builtinModules } from 'node:module'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
+import { checkLicenseBundle } from './license-bundle.mjs'
 
 /**
  * Bytes of JavaScript each renderer page loads before it runs, keyed by the
@@ -243,6 +247,8 @@ export function checkBundle(root, budgets = RENDERER_BUDGETS) {
       )
     }
   }
+
+  errors.push(...checkLicenseBundle(root))
 
   // Over a budget, or a page without one: fatal in PR CI, a warning in the
   // release (--budget=warn), which should not stop over a few kB.

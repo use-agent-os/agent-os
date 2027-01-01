@@ -44,6 +44,7 @@ import mimetypes
 import os
 import re
 import shutil
+import socket
 import stat
 import threading
 import uuid
@@ -80,6 +81,8 @@ _SNAPSHOT_DIR = "spawn"
 #: ``validate_attachments`` drops ``_``-prefixed keys from client items).
 SNAPSHOT_KEY = "_snapshot"
 _SNAPSHOT_NAME = re.compile(r"^[0-9a-f]{32}$")
+#: How much of a snapshot's name says whose it is (:func:`snapshot_owner`).
+_OWNER_CHARS = 12
 #: Most bytes the snapshots of spawns that have not run yet may hold on disk,
 #: across the whole gateway (counted in memory). A spawn that would go past it
 #: is refused; one that loses a race for the last room starts without the image.
@@ -154,8 +157,9 @@ def remove_session_copies(media_root: Path, session_id: str | None) -> None:
     """Delete the files kept for *session_id* (with its session).
 
     A snapshot a queued spawn still waits to read stays: the end of that spawn's
-    turn deletes it (:func:`discard_snapshots`). What cannot be deleted is
-    logged and left. Blocking file IO: call it off the event loop.
+    turn deletes it (:func:`discard_snapshots`), and the last one takes the
+    folder along. What cannot be deleted is logged and left. Blocking file IO:
+    call it off the event loop.
     """
     if not isinstance(session_id, str) or not _SAFE_SESSION_ID.match(session_id):
         return
@@ -166,10 +170,28 @@ def remove_session_copies(media_root: Path, session_id: str | None) -> None:
             for entry in list(folder.iterdir()):
                 if entry != snapshots:
                     shutil.rmtree(entry, ignore_errors=True)
-        return
+        # Asked again: the last one may have ended while the rest was deleted.
+        if _held.remove_after_last(snapshots):
+            return
+    _remove_copy_dir(folder)
+
+
+def _remove_copy_dir(folder: Path) -> None:
     shutil.rmtree(folder, ignore_errors=True)
     if os.path.lexists(folder):
-        _log.warning("acp.attachments.copies_not_removed", session_id=session_id)
+        _log.warning("acp.attachments.copies_not_removed", session_id=folder.name)
+
+
+def _delete_snapshot(path: Path) -> None:
+    """Delete the snapshot at *path*, which is no longer held.
+
+    With it goes the session's folder if the session was removed meanwhile.
+    The folder of any other session stays: a turn may be writing to it.
+    """
+    with contextlib.suppress(OSError):
+        path.unlink()
+    if _held.was_last_of_removed(path.parent):
+        _remove_copy_dir(path.parent.parent)
 
 
 class SnapshotsFullError(Exception):
@@ -182,6 +204,7 @@ class _HeldSnapshots:
     def __init__(self) -> None:
         self._lock = threading.Lock()
         self._files: dict[str, tuple[Path, int]] = {}
+        self._removed: set[Path] = set()  # snapshot folders whose session is gone
         self.bytes = 0
 
     def reserve(self, size: int) -> bool:
@@ -201,7 +224,26 @@ class _HeldSnapshots:
 
     def any_in(self, folder: Path) -> bool:
         with self._lock:
-            return any(path.parent == folder for path, _size in self._files.values())
+            return self._any_in(folder)
+
+    def _any_in(self, folder: Path) -> bool:
+        return any(path.parent == folder for path, _size in self._files.values())
+
+    def remove_after_last(self, folder: Path) -> bool:
+        """Note that *folder* goes with its last snapshot; False if it holds none."""
+        with self._lock:
+            if not self._any_in(folder):
+                return False
+            self._removed.add(folder)
+            return True
+
+    def was_last_of_removed(self, folder: Path) -> bool:
+        """Whether *folder* is due to go now (:meth:`remove_after_last`); True only once."""
+        with self._lock:
+            if folder not in self._removed or self._any_in(folder):
+                return False
+            self._removed.remove(folder)
+            return True
 
     def pop(self, name: str, path: Path | None = None) -> Path | None:
         """Forget *name* (only if it is the file at *path*, when given)."""
@@ -227,10 +269,25 @@ def snapshot_room() -> int:
     return max(0, MAX_HELD_SNAPSHOT_BYTES - _held.bytes)
 
 
-def write_snapshot(media_root: Path, session_id: str | None, payload: bytes) -> str:
+def snapshot_owner(state_dir: Path) -> str:
+    """What the names of this gateway's snapshots start with.
+
+    Gateways can share a media root, and each deletes at boot only the snapshots
+    of its own earlier process. *state_dir* is the folder one gateway at a time
+    holds the lock of; the host tells apart two machines (or containers) that
+    use the same path. A gateway whose folder or host was renamed no longer
+    knows its old ones: they go with their session.
+    """
+    place = f"{socket.gethostname()}\0{os.path.normcase(os.path.realpath(state_dir))}"
+    return hashlib.sha256(place.encode("utf-8", "surrogateescape")).hexdigest()[:_OWNER_CHARS]
+
+
+def write_snapshot(
+    media_root: Path, session_id: str | None, payload: bytes, *, owner: str = ""
+) -> str:
     """Write *payload* under *session_id*'s copy directory; return its name.
 
-    The name is the gateway's own (a random hex token), the file is created
+    The name is the gateway's own (*owner*, then random hex), the file is created
     new and private (``0600``), and it goes with the session. Raises
     :class:`SnapshotsFullError`, writing nothing, when the snapshots not yet
     read would hold more than :data:`MAX_HELD_SNAPSHOT_BYTES`.
@@ -240,7 +297,7 @@ def write_snapshot(media_root: Path, session_id: str | None, payload: bytes) -> 
     try:
         folder = session_copy_dir(media_root, session_id) / _SNAPSHOT_DIR
         folder.mkdir(parents=True, exist_ok=True, mode=0o700)
-        name = uuid.uuid4().hex
+        name = owner + uuid.uuid4().hex[len(owner) :]
         flags = (
             os.O_WRONLY
             | os.O_CREAT
@@ -274,11 +331,10 @@ def discard_snapshots(items: list[Any] | None) -> None:
         name = att.get(SNAPSHOT_KEY) if isinstance(att, dict) else None
         path = _held.pop(name) if isinstance(name, str) else None
         if path is not None:
-            with contextlib.suppress(OSError):
-                path.unlink()
+            _delete_snapshot(path)
 
 
-def sweep_spawn_snapshots(media_root: Path) -> int:
+def sweep_spawn_snapshots(media_root: Path, *, owner: str = "") -> int:
     """Delete the spawn snapshots an earlier gateway process left; return how many.
 
     No queued spawn outlives the process that queued it (turn recovery carries
@@ -302,6 +358,8 @@ def sweep_spawn_snapshots(media_root: Path) -> int:
         except OSError:
             continue
         for path in leftovers:
+            if not path.name.startswith(owner):
+                continue  # another gateway's (snapshot_owner): its spawn may be queued
             with contextlib.suppress(OSError):
                 path.unlink()
                 removed += 1
@@ -337,8 +395,7 @@ def _snapshot_bytes(att: dict[str, Any], copy_dir: Path | None, limit: int) -> b
     finally:
         # Read once: the bytes now go to the harness (or a note does).
         _held.pop(name, path)
-        with contextlib.suppress(OSError):
-            path.unlink()
+        _delete_snapshot(path)
 
 
 def _named_copy(copy_dir: Path, payload: bytes, name: str) -> Path:

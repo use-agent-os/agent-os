@@ -60,7 +60,9 @@ desktop/
 ├── tsconfig.node.json        # main + preload + shared
 ├── tsconfig.web.json         # renderer + shared + the console's sources
 ├── resources/                # icons, entitlements, built-in pets (see resources/README.md)
-├── scripts/                  # icon renderers, dev/ad-hoc signing hooks, release-version.mjs
+├── scripts/                  # icon renderers, dev/ad-hoc signing hooks, release-version.mjs,
+│                             #   license-bundle.mjs + pack-licenses.mjs (license texts)
+├── vendor-licenses/          # texts a package's npm tarball lacks
 └── src/
     ├── shared/               # contracts used by all three processes
     │   ├── ipc.ts            #   channel names + DesktopApi shape
@@ -140,7 +142,7 @@ desktop/
             ├── views/settings/ # Settings sheet: SettingsPanel (grouped icon rail with
             │                 #   search + attention dots, then the section), sections.ts,
             │                 #   one pane per section in panes/ (overview, providers, router,
-            │                 #   memory, capabilities, skills, mcp, agents, channels, environment, trading,
+            │                 #   memory, capabilities, skills, mcp, agents, approvals, channels, environment, trading,
             │                 #   gateway, appearance, notifications, security, behaviour,
             │                 #   shortcuts, advanced, about), overview/, memory/, mcp/ and
             │                 #   capabilities/ for the larger ones, parts.tsx, logic.ts,
@@ -222,6 +224,7 @@ stale form cannot overwrite a newer file.
 | Capabilities  | Web search, search on X, image generation and voice under a strip that says which service answers each; one card per capability saved through its guided write (`onboarding.search.configure`, `onboarding.x_search.configure`, `onboarding.imageGeneration.configure`, `onboarding.audio.configure`); **Test search** runs `search.query`.                                                                                                                                                                                                                |
 | Skills        | A summary strip (installed, ready, needs setup, offered to the agent) from `skills.list` and where skills come from; the library itself is the Skills panel (⌘⇧S), which **Needs setup** opens pre-filtered.                                                                                                                                                                                                                                                                                                                                               |
 | Agents        | The console's Agents screen: every agent from `agents.list` under a summary strip (agents, custom, switched off), with its ID, model, tools and skills. **New agent** and **Edit** open one sheet (`AgentSheet`; workspace and agent directory under Advanced): `agents.create` carries what was filled in, `agents.update` only the fields that changed. **Delete** (`agents.delete`) asks first; `main` is read-only with **Customize** (a new agent seeded from it), the Trading desk's own agent is app-managed. **Chat** is `sessions.create` for that agent. The registry is the gateway owner's: a window that proved no owner (`useOperatorStanding`, or an `agent.operator_required` refusal) is read-only and says why. |
+| Approvals     | The gateway's default permission mode (`permissions.mode`: Ask, Auto, Bypass permissions) as one radio group, written with `config.patch` on **Save** after a question for Bypass; pending requests stay in the chat and in Needs you.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                            |
 | Channels      | The console's Channels screen: every configured adapter from `channels.status` with status, connected time, restart count and the Telegram pairing list (`channels.pairing.*`); Add/Configure through a sheet built from the catalog's channel specs (`onboarding.channel.probe` + `upsert`), an Enabled switch (`onboarding.channel.enable`/`disable`), Restart (`channels.restart`) and Remove (`onboarding.channel.remove`), all with the snapshot revision; a managed gateway is restarted to apply, as Providers does.                                |
 | Environment   | The console's Environment screen: every variable grouped by what reads it, set / missing / shadowed summary, search and filter; `env.list/set/unset/import`, and `env.reveal` behind a confirm, hidden again after 30 s.                                                                                                                                                                                                                                                                                                                                   |
 | Trading       | Its on/off switch in the head, a summary strip, the swap route (the AgentOS DEX, with a Test), networks and their RPCs, the vault (unlock mode via `wallet.setUnlockMode`, asks for the password) and the agent's limits; written through `config.patch`, except the RPC URLs, which are saved as `RPC_BASE_URL` / `RPC_ROBINHOOD_URL` (`env.set` / `env.unset`); read-only when the gateway will not take trading changes from here.                                                                                                                                                                                                                              |
@@ -754,6 +757,23 @@ that loads them) grow past that page's budget in `RENDERER_BUDGETS` in
 in a subfolder too, needs its own entry there. The release workflow runs the
 same check before packaging, with `--budget=warn`: there a page over its
 budget prints a warning instead of stopping the release.
+
+The app carries its license texts as plain files in
+`Contents/Resources/licenses/`:
+
+- `LICENSES.txt`: AgentOS's `LICENSE` and `NOTICE`, and the license files of
+  every npm package, font and logo in the build. `scripts/license-bundle.mjs`
+  runs inside `electron-vite build`, reads the list from what Rollup bundled
+  plus the `dependencies` tree, and writes `out/LICENSES.txt`. A package or an
+  asset folder without a license file fails the build: put the upstream text
+  in `vendor-licenses/<package>-LICENSE.txt` (`@scope/name` is `scope-name`).
+- `THIRD_PARTY_NOTICES.md`: the repository's file, which `NOTICE` refers to.
+- `electron/`: Electron's `LICENSE` and `LICENSES.chromium.html`.
+  electron-builder deletes them on macOS, so `scripts/pack-licenses.mjs`
+  copies them first. It also fails the packaging when a file is missing.
+
+`npm run check:bundle` fails when `out/LICENSES.txt` is missing or incomplete.
+
 `electron-vite build` minifies main, preload and the renderer (JS and CSS)
 without source maps; read a stack trace under `npm run dev`.
 

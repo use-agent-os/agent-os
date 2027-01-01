@@ -22,7 +22,13 @@ from agentos.artifacts import (
 from agentos.tools.path_aliases import resolve_workspace_alias
 from agentos.tools.path_policy import reject_foreign_host_path
 from agentos.tools.registry import tool
-from agentos.tools.types import CallerKind, ToolContext, ToolError, current_tool_context
+from agentos.tools.types import (
+    CallerKind,
+    SafeToolError,
+    ToolContext,
+    ToolError,
+    current_tool_context,
+)
 from agentos.util.checked_open import PathChangedError, open_checked
 
 _MAX_MISSING_FILE_CANDIDATES = 5
@@ -222,6 +228,13 @@ async def publish_artifact(
         target.relative_to(workspace)
     except ValueError as exc:
         raise ToolError(f"artifact path is outside workspace: {path}") from exc
+    from agentos.tools.builtin.filesystem import _path_changed_error, _sensitive_access_block
+
+    # This tool has no prompt of its own, so like the media tools it refuses
+    # what read_file would ask about. Raised, so a command's marker reports it.
+    blocked = _sensitive_access_block("publish_artifact", target, path)
+    if blocked is not None:
+        raise SafeToolError(str(blocked["message"]))
     if not target.exists():
         raise _missing_artifact_error(path, workspace, target)
     if not target.is_file():
@@ -235,8 +248,6 @@ async def publish_artifact(
     except ArtifactBudgetError as exc:
         raise ToolError(str(exc)) from exc
     except PathChangedError as exc:
-        from agentos.tools.builtin.filesystem import _path_changed_error
-
         raise _path_changed_error("publish_artifact", path) from exc
     target_sha256 = hashlib.sha256(content).hexdigest()
     artifact_name, artifact_mime = _publish_artifact_metadata(

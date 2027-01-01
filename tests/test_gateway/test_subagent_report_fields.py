@@ -161,7 +161,7 @@ async def test_the_chat_notice_names_the_refused_tools_without_the_reasons() -> 
         async def send(self, message: Any) -> None:
             sent.append(message)
 
-    parent = SimpleNamespace(last_channel="tg", last_to="42", last_thread_id=None)
+    route = ("tg", "42", None)
     manager = SimpleNamespace(get=lambda name: _Adapter() if name == "tg" else None)
 
     # A reason can name a path on the host, a job or a config key.
@@ -173,8 +173,8 @@ async def test_the_chat_notice_names_the_refused_tools_without_the_reasons() -> 
     ]
     payload = _payload(blocked_tools=blocked)
 
-    await _announce_to_parent_channel(payload, parent=parent, channel_manager=manager)
-    await _announce_to_parent_channel(_payload(), parent=parent, channel_manager=manager)
+    await _announce_to_parent_channel(payload, route=route, channel_manager=manager)
+    await _announce_to_parent_channel(_payload(), route=route, channel_manager=manager)
 
     assert sent[0].content.endswith("Refused tool calls: write_file, sessions_spawn")
     for reason in (REFUSED["reason"], detail, "secret-project", "allowed_cwds"):

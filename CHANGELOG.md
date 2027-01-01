@@ -6,7 +6,99 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
 ## [Unreleased]
 
+### Changed
+- **Web console: the pages are in the menu, and phones have a bar at the bottom.**
+  The rail at the left edge is now a rounded menu with an item for each page, with
+  Search, Settings and the status menu at its foot, and marks the page you are on. The
+  AgentOS mark is still at its top, and on a phone beside the title of **More**. The
+  filter by agent, which was an initial at the top of that rail, is a button beside
+  **Filter sessions** now: it names an agent only while it filters by one, and ending
+  the filter also takes that agent from **New session**. The
+  **Pages** pane is gone; **View all** at the head of the Sessions list opens the
+  Sessions page. In that list a title has the whole first line, with the time below
+  it. Below 768 px a flat bar at the bottom (Sessions, Home, New session, Inbox,
+  More) replaces the bar at the top and its menu button, and steps aside while the
+  on-screen keyboard is open. At exactly 768 px the console now has the wide layout.
+  Routes and keyboard shortcuts are the same. The macOS app does not change. See
+  [`docs/web-ui.md`](docs/web-ui.md#layout-and-routes).
+- **Web console: one flat button style, and requests on the composer's panel.**
+  Buttons on every page are pills, or circles for a lone icon, without gradient,
+  shadow or outline. A request that waits for you is now the upper part of the
+  composer's panel and begins with a sentence that says who wants what, such as
+  "builder wants to run a command". The approval tray, the Inbox and trades show it
+  the same way. On a phone and in the tray the answers stand two by two, with **Deny**
+  first. Below the command stand the folder it runs in and its variables, one in a
+  line; a value that looks like a secret shows its length, and **Show** beside it.
+  **Open session** is offered only for a request of another session. What each answer
+  does has not changed; for half a second after an answer has moved, or after any
+  other press, it takes no press, so a double click cannot approve what slid under it,
+  and does not leave the focus there for the next Enter. While an agent has nothing to
+  show yet, the chat says **Working on it** beside eight dots with a light that runs
+  round them.
+  The macOS app does not change. See
+  [`docs/web-ui.md`](docs/web-ui.md#approvals).
+
+- **Web console: it shows where things come from and where they go.** The mark of the
+  current page glides from item to item of the menu, and the phone's bar has such a mark
+  now too. Tabs, switches with several choices, the menu of Settings and the command
+  palette have the same mark; in the palette it keeps up with an arrow key that is held
+  down. In the Sessions list a session that goes closes its gap, a new one makes its
+  room, and when one moves up the others make room before it fades in. A page and a
+  conversation fade in, and so do the pages that **Sessions** and **More** open on a phone.
+  A request, and what holds it, only fades: its answers never move by an animation.
+  Dialogs and menus open without a bounce. With the system's "reduce motion" everything
+  is there at once. The macOS app does not change.
+- **Web console: the other lists show what goes and what comes, too.** Scheduled jobs, the
+  Task Manager and the lists of Settings (agents, channels, MCP servers, skills, memory,
+  environment, learned habits, devices) close the gap of what is removed and make room for
+  what is new. On the Sessions page a row fades before its gap closes. A filter and a sort
+  show their result at once. When a page opens, its parts come in together with it instead
+  of one after the other. A dialog that asks about something names it until it is gone.
+  The macOS app does not change.
+
 ### Fixed
+- **Approval prompts: an agent's text can no longer pass for AgentOS's own.** In a chat, a
+  command with a backtick could end the code it was shown in, and on Telegram a second line
+  was enough: the rest could read as an approval, a link or, on Slack, a mention. The command
+  and the tool's name now stay in their code marks on Telegram, Slack, Discord and Teams, and
+  control and format characters, odd spaces and characters that are blank by definition are
+  written as codes. A command too long for one message
+  comes in up to eight numbered parts with the buttons under the last one: before, Telegram
+  had them under the first, and on Slack the block with the buttons was over the length Slack
+  takes. A longer one can only be denied in the chat; approve it in the console or the
+  desktop app. In every client, the warnings on a signing command, on input to a background
+  process and on a repository's setup command now state what happens, or the commit, first;
+  the recipient, mandate, process command, base ref and directory follow in quotes. What an
+  approval covers has not changed. See
+  [`docs/cli.md`](docs/cli.md#platform-native-interactive-approvals).
+- **Web console: a very long warning no longer keeps the page still.** A patch names
+  its files in the warning of its approval, and one file name of 100,000 Arabic letters
+  stopped every page for many seconds before the request could be denied. The whole
+  warning is still there, and it is drawn in less than a second.
+- **Image Flows: an approval starts with the real price.** When an agent's run needs your
+  approval, the prompt showed the flow's name and the values the agent changed before the
+  price, so an agent could write a lower price there and you read that one first. The
+  price and the limit, and your earlier "no" if there was one, now come before the name
+  and the values, which are quoted and shortened. The line `flow_run` in the prompt has
+  the price and the limit too, so a prompt in a chat channel, which showed only the name,
+  now says what the run costs. `flow_run` also refuses an override that is longer than 100
+  characters or has a line break or a hidden character in it. What an approval covers and
+  the amount the run is capped at have not changed. See [`docs/flows.md`](docs/flows.md#agent-tools).
+- **Web console: "Unlock approvals" is now "Unlock this browser", and no longer lies
+  across the page.** The form was a bar above every page, over the Settings menu too,
+  whenever a page or a setup request needed it. It is now one dialog that opens from
+  where you need it: **Unlock** in Settings › Agents and Settings › Approvals, on a setup
+  request and beside **Undo**, **Unlock this browser** in GitHub. The old name was
+  misleading: your answer to an agent's command approval needs no unlock. The dialog
+  closes by itself once the browser is unlocked. An unlock link that was used or has
+  expired opens it on the page the link leads to. See
+  [`docs/web-ui.md`](docs/web-ui.md#setup-requests).
+- **Web console: pasting the owner secret unlocks a browser once, as documented.** The
+  console kept the secret for the tab and never traded it, so the next tab was locked
+  again. It now trades it for the remembered proof that an unlock link gives, and drops it.
+- **Web console: an open tab stays unlocked when the gateway restarts.** It connected
+  again with what it had when it was loaded, so a tab that was unlocked since then, by a
+  link or a secret, was locked. It now presents what the browser holds at that moment.
 - **Trading: bridges through Across work again.** Across replaced the contract that
   takes its deposits, and the AgentOS DEX now names it by a new id. The engine still
   expected the old one, so a bridge that Across served was refused before anything was

@@ -626,6 +626,117 @@ def test_missed_calls_past_the_retention_are_forgotten(tmp_path: Path) -> None:
     assert [slot > _ago_ms(30) // usage_module._DAY_SLOT_MS for slot in slots] == [True]
 
 
+# ── Calls only the budget ledger knows of ────────────────────────────────────
+
+
+def _ledger_gap(tmp_path: Path, spend: dict[str, float], *rows: tuple[str, float]) -> UsageTracker:
+    """A history with *rows* (time, cost), and a ledger with *spend* per UTC day.
+
+    The first row is at 2026-12-01 12:00 UTC. What the ledger has on top was
+    spent by a version that writes the ledger and no history.
+    """
+    ledger = tmp_path / "spend_ledger.db"
+    older = UsageTracker(ledger_db_path=str(ledger))
+    for day, cost in spend.items():
+        older._persist_ledger(day, (("gateway", "global"), ("agent", "main")), SESSION, cost)
+    tracker = UsageTracker(db_path=str(tmp_path / "usage.db"), ledger_db_path=str(ledger))
+    _insert(
+        tmp_path / "usage.db",
+        *[
+            (SESSION, "m", 1, 1, cost, _ms(at))
+            for at, cost in (("2026-12-01T12:00:00+00:00", 0.1), *rows)
+        ],
+    )
+    return tracker
+
+
+def _missed_days(tracker: UsageTracker, tz: Any = UTC) -> list[str]:
+    result = tracker.daily_usage(start=date(2026, 11, 29), end=date(2026, 12, 6), tz=tz)
+    assert result is not None
+    return [day["date"][5:] for day in result["days"] if day["missedCalls"]]
+
+
+def test_a_day_an_older_version_ran_on_is_not_a_day_without_calls(tmp_path: Path) -> None:
+    tracker = _ledger_gap(
+        tmp_path,
+        # 11-30 and 12-01: before the history, and the day it began on.
+        {"2026-11-30": 3.0, "2026-12-01": 2.0, "2026-12-03": 0.4, "2026-12-05": 0.3},
+        ("2026-12-05T09:00:00+00:00", 0.1),
+        ("2026-12-05T10:00:00+00:00", 0.2),
+    )
+
+    assert _missed_days(tracker) == ["12-03"]
+    assert tracker.missed_calls() is True
+    assert tracker.missed_calls(start_date="2026-12-03", end_date="2026-12-03") is True
+    assert tracker.missed_calls(end_date="2026-12-02") is False
+    assert tracker.missed_calls(start_date="2026-12-04") is False
+
+
+def test_a_day_the_older_version_ran_part_of_is_incomplete(tmp_path: Path) -> None:
+    tracker = _ledger_gap(tmp_path, {"2026-12-03": 0.5}, ("2026-12-03T20:00:00+00:00", 0.1))
+    assert _missed_days(tracker) == ["12-03"]
+
+
+def test_in_another_zone_only_a_day_without_rows_is_marked(tmp_path: Path) -> None:
+    """The ledger has the UTC day alone: 12-03 is part of two days in Jakarta."""
+    jakarta = timezone(timedelta(hours=7))
+    tracker = _ledger_gap(tmp_path, {"2026-12-03": 0.5})
+    assert _missed_days(tracker, jakarta) == ["12-03", "12-04"]
+    # Noon UTC on 12-04 is 12-04 there too: that day has figures of its own.
+    _insert(tmp_path / "usage.db", (SESSION, "m", 1, 1, 0.1, _ms("2026-12-04T12:00:00+00:00")))
+    assert _missed_days(tracker, jakarta) == ["12-03"]
+
+
+def test_a_call_at_midnight_with_its_row_on_the_next_day_is_not_lost(tmp_path: Path) -> None:
+    tracker = _ledger_gap(tmp_path, {"2026-12-03": 0.5}, ("2026-12-04T00:00:00.004+00:00", 0.5))
+    assert _missed_days(tracker) == []
+
+
+def test_calls_that_were_recorded_are_not_lost(tmp_path: Path) -> None:
+    db = tmp_path / "usage.db"
+    tracker = UsageTracker(db_path=str(db), ledger_db_path=str(tmp_path / "spend_ledger.db"))
+    _insert(db, (SESSION, "m", 1, 1, 0.1, _ago_ms(3)))
+    for n in range(1, 40):
+        _add(tracker, billed_cost=0.1 / n)
+    day = _day_of(tracker)
+    assert (day["missedCalls"], day["modelCalls"]) == (False, 39)
+    assert tracker.missed_calls() is False
+
+
+def test_rows_still_waiting_are_not_lost(tmp_path: Path) -> None:
+    db = tmp_path / "usage.db"
+    tracker = UsageTracker(db_path=str(db), ledger_db_path=str(tmp_path / "spend_ledger.db"))
+    _insert(db, (SESSION, "m", 1, 1, 0.1, _ago_ms(3)))
+    writer = tracker._records
+    assert writer is not None
+    release = threading.Event()
+    real_write = writer._write
+
+    def stalled_write(batch: list[tuple[Any, ...]]) -> None:
+        release.wait(30)
+        real_write(batch)
+
+    writer._write = stalled_write  # type: ignore[method-assign]
+    _add(tracker)
+    try:
+        assert _day_of(tracker)["missedCalls"] is False
+        assert tracker.missed_calls() is False
+    finally:
+        release.set()
+    assert tracker.flush_records(timeout=30)
+    assert _day_of(tracker)["missedCalls"] is False
+
+
+def test_an_unreadable_ledger_leaves_the_history_readable(tmp_path: Path) -> None:
+    tracker = _ledger_gap(tmp_path, {"2026-12-03": 0.5})
+    conn = sqlite3.connect(tmp_path / "spend_ledger.db")
+    with conn:
+        conn.execute("DROP TABLE spend_ledger")
+    conn.close()
+    assert _missed_days(tracker) == []
+    assert tracker.missed_calls() is False
+
+
 def test_an_idle_writer_thread_exits_and_the_next_row_restarts_it(tmp_path: Path) -> None:
     db = tmp_path / "usage.db"
     tracker = UsageTracker(db_path=str(db))

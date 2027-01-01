@@ -1,6 +1,7 @@
 import { render, screen, waitFor } from '@testing-library/react'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { AppProviders } from './providers'
+import { operatorAuthFor } from '@/lib/operator-proof'
 
 // Class instance methods delegate to shared spies so tests can assert on
 // connect regardless of which WsRpcClient instance AppProviders creates.
@@ -70,6 +71,12 @@ function setLocation(href: string) {
   })
 }
 
+/** What the last `connect()` presents at its handshake. */
+const presented = () => {
+  const [url, , auth] = connectMock.mock.calls.at(-1)!
+  return auth(url)
+}
+
 describe('AppProviders connection settings', () => {
   afterEach(() => {
     vi.unstubAllGlobals()
@@ -89,7 +96,11 @@ describe('AppProviders connection settings', () => {
     localStorage.setItem('agentos.wsToken', 'stale-local-tok')
     renderProviders()
     await waitFor(() =>
-      expect(connectMock).toHaveBeenCalledWith('ws://127.0.0.1:18791/ws', 'session-tok'),
+      expect(connectMock).toHaveBeenCalledWith(
+        'ws://127.0.0.1:18791/ws',
+        'session-tok',
+        operatorAuthFor,
+      ),
     )
   })
 
@@ -98,7 +109,11 @@ describe('AppProviders connection settings', () => {
     localStorage.setItem('agentos.wsToken', 'stale-local-tok')
     renderProviders()
     await waitFor(() =>
-      expect(connectMock).toHaveBeenCalledWith('ws://127.0.0.1:18791/ws', undefined),
+      expect(connectMock).toHaveBeenCalledWith(
+        'ws://127.0.0.1:18791/ws',
+        undefined,
+        operatorAuthFor,
+      ),
     )
   })
 
@@ -107,7 +122,11 @@ describe('AppProviders connection settings', () => {
     localStorage.setItem('agentos.wsUrl', 'ws://10.0.0.5:19999/ws')
     renderProviders()
     await waitFor(() =>
-      expect(connectMock).toHaveBeenCalledWith('ws://10.0.0.5:19999/ws', undefined),
+      expect(connectMock).toHaveBeenCalledWith(
+        'ws://10.0.0.5:19999/ws',
+        undefined,
+        operatorAuthFor,
+      ),
     )
   })
 
@@ -118,7 +137,11 @@ describe('AppProviders connection settings', () => {
     renderProviders()
     await waitFor(() => expect(screen.getByText('child')).toBeInTheDocument())
     const proto = location.protocol === 'https:' ? 'wss:' : 'ws:'
-    expect(connectMock).toHaveBeenCalledWith(`${proto}//${location.host}/ws`, undefined)
+    expect(connectMock).toHaveBeenCalledWith(
+      `${proto}//${location.host}/ws`,
+      undefined,
+      operatorAuthFor,
+    )
   })
 
   it('connects with the location-derived wss default when bootstrap ws_url downgrades a same-host https page to ws://', async () => {
@@ -133,7 +156,11 @@ describe('AppProviders connection settings', () => {
     )
     renderProviders()
     await waitFor(() =>
-      expect(connectMock).toHaveBeenCalledWith('wss://console.example.com/ws', undefined),
+      expect(connectMock).toHaveBeenCalledWith(
+        'wss://console.example.com/ws',
+        undefined,
+        operatorAuthFor,
+      ),
     )
   })
 
@@ -144,20 +171,26 @@ describe('AppProviders connection settings', () => {
     setLocation('http://127.0.0.1:18791/control/')
     const own = renderProviders()
     await waitFor(() =>
-      expect(connectMock).toHaveBeenCalledWith('ws://127.0.0.1:18791/ws', undefined, {
-        operatorSecret: 's3cret',
-        operatorProof: 'tab-proof',
-      }),
+      expect(connectMock).toHaveBeenCalledWith(
+        'ws://127.0.0.1:18791/ws',
+        undefined,
+        operatorAuthFor,
+      ),
     )
+    expect(presented()).toEqual({ operatorSecret: 's3cret', operatorProof: 'tab-proof' })
     own.unmount()
     connectMock.mockClear()
     // A gateway the user configured elsewhere gets neither.
     localStorage.setItem('agentos.wsUrl', 'ws://10.0.0.5:19999/ws')
     renderProviders()
     await waitFor(() =>
-      expect(connectMock).toHaveBeenCalledWith('ws://10.0.0.5:19999/ws', undefined),
+      expect(connectMock).toHaveBeenCalledWith(
+        'ws://10.0.0.5:19999/ws',
+        undefined,
+        operatorAuthFor,
+      ),
     )
-    expect(JSON.stringify(connectMock.mock.calls.at(-1))).not.toMatch(/s3cret|tab-proof/)
+    expect(presented()).toBeNull()
   })
 
   it('does not send the proof when the page is not the gateway’s own origin', async () => {
@@ -165,8 +198,13 @@ describe('AppProviders connection settings', () => {
     localStorage.setItem('agentos.operatorProof', 'tab-proof')
     renderProviders()
     await waitFor(() =>
-      expect(connectMock).toHaveBeenCalledWith('ws://127.0.0.1:18791/ws', undefined),
+      expect(connectMock).toHaveBeenCalledWith(
+        'ws://127.0.0.1:18791/ws',
+        undefined,
+        operatorAuthFor,
+      ),
     )
+    expect(presented()).toBeNull()
   })
 
   it('redeems an unlock link’s nonce after the first hello and removes it from the address', async () => {

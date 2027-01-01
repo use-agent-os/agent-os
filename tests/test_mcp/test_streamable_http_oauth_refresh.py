@@ -319,8 +319,9 @@ async def test_a_dead_transport_reconnects_on_the_next_call(
 ) -> None:
     """One failed request tears the SDK transport down; the client must not stay dead."""
     await _sign_in(tmp_path, server)
-    # The in-flight request only fails once the SDK's read timeout passes.
-    client = MCPStreamableHTTPClient(_config(tmp_path, timeout=0.5))
+    # The in-flight request only fails once the SDK's read timeout passes. The healthy
+    # requests of this test have the same one, so it leaves room for a busy runner.
+    client = MCPStreamableHTTPClient(_config(tmp_path, timeout=2.0))
     await client.connect()
     try:
         original = server.handle

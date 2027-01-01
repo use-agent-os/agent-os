@@ -215,6 +215,7 @@ async def test_telegram_forum_command_reply_keeps_chat_and_topic_targets() -> No
             "message": {
                 "message_id": 10,
                 "message_thread_id": 777,
+                "is_topic_message": True,
                 "chat": {"id": -100123, "type": "supergroup"},
                 "from": {"id": 42},
                 "text": "/compact",

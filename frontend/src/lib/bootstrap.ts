@@ -14,8 +14,8 @@ export function bootstrapUrl(basePath = controlBasePath()): string {
   return apiUrl(controlPath('api/bootstrap', basePath))
 }
 
-export async function fetchBootstrap(): Promise<Bootstrap> {
-  const resp = await fetch(bootstrapUrl())
+export async function fetchBootstrap(basePath?: string): Promise<Bootstrap> {
+  const resp = await fetch(bootstrapUrl(basePath))
   if (!resp.ok) throw new Error(`bootstrap failed: ${resp.status}`)
   return (await resp.json()) as Bootstrap
 }

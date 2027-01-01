@@ -1,6 +1,7 @@
 import { useSyncExternalStore } from 'react'
 
-export const PHONE_QUERY = '(max-width: 768px)'
+/** Below Tailwind's `md`: the bar at the bottom instead of the rail and the pane. */
+export const PHONE_QUERY = '(max-width: 767.98px)'
 
 /** Live `matchMedia` result; false where matchMedia is unavailable. */
 export function useMediaQuery(query: string): boolean {

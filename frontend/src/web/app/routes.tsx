@@ -2,15 +2,19 @@ import { lazy, Suspense, type ReactNode } from 'react'
 import { Navigate, useLocation, type RouteObject } from 'react-router'
 import type { MessageKey } from '@/i18n'
 import '@/i18n/en/webShell'
+import { useEntrance } from '@/web/motion/motion-state'
 import { LEGACY_PAGE_PATHS, LEGACY_SETTINGS_PATHS, legacyRedirect } from './legacy-redirect'
+import { useCreated, useRouteHandle } from '@/web/shell/use-destination'
 import { NotFound, RoutePending } from './fallbacks'
 import { RouteErrorBoundary } from './RouteErrorBoundary'
 
 /** Per-route metadata the shell reads (document title, current destination). */
 export interface RouteHandle {
   titleKey: MessageKey
-  /** The rail / Pages destination this route belongs to. */
+  /** The page of the menu this route belongs to. */
   destination: Destination
+  /** Its own first heading does not name the page: on a phone the shell does (Shell.tsx). */
+  unnamed?: true
 }
 
 export type Destination =
@@ -83,8 +87,21 @@ const ChatIndex = lazy(async () => ({
   default: (await import('@/web/features/chat/ChatPage')).ChatIndex,
 }))
 
+/** Beside the page inside its Suspense: there when the page is, not while it loads. */
+function PageEntrance() {
+  useEntrance('page', 'main-content', !useCreated())
+  return null
+}
+
 function Lazy({ children }: { children: ReactNode }) {
-  return <Suspense fallback={<RoutePending />}>{children}</Suspense>
+  const page = useRouteHandle()?.destination
+  return (
+    <Suspense fallback={<RoutePending />}>
+      {children}
+      {/* React keeps what stands at the same place in two routes: another page, another one. */}
+      <PageEntrance key={page} />
+    </Suspense>
+  )
 }
 
 function destination(
@@ -92,8 +109,9 @@ function destination(
   dest: Destination,
   titleKey: MessageKey,
   element: ReactNode,
+  extra?: Pick<RouteHandle, 'unnamed'>,
 ): RouteObject {
-  const handle: RouteHandle = { titleKey, destination: dest }
+  const handle: RouteHandle = { titleKey, destination: dest, ...extra }
   return { path, element: <LegacyAware>{element}</LegacyAware>, handle }
 }
 
@@ -122,6 +140,7 @@ export const DESTINATION_ROUTES: RouteObject[] = [
     <Lazy>
       <NewSessionPage />
     </Lazy>,
+    { unnamed: true },
   ),
   destination(
     'home',
@@ -130,6 +149,7 @@ export const DESTINATION_ROUTES: RouteObject[] = [
     <Lazy>
       <HomePage />
     </Lazy>,
+    { unnamed: true },
   ),
   destination(
     'sessions',
@@ -202,6 +222,7 @@ export const DESTINATION_ROUTES: RouteObject[] = [
     <Lazy>
       <SettingsPage />
     </Lazy>,
+    { unnamed: true },
   ),
   destination(
     'settings/:section',

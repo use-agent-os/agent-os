@@ -10,6 +10,7 @@ import pytest
 
 from agentos.gateway.routing import RouteEnvelope, SourceKind
 from agentos.gateway.task_runtime import TaskRuntime
+from agentos.scheduler import jobs
 from agentos.scheduler.delivery import DeliveryChain, DeliveryReport
 from agentos.scheduler.handlers import make_agent_run_handler
 from agentos.scheduler.jobs import execute_with_timeout
@@ -17,6 +18,9 @@ from agentos.scheduler.payloads import make_agent_turn_payload
 from agentos.scheduler.types import CronJob, SessionTarget
 from agentos.session.models import AgentTaskStatus
 from agentos.session.storage import SessionStorage
+
+#: Only there to end a test that hangs.
+_HANG_S = 60
 
 
 @pytest.mark.parametrize("queued", [False, True], ids=["running", "queued"])
@@ -58,7 +62,7 @@ async def test_handler_cancellation_stops_its_runtime_task(
         payload=make_agent_turn_payload("cron work"),
         session_target=SessionTarget.SESSION,
         session_key=session_key,
-        timeout_seconds=1 if outer_timeout else 30,
+        timeout_seconds=_HANG_S,
     )
     pending = None
     try:
@@ -73,7 +77,7 @@ async def test_handler_cancellation_stops_its_runtime_task(
                 ),
                 "unrelated work",
             )
-            await asyncio.wait_for(started.wait(), timeout=5)
+            await asyncio.wait_for(started.wait(), timeout=_HANG_S)
 
         enqueue = runtime.enqueue
 
@@ -83,17 +87,25 @@ async def test_handler_cancellation_stops_its_runtime_task(
             enqueued.set()
             return handle
 
+        async def time_is_up(work, timeout):
+            """The scheduler's own ``wait_for``, once the turn is where the case wants it."""
+            assert timeout == job.timeout_seconds
+            work = asyncio.ensure_future(work)
+            await (enqueued if queued else started).wait()
+            return await asyncio.wait_for(work, timeout=0.01)
+
         monkeypatch.setattr(runtime, "enqueue", capture_enqueue)
+        monkeypatch.setattr(jobs, "asyncio", SimpleNamespace(wait_for=time_is_up))
         pending = asyncio.create_task(
             execute_with_timeout(job, handler) if outer_timeout else handler(job)
         )
-        await asyncio.wait_for(enqueued.wait(), timeout=5)
+        await asyncio.wait_for(enqueued.wait(), timeout=_HANG_S)
         if not queued:
-            await asyncio.wait_for(started.wait(), timeout=5)
+            await asyncio.wait_for(started.wait(), timeout=_HANG_S)
         if outer_timeout:
-            execution = await asyncio.wait_for(pending, timeout=5)
+            execution = await asyncio.wait_for(pending, timeout=_HANG_S)
             assert execution.success is False
-            assert execution.error == "Timeout after 1s"
+            assert execution.error == f"Timeout after {_HANG_S}s"
         else:
             pending.cancel()
             with pytest.raises(asyncio.CancelledError):
@@ -106,7 +118,7 @@ async def test_handler_cancellation_stops_its_runtime_task(
         # Terminal persistence is asynchronous; wait for its public event
         # before reading the ledger, without a timing-dependent sleep.
         await asyncio.wait_for(
-            terminal_events.setdefault(task_id, asyncio.Event()).wait(), timeout=5
+            terminal_events.setdefault(task_id, asyncio.Event()).wait(), timeout=_HANG_S
         )
         record = await runtime.status(task_id)
         assert record.status == AgentTaskStatus.CANCELLED
@@ -114,7 +126,7 @@ async def test_handler_cancellation_stops_its_runtime_task(
         delivery.deliver.assert_not_awaited()
         if blocker is not None:
             await asyncio.wait_for(
-                terminal_events.setdefault(blocker.task_id, asyncio.Event()).wait(), timeout=5
+                terminal_events.setdefault(blocker.task_id, asyncio.Event()).wait(), timeout=_HANG_S
             )
             other = await runtime.status(blocker.task_id)
             assert other.status == AgentTaskStatus.SUCCEEDED

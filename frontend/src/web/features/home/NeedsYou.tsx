@@ -10,7 +10,6 @@ import { relTimeLabel } from '@/views/sessions/logic'
 import { Card } from '@/web/components/ui/card'
 import { TicketName, TO_TICKET } from '@/web/features/github/waiting'
 import { needsRow, type NeedsList, type NeedsState } from './needs-you'
-import { staggerStyle } from './overview-ui'
 
 // Home's first region: what is stopped until the operator acts, then what
 // only wants a look. Every row is a plain link to where it is dealt with.
@@ -24,7 +23,6 @@ function Row({ item, quiet }: { item: AttentionItem; quiet: boolean }) {
       <Link
         to={row.to}
         state={row.ticket ? TO_TICKET : undefined}
-        viewTransition
         data-quiet={quiet || undefined}
         className="hm-need group/need"
       >
@@ -86,7 +84,7 @@ function Group({
 
 function InboxLink({ total, more = false }: { total: number; more?: boolean }) {
   return (
-    <Link to="/inbox" viewTransition className="hm-more target group/more">
+    <Link to="/inbox" className="hm-more target group/more">
       {t('webPagesOverview.homeNeedsOpenInbox')}{' '}
       {total > 0 ? (
         <span className="text-text-muted tabular-nums">
@@ -136,7 +134,7 @@ function Line({
 
 function StateLink({ to, children }: { to: string; children: ReactNode }) {
   return (
-    <Link to={to} viewTransition className="hm-more target group/more">
+    <Link to={to} className="hm-more target group/more">
       {children}
       <ArrowRight aria-hidden />
     </Link>
@@ -279,13 +277,7 @@ export function NeedsYou({
   )
   if (state !== 'items') {
     return (
-      <section
-        aria-labelledby="home-needs"
-        data-area="needs"
-        data-state={state}
-        className="hm-rise"
-        style={staggerStyle(0)}
-      >
+      <section aria-labelledby="home-needs" data-area="needs" data-state={state}>
         {title}
         {lineFor(state, { findings, total, unloaded, versionMismatch })}
       </section>
@@ -298,8 +290,7 @@ export function NeedsYou({
         data-area="needs"
         data-state={state}
         data-ov-tone={list.waitingCount > 0 ? 'warn' : 'neutral'}
-        className="hm-lead hm-needs hm-rise"
-        style={staggerStyle(0)}
+        className="hm-lead hm-needs"
       >
         <header className="hm-needs-head">
           {title}

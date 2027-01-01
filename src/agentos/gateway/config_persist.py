@@ -146,6 +146,7 @@ def persist_config(
     config: Any,
     *,
     explicit_paths: set[str] | None = None,
+    chosen_paths: set[str] | None = None,
 ) -> Path:
     """Write config to TOML atomically (0600), restoring any runtime overrides.
 
@@ -156,6 +157,10 @@ def persist_config(
     ``--listen``/``--debug`` posture never persists — UNLESS the
     path is in ``explicit_paths``, meaning the user explicitly changed it this
     write and the new value must persist verbatim.
+
+    ``chosen_paths`` (default: ``explicit_paths``) are the settings this write
+    is about: an existing file does not gain other keys that only repeat their
+    default.
 
     Returns the resolved file path the write landed on. On a true first run the
     caller's ``config.config_path`` is ``None`` and the onboarding writer
@@ -171,6 +176,7 @@ def persist_config(
         cast("GatewayConfig", _TomlDictConfig(data)),
         path=getattr(config, "config_path", None),
         backup=True,
+        chosen_paths=explicit_paths if chosen_paths is None else chosen_paths,
     )
     # Once an explicitly edited boot-override field is durable, its old
     # provenance is stale. Clearing it only after the atomic writer succeeds

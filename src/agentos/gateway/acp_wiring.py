@@ -328,11 +328,15 @@ async def _sweep_spawn_snapshots(config: Any) -> None:
 
     Before the manager is published, so no spawn of this process is staging.
     """
-    from agentos.acp.attachments import sweep_spawn_snapshots
-    from agentos.paths import media_root_from_config
+    from agentos.acp.attachments import snapshot_owner, sweep_spawn_snapshots
+    from agentos.paths import gateway_state_dir, media_root_from_config
+
+    def sweep() -> int:
+        owner = snapshot_owner(gateway_state_dir(config))
+        return sweep_spawn_snapshots(media_root_from_config(config), owner=owner)
 
     try:
-        swept = await asyncio.to_thread(sweep_spawn_snapshots, media_root_from_config(config))
+        swept = await asyncio.to_thread(sweep)
     except Exception:  # noqa: BLE001 - a failed sweep must not take ACP down
         log.warning("acp.wiring.snapshot_sweep_failed", exc_info=True)
         return

@@ -57,9 +57,9 @@ lookalike.
 
 The gateway binds your shell as the agent; `--as-agent`, backgrounding or a
 cron `--script` change nothing. **Operator-only** (`trading.operator_required`):
-`trade approve|reject`, `trade hide|unhide`, `trade probe --api-key`,
-`trade sync --full`, `agentos wallet` except `list|balances`, `config set
-trading.*`, dca/trigger/bracket `approve|reject|pause|resume|stop|run|fire|update`.
+`trade approve|reject`, `trade hide|unhide`, `trade sync --full`,
+`agentos wallet` except `list|balances`, `config set trading.*`,
+dca/trigger/bracket `approve|reject|pause|resume|stop|run|fire|update`.
 
 <!-- always -->
 ## Rules
@@ -67,8 +67,8 @@ trading.*`, dca/trigger/bracket `approve|reject|pause|resume|stop|run|fire|updat
 - The vault signs. Never ask for a password, private key or keystore; never
   work around a locked vault.
 - Before any trade: `agentos trade status --json`. `enabled` or `unlocked`
-  false, or `uniswap` without `apiKeyConfigured` → stop and say what is
-  missing (Settings › Trading, `agentos wallet setup|unlock`).
+  false → stop and say what is missing (Settings › Trading,
+  `agentos wallet setup|unlock`).
 - Always `--json`. Amounts in human units (`0.01` ETH, `25` USDC). "$5 of
   ETH" = `--usd 5` (dollars of the token, sized by the engine; never divide
   by a price yourself). `--pct` = share of the balance (`--pct 100` = all,
@@ -87,21 +87,22 @@ trading.*`, dca/trigger/bracket `approve|reject|pause|resume|stop|run|fire|updat
 
 ## Capabilities
 
-Bare subcommands are `agentos trade …`; all take `--json` and `[--wallet A]`
-(none = primary); orders also `[--note "…"] [--wait --wait-seconds 600]`.
+Bare subcommands are `agentos trade …`; all take `--json`, those about one
+wallet also `[--wallet A]` (none = primary; not `tokens`, `lp collect` or
+`lp remove`); orders also `[--note "…"] [--wait --wait-seconds 600]`.
 `C` = `base|robinhood`; `T` = `ETH`, address or verified symbol; `POOL` =
 `0xTOKEN|SYMBOL|TOKEN/QUOTE|0xPOOLID`; `TAIL` = `[--quote USDC] [--chain C]
 [--wallet A|label] [--slippage 1] [--name "…"]`.
 
 | What | Command | Notes |
 |---|---|---|
-| Readiness | `agentos trade status`; `probe [--provider P]` | `ledgerRepair` → the user runs `sync --full` |
+| Readiness | `agentos trade status`; `probe` | `ledgerRepair` → the user runs `sync --full` |
 | Wallets | `agentos wallet list`; `agentos wallet balances [ADDR] [--chain C] [--refresh] [--hidden]` | `status != "ok"` = last-good amounts |
 | Tokens | `tokens --chain C SYMBOL\|0xADDR` | needs one `verified: true` match (else exit 2): use the address |
 | Quote | `agentos trade quote --chain C --in T --out T (--amount N \| --usd X) [--slippage P]` | no balance check; show `priceImpactPct` (warn > 2) and `guard.decision` |
 | Swap | `agentos trade swap --chain C --in T --out T (--amount N \| --pct P \| --usd X) [--wallet A]… \| --all-wallets [--slippage P] [--client-id ID] [--expected-out-raw R --min-out-raw R]` | one order per wallet; same `--client-id` = same order; raw pins = the quote's `expectedOutRaw`/`minOutRaw`, fail `trading.price_moved` when > 2× slippage worse |
 | Orders | `orders [--status S] [--kind K] [--limit N]`; `order ID` | |
-| Send | `agentos trade send --chain C --token T --to ADDR[=AMOUNT]… (--amount N \| --usd X \| --pct P) \| --file recipients.txt [--client-id ID]` | confirm recipient and amount first; several `--to` (≤ 200; file = `ADDR[,AMOUNT]` per line) = ONE batch, approved once; report each leg |
+| Send | `agentos trade send --chain C --token T --to ADDR[=AMOUNT]… (--amount N \| --usd X) \| --file recipients.txt [--client-id ID]` | no `--pct`; confirm recipient and amount first; several `--to` (≤ 200; file = `ADDR[,AMOUNT]` per line) = ONE batch, approved once; report each leg |
 | Allowances | `agentos trade allowances [--chain C] [--full]`; `agentos trade revoke --chain C --token 0xT --spender 0xS` | `exposureUsd`; `scanning: true` = partial |
 | Decode / network | `agentos trade decode --chain C 0xTXHASH`; `decode --chain C --data 0xCALLDATA [--to 0xC]`; `agentos trade network` | `known: false` = say so; head > 1 min or `error` = RPC behind |
 | Portfolio | `agentos trade portfolio [--hidden]`; `agentos trade history [--chain C] [--kind K] [--limit N]`; `sync`; `limits [ADDR]` | `costUsd: null` = unpriced, say so; ledger behind → `sync` |

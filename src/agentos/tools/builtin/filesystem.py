@@ -45,7 +45,7 @@ from agentos.tools.types import (
     current_tool_context,
 )
 from agentos.tools.write_tracking import record_workspace_file_write
-from agentos.util.checked_open import PathChangedError, open_checked
+from agentos.util.checked_open import PathChangedError, open_checked, write_checked
 
 if TYPE_CHECKING:
     from agentos.sandbox.sensitive_paths import ProtectedPlaces
@@ -223,6 +223,20 @@ def _path_changed_error(tool_name: str, original_path: str) -> SafeToolError:
     return SafeToolError(
         f"{tool_name} blocked: {original_path} changed while it was being read; read it again"
     )
+
+
+async def _write_checked(
+    tool_name: str, source: Path, data: bytes, original_path: str, *, parents: bool = False
+) -> None:
+    """Write *source*, resolved before the checks: a link found on it now was not checked."""
+    write = functools.partial(write_checked, source, data, parents=parents)
+    try:
+        await asyncio.get_running_loop().run_in_executor(None, write)
+    except PathChangedError as exc:
+        raise SafeToolError(
+            f"{tool_name} blocked: a directory or link on {original_path} changed while it was"
+            " being written; nothing was written. Check the path, then retry."
+        ) from exc
 
 
 def _read_binary_sample(p: Path, size: int = 8192) -> bytes:
@@ -1133,32 +1147,26 @@ def _format_spreadsheet(
 )
 async def write_file(path: str, content: str, approval_id: str | None = None) -> str:
     p = _resolve_path(path)
+    source = p.resolve()
     approval = await _gate_out_of_workspace_write("write_file", p, path, approval_id)
     if approval is not None:
         return json.dumps(approval)
     if p.is_file():
         _require_current_view("write_file", p, path)
 
-    loop = asyncio.get_running_loop()
-
-    def _write() -> int:
-        p.parent.mkdir(parents=True, exist_ok=True)
-        # Encode once and write the bytes: no newline translation (the content
-        # is the sole authority on line endings, where write_text() would stamp
-        # os.linesep onto every line), and the count reported is exactly what
-        # reached the disk. len(content) was code points, which under-reported
-        # every multibyte character -- 10 emoji as "10 bytes" for a 40-byte
-        # file -- to callers comparing against byte budgets and limits.
-        data = content.encode("utf-8")
-        p.write_bytes(data)
-        return len(data)
-
-    written = await loop.run_in_executor(None, _write)
+    # Encode once and write the bytes: no newline translation (the content
+    # is the sole authority on line endings, where write_text() would stamp
+    # os.linesep onto every line), and the count reported is exactly what
+    # reached the disk. len(content) was code points, which under-reported
+    # every multibyte character -- 10 emoji as "10 bytes" for a 40-byte
+    # file -- to callers comparing against byte budgets and limits.
+    data = content.encode("utf-8")
+    await _write_checked("write_file", source, data, path, parents=True)
     record_file_seen(p)
     record_workspace_file_write(p)
     _notify_memory_source_write(p)
     _notify_bootstrap_source_write(p)
-    return f"Written {written} bytes to {p}"
+    return f"Written {len(data)} bytes to {p}"
 
 
 def _require_current_view(tool_name: str, p: Path, path: str) -> None:
@@ -1182,7 +1190,7 @@ def _require_current_view(tool_name: str, p: Path, path: str) -> None:
 
 def _read_raw_text(p: Path) -> str:
     """Read *p* with universal-newline translation off, so CRLF survives."""
-    with p.open("r", encoding="utf-8", newline="") as handle:
+    with os.fdopen(open_checked(p), encoding="utf-8", newline="") as handle:
         return handle.read()
 
 
@@ -1399,6 +1407,8 @@ async def edit_file(
     replace_all: bool = False,
 ) -> str:
     p = _resolve_path(path)
+    # Resolved before the checks: a link found on it later is not the one checked.
+    source = p.resolve()
     approval = await _gate_out_of_workspace_write("edit_file", p, path, approval_id)
     if approval is not None:
         return json.dumps(approval)
@@ -1407,7 +1417,17 @@ async def edit_file(
     _require_current_view("edit_file", p, path)
 
     loop = asyncio.get_running_loop()
-    raw = await loop.run_in_executor(None, _read_raw_text, p)
+    try:
+        raw = await loop.run_in_executor(None, _read_raw_text, source)
+    except PathChangedError as exc:
+        raise SafeToolError(
+            f"edit_file blocked: {path} changed while it was being read; nothing was written."
+            " Read it again with read_file, then retry."
+        ) from exc
+    except UnicodeDecodeError as exc:
+        raise SafeToolError(
+            f"Cannot edit {path}: it is not valid UTF-8 text. Nothing was written."
+        ) from exc
     # Match against LF-only text — old_text from a model is LF-separated and
     # would miss every multi-line edit on a CRLF file — then splice the result
     # back into the raw text so the file's own endings survive.
@@ -1424,11 +1444,7 @@ async def edit_file(
     )
     updated, shown_start, shown_end = _splice_edit(raw, original, match, new_text)
 
-    def _write() -> None:
-        with p.open("w", encoding="utf-8", newline="") as handle:
-            handle.write(updated)
-
-    await loop.run_in_executor(None, _write)
+    await _write_checked("edit_file", source, updated.encode("utf-8"), path)
     record_file_seen(p)
     # Same bookkeeping as write_file / apply_patch: an edited deliverable is
     # still a workspace write, and artifact delivery only sees the ones recorded.

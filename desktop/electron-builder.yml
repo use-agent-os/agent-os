@@ -5,6 +5,7 @@ directories:
   output: release
 files:
   - out/**
+  - '!out/LICENSES.txt'
   - package.json
 # The engine installer the app drives on first launch (main/bootstrap). The
 # repo's install.sh is the single source of truth; it lands at
@@ -22,6 +23,14 @@ extraResources:
     to: trayTemplate.png
   - from: resources/trayTemplate@2x.png
     to: trayTemplate@2x.png
+  # License texts, readable as plain files in Contents/Resources/licenses:
+  # everything bundled into the app (scripts/license-bundle.mjs writes it) and
+  # the file AgentOS's NOTICE refers to. scripts/pack-licenses.mjs adds
+  # Electron's own and checks that all of them are there.
+  - from: out/LICENSES.txt
+    to: licenses/LICENSES.txt
+  - from: ../THIRD_PARTY_NOTICES.md
+    to: licenses/THIRD_PARTY_NOTICES.md
 asar: true
 # Electron fuses, flipped in the packaged binary before it is signed. The app
 # keeps the trading vault's unlock key in the keychain under its own signature
@@ -63,6 +72,8 @@ mac:
   # notarized build, and so does electron-updater's staged install.
   notarize: true
   darkModeSupport: true
+afterExtract: scripts/pack-licenses.mjs
+afterPack: scripts/pack-licenses.mjs
 afterSign: scripts/adhoc-sign.mjs
 dmg:
   sign: false

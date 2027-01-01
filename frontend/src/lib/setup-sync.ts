@@ -4,8 +4,8 @@
  * first hello, the desktop app imports it directly.
  *
  * Live updates come from `setup.proposal.created` / `.decided`, which the
- * gateway sends to proved operator connections only. A console that has not
- * unlocked approvals receives none, so the list is also read again every
+ * gateway sends to proved operator connections only. A console that is not
+ * unlocked receives none, so the list is also read again every
  * `POLL_MS` while the tab is visible, and on every (re)connect. Reads are
  * allowed to an unproved console; decisions are not (`rpc_setup.py`).
  *

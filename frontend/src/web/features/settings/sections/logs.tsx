@@ -268,7 +268,7 @@ export function LogsSection() {
           <div
             role="group"
             aria-label={t('webSetSystem.logLevels')}
-            className="flex flex-wrap gap-0.5 rounded-control bg-surface-inset p-0.5"
+            className="flex flex-wrap gap-0.5 rounded-full bg-surface-inset p-0.5"
           >
             {LEVELS.map((level) => (
               <Button
@@ -281,7 +281,7 @@ export function LogsSection() {
                 className={cn(
                   'h-6 px-2 font-mono text-small',
                   levels.has(level)
-                    ? 'bg-surface-3 shadow-highlight'
+                    ? 'bg-surface-3 text-text'
                     : 'text-text-muted line-through decoration-text-muted/60',
                 )}
               >

@@ -1093,7 +1093,7 @@ and its final answer is pushed back to the parent with a `Stats:` line.
 ## Web UI Workflow
 
 The Web UI uses the same session system. In the control console, the
-**Sessions** list in the rail lists, searches and opens sessions (by name as
+**Sessions** list beside the menu lists, searches and opens sessions (by name as
 well as by key); a row's `⋯` menu (or right-click) has Open in new tab,
 Rename, Pin, Reset, Export, Copy session key and Delete. The
 **Sessions** page (`/control/sessions`) does the same in bulk; click a row's

@@ -14,6 +14,7 @@ from typing import Any
 import typer
 from rich.markup import escape
 
+from agentos.cli.config_errors import config_error_lines
 from agentos.cli.gateway_auth_prompt import (
     AuthProvisionOutcome,
     provision_public_bind_auth,
@@ -62,28 +63,16 @@ def _load_config_or_exit(config_path: str | None, *, exit_code: int = 2) -> Gate
     with the environment variable named when one is set for that key, since
     that is the setting the operator has to fix or unset.
     """
-    import tomllib
-
-    from pydantic import ValidationError
-
     try:
         return GatewayConfig.load(config_path or os.environ.get("AGENTOS_GATEWAY_CONFIG_PATH"))
-    except tomllib.TOMLDecodeError as exc:
-        console.print(
-            "[red]AgentOS config error:[/red] the config file is not valid TOML: "
-            + escape(str(exc)),
-            soft_wrap=True,
-        )
-        raise typer.Exit(exit_code) from exc
-    except ValidationError as exc:
-        console.print("[red]AgentOS config error:[/red] the gateway configuration is invalid")
-        for error in exc.errors():
-            loc = ".".join(str(part) for part in error.get("loc", ()))
-            reason = str(error.get("msg") or "invalid value")
-            env_key = "AGENTOS_GATEWAY_" + loc.upper().replace(".", "__")
-            source = f" (set by {env_key})" if env_key in os.environ else ""
-            # soft_wrap keeps the variable name on one line so it stays copy-pasteable.
-            console.print(f"  {escape(loc)}: {escape(reason)}{escape(source)}", soft_wrap=True)
+    except ValueError as exc:
+        lines = config_error_lines(exc)
+        if lines is None:
+            raise
+        # soft_wrap keeps a variable name on one line so it stays copy-pasteable.
+        console.print(f"[red]AgentOS config error:[/red] {escape(lines[0])}", soft_wrap=True)
+        for line in lines[1:]:
+            console.print(escape(line), soft_wrap=True)
         raise typer.Exit(exit_code) from exc
 
 
@@ -1044,7 +1033,14 @@ def restart_gateway(
     _emit_lifecycle_result(result, json_output=json_output)
 
 
-def make_api_key(*, name: str, json_output: bool) -> None:
+def make_api_key(
+    *,
+    name: str,
+    json_output: bool,
+    agents: list[str] | None = None,
+    rate_limit: int | None = None,
+    own_sessions: bool = False,
+) -> None:
     """Print a new API key, once, and the entry that lets it in. Writes nothing."""
     from pydantic import ValidationError
 
@@ -1053,15 +1049,26 @@ def make_api_key(*, name: str, json_output: bool) -> None:
 
     key, key_hash = new_api_key()
     try:
-        GatewayApiKeyConfig(name=name, key_hash=key_hash)
+        entry = GatewayApiKeyConfig(
+            name=name,
+            key_hash=key_hash,
+            agents=agents or None,
+            rate_limit_per_minute=rate_limit,
+            own_sessions=own_sessions or None,
+        )
     except ValidationError as exc:
+        about_agents = exc.errors()[0]["loc"][0] == "agents"
         typer.echo(
-            "Error: the name takes up to 64 letters, digits, dots, dashes and underscores",
+            "Error: --agent takes an agent id: up to 64 lowercase letters, digits, "
+            "dashes and underscores"
+            if about_agents
+            else "Error: the name takes up to 64 letters, digits, dots, dashes and underscores",
             err=True,
         )
         raise typer.Exit(2) from exc
     if json_output:
-        typer.echo(json.dumps({"name": name, "key": key, "key_hash": key_hash}))
+        limits = entry.model_dump(exclude={"name", "key_hash"}, exclude_none=True)
+        typer.echo(json.dumps({"name": name, "key": key, "key_hash": key_hash, **limits}))
         return
     typer.echo(f"API key (shown once, give it to the client): {key}")
     typer.echo("")
@@ -1070,3 +1077,9 @@ def make_api_key(*, name: str, json_output: bool) -> None:
     typer.echo("[[gateway.http.api_keys]]")
     typer.echo(f'name = "{name}"')
     typer.echo(f'key_hash = "{key_hash}"')
+    if entry.agents:
+        typer.echo(f"agents = {json.dumps(entry.agents)}")
+    if entry.rate_limit_per_minute is not None:
+        typer.echo(f"rate_limit_per_minute = {entry.rate_limit_per_minute}")
+    if entry.own_sessions:
+        typer.echo("own_sessions = true")

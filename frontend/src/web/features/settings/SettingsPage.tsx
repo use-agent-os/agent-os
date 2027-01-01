@@ -54,14 +54,15 @@ import { Badge } from '@/web/components/ui/badge'
 import { Button, buttonVariants } from '@/web/components/ui/button'
 import { Input } from '@/web/components/ui/input'
 import { SectionHeader } from '@/web/components/ui/section-header'
-import { useGlide } from '@/web/components/ui/use-glide'
 import { EmptyState, ErrorState, LoadingRegion, Skeleton } from '@/web/components/ui/states'
+import { useChanged } from '@/web/motion/motion-state'
 import { useRestartNotice } from './config-editor'
 import { useSettingsFields } from './fields'
 import { findSection, SETTINGS_GROUPS, SETTINGS_SECTIONS } from './registry'
 import { searchSettings } from './search'
 import { Docked } from './tray-clearance'
 import { Notice, SectionActionsSlot, SettingsCard } from './ui'
+import { Mark, Marks } from '@/web/motion/Mark'
 import { useShell } from '@/web/shell/shell-store'
 
 function section(load: () => Promise<Record<string, unknown>>, name: string) {
@@ -205,27 +206,38 @@ function SettingsSearch() {
 }
 
 function SettingsNav() {
-  const track = useGlide<HTMLDivElement>()
   return (
     <nav aria-label={t('webSettings.hubTitle')} className="flex flex-col gap-4">
       <SettingsSearch />
-      <div ref={track} className="set-nav glide-track flex flex-col gap-4">
-        {SETTINGS_GROUPS.map((group) => (
-          <section key={group.id} aria-label={t(group.titleKey)}>
-            <SectionHeader as="h2" size="sm" title={t(group.titleKey)} className="px-2.5 pb-1.5" />
-            <ul role="list" className="flex flex-col gap-px">
-              {SETTINGS_SECTIONS.filter((s) => s.group === group.id).map((s) => (
-                <li key={s.id}>
-                  <NavLink to={`/settings/${s.id}`} className="set-nav-link target">
-                    <SectionIcon id={s.id} />
-                    <span className="min-w-0 truncate">{t(s.titleKey)}</span>
-                  </NavLink>
-                </li>
-              ))}
-            </ul>
-          </section>
-        ))}
-      </div>
+      <Marks>
+        <div className="set-nav flex flex-col gap-4">
+          {SETTINGS_GROUPS.map((group) => (
+            <section key={group.id} aria-label={t(group.titleKey)}>
+              <SectionHeader
+                as="h2"
+                size="sm"
+                title={t(group.titleKey)}
+                className="px-2.5 pb-1.5"
+              />
+              <ul role="list" className="flex flex-col gap-px">
+                {SETTINGS_SECTIONS.filter((s) => s.group === group.id).map((s) => (
+                  <li key={s.id}>
+                    <NavLink to={`/settings/${s.id}`} className="set-nav-link target">
+                      {({ isActive }) => (
+                        <>
+                          {isActive ? <Mark radius={8} /> : null}
+                          <SectionIcon id={s.id} />
+                          <span className="min-w-0 truncate">{t(s.titleKey)}</span>
+                        </>
+                      )}
+                    </NavLink>
+                  </li>
+                ))}
+              </ul>
+            </section>
+          ))}
+        </div>
+      </Marks>
     </nav>
   )
 }
@@ -462,7 +474,7 @@ function SettingsSummary() {
               className="h-1.5 max-w-sm overflow-hidden rounded-full bg-surface-inset"
             >
               <div
-                className="h-full origin-left rounded-full bg-accent [background-image:var(--accent-gradient)] transition-[scale] duration-[var(--duration-slow)] ease-[var(--ease-out)]"
+                className="h-full origin-left rounded-full bg-accent transition-[scale] duration-[var(--duration-slow)] ease-[var(--ease-out)]"
                 style={{ scale: `${percent / 100} 1` }}
               />
             </div>
@@ -602,6 +614,8 @@ function useFocusField() {
 /** `/settings` and `/settings/:section`: the hub (settings spec "Settings hub layout"). */
 export function SettingsPage() {
   const { section } = useParams()
+  // The first section comes in with the page.
+  const another = useChanged(section)
   useFocusField()
   const meta = section ? findSection(section) : null
   const Section = meta ? SECTION_COMPONENTS[meta.id] : null
@@ -632,7 +646,10 @@ export function SettingsPage() {
       >
         <div
           key={section ?? ''}
-          className="anim-enter mx-auto w-full max-w-[52rem] px-4 pt-4 pb-10 md:px-8 md:pt-8"
+          className={cn(
+            'mx-auto w-full max-w-[52rem] px-4 pt-4 pb-10 md:px-8 md:pt-8',
+            another && 'anim-fade-in',
+          )}
         >
           {section ? (
             <Link

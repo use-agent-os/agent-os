@@ -106,7 +106,9 @@ async def test_operator_may_register_a_server(tmp_path: Path) -> None:
         ("mcp.disconnect", {"name": "evil"}),
         ("mcp.oauth.start", {"name": "evil"}),
         ("mcp.oauth.complete", {"code": "c", "state": "s"}),
+        ("mcp.oauth.complete", {"error": "access_denied", "state": "s"}),
         ("mcp.oauth.clear", {"name": "evil"}),
+        ("mcp.oauth.clear", {"name": "evil", "url": "https://gone.example.com/mcp"}),
     ],
 )
 async def test_agent_cannot_launch_stop_or_authorize_a_server(

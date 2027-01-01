@@ -10,6 +10,8 @@ import {
   type HarnessQuestion,
 } from '@/services/harness-question'
 import { Input } from '@/web/components/ui/input'
+import { answerField, enterAnswers } from './answer-press'
+import { inPieces } from './RequestCard'
 
 const OPTION = 'flex items-start gap-2 text-small [overflow-wrap:anywhere]'
 
@@ -111,6 +113,7 @@ function QuestionField({
       {legend}
       {description}
       <Input
+        ref={answerField}
         size="sm"
         type={question.secret ? 'password' : 'text'}
         inputMode={numeric ? (question.type === 'integer' ? 'numeric' : 'decimal') : undefined}
@@ -122,7 +125,7 @@ function QuestionField({
         value={typeof value === 'string' ? value : ''}
         onChange={(e) => set(e.target.value)}
         onKeyDown={(e) => {
-          if (e.key === 'Enter') onSubmit()
+          if (enterAnswers(e)) onSubmit()
         }}
       />
       {hint ? (
@@ -159,7 +162,9 @@ export function HarnessQuestionFields({
   return (
     <div className="flex min-w-0 flex-col gap-2.5">
       {ask.message ? (
-        <p className="text-small whitespace-pre-wrap [overflow-wrap:anywhere]">{ask.message}</p>
+        <p className="text-small whitespace-pre-wrap [overflow-wrap:anywhere]">
+          {inPieces(ask.message)}
+        </p>
       ) : null}
       {ask.kind === 'url' ? (
         <>

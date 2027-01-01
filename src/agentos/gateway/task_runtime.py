@@ -2995,6 +2995,8 @@ class TaskRuntime:
         if not _peer_steer(candidate.envelope) and owner_turn(candidate.envelope):
             # With a person's message in it, the turn is theirs: no session stops it.
             running.took_a_persons_message = True
+        if candidate.no_memory_capture:
+            await self._keep_out_of_memory(running)
         # _mark_terminal merges the ledger details: the text goes, the row
         # id and the turn it joined are kept (_terminal_details_update).
         await self._mark_terminal(
@@ -3026,6 +3028,28 @@ class TaskRuntime:
             task_id=candidate.task_id,
             no_memory_capture=candidate.no_memory_capture,
         )
+
+    async def _keep_out_of_memory(self, running: _RuntimeTask) -> None:
+        """*running* took a message sent with ``noMemoryCapture``: its flag is on from now on.
+
+        What the turn spawns or wakes reads the flag from the task
+        (:meth:`_task_skips_memory`), or from its row after a restart.
+        """
+        if running.no_memory_capture:
+            return
+        running.no_memory_capture = True
+        try:
+            existing = await self._storage.get_agent_task(running.task_id)
+            current = getattr(existing, "details", None)
+            details = dict(current) if isinstance(current, dict) else {}
+            details["no_memory_capture"] = True
+            await self._storage.update_agent_task(running.task_id, details=details)
+        except Exception:  # noqa: BLE001 - the live flag holds; the message is already taken
+            log.warning(
+                "task_runtime.memory_flag_update_failed",
+                task_id=running.task_id,
+                exc_info=True,
+            )
 
     def _join_exchange(self, running: _RuntimeTask, taken: peer_envelope.PeerEnvelope) -> None:
         """Move *running* into the exchange of the steering message it took.
@@ -4214,7 +4238,7 @@ class TaskRuntime:
                     error_message=error_message,
                 ),
             )
-        except Exception:
+        except Exception as exc:
             # task.terminal_emitted is already claimed above, so a redundant
             # call from another path (e.g. a DROP_OLDEST eviction racing this
             # task's own cancellation) is now permanently a no-op -- if the
@@ -4225,28 +4249,35 @@ class TaskRuntime:
             # details-merge DB read) that is far less likely to fail the same
             # way, so the record still reaches a terminal status in the
             # common (transient-failure) case.
-            log.warning(
-                "task_runtime.mark_terminal_write_failed",
-                task_id=task.task_id,
-                status=status.value,
-                exc_info=True,
-            )
-            try:
-                await self._storage.update_agent_task(
-                    task.task_id,
-                    status=status,
-                    finished_at=_epoch_time_ms(),
-                    terminal_reason=terminal_reason,
-                    error_class=error_class,
-                    error_message=error_message,
+            if await self._row_was_removed(task, exc):
+                log.info(
+                    "task_runtime.mark_terminal_row_removed",
+                    task_id=task.task_id,
+                    status=status.value,
                 )
-            except Exception:
+            else:
                 log.warning(
-                    "task_runtime.mark_terminal_fallback_write_failed",
+                    "task_runtime.mark_terminal_write_failed",
                     task_id=task.task_id,
                     status=status.value,
                     exc_info=True,
                 )
+                try:
+                    await self._storage.update_agent_task(
+                        task.task_id,
+                        status=status,
+                        finished_at=_epoch_time_ms(),
+                        terminal_reason=terminal_reason,
+                        error_class=error_class,
+                        error_message=error_message,
+                    )
+                except Exception:
+                    log.warning(
+                        "task_runtime.mark_terminal_fallback_write_failed",
+                        task_id=task.task_id,
+                        status=status.value,
+                        exc_info=True,
+                    )
         task.open_tools.clear()
         task.current_tool = task.tool_started_ms = None
         self._notify_changed("finished")
@@ -4461,6 +4492,15 @@ class TaskRuntime:
                 parent_session_key=parent_session_key,
                 exc_info=True,
             )
+
+    async def _row_was_removed(self, task: _RuntimeTask, exc: Exception) -> bool:
+        """Whether *exc* only says that the row of *task* went with its session."""
+        if not isinstance(exc, KeyError):
+            return False
+        try:
+            return await self._storage.get_agent_task(task.task_id) is None
+        except Exception:
+            return False
 
     async def _terminal_details_update(
         self,

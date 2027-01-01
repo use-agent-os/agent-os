@@ -188,18 +188,20 @@ async def test_start_deletes_the_spawn_copies_a_crash_left_off_the_event_loop(
     )
     spawn_dir = tmp_path / "media" / "acp-attachments" / "sid-1" / "spawn"
     spawn_dir.mkdir(parents=True)
-    (spawn_dir / ("a" * 32)).write_bytes(b"left by a crash")
+    config = _config(tmp_path)
+    mine = acp_att.snapshot_owner(tmp_path / "state")
+    (spawn_dir / (mine + "a" * (32 - len(mine)))).write_bytes(b"left by a crash")
     threads: list[threading.Thread] = []
     real_sweep = acp_att.sweep_spawn_snapshots
 
-    def _sweep(media_root):
+    def _sweep(media_root, **kwargs):
         threads.append(threading.current_thread())
         assert get_acp_manager() is None  # before any spawn can stage
-        return real_sweep(media_root)
+        return real_sweep(media_root, **kwargs)
 
     monkeypatch.setattr(acp_att, "sweep_spawn_snapshots", _sweep)
     try:
-        manager = await wiring.start_acp(_config(tmp_path), session_manager=None)
+        manager = await wiring.start_acp(config, session_manager=None)
         assert manager is not None
         assert not spawn_dir.exists()
         assert threads and threads[0] is not threading.main_thread()
