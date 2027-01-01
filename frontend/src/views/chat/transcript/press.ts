@@ -1,4 +1,5 @@
 import { answerRow, HOLD_MS } from '@/lib/answer-press'
+import { watchPresses } from '@/lib/press-began'
 
 const TAG = 'answer-press'
 
@@ -9,33 +10,28 @@ const TAG = 'answer-press'
  */
 class AnswerPress extends HTMLElement {
   #forget: (() => void) | undefined
+  #presses: ReturnType<typeof watchPresses> | undefined
 
   connectedCallback(): void {
     this.style.display = 'contents'
     this.#forget = answerRow(this)
+    this.#presses = watchPresses()
   }
 
   disconnectedCallback(): void {
     this.#forget?.()
+    this.#presses?.stop()
+  }
+
+  /** When the press that is going on began. */
+  began(): number {
+    return this.#presses?.began() ?? performance.now()
   }
 }
 if (!customElements.get(TAG)) customElements.define(TAG, AnswerPress)
 
-/** When the press that is going on began. A click without one comes from assistive technology. */
-const beganAt = new WeakMap<Element, number>()
-
 /** *button* in its place, and a press on it counts only when it was meant. */
 export function asAnswer(button: HTMLButtonElement): HTMLElement {
-  const down = (e: PointerEvent | KeyboardEvent) => {
-    if ('key' in e && (e.repeat || (e.key !== 'Enter' && e.key !== ' '))) return
-    beganAt.set(button, e.timeStamp)
-  }
-  // Its click comes right after.
-  const up = () => setTimeout(() => beganAt.delete(button))
-  button.addEventListener('pointerdown', down)
-  button.addEventListener('keydown', down)
-  button.addEventListener('pointerup', up)
-  button.addEventListener('keyup', up)
   const row = document.createElement(TAG)
   row.append(button)
   return row
@@ -53,6 +49,7 @@ export function enable(button: HTMLButtonElement): void {
 
 /** Whether *button* could be pressed for as long as an answer has to stand when its press began. */
 export function stoodEnabled(button: Element): boolean {
-  const began = beganAt.get(button) ?? performance.now()
+  const row = button.closest(TAG)
+  const began = row instanceof AnswerPress ? row.began() : performance.now()
   return began - (enabledAt.get(button) ?? -Infinity) >= HOLD_MS
 }

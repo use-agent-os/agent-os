@@ -1401,6 +1401,38 @@ describe('control → RPC → payload swap', () => {
       expect(runs(call)).toBe(2)
     })
 
+    // The press ends somewhere else, as the button is off by then, or not at all.
+    it.each([
+      ['Enter, let go on the page', () => fireEvent.keyUp(document.body, { key: 'Enter' })],
+      ['a pointer let go beside it', () => fireEvent.pointerUp(document.body)],
+      ['a pointer that is taken away', () => fireEvent.pointerCancel(window)],
+      ['a pointer, as the window is left', () => fireEvent.blur(window)],
+    ])('after %s, a click of a screen reader is taken', async (how, ends) => {
+      const call = vi.fn(() => Promise.reject(new Error('no')))
+      const hand = pressClock()
+      const { host } = mountWith(active(), call)
+      await flush()
+      const buy = button(host, 'run')
+      const user = userEvent.setup()
+      hand.pause()
+      while (document.activeElement !== buy) await user.tab()
+      hand.pause()
+      const key = how.startsWith('Enter')
+      if (key) fireEvent.keyDown(buy, { key: 'Enter' })
+      else fireEvent.pointerDown(buy)
+      // Bought and refused: the button has been enabled again since the press began.
+      if (!key) hand.pause()
+      fireEvent.click(buy)
+      await flush()
+      expect(runs(call)).toBe(1)
+      ends()
+      await new Promise((done) => setTimeout(done))
+      hand.pause()
+      buy.click()
+      await flush()
+      expect(runs(call)).toBe(2)
+    })
+
     it('does not hold up the buttons that buy nothing', async () => {
       const call = vi.fn(() => Promise.reject(new Error('no')))
       const hand = pressClock()

@@ -286,11 +286,15 @@ describe.each(['swap', 'bridge'])('Confirm %s', (kind) => {
     },
   )
 
-  it('takes a click without a press of its own, as a screen reader makes', async () => {
+  it.each([
+    ['let go', () => fireEvent.pointerUp(document.body)],
+    ['taken away', () => fireEvent.pointerCancel(window)],
+    ['left with the window', () => fireEvent.blur(window)],
+  ])('takes a click of a screen reader after a pointer was %s', async (_how, ends) => {
     const hand = open()
     hand.pause()
     fireEvent.pointerDown(document.body)
-    fireEvent.pointerUp(document.body)
+    ends()
     await new Promise((done) => setTimeout(done))
     fireEvent.click(screen.getByTestId('confirm-refresh-quote'))
     hand.pass(900)

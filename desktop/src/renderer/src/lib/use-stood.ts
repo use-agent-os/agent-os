@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useLayoutEffect, useRef } from 'react'
 import { HOLD_MS } from '@/lib/answer-press'
+import { watchPresses } from '@/lib/press-began'
 
 /**
  * For a button that stays in its place while it can be pressed again, or while what it
@@ -13,25 +14,13 @@ export function useStood(what: unknown): () => boolean {
     since.current = performance.now()
   }, [what])
 
-  // When the press that is going on began. A click without one comes from assistive technology.
-  const began = useRef<number | null>(null)
+  const press = useRef<ReturnType<typeof watchPresses> | null>(null)
   useEffect(() => {
-    const down = (e: PointerEvent | KeyboardEvent) => {
-      if ('key' in e && (e.repeat || (e.key !== 'Enter' && e.key !== ' '))) return
-      began.current = e.timeStamp
-    }
-    // Its click comes right after.
-    const up = () => setTimeout(() => (began.current = null))
-    window.addEventListener('pointerdown', down, true)
-    window.addEventListener('keydown', down, true)
-    window.addEventListener('pointerup', up, true)
-    window.addEventListener('keyup', up, true)
-    return () => {
-      window.removeEventListener('pointerdown', down, true)
-      window.removeEventListener('keydown', down, true)
-      window.removeEventListener('pointerup', up, true)
-      window.removeEventListener('keyup', up, true)
-    }
+    press.current = watchPresses()
+    return press.current.stop
   }, [])
-  return useCallback(() => (began.current ?? performance.now()) - since.current >= HOLD_MS, [])
+  return useCallback(
+    () => (press.current?.began() ?? performance.now()) - since.current >= HOLD_MS,
+    [],
+  )
 }
