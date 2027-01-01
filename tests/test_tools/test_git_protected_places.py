@@ -14,7 +14,7 @@ import subprocess
 import threading
 import time
 import unicodedata
-from collections.abc import Sequence
+from collections.abc import Iterable, Sequence
 from pathlib import Path
 from typing import Any
 
@@ -368,6 +368,11 @@ async def test_a_submodule_is_seen_from_its_own_folder(ws: Path, state: Path) ->
     assert status.content.splitlines()[1:] == ["?? .agentos/"]
 
 
+def _spelled(folders: Iterable[Path]) -> set[str]:
+    """As the places are compared: on a Mac, which ignores case, in lower case."""
+    return {sensitive_paths._place(folder) for folder in folders}
+
+
 def test_where_the_files_of_a_git_directory_can_be(ws: Path, state: Path) -> None:
     look = confined_git._Look((ws,), ProtectedPlaces.of((ws,), workspace=ws))
     kept = {
@@ -382,7 +387,8 @@ def test_where_the_files_of_a_git_directory_can_be(ws: Path, state: Path) -> Non
         assert look._trees_of(ws / name) == {ws / tree for tree in trees}, name
     # Of the folders around a bare one those with a protected place in them.
     around = look._trees_of(ws / "deep" / "down" / "x.git")
-    assert ws in around and ws / "deep" not in around
+    assert _spelled({ws}) <= _spelled(around)
+    assert not _spelled({ws / "deep"}) & _spelled(around)
 
 
 async def _confine(repo: Path, ws: Path) -> confined_git.ConfinedGit:
@@ -404,7 +410,8 @@ async def test_few_folders_count_however_many_are_borrowed_from(
     borrowed = repo / ".git" / "objects" / "info" / "alternates"
     borrowed.write_text(lines, encoding="utf-8", newline="\n")
     trees = (await _confine(repo, ws)).trees
-    assert repo in trees and trees <= {repo, ws, *ws.parents}
+    assert repo in trees
+    assert _spelled(trees) <= _spelled({repo, ws, *ws.parents})
 
 
 @pytest.mark.parametrize("tool", ["git_status", "git_diff", "git_commit"])
@@ -558,6 +565,8 @@ async def test_a_name_that_git_does_not_leave_out_is_refused(
 ) -> None:
     """On macOS git composes the letters of its arguments, and an index can have them apart."""
     repo = _repo(ws / "repo")
+    # A Mac's git also composes what it adds. The index here has them apart everywhere.
+    _git(repo, "config", "core.precomposeunicode", "false")
     apart = unicodedata.normalize("NFD", "Übung")
     _write_all(repo, (f"{apart}/.env", "b.txt"), "OLD")
     _git(repo, "add", "-f", "-A")

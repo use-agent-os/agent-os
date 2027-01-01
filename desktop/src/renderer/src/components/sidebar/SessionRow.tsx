@@ -453,6 +453,8 @@ export function RenameField({
       spellCheck={false}
       onChange={(e) => setDraft(e.target.value)}
       onKeyDown={(e) => {
+        // Enter and Escape belong to an input method while it composes a word.
+        if (e.nativeEvent.isComposing || e.keyCode === 229) return
         if (e.key === 'Enter') {
           e.preventDefault()
           finish(draft, 'key')
