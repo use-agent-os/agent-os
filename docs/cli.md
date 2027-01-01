@@ -2167,9 +2167,9 @@ unbound until the gateway accepts it as you:
   within the ~2-minute window could race it, and `agentos console --lock-all`
   revokes every session proof.
 - **The gateway's owner secret.** Pasting `<state>/wallets/operator.secret` (mode 0600,
-  new at every gateway boot) into **Unlock approvals** puts it in the WebSocket
-  `connect` as `auth.operatorSecret`. The secret is never in a URL; the console trades
-  it for a remembered proof (`operator.session.remember`) and drops it.
+  new at every gateway boot) into the console's **Unlock this browser** dialog puts it in
+  the WebSocket `connect` as `auth.operatorSecret`. The secret is never in a URL; the
+  console trades it for a remembered proof (`operator.session.remember`) and drops it.
 
 The console sends either only to the gateway it is served from: a loopback or
 `wss` URL with the page's own host and port, never a user-configured remote or
@@ -2198,7 +2198,7 @@ any agent binding for another agent's files, an unbound console included; an age
 may still write its own. A console that proved it is you,
 the desktop app and the CLI are not refused. Behaviour change: an unproved
 loopback console could write these before; it now reads them and shows
-"Unlock approvals to edit agents". Other settings (providers, channels' other
+"Unlock this browser to edit agents". Other settings (providers, channels' other
 fields, budgets) are unchanged for it.
 
 Refusals carry `details.reason`: `setup.hash_mismatch`, `setup.already_decided`,
@@ -2240,7 +2240,7 @@ Events: `setup.proposal.created` and `setup.proposal.decided`, each `{proposal}`
 with the same shape as `get`. They go only to your own (owner) connections: Control
 connections with no agent binding. A Control connection that proves no owner
 secret (`unbound`) does not receive them, because it cannot decide a proposal
-either; a console that has not unlocked approvals lists proposals by polling
+either; a console that is not unlocked lists proposals by polling
 `setup.proposals.list` instead. The console and the desktop app show each proposal
 as a card (`docs/web-ui.md#setup-requests`, `docs/desktop-app.md#setup-requests`).
 

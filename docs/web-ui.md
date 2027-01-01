@@ -675,17 +675,17 @@ visible and on every reconnect.
 
 ![The Inbox's Setup requests group with a pending card](assets/setup-approvals/web-pending-list-dark.png)
 
-![A setup request in the Inbox of a locked browser: the card says that approvals are locked here, with Unlock beside it, and its buttons are disabled](assets/setup-approvals/web-card-locked-unlock-prompt-dark.png)
+![A setup request in the Inbox of a locked browser: the card says that this browser is locked and the request cannot be decided yet, with Unlock beside it, and its buttons are disabled](assets/setup-approvals/web-card-locked-unlock-prompt-dark.png)
 
-![The Unlock approvals dialog: a command to copy for a link, and a field for the owner secret](assets/setup-approvals/web-unlock-dialog-dark.png)
+![The Unlock this browser dialog: a command to copy for a link, and a field for the owner secret](assets/setup-approvals/web-unlock-dialog-dark.png)
 
-**Unlock approvals.** The loopback console proves nothing by default, so it can
-read proposals but not decide them, and Settings › Agents is read-only ("Unlock
-approvals to edit agents"; so is creating an agent from the new-session dialog,
-which says so too).
-**One** dialog, **Unlock approvals**, unlocks all of it. These open it: **Unlock** in
+**Unlock this browser.** The loopback console proves nothing by default, so it can
+read proposals but not decide them, and Settings › Agents is read-only ("Unlock this
+browser to edit agents"; so is creating an agent from the new-session dialog,
+which says so too). Your answer to an agent's command approval needs no such unlock.
+**One** dialog, **Unlock this browser**, unlocks all of it. These open it: **Unlock** in
 Settings › Agents and Settings › Approvals, on a setup request and beside **Undo**, and
-**Unlock this browser** in [GitHub](#github). The dialog closes by itself once the gateway knows this browser is
+the button of the dialog's own name in [GitHub](#github). The dialog closes by itself once the gateway knows this browser is
 yours, and the keyboard goes on where you opened it. Two ways in:
 
 - Run `agentos console --unlock` in your own terminal and copy the link it prints

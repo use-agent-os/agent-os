@@ -195,7 +195,8 @@ describe('the locked state', () => {
   it('reads the request but cannot decide until the console is unlocked', () => {
     standing(false)
     mount(makeProposal())
-    expect(screen.getByText('Approvals are locked in this browser')).toBeInTheDocument()
+    expect(screen.getByText('This browser is locked')).toBeInTheDocument()
+    expect(screen.getByText(/read this setup request, but not decide it/)).toBeInTheDocument()
     expect(screen.getByRole('button', { name: 'Approve' })).toBeDisabled()
     expect(screen.getByRole('button', { name: 'Deny' })).toBeDisabled()
     // The card opens the console's one dialog; it carries no secret field of its own.

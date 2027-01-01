@@ -46,7 +46,7 @@ const rpc = (): FakeRpc => {
   return it
 }
 const unlock = () => screen.findByRole('button', { name: 'Unlock' })
-const dialog = () => screen.findByRole('dialog', { name: 'Unlock approvals' })
+const dialog = () => screen.findByRole('dialog', { name: 'Unlock this browser' })
 const closed = () => waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
 
 beforeAll(async () => {
@@ -79,9 +79,9 @@ describe('a locked browser', () => {
     renderShell('/settings/agents', rpc())
     const cards = (await screen.findByRole('link', { name: 'Chat' })).closest('ul')!
     const notice = (await unlock()).closest('.set-notice')!
-    expect(notice).toHaveTextContent(/^Unlock approvals to edit agents.*Unlock$/)
+    expect(notice).toHaveTextContent(/^Unlock this browser to edit agents.*Unlock$/)
     expect(notice.nextElementSibling).toBe(cards)
-    expect(screen.getAllByText(/Unlock approvals to edit agents/)).toHaveLength(1)
+    expect(screen.getAllByText(/Unlock this browser to edit agents/)).toHaveLength(1)
   })
 
   it('still counts a setup request on every page, and Home names it', async () => {

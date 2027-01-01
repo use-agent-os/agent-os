@@ -806,9 +806,9 @@ and in the Inbox) and in the desktop app (above that chat's composer, and in
 
 In the web console, deciding needs an unlock, **once per browser**: until you open the
 single-use link `agentos console --unlock` prints (copy it into your browser; it is never
-opened for you; or paste the gateway's owner secret), the card says **Approvals are locked in
-this browser** and its buttons are disabled; **Unlock** beside that opens a dialog with
-both ways. Settings › Agents is read-only the same way. After that unlock the browser is
+opened for you; or paste the gateway's owner secret), the card says **This browser is
+locked** and its buttons are disabled; **Unlock** beside that opens the dialog **Unlock this
+browser** with both ways. Settings › Agents is read-only the same way. After that unlock the browser is
 **remembered**: it stays unlocked across tabs and gateway restarts until 30 days after
 you last use it (`[setup] console_remember_days`, never more than 90 days after you unlocked it), is listed in Settings › Approvals
 (marked **This browser**, with **Forget**), and `agentos console --lock-all` forgets every

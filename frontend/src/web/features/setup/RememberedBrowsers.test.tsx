@@ -81,7 +81,7 @@ describe('the remembered browsers list', () => {
     noteOperatorHello({ auth: { operator: { proved: false, via: 'unbound', presented: false } } })
     const rpc = new FakeRpc()
     mount(rpc)
-    expect(screen.getByText(/Unlock approvals in this browser/)).toBeVisible()
+    expect(screen.getByText(/Unlock this browser to see and forget/)).toBeVisible()
     expect(screen.getByRole('button', { name: 'Unlock' })).toBeEnabled()
     expect(rpc.callsTo('operator.session.list')).toEqual([])
   })
