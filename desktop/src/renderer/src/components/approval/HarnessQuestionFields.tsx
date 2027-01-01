@@ -6,6 +6,7 @@ import {
   type HarnessProblem,
   type HarnessQuestion,
 } from '@/services/harness-question'
+import { answerField, enterAnswers } from '@/lib/answer-press'
 import { t } from '~/i18n'
 
 function problemText(problem: HarnessProblem | undefined): string {
@@ -101,6 +102,7 @@ function QuestionField({
     <fieldset className="approval-question" disabled={disabled}>
       {head}
       <input
+        ref={answerField}
         className="approval-dialog__reason"
         type={question.secret ? 'password' : 'text'}
         inputMode={numeric ? (question.type === 'integer' ? 'numeric' : 'decimal') : undefined}
@@ -114,7 +116,8 @@ function QuestionField({
         onKeyDown={(e) => {
           // Enter that accepts an input method's word is not the answer yet.
           if (e.nativeEvent.isComposing || e.keyCode === 229) return
-          if (e.key === 'Enter') onSubmit()
+          // Nor one that was on its way when the question came (lib/answer-press.ts).
+          if (enterAnswers(e)) onSubmit()
         }}
       />
       {hint ? (

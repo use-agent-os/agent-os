@@ -113,7 +113,9 @@ export function ApprovalDialog() {
           )}
         </h2>
         <div id="approval-dialog-body" className="approval-dialog__body">
+          {/* New fields for each question, also when the next has one of the same name. */}
           <HarnessQuestionFields
+            key={item.id}
             formId={formId}
             ask={ask}
             answers={answers}

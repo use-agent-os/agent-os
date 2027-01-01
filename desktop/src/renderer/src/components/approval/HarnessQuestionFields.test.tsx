@@ -1,6 +1,8 @@
 import { fireEvent, render, screen } from '@testing-library/react'
+import userEvent from '@testing-library/user-event'
 import { expect, it, vi } from 'vitest'
 import type { HarnessAsk } from '@/services/harness-question'
+import { pressClock } from '~/test/press-clock'
 import { HarnessQuestionFields } from './HarnessQuestionFields'
 
 const ASK: HarnessAsk = {
@@ -22,8 +24,9 @@ const ASK: HarnessAsk = {
   batches: 1,
 }
 
-it('does not submit on the Enter that accepts an input method word', () => {
+it('does not submit on the Enter that accepts an input method word', async () => {
   const onSubmit = vi.fn()
+  const hand = pressClock()
   render(
     <HarnessQuestionFields
       formId="f"
@@ -36,6 +39,9 @@ it('does not submit on the Enter that accepts an input method word', () => {
     />,
   )
   const box = screen.getByRole('textbox', { name: 'Name' })
+  hand.pause()
+  await userEvent.click(box)
+  hand.pause()
   fireEvent.keyDown(box, { key: 'Enter', isComposing: true })
   expect(onSubmit).not.toHaveBeenCalled()
   fireEvent.keyDown(box, { key: 'Enter' })
