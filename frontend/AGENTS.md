@@ -19,7 +19,7 @@ Layout:
 - `frontend/src/lib/github/` holds the logic of GitHub work for the web console and
   the desktop: what is read, the words, the marks for hidden characters and the
   rules for deciding on a change. Each app draws it itself.
-- eslint keeps `@/web/**` out of everything beside `src/web`; three test helpers
+- eslint keeps `@/web/**` out of everything beside `src/web`; four test helpers
   are named exceptions. `src/lib` also takes no router and no stylesheet. Tests of
   shared code use `@/test/fake-rpc`, `github-work` and `github-change`, which load
   nothing of the web console.
