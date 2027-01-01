@@ -131,17 +131,20 @@ export function ApprovalDialog() {
         {/* Laid out reversed like the approval's row: the answer on the right. */}
         <div className="approval-dialog__buttons">
           <Answers request={item.id}>
-            <Button variant="primary" disabled={busy || !ready} onClick={() => void answer(true)}>
-              {ask.kind === 'url' ? t('approval.question.continue') : t('approval.question.send')}
+            <div ref={answerRow} className="contents">
+              <Button variant="primary" disabled={busy || !ready} onClick={() => void answer(true)}>
+                {ask.kind === 'url' ? t('approval.question.continue') : t('approval.question.send')}
+              </Button>
+            </div>
+            <Button
+              data-deny
+              disabled={busy}
+              title={t('approval.question.decline.title')}
+              onClick={() => void answer(false)}
+            >
+              {t('approval.question.decline')}
             </Button>
           </Answers>
-          <Button
-            disabled={busy}
-            title={t('approval.question.decline.title')}
-            onClick={() => void answer(false)}
-          >
-            {t('approval.question.decline')}
-          </Button>
         </div>
       </ModalShell>
     )
@@ -222,45 +225,48 @@ export function ApprovalDialog() {
           default button); the row is laid out reversed so it still sits on
           the right, where a macOS alert keeps its default. */}
       <div className="approval-dialog__buttons">
-        <Button
-          variant="primary"
-          disabled={busy}
-          title={t('approval.deny.title')}
-          onClick={() => void resolve('deny')}
-        >
-          {t('approval.deny')}
-        </Button>
-        {/* The next request comes to the same place (lib/answer-press.ts). Deny has the
-            focus by itself, for a Return at once, so it stands outside. */}
         <Answers request={item.id}>
           <Button
+            data-deny
+            variant="primary"
             disabled={busy}
-            title={t('approval.once.title')}
-            onClick={() => void resolve('once')}
+            title={t('approval.deny.title')}
+            onClick={() => void resolve('deny')}
           >
-            {t('approval.once')}
+            {t('approval.deny')}
           </Button>
-          {canAlwaysAllow(item) ? (
+          {/* The next request comes to the same place (lib/answer-press.ts). Deny has the
+              focus by itself, for a Return at once, so it stands outside. */}
+          <div ref={answerRow} className="contents">
             <Button
               disabled={busy}
-              title={t('approval.always.title')}
-              onClick={() => void resolve('always')}
+              title={t('approval.once.title')}
+              onClick={() => void resolve('once')}
             >
-              {t('approval.always')}
+              {t('approval.once')}
             </Button>
-          ) : null}
-          {/* An agent's spend (an Image Flow run) is approved once or denied:
-            no "Always Allow", no "Switch to Auto". */}
-          {canBypass(item) ? (
-            <Button
-              variant="ghost"
-              disabled={busy}
-              title={t('approval.bypass.title')}
-              onClick={() => void resolve('bypass')}
-            >
-              {t('approval.bypass')}
-            </Button>
-          ) : null}
+            {canAlwaysAllow(item) ? (
+              <Button
+                disabled={busy}
+                title={t('approval.always.title')}
+                onClick={() => void resolve('always')}
+              >
+                {t('approval.always')}
+              </Button>
+            ) : null}
+            {/* An agent's spend (an Image Flow run) is approved once or denied:
+              no "Always Allow", no "Switch to Auto". */}
+            {canBypass(item) ? (
+              <Button
+                variant="ghost"
+                disabled={busy}
+                title={t('approval.bypass.title')}
+                onClick={() => void resolve('bypass')}
+              >
+                {t('approval.bypass')}
+              </Button>
+            ) : null}
+          </div>
         </Answers>
         {item.namespace !== 'plugin' && !reasonOpen ? (
           <Button
@@ -302,24 +308,20 @@ function targetPaths(item: Approval): string[] {
 }
 
 /**
- * The answers that grant something, new for each request. The dialog stays when the next
- * one comes; kept as they are, they would have stood in their place all the time, and the
- * rule (lib/answer-press.ts) would take a press on a request that has just appeared. One
- * that has the focus when its request goes hands it on to the same answer to the next.
+ * The answers, new for each request. The dialog stays when the next one comes; kept as
+ * they are, they would have stood in their place all the time, and the rule
+ * (lib/answer-press.ts) would take a press on a request that has just appeared. When one
+ * had the focus as its request went, the button that denies the next has it, as when the
+ * dialog opens.
  */
 function Answers({ request, children }: { request: string; children: ReactNode }) {
-  const focusedRef = useRef<string | null>(null)
+  const hadFocusRef = useRef(false)
   const ref = useCallback((row: HTMLDivElement) => {
-    const answers = [...row.querySelectorAll('button')]
-    const forget = answerRow(row)
-    if (focusedRef.current !== null) {
-      ;(answers.find((one) => one.textContent === focusedRef.current) ?? answers[0])?.focus()
-    }
+    // Right after an answer given here it is still disabled and takes no focus.
+    if (hadFocusRef.current) row.querySelector<HTMLElement>('[data-deny]')?.focus()
     // Runs before they leave the document.
     return () => {
-      forget?.()
-      const focused = row.contains(document.activeElement) ? document.activeElement : null
-      focusedRef.current = focused?.textContent ?? null
+      hadFocusRef.current = row.contains(document.activeElement)
     }
   }, [])
   return (

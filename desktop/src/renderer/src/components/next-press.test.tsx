@@ -482,8 +482,48 @@ describe('the approval dialog, which stays for the next request', () => {
     expect(granted).toEqual(['two'])
   })
 
-  it.each(['Allow Once', 'Always Allow'])(
-    '%s keeps the focus, but not for one Return',
+  const [command, question] = [requests[0]!, { ...questions[1]!, id: 'two' }]
+  /** The focus is on *name*, and the request is answered elsewhere. */
+  const leaveFrom = async (name: string) => {
+    const hand = pressClock()
+    show(<ApprovalDialog />)
+    const user = userEvent.setup()
+    hand.pause()
+    while (document.activeElement !== first(name)) await user.tab()
+    act(() => gone('one'))
+    return { hand, user }
+  }
+
+  it.each([
+    ...['Deny', 'Allow Once', 'Always Allow', 'Switch to Auto'].flatMap((name) => [
+      { name, from: command, to: requests[1]!, deny: 'Deny' },
+      { name, from: command, to: question, deny: 'Decline' },
+    ]),
+    ...['Decline', 'Continue'].flatMap((name) => [
+      { name, from: questions[0]!, to: requests[1]!, deny: 'Deny' },
+      { name, from: questions[0]!, to: question, deny: 'Decline' },
+    ]),
+  ])(
+    'answered elsewhere with the focus on $name: $deny has it',
+    async ({ name, from, to, deny }) => {
+      answering([from, to])
+      const { hand, user } = await leaveFrom(name)
+      expect(first(deny)).toHaveFocus()
+      hand.pause()
+      await user.keyboard('{Enter}')
+      expect(vi.mocked(approvalMonitor.resolve).mock.calls).toEqual([[to, 'deny']])
+    },
+  )
+
+  it('a focus that is not on an answer stays where it is', async () => {
+    answering()
+    await leaveFrom('Add Reason…')
+    expect(screen.getByText('make two')).toBeInTheDocument()
+    expect(first('Add Reason…')).toHaveFocus()
+  })
+
+  it.each(['Allow Once', 'Deny'])(
+    'a second Return after one on %s answers nothing',
     async (name) => {
       answering()
       const hand = pressClock()
@@ -491,16 +531,11 @@ describe('the approval dialog, which stays for the next request', () => {
       const user = userEvent.setup()
       hand.pause()
       while (document.activeElement !== first(name)) await user.tab()
-      act(() => gone('one'))
+      hand.pause()
+      await user.keyboard('{Enter}')
       expect(screen.getByText('make two')).toBeInTheDocument()
-      expect(first(name)).toHaveFocus()
-      hand.pause()
-      // The hand did not bring it to this request.
       await user.keyboard('{Enter}')
-      expect(granted).toEqual([])
-      hand.pause()
-      await user.keyboard('{Enter}')
-      expect(granted).toEqual(['two'])
+      expect(granted).toEqual(['one'])
     },
   )
 

@@ -91,7 +91,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
   follows the same rule, also right after a click, and so does the second press that
   confirms an order of high value. A double click on **Install** no longer goes on to
   install a skill that the security scan has blocked. Return still denies at once when
-  the approval dialog opens.
+  the approval dialog opens, and now also when the request shown is answered elsewhere with
+  the focus on one of its answers: the focus goes to **Deny**, or **Decline**, of the next.
 - **Approval prompts: an agent's text can no longer pass for AgentOS's own.** In a chat, a
   command with a backtick could end the code it was shown in, and on Telegram a second line
   was enough: the rest could read as an approval, a link or, on Slack, a mention. The command
