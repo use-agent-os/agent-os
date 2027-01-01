@@ -38,6 +38,15 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
   The macOS app does not change. See
   [`docs/web-ui.md`](docs/web-ui.md#approvals).
 
+- **Web console: it shows where things come from and where they go.** The mark of the
+  current page glides from item to item of the menu, and the phone's bar has such a mark
+  now too. In the Sessions list a session that goes closes its gap, a new one makes its
+  room, and when one moves up the others make room before it fades in. A page and a
+  conversation fade in, and so do the pages that **Sessions** and **More** open on a phone.
+  A request, and what holds it, only fades: its answers never move by an animation.
+  Dialogs and menus open without a bounce. With the system's "reduce motion" everything
+  is there at once. The macOS app does not change.
+
 ### Fixed
 - **Approval prompts: an agent's text can no longer pass for AgentOS's own.** In a chat, a
   command with a backtick could end the code it was shown in, and on Telegram a second line

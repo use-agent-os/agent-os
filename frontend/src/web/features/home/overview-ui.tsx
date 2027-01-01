@@ -137,7 +137,6 @@ export function DetailsLink({
   return (
     <Link
       to={to}
-      viewTransition
       aria-label={label}
       className={cn(
         'group/details target -mr-1.5 inline-flex h-6 shrink-0 items-center gap-0.5 rounded-full pr-1 pl-2 text-small font-medium text-accent',

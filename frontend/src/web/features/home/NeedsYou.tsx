@@ -24,7 +24,6 @@ function Row({ item, quiet }: { item: AttentionItem; quiet: boolean }) {
       <Link
         to={row.to}
         state={row.ticket ? TO_TICKET : undefined}
-        viewTransition
         data-quiet={quiet || undefined}
         className="hm-need group/need"
       >
@@ -86,7 +85,7 @@ function Group({
 
 function InboxLink({ total, more = false }: { total: number; more?: boolean }) {
   return (
-    <Link to="/inbox" viewTransition className="hm-more target group/more">
+    <Link to="/inbox" className="hm-more target group/more">
       {t('webPagesOverview.homeNeedsOpenInbox')}{' '}
       {total > 0 ? (
         <span className="text-text-muted tabular-nums">
@@ -136,7 +135,7 @@ function Line({
 
 function StateLink({ to, children }: { to: string; children: ReactNode }) {
   return (
-    <Link to={to} viewTransition className="hm-more target group/more">
+    <Link to={to} className="hm-more target group/more">
       {children}
       <ArrowRight aria-hidden />
     </Link>

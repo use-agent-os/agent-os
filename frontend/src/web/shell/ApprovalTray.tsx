@@ -453,7 +453,7 @@ export function ApprovalTray() {
       aria-label={t('webShell.trayLabel')}
       data-collapsed={collapsed || undefined}
       className={cn(
-        'approval-tray fixed z-[calc(var(--z-drawer)-1)] flex flex-col overflow-hidden [view-transition-name:agentos-tray]',
+        'approval-tray fixed z-[calc(var(--z-drawer)-1)] flex flex-col overflow-hidden',
         collapsed
           ? 'w-auto max-w-[calc(100vw-1rem)] rounded-full'
           : 'w-[min(calc(100vw-1rem),var(--tray-width))] rounded-[var(--panel-radius)] max-sm:w-auto',
@@ -505,9 +505,9 @@ export function ApprovalTray() {
         </Button>
       </div>
       {collapsed ? null : (
-        <ul ref={trackScrollEdges} role="list" className="req-list anim-fade-in scroll-contained">
+        <ul ref={trackScrollEdges} role="list" className="req-list scroll-contained">
           {items.map((item) => (
-            <ApprovalCard key={item.id} item={item} className="anim-enter" />
+            <ApprovalCard key={item.id} item={item} className="anim-fade-in" />
           ))}
         </ul>
       )}

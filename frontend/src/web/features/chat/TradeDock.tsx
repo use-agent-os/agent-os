@@ -22,7 +22,7 @@ export function TradeDock({ sessionKey }: { sessionKey: string }) {
   if (approvals.length === 0) return null
   const title = tPlural('webChat.tradeDockTitle', approvals.length)
   return (
-    <section aria-label={title} className="anim-enter">
+    <section aria-label={title} className="anim-fade-in">
       <Suspense fallback={null}>
         <ul role="list">
           {approvals.map((approval) => (

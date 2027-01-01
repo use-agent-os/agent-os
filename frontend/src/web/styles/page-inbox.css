@@ -1,8 +1,8 @@
 /* Inbox: triage by kind. Each group is one card of compact rows that expand
- * in place; a resolved row fades while the list closes up over it; the empty
- * inbox draws a check in a ring. Durations and easings come from tokens.css;
- * the global reduced-motion rule in base.css makes all of it instant, and
- * every element rests in its final state. */
+ * in place; a resolved row fades where it stands, and then the list closes up
+ * in one step; the empty inbox draws a check in a ring. Durations and easings
+ * come from tokens.css; the global reduced-motion rule in base.css makes all of
+ * it instant, and every element rests in its final state. */
 
 @layer components {
   /* ---- Group header ------------------------------------------------------ */
@@ -82,6 +82,9 @@
 
   /* ---- Rows (and whole groups) enter and leave ---------------------------- */
 
+  /* They fade where they stand, and a gap closes in one step: most rows hold answers,
+     which never move by an animation. */
+
   /* minmax(0, 1fr): a row's one-line preview must not widen the list. */
   .ib-presence {
     display: grid;
@@ -91,16 +94,12 @@
   .ib-presence > * {
     min-width: 0;
     min-height: 0;
-    animation: agentos-rise var(--duration-enter) var(--ease-enter) both;
+    animation: agentos-fade-in var(--duration-enter) var(--ease-out) both;
     animation-delay: calc(var(--stagger-i, 0) * var(--stagger-step));
   }
   .ib-presence[data-leaving] {
     pointer-events: none;
-    animation: ib-collapse var(--duration-base) var(--ease-in) both;
-  }
-  .ib-presence[data-leaving] > * {
-    overflow: hidden;
-    animation: ib-leave var(--duration-exit) var(--ease-in) both;
+    animation: agentos-fade-out var(--duration-exit) var(--ease-in) both;
   }
 
   /* ---- All caught up ----------------------------------------------------- */
@@ -170,23 +169,23 @@
   display: none;
 }
 
+/* A row opens and closes in one step and its content fades in: the row below may hold
+   answers, which nothing pushes slowly. Unlayered: `.collapsible` is a utility, and its
+   own transition would win over this in a layer, whatever the selector. */
+.ib-row > .collapsible,
+.ib-row > .collapsible > * {
+  transition: none;
+}
+.ib-row > .collapsible[data-open='true'] > * {
+  animation: agentos-fade-in var(--duration-base) var(--ease-out);
+}
+
 @keyframes ib-draw {
   from {
     stroke-dashoffset: 100;
   }
   to {
     stroke-dashoffset: 0;
-  }
-}
-@keyframes ib-collapse {
-  to {
-    grid-template-rows: 0fr;
-  }
-}
-@keyframes ib-leave {
-  to {
-    opacity: 0;
-    transform: scale(0.98);
   }
 }
 

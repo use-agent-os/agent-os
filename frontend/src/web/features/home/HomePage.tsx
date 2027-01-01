@@ -340,7 +340,6 @@ function Tile({
       <h3 className="line-clamp-2 min-w-0 flex-1 text-label">{title}</h3>
       <Link
         to={to}
-        viewTransition
         aria-label={linkLabel}
         title={linkLabel}
         className="target -mr-1 touch:-mr-3.5 inline-flex size-6 shrink-0 items-center justify-center rounded-full text-text-muted transition-colors duration-[var(--duration-fast)] group-hover:text-accent after:absolute after:inset-0 after:rounded-[inherit] after:content-[''] hover:bg-accent-tint"
@@ -472,7 +471,6 @@ function FindingList({ findings, offline }: { findings: Finding[]; offline: bool
         <li key={finding.id || i} className="border-t border-border first:border-t-0">
           <Link
             to="/settings/health"
-            viewTransition
             className="hm-finding group/finding flex min-w-0 items-start gap-2.5 px-3 py-2.5"
           >
             <StatusDot
@@ -611,7 +609,7 @@ function Readiness({
           {attention.length > 0 ? <FindingList findings={attention} offline={offline} /> : null}
           {needsFix ? (
             <Button asChild size="sm" variant="outline" className="group/fix self-start">
-              <Link to="/settings/health" viewTransition>
+              <Link to="/settings/health">
                 {t('webPagesOverview.homeReadinessFix')}
                 <ArrowRight
                   aria-hidden
@@ -677,7 +675,7 @@ function SessionsPulse({ rows, figure }: { rows: SessionRow[]; figure: ReactNode
             </p>
           </div>
           <Button asChild size="sm" variant="outline" className="group/start">
-            <Link to="/new" viewTransition>
+            <Link to="/new">
               {t('webPagesOverview.homeSessionsStart')}
               <ArrowRight
                 aria-hidden
@@ -1182,7 +1180,7 @@ export function HomePage() {
                     <p className="font-medium">{t('webPagesOverview.homeNextRunNone')}</p>
                     <Hint>{t('webPagesOverview.homeNextRunNoneHint')}</Hint>
                     <Button asChild size="sm" variant="outline" className="mt-1">
-                      <Link to="/automations" viewTransition>
+                      <Link to="/automations">
                         {t('webPagesOverview.homeNextRunCreate')}
                         <ArrowRight aria-hidden />
                       </Link>

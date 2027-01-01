@@ -295,7 +295,6 @@
   /* ---- Save bar ---------------------------------------------------------- */
 
   .set-savebar {
-    view-transition-name: agentos-settings-savebar;
     animation: set-savebar-in var(--duration-slow) var(--ease-enter) both;
   }
   .set-savebar-inner {
@@ -316,7 +315,6 @@
   .set-saved {
     display: flex;
     justify-content: center;
-    view-transition-name: agentos-settings-saved;
     animation: set-savebar-in var(--duration-slow) var(--ease-spring) both;
   }
 
@@ -325,7 +323,6 @@
      pending edits (the save bar) come first, and the restart notice stands
      in for the brief "Saved" confirmation (it implies it). */
   .set-restart-dock {
-    view-transition-name: agentos-settings-restart;
     animation: set-savebar-in var(--duration-slow) var(--ease-enter) both;
   }
   .set-restart-dock > .set-notice {

@@ -101,7 +101,7 @@ import '@/web/styles/page-inbox.css'
 // pairing requests are approved or denied (after a confirmation) in place;
 // runtime issues carry their own actions (an MCP server waiting for a
 // sign-in offers Sign in). GitHub tickets are dealt with on the GitHub page, so
-// their rows are links. A resolved row folds away.
+// their rows are links. A resolved row fades out.
 
 /** Platform names for the pairing channel types (product names: not translated). */
 const PAIRING_PLATFORMS: Record<string, string> = {
@@ -350,7 +350,7 @@ function HeldItem({ item, held }: { item: AttentionItem; held: HeldChanges }) {
       data-ov-tone="warn"
       className="ib-row"
     >
-      <Link to="/github" viewTransition className={ROW_HEAD}>
+      <Link to="/github" className={ROW_HEAD}>
         <RowHead
           item={item}
           title={title}
@@ -378,7 +378,7 @@ function TicketItem({ item, ticket }: { item: AttentionItem; ticket: WorkTicket 
       data-ov-tone={tone}
       className="ib-row"
     >
-      <Link to={ticketPath(ticket)} state={TO_TICKET} viewTransition className={ROW_HEAD}>
+      <Link to={ticketPath(ticket)} state={TO_TICKET} className={ROW_HEAD}>
         <RowHead
           item={item}
           title={<TicketName ticket={ticket} />}
@@ -1218,7 +1218,7 @@ export function InboxPage() {
               .filter((e) => !e.leaving)
               .reduce((n, e) => n + e.item.members.length, 0)
             let shown = 0
-            // A group whose last row is leaving folds away with it.
+            // A group whose last row is leaving fades out with it.
             const leaving = group.entries.every((e) => e.leaving)
             return (
               <div
@@ -1265,8 +1265,8 @@ export function InboxPage() {
                       const { item, leaving } = entry
                       const index = leaving ? -1 : shown++
                       return (
-                        // One wrapper per row: it rises in, and when the item
-                        // is resolved it fades while the list closes up over it.
+                        // One wrapper per row: it fades in, and when the item is
+                        // resolved it fades where it stands before it is gone.
                         <div
                           key={item.id}
                           className="ib-presence"

@@ -18,7 +18,7 @@ export function ApprovalDock({ sessionKey }: { sessionKey: string }) {
     tool: items[0]!.toolName || items[0]!.namespace || 'exec',
   })
   return (
-    <section aria-label={title} className="anim-enter">
+    <section aria-label={title} className="anim-fade-in">
       <ul role="list">
         {items.map((item) => (
           <ApprovalCard key={item.id} item={item} />

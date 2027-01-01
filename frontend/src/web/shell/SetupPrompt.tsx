@@ -62,11 +62,7 @@ export function SetupPrompt() {
         <span className="font-medium sm:hidden">{t('webSettings.setupPromptTitleShort')}</span>{' '}
         <span className="text-text-muted max-sm:sr-only">{t('webSettings.setupPromptBody')}</span>
       </span>
-      <Link
-        to="/settings/setup"
-        viewTransition
-        className={buttonVariants({ size: 'sm', variant: 'outline' })}
-      >
+      <Link to="/settings/setup" className={buttonVariants({ size: 'sm', variant: 'outline' })}>
         {t('webSettings.setupPromptAction')}
       </Link>
       <Button

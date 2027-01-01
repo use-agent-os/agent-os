@@ -220,7 +220,7 @@
   --duration-slow: 300ms; /* overlays and panels */
   --duration-exit: 140ms; /* overlay and popover exits */
   --duration-enter: 300ms; /* page / section entrance */
-  --duration-spring: 420ms; /* spring-eased pops (dialogs, indicators) */
+  --duration-spring: 420ms; /* spring-eased pops (indicators, badges) */
   --stagger-step: 30ms; /* per item; capped at 5 steps (see .anim-stagger) */
   --pulse-period: 1.8s; /* live-status loop (not an interface transition) */
   --caret-period: 1s; /* streaming caret blink */

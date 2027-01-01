@@ -113,6 +113,16 @@ const WEB_BOUNDARY = {
   ],
 }
 
+/**
+ * How things move in the console is said in one place, which also keeps the library out
+ * of what loads first. What the console shares with the desktop app has its own use of it
+ * (components/ModalShell, components/ShortcutOverlay).
+ */
+const NO_MOTION = {
+  regex: '^((framer-)?motion(/|$)|@/lib/motion$)',
+  message: 'Only web/motion uses the library. Use Mark, Rows or useEntrance from there.',
+}
+
 // Everything beside src/web is shared with the desktop app, which must not load the
 // web console. Its own rule (desktop/eslint.config.js) sees what it imports itself,
 // not what a shared file would bring in with it.
@@ -217,8 +227,16 @@ export default tseslint.config(
     ignores: ['**/*.test.{ts,tsx}'],
     rules: {
       'no-restricted-syntax': ['error', NO_MODULE_SCOPE_T, ...NO_HARDCODED_COPY],
-      'no-restricted-imports': ['error', WEB_BOUNDARY],
+      'no-restricted-imports': [
+        'error',
+        { ...WEB_BOUNDARY, patterns: [...WEB_BOUNDARY.patterns, NO_MOTION] },
+      ],
     },
+  },
+  {
+    files: ['src/web/motion/**/*.{ts,tsx}'],
+    ignores: ['**/*.test.{ts,tsx}'],
+    rules: { 'no-restricted-imports': ['error', WEB_BOUNDARY] },
   },
   {
     // Tests may reach legacy fixtures and the legacy sanitizer (parity tests),

@@ -104,7 +104,7 @@ export const CommandText = memo(function CommandText({ text }: { text: string })
 /** To the chat that asks, from anywhere else. */
 export function RequestSession({ sessionKey, label }: { sessionKey: string; label: string }) {
   return (
-    <Link to={sessionKeyToPath(sessionKey)} viewTransition className="req-link target">
+    <Link to={sessionKeyToPath(sessionKey)} className="req-link target">
       {label}
       <ArrowUpRight aria-hidden />
     </Link>

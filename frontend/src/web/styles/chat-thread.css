@@ -168,6 +168,10 @@
   .chat-enter {
     animation: agentos-rise var(--duration-enter) var(--ease-enter) both;
   }
+  /* The answers of a request never move by an animation. */
+  .chat-enter:has([data-setup-card]) {
+    animation-name: agentos-fade-in;
+  }
 
   /* ---- Live: thinking indicator, caret, shimmer ------------------------- */
 

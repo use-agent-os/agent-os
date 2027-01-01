@@ -176,7 +176,6 @@ export function RunHistory({
                         {row.sessionKey && row.chatAvailable ? (
                           <Link
                             to={sessionKeyToPath(row.sessionKey)}
-                            viewTransition
                             className="target inline-flex w-fit items-center gap-1 text-small text-accent hover:underline"
                           >
                             <MessageSquare className="size-3.5" aria-hidden />

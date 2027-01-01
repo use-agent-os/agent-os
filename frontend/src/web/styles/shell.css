@@ -76,6 +76,8 @@
   border-radius: var(--chat-radius-inner);
   background-color: transparent;
   color: inherit;
+  position: relative;
+  isolation: isolate;
 }
 .rail-item svg {
   width: 21px;
@@ -86,11 +88,20 @@
   background-color: var(--rail-hover);
   color: var(--rail-hover-ink);
 }
-/* Where the user is, the one mark in the accent. */
+/* Where the user is, the one mark in the accent: behind the icon, and gliding from
+   item to item (motion/Mark.tsx). */
 .rail-item[aria-current],
 .rail-item[aria-current]:hover {
-  background-color: var(--rail-current);
+  background-color: transparent;
   color: var(--accent);
+}
+.rail-mark {
+  position: absolute;
+  inset: 0;
+  z-index: -1;
+  border-radius: var(--chat-radius-inner);
+  background: var(--rail-current);
+  pointer-events: none;
 }
 .rail-new {
   width: var(--rail-item);
@@ -151,6 +162,9 @@
   border-top: 1px solid var(--border);
   background: var(--surface-0);
   color: var(--text-muted);
+  /* Over the page that rises from behind it (motion/presets.ts). */
+  position: relative;
+  z-index: 21;
 }
 .phone-bar .rail-item {
   flex: 1;
@@ -160,6 +174,11 @@
 .phone-bar .rail-item:is(:hover, [aria-current], [data-new]) {
   background: none;
   color: inherit;
+}
+.phone-bar .rail-mark {
+  width: 54px;
+  height: 38px;
+  margin: auto;
 }
 /* A finger leaves its hover behind. */
 @media (hover: hover) {
@@ -182,6 +201,11 @@
   display: flex;
   flex-direction: column;
   background: var(--surface-0);
+}
+/* The page under it is not drawn, whatever in it is said to be visible: nothing of it
+   shows through while this one comes in. It keeps its place and its scroll. */
+#main-content:has(+ .phone-page) {
+  clip-path: inset(100%);
 }
 /* The approval tray floats over the page's foot: the last row scrolls clear of it. */
 .phone-page .scroll-contained {
@@ -346,6 +370,22 @@
   opacity: 1;
 }
 
+/* A group of sessions closes its own box when it goes (motion/Rows.tsx), so the space
+   around it and between its rows is inside the boxes: nothing is left to jump. */
+.session-group {
+  display: flex;
+  flex-direction: column;
+  padding-bottom: 15px;
+}
+.session-group > li {
+  padding-bottom: 1px;
+}
+/* A row far out of sight (motion/Rows.tsx) has nothing outside its box, so the browser
+   need not look into it for each frame in which others move. Not `content-visibility`:
+   that takes the row from assistive technology until the list is scrolled. */
+.session-list li[data-far] {
+  contain: content;
+}
 /* A date over its sessions. */
 .pane-group-label {
   display: flex;
@@ -392,12 +432,10 @@
 
 /* ---- Top bars ----------------------------------------------------------- */
 
-/* A slim notice bar above the page. It opens by growing its row (no measured
-   heights) and fades its content in; dismissal is instant. Tone comes from
-   --bar-tone. */
+/* A slim notice bar above the page. It is there at once, as the page under it can hold
+   the answers of a request, which nothing pushes slowly; its content fades in. Tone
+   comes from --bar-tone. */
 .shell-bar {
-  display: grid;
-  grid-template-rows: 1fr;
   background-color: var(--surface-1);
   background-image: linear-gradient(
     90deg,
@@ -406,7 +444,6 @@
     transparent 75%
   );
   border-bottom: 1px solid var(--border);
-  animation: shell-bar-open var(--duration-slow) var(--ease-enter) both;
 }
 /* The bar's icon in its tone, on a soft halo of the same tone. */
 .shell-bar-icon {
@@ -424,14 +461,7 @@
   height: 13px;
 }
 .shell-bar > * {
-  min-height: 0;
-  overflow: hidden;
   animation: agentos-fade-in var(--duration-slow) var(--ease-out) both;
-}
-@keyframes shell-bar-open {
-  from {
-    grid-template-rows: 0fr;
-  }
 }
 
 /* ---- The shell ----------------------------------------------------------- */
@@ -579,19 +609,14 @@
 }
 
 /* The approval tray: a panel like the list pane, over the page. Its hairline and
-   shadow only part it from what it covers. It arrives from below with a spring. */
+   shadow only part it from what it covers. It fades in where it stands: the answers in
+   it never move by an animation. */
 .approval-tray {
   background: var(--pane-bg);
   box-shadow:
     0 0 0 1px var(--border-strong),
     0 8px 24px -12px hsl(var(--shadow-color) / 0.25);
-  animation: approval-tray-in var(--duration-spring) var(--ease-spring) both;
-}
-@keyframes approval-tray-in {
-  from {
-    opacity: 0;
-    transform: translateY(16px) scale(0.97);
-  }
+  animation: agentos-fade-in var(--duration-base) var(--ease-out) both;
 }
 
 /* ---- Command palette ---------------------------------------------------- */
@@ -671,6 +696,9 @@
     forced-color-adjust: none;
     background: Highlight;
     color: HighlightText;
+  }
+  .rail-mark {
+    display: none;
   }
   .shell-bar {
     background-image: none;
