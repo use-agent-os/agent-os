@@ -52,6 +52,7 @@ export function Sheet({
   children,
   foot,
   note,
+  onCmdEnter,
 }: {
   title: string
   onClose: () => void
@@ -62,6 +63,8 @@ export function Sheet({
   children: ReactNode
   foot?: ReactNode
   note?: ReactNode
+  /** What ⌘↵ does when the committing button is an answer (lib/answer-press.ts). */
+  onCmdEnter?: () => void
 }) {
   const titleId = useId()
   const footRef = useRef<HTMLElement>(null)
@@ -77,6 +80,7 @@ export function Sheet({
         lastPressable(foot, '[data-variant="primary"]')
       )
     },
+    onCmdEnter,
   )
   return (
     <ModalShell
