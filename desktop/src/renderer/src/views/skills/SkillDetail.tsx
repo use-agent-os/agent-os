@@ -15,6 +15,7 @@ import {
   type RawSkill,
   type SkillRequirementItem,
 } from '@/views/skills/logic'
+import { answerRow } from '@/lib/answer-press'
 import { Button } from '~/components/ui/button'
 import { t } from '~/i18n'
 import { desktopApi } from '~/lib/desktop-api'
@@ -252,11 +253,15 @@ export function SkillDetail({
                     <span className="text-dim"> ({(opt.bins || []).join(', ')})</span>
                   ) : null}
                 </span>
-                <Button disabled={busy || !id} onClick={() => onInstallDeps(id)}>
-                  {busy
-                    ? t('skills.action.installing')
-                    : `${t('skills.action.installVia')} ${String(opt.kind || '')}`}
-                </Button>
+                {/* What is missing above gets shorter, and the next one comes to the same
+                    place (lib/answer-press.ts). */}
+                <div ref={answerRow} className="contents">
+                  <Button disabled={busy || !id} onClick={() => onInstallDeps(id)}>
+                    {busy
+                      ? t('skills.action.installing')
+                      : `${t('skills.action.installVia')} ${String(opt.kind || '')}`}
+                  </Button>
+                </div>
               </div>
             )
           })}

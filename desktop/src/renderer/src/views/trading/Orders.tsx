@@ -22,6 +22,7 @@ import { useEffect, useRef, useState, type ReactNode } from 'react'
 import { toast } from 'sonner'
 import { Button } from '~/components/ui/button'
 import { t } from '~/i18n'
+import { useStood } from '~/lib/use-stood'
 import { useTouchIdPrompt } from '~/lib/biometric-gate'
 import { desktopApi } from '~/lib/desktop-api'
 import { shortAge } from '~/lib/relative-time'
@@ -75,37 +76,42 @@ export function UnwrapNote({
   compact?: boolean
 }) {
   const unwrap = useUnwrap()
+  const stood = useStood(unwrap.isPending)
   return (
     <span className="inline-flex items-center gap-2">
       {!compact ? <span>{t('trading.unwrap.note')}</span> : null}
-      <Button
-        disabled={unwrap.isPending}
-        data-testid="unwrap"
-        aria-label={compact ? t('trading.unwrap.cta') : undefined}
-        title={t('trading.unwrap.cta')}
-        size={compact ? 'icon' : 'md'}
-        variant={compact ? 'ghost' : 'secondary'}
-        onClick={(e) => {
-          e.stopPropagation()
-          unwrap.mutate(
-            { chainId, wallet, ...(amount ? { amount } : {}) },
-            {
-              onSuccess: () => toast.success(t('trading.unwrap.sent'), { id: 'trd-unwrap' }),
-              onError: (err) =>
-                toast.error(`${t('trading.unwrap.failed')}: ${errorText(err)}`, {
-                  id: 'trd-unwrap',
-                }),
-            },
-          )
-        }}
-      >
-        <PackageOpen
-          className={compact ? 'size-3.5 text-muted-foreground' : 'size-3.5'}
-          strokeWidth={1.75}
-          aria-hidden
-        />
-        {!compact ? t('trading.unwrap.cta') : null}
-      </Button>
+      {/* Enabled again as soon as the answer is there (lib/answer-press.ts). */}
+      <span ref={answerRow} className="contents">
+        <Button
+          disabled={unwrap.isPending}
+          data-testid="unwrap"
+          aria-label={compact ? t('trading.unwrap.cta') : undefined}
+          title={t('trading.unwrap.cta')}
+          size={compact ? 'icon' : 'md'}
+          variant={compact ? 'ghost' : 'secondary'}
+          onClick={(e) => {
+            e.stopPropagation()
+            if (!stood()) return
+            unwrap.mutate(
+              { chainId, wallet, ...(amount ? { amount } : {}) },
+              {
+                onSuccess: () => toast.success(t('trading.unwrap.sent'), { id: 'trd-unwrap' }),
+                onError: (err) =>
+                  toast.error(`${t('trading.unwrap.failed')}: ${errorText(err)}`, {
+                    id: 'trd-unwrap',
+                  }),
+              },
+            )
+          }}
+        >
+          <PackageOpen
+            className={compact ? 'size-3.5 text-muted-foreground' : 'size-3.5'}
+            strokeWidth={1.75}
+            aria-hidden
+          />
+          {!compact ? t('trading.unwrap.cta') : null}
+        </Button>
+      </span>
     </span>
   )
 }

@@ -1,14 +1,17 @@
 import { ArrowDown, RefreshCw, TriangleAlert } from 'lucide-react'
-import { useId, useState } from 'react'
+import { useEffect, useId, useLayoutEffect, useRef, useState } from 'react'
 import { toast } from 'sonner'
+import { answerRow } from '@/lib/answer-press'
 import { Button } from '~/components/ui/button'
 import { t } from '~/i18n'
 import { isTouchIdDeclined } from '~/lib/biometric-gate'
 import { useNow } from '~/lib/use-now'
+import { useStood } from '~/lib/use-stood'
 import { useBridge } from '~/stores/trading'
 import { formatEta } from './bridge-logic'
 import { ChainBadge } from './ChainMark'
 import {
+  compareAmounts,
   CONFIRM_WORD,
   confirmWordMatches,
   errorCode,
@@ -39,6 +42,7 @@ export function ConfirmBridge({
   quote: liveQuote,
   fetchedAt: liveFetchedAt,
   wallet,
+  gone,
   tokenIn,
   tokenOut,
   amount,
@@ -51,6 +55,8 @@ export function ConfirmBridge({
   quote: BridgeQuote
   fetchedAt: number
   wallet: Wallet
+  /** The ticket has no price for this any more: another wallet pays there, or the vault is locked. */
+  gone: boolean
   tokenIn: Token
   tokenOut: Token
   amount: string
@@ -62,30 +68,49 @@ export function ConfirmBridge({
 }) {
   const now = useNow(1000)
   const [frozen, setFrozen] = useState({ quote: liveQuote, fetchedAt: liveFetchedAt })
-  const [adopting, setAdopting] = useState(false)
-  if (
-    adopting &&
-    !refreshing &&
-    (liveQuote !== frozen.quote || liveFetchedAt !== frozen.fetchedAt)
-  ) {
+  // `asked`: the live price of that moment. Nothing is confirmed until the next one is there.
+  const [asked, setAsked] = useState<number | null>(null)
+  // The one of now, for the engine's refusal: the ticket may have fetched one since the press.
+  const live = useRef({ fetchedAt: liveFetchedAt, gone })
+  useLayoutEffect(() => {
+    live.current = { fetchedAt: liveFetchedAt, gone }
+  })
+  const [typed, setTyped] = useState('')
+  if (asked !== null && liveFetchedAt !== asked) {
     setFrozen({ quote: liveQuote, fetchedAt: liveFetchedAt })
-    setAdopting(false)
+    setAsked(null)
+    // The word was typed for a better price.
+    if (compareAmounts(liveQuote.expectedOut, frozen.quote.expectedOut, tokenOut.decimals) < 0)
+      setTyped('')
   }
   function refresh() {
-    setAdopting(true)
+    setAsked(live.current.fetchedAt)
     onRefresh()
   }
   const quote = frozen.quote
   const fetchedAt = frozen.fetchedAt
-  const stale = quoteCountdown(fetchedAt, now).expired
-  const retype = needsRetype(quote.valueUsd)
-  const [typed, setTyped] = useState('')
-  const retypeOk = !retype || confirmWordMatches(typed)
   const bridge = useBridge()
+  const stale = !bridge.isPending && quoteCountdown(fetchedAt, now).expired
+  const retype = needsRetype(quote.valueUsd)
+  const retypeOk = !retype || confirmWordMatches(typed)
   const retypeId = useId()
   const eta = formatEta(quote.timeEstimateSeconds)
 
+  // Closes, but not on a send on its way: who sent it is told here what became of it.
+  const over = gone && !bridge.isPending
+  useEffect(() => {
+    if (over) onClose()
+  }, [over, onClose])
+
+  const stood = useStood(`${fetchedAt}:${bridge.isPending}`)
+
   function send() {
+    // Nor from a sheet that is about to close: nobody would be told what came of it.
+    if (live.current.gone || !stood()) return
+    // The engine is held to the numbers the person read. They go back as they came, in its
+    // own units: the text on screen is cut off, so the least amount worked out from it could
+    // be lower than what was read.
+    const { minOutRaw, expectedOutRaw } = quote
     bridge.mutate(
       {
         chainId: quote.originChainId,
@@ -93,6 +118,8 @@ export function ConfirmBridge({
         token: tokenIn.address,
         amount,
         wallet: wallet.address,
+        ...(minOutRaw ? { minOutRaw } : {}),
+        ...(expectedOutRaw ? { expectedOutRaw } : {}),
         // Names the bridge in the Touch ID sheet (Settings › Security); never sent.
         touchId: {
           what: `${amount} ${tokenIn.symbol} → ${tokenOut.symbol}`,
@@ -117,7 +144,7 @@ export function ConfirmBridge({
         onError: (err) => {
           // Declined: the gate has said why, and nothing was sent.
           if (isTouchIdDeclined(err)) return
-          if (errorCode(err) === PRICE_MOVED) {
+          if (errorCode(err) === PRICE_MOVED && !live.current.gone) {
             toast.warning(t('trading.confirm.priceMoved'), { id: 'trd-bridge' })
             refresh()
             return
@@ -132,6 +159,7 @@ export function ConfirmBridge({
     <Sheet
       title={t('trading.bridge.confirm.title')}
       role="alertdialog"
+      onCmdEnter={stale ? refresh : send}
       onClose={bridge.isPending ? () => {} : onClose}
       note={
         <>
@@ -143,25 +171,22 @@ export function ConfirmBridge({
           <Button disabled={bridge.isPending} onClick={onClose}>
             {t('trading.confirm.cancel')}
           </Button>
-          {stale ? (
+          {/* One button, for a new price and for what it answers to. A press takes a price only
+              when it was there to be read (lib/answer-press.ts). */}
+          <span ref={answerRow} className="contents">
             <Button
               variant="primary"
-              disabled={refreshing}
-              onClick={refresh}
-              data-testid="confirm-refresh"
+              disabled={stale ? refreshing : bridge.isPending || asked !== null || !retypeOk}
+              onClick={stale ? refresh : send}
+              data-testid={stale ? 'confirm-refresh' : 'confirm-send'}
             >
-              {t('trading.swap.requote')}
+              {stale
+                ? t('trading.swap.requote')
+                : bridge.isPending
+                  ? t('trading.confirm.sending')
+                  : t('trading.bridge.confirm.cta')}
             </Button>
-          ) : (
-            <Button
-              variant="primary"
-              disabled={bridge.isPending || !retypeOk}
-              onClick={send}
-              data-testid="confirm-send"
-            >
-              {bridge.isPending ? t('trading.confirm.sending') : t('trading.bridge.confirm.cta')}
-            </Button>
-          )}
+          </span>
         </>
       }
     >

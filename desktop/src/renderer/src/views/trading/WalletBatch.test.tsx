@@ -154,6 +154,64 @@ describe('Create new · bulk', () => {
     expect(screen.getByTestId('batch-done')).toHaveTextContent('Done')
   })
 
+  it('is not taken away while it works: the phrases are nowhere else', async () => {
+    const answers: ((value: unknown) => void)[] = []
+    rpcCall.mockImplementation((method: string) =>
+      /Batch$/.test(method) ? new Promise((done) => answers.push(done)) : Promise.resolve({}),
+    )
+    /** The button that had the focus is off, so the page has it. */
+    const escape = () => {
+      ;(document.activeElement as HTMLElement).blur()
+      fireEvent.keyDown(document.body, { key: 'Escape' })
+      fireEvent.mouseDown(document.querySelector('.trd-modal__overlay')!)
+    }
+    const onClose = vi.fn()
+    renderDesk(<WalletSheet mode={{ kind: 'create' }} onClose={onClose} />)
+    fireEvent.click(screen.getByTestId('create-tab-bulk'))
+    fireEvent.click(screen.getByTestId('create-bulk-submit'))
+    await waitFor(() => expect(answers).toHaveLength(1))
+    await waitFor(() => expect(screen.getByTestId('create-bulk-submit')).toBeDisabled())
+    escape()
+    answers[0]!(BATCH)
+    await screen.findByTestId('batch-wallets')
+
+    fireEvent.change(screen.getByLabelText('Vault password'), { target: { value: 'pw' } })
+    fireEvent.click(screen.getByTestId('batch-download'))
+    await waitFor(() => expect(answers).toHaveLength(2))
+    await waitFor(() => expect(screen.getByTestId('batch-done')).toBeDisabled())
+    escape()
+    expect(onClose).not.toHaveBeenCalled()
+    answers[1]!({ wallets: SECRETS })
+    await waitFor(() => expect(saved).toHaveLength(1))
+    expect(screen.getByTestId('batch-done')).toHaveTextContent('Done')
+  })
+
+  it('says which keys did not go in, though Escape was pressed meanwhile', async () => {
+    let answer: (value: unknown) => void = () => {}
+    rpcCall.mockImplementation((method: string) =>
+      method === 'wallet.importBatch'
+        ? new Promise((done) => (answer = done))
+        : Promise.resolve({}),
+    )
+    const onClose = vi.fn()
+    renderDesk(<WalletSheet mode={{ kind: 'import' }} onClose={onClose} />)
+    fireEvent.click(screen.getByTestId('import-tab-bulk'))
+    fireEvent.change(document.querySelector('textarea')!, { target: { value: '0x1\n0x2' } })
+    fireEvent.click(screen.getByTestId('import-bulk-submit'))
+    await waitFor(() => expect(screen.getByTestId('import-bulk-submit')).toBeDisabled())
+    ;(document.activeElement as HTMLElement).blur()
+    fireEvent.keyDown(document.body, { key: 'Escape' })
+    expect(onClose).not.toHaveBeenCalled()
+    answer({
+      imported: 1,
+      results: [
+        { index: 0, status: 'imported' },
+        { index: 1, status: 'invalid', error: 'too short' },
+      ],
+    })
+    expect(await screen.findByTestId('import-bulk-failures')).toHaveTextContent('too short')
+  })
+
   it('downloads with Touch ID instead, whatever Settings › Security says', async () => {
     vi.spyOn(desktopApi().app, 'biometrics').mockResolvedValue({ available: true })
     const authenticate = vi

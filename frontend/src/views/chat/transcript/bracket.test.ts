@@ -1,6 +1,7 @@
 import { readFileSync } from 'node:fs'
 import { beforeEach, afterEach, describe, expect, it, vi } from 'vitest'
 
+import { pressClock } from '@/test/press-clock'
 import { artifactCategory } from './artifacts'
 import {
   TRIGGER_ARTIFACT_MIME,
@@ -970,6 +971,7 @@ describe('bracket control → RPC → payload swap', () => {
 
   it('asks for a second click before Sell now, then hands the order to the desk', async () => {
     vi.useFakeTimers()
+    const hand = pressClock()
     const onOrder = vi.fn()
     const call = vi.fn(() => {
       const raw = inStatus('bracket-armed', 'triggered')
@@ -985,13 +987,16 @@ describe('bracket control → RPC → payload swap', () => {
     const { host, mounter } = mountWith(inStatus('bracket-armed', 'armed'), call, { onOrder })
     await flush()
     const fire = button(host, 'fire')
+    hand.pause()
     fire.click()
     expect(call).not.toHaveBeenCalled()
     expect(fire.dataset.triggerConfirm).toBe('true')
     expect(fire).toHaveTextContent('Sell now — click again')
     vi.advanceTimersByTime(TRIGGER_CONFIRM_MS)
     expect(fire.dataset.triggerConfirm).toBeUndefined()
+    hand.pause()
     fire.click()
+    hand.pause()
     fire.click()
     await flush()
     // The leg the card shows as the nearest, by name: a signed request needs it.
@@ -1006,6 +1011,7 @@ describe('bracket control → RPC → payload swap', () => {
 
   it('names no leg when the card cannot tell which is nearest', async () => {
     vi.useFakeTimers()
+    const hand = pressClock()
     const call = vi.fn(() => Promise.resolve(inStatus('bracket-armed', 'triggered')))
     const market = { priceUsd: null, upsidePct: null, downsidePct: null, nearest: null }
     const body = inStatus('bracket-armed', 'armed', { market })
@@ -1015,11 +1021,75 @@ describe('bracket control → RPC → payload swap', () => {
     const { host, mounter } = mountWith(body, call)
     await flush()
     const fire = button(host, 'fire')
+    hand.pause()
     fire.click()
+    hand.pause()
     fire.click()
     await flush()
     expect(call).toHaveBeenCalledWith('trading.bracket.fire', { bracketId: idOf('bracket-armed') })
     mounter.destroyAll()
+  })
+
+  describe('a second press that was not meant', () => {
+    const GAPS = [60, 120, 200, 300, 420]
+    afterEach(() => document.body.replaceChildren())
+
+    it.each(GAPS)('on Fire now, %i ms after the first, fires nothing', async (gap) => {
+      const call = vi.fn<(method: string) => Promise<unknown>>(() =>
+        Promise.resolve(inStatus('bracket-armed', 'triggered')),
+      )
+      const hand = pressClock()
+      const { host } = mountWith(inStatus('bracket-armed', 'armed'), call)
+      await flush()
+      hand.pause()
+      button(host, 'fire').click()
+      hand.pass(gap)
+      button(host, 'fire').click()
+      expect(call).not.toHaveBeenCalled()
+      await new Promise(requestAnimationFrame) // Its words are longer now.
+      hand.pause()
+      button(host, 'fire').click()
+      expect(call.mock.calls.map(([method]) => method)).toEqual(['trading.bracket.fire'])
+    })
+
+    it('right after a refusal fires nothing again', async () => {
+      let refuse = () => {}
+      const call = vi.fn(() => new Promise((_, no) => (refuse = () => no(new Error('no')))))
+      const hand = pressClock()
+      const { host } = mountWith(inStatus('bracket-armed', 'armed'), call)
+      await flush()
+      for (let i = 0; i < 2; i++) {
+        hand.pause()
+        button(host, 'fire').click()
+        await new Promise(requestAnimationFrame)
+      }
+      expect(call).toHaveBeenCalledOnce()
+      hand.pass(900)
+      refuse()
+      await flush()
+      expect(button(host, 'fire').disabled).toBe(false)
+      hand.pass(50)
+      button(host, 'fire').click()
+      expect(call).toHaveBeenCalledOnce()
+    })
+
+    it.each(GAPS)('on Pause, %i ms after the first, does not resume', async (gap) => {
+      const call = vi.fn((method: string) =>
+        Promise.resolve(inStatus('bracket-armed', method.endsWith('pause') ? 'paused' : 'armed')),
+      )
+      const hand = pressClock()
+      const { host } = mountWith(inStatus('bracket-armed', 'armed'), call)
+      await flush()
+      hand.pass(600)
+      button(host, 'pause').click()
+      await flush()
+      hand.pass(gap)
+      button(host, 'resume').click()
+      expect(call.mock.calls.map(([method]) => method)).toEqual(['trading.bracket.pause'])
+      hand.pause()
+      button(host, 'resume').click()
+      expect(call).toHaveBeenLastCalledWith('trading.bracket.resume', expect.anything())
+    })
   })
 
   it('asks for a second click before stopping both legs', async () => {

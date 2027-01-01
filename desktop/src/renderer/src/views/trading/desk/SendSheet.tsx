@@ -1,6 +1,7 @@
 import { ChevronDown, SendHorizontal, Sparkles, TriangleAlert } from 'lucide-react'
-import { useEffect, useMemo, useState } from 'react'
+import { useMemo, useState } from 'react'
 import { toast } from 'sonner'
+import { answerRow } from '@/lib/answer-press'
 import { Button } from '~/components/ui/button'
 import { t } from '~/i18n'
 import { isTouchIdDeclined } from '~/lib/biometric-gate'
@@ -21,6 +22,7 @@ import {
 } from '../logic'
 import { Sheet } from '../parts'
 import { CHAINS, type Balance, type Wallet } from '../types'
+import { useArmed } from '../use-armed'
 import {
   composeSendPrompt,
   parseRecipientLines,
@@ -29,8 +31,6 @@ import {
   type SendForm,
   type SendRecipientForm,
 } from './desk-logic'
-
-const ARM_RESET_MS = 4000
 
 function linesOf(rows: readonly SendRecipientForm[]): string {
   return rows.map((r) => (r.amount ? `${r.address}=${r.amount}` : r.address)).join('\n')
@@ -98,14 +98,7 @@ export function SendSheet({
   const [text, setText] = useState('')
   const [touched, setTouched] = useState(false)
   const [showPrompt, setShowPrompt] = useState(false)
-  const [armed, setArmed] = useState(false)
   const send = useSend()
-
-  useEffect(() => {
-    if (!armed) return
-    const id = window.setTimeout(() => setArmed(false), ARM_RESET_MS)
-    return () => window.clearTimeout(id)
-  }, [armed])
 
   const patch = (p: Partial<SendForm>) => {
     setTouched(true)
@@ -129,6 +122,8 @@ export function SendSheet({
     wallets.find((w) => w.primary) ??
     wallets[0] ??
     null
+  // What is confirmed must be what was read.
+  const [armed, setArmed] = useArmed(JSON.stringify([walletRow?.address, form]))
 
   // What the paying wallet holds of the typed token, for a balance line and
   // an "insufficient" hint before the engine has to say so.
@@ -239,21 +234,24 @@ export function SendSheet({
           <Button variant="ghost" onClick={onClose} disabled={pending}>
             {t('trading.sheet.cancel')}
           </Button>
-          <Button
-            variant="secondary"
-            disabled={send.isPending}
-            onClick={sendNow}
-            data-armed={armed || undefined}
-            title={t('trading.send.now.help')}
-            data-testid="send-now"
-          >
-            <SendHorizontal className="size-3.5" strokeWidth={2} aria-hidden />
-            {send.isPending
-              ? t('trading.send.sending')
-              : armed
-                ? t('trading.send.now.confirm')
-                : t('trading.send.now')}
-          </Button>
+          {/* Asks in the same place, and the second press sends (lib/answer-press.ts). */}
+          <span ref={answerRow} className="contents">
+            <Button
+              variant="secondary"
+              disabled={send.isPending}
+              onClick={sendNow}
+              data-armed={armed || undefined}
+              title={t('trading.send.now.help')}
+              data-testid="send-now"
+            >
+              <SendHorizontal className="size-3.5" strokeWidth={2} aria-hidden />
+              {send.isPending
+                ? t('trading.send.sending')
+                : armed
+                  ? t('trading.send.now.confirm')
+                  : t('trading.send.now')}
+            </Button>
+          </span>
           <Button
             variant="primary"
             disabled={send.isPending}

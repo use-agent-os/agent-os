@@ -2,7 +2,7 @@ import { fireEvent, render, screen } from '@testing-library/react'
 import { useState } from 'react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { t } from '~/i18n'
-import { AssetCell, PanelBoundary } from './parts'
+import { AssetCell, PanelBoundary, Sheet } from './parts'
 import { USDC } from './test-utils'
 
 let fail = true
@@ -64,5 +64,35 @@ describe('AssetCell · chain', () => {
     expect(screen.getByRole('img', { name: 'Base' })).toBeTruthy()
     // The ticker line carries no network name to wrap on.
     expect(document.querySelector('.trd-asset__symbol')?.textContent).toBe('USDC')
+  })
+})
+
+describe('Sheet', () => {
+  it('closes with Escape when the focus is lost, only the one on top', () => {
+    const lower = vi.fn()
+    const upper = vi.fn()
+    const both = (open: boolean) => (
+      <>
+        <Sheet title="Lower" onClose={lower}>
+          lower
+        </Sheet>
+        {open ? (
+          <Sheet title="Upper" onClose={upper}>
+            upper
+          </Sheet>
+        ) : null}
+      </>
+    )
+    const { rerender } = render(both(false))
+    rerender(both(true))
+    const escape = () => {
+      ;(document.activeElement as HTMLElement).blur()
+      fireEvent.keyDown(document.body, { key: 'Escape' })
+    }
+    escape()
+    expect([lower, upper].map((close) => close.mock.calls.length)).toEqual([0, 1])
+    rerender(both(false))
+    escape()
+    expect([lower, upper].map((close) => close.mock.calls.length)).toEqual([1, 1])
   })
 })

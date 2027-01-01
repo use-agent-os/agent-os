@@ -579,12 +579,18 @@ export function useBridgeQuote(params: BridgeParams | null) {
 /**
  * A bridge typed by the user: it runs at once, so with Touch ID on the
  * fingerprint comes first (`touchId` names it in the sheet; never sent).
+ * `minOutRaw` / `expectedOutRaw` are the quote the person confirmed, in base
+ * units of the token that arrives: the engine answers `trading.price_moved`
+ * instead of bridging at a worse price.
  */
 export function useBridge() {
   const rpc = useRpc()
   const queryClient = useQueryClient()
   return useMutation({
-    mutationFn: ({ touchId, ...params }: BridgeParams & { touchId?: WriteContext }) =>
+    mutationFn: ({
+      touchId,
+      ...params
+    }: BridgeParams & { minOutRaw?: string; expectedOutRaw?: string; touchId?: WriteContext }) =>
       gatedCall<{ order: Order }>(
         (m, p) => rpc.call(m, p),
         'trading.bridge.create',

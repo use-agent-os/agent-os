@@ -7,7 +7,7 @@ import { desktopApi } from '~/lib/desktop-api'
 import { useSettings } from '~/stores/settings'
 import { renderDesk, WALLET } from './test-utils'
 import { CLIPBOARD_CLEAR_MS, secretDigest } from '~/lib/clipboard-secret'
-import { WalletSheet } from './WalletSheet'
+import { WalletSheet, type WalletSheetMode } from './WalletSheet'
 
 const rpcCall = vi.fn()
 vi.mock('@/app/providers', () => ({
@@ -20,6 +20,33 @@ beforeEach(() => {
 })
 
 describe('WalletSheet', () => {
+  // What the answer says is said here: for an import in bulk, which keys did not go in.
+  it.each<[string, WalletSheetMode]>([
+    ['setup', { kind: 'setup' }],
+    ['unlock', { kind: 'unlock' }],
+    ['create', { kind: 'create' }],
+    ['import', { kind: 'import' }],
+    ['rename', { kind: 'rename', wallet: WALLET }],
+    ['export', { kind: 'export', wallet: WALLET }],
+    ['remove', { kind: 'remove', wallet: WALLET }],
+    ['remove many', { kind: 'removeMany', wallets: [WALLET] }],
+  ])('%s: stays while it works, whatever closes it otherwise', async (_, mode) => {
+    rpcCall.mockReturnValue(new Promise(() => {}))
+    const onClose = vi.fn()
+    renderDesk(<WalletSheet mode={mode} onClose={onClose} />)
+    for (const input of document.querySelectorAll<HTMLInputElement>('.trd-field input')) {
+      fireEvent.change(input, { target: { value: 'ab'.repeat(32) } })
+    }
+    const go = [...document.querySelectorAll('.trd-modal__foot button')].at(-1)!
+    fireEvent.click(go)
+    await waitFor(() => expect(go).toBeDisabled())
+    ;(document.activeElement as HTMLElement).blur()
+    fireEvent.keyDown(document.body, { key: 'Escape' })
+    fireEvent.click(document.querySelector('.trd-modal__head button')!)
+    fireEvent.mouseDown(document.querySelector('.trd-modal__overlay')!)
+    expect(onClose).not.toHaveBeenCalled()
+  })
+
   it('creates the vault with a matching password and the chosen unlock mode', async () => {
     const onClose = vi.fn()
     renderDesk(<WalletSheet mode={{ kind: 'setup' }} onClose={onClose} />)

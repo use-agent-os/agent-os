@@ -814,17 +814,19 @@ export function MandateControls({
           <Pause className="size-3.5" strokeWidth={1.75} aria-hidden />
         </Button>
       ) : (
-        <Button
-          variant="ghost"
-          size="icon"
-          disabled={busy}
-          aria-label={t('trading.dca.resume')}
-          title={t('trading.dca.resume')}
-          onClick={() => onResume?.(m)}
-          data-testid="mandate-resume"
-        >
-          <Play className="size-3.5" strokeWidth={1.75} aria-hidden />
-        </Button>
+        <span ref={answerRow} className="contents">
+          <Button
+            variant="ghost"
+            size="icon"
+            disabled={busy}
+            aria-label={t('trading.dca.resume')}
+            title={t('trading.dca.resume')}
+            onClick={() => onResume?.(m)}
+            data-testid="mandate-resume"
+          >
+            <Play className="size-3.5" strokeWidth={1.75} aria-hidden />
+          </Button>
+        </span>
       )}
       {/* Buys at once, and is enabled again as soon as the answer is there: the second press
           of a double click is not one more buy (lib/answer-press.ts). */}
@@ -930,33 +932,37 @@ export function TriggerControls({
               <Pause className="size-3.5" strokeWidth={1.75} aria-hidden />
             </Button>
           ) : (
-            <Button
-              variant="ghost"
-              size="icon"
-              disabled={busy}
-              aria-label={t('trading.trigger.resume')}
-              title={t('trading.trigger.resume')}
-              onClick={() => onResume?.(tr)}
-              data-testid="trigger-resume"
-            >
-              <Play className="size-3.5" strokeWidth={1.75} aria-hidden />
-            </Button>
+            <span ref={answerRow} className="contents">
+              <Button
+                variant="ghost"
+                size="icon"
+                disabled={busy}
+                aria-label={t('trading.trigger.resume')}
+                title={t('trading.trigger.resume')}
+                onClick={() => onResume?.(tr)}
+                data-testid="trigger-resume"
+              >
+                <Play className="size-3.5" strokeWidth={1.75} aria-hidden />
+              </Button>
+            </span>
           )}
           {fireArmed ? (
-            <button
-              type="button"
-              className="trd-mctl__confirm app-no-drag"
-              data-tone="fire"
-              disabled={busy}
-              onClick={() => {
-                setFireArmed(false)
-                onFire?.(tr)
-              }}
-              data-testid="trigger-fire"
-              data-armed
-            >
-              {`${fireLabel} ${t('trading.trigger.fireAgain')}`}
-            </button>
+            <span ref={answerRow} className="contents">
+              <button
+                type="button"
+                className="trd-mctl__confirm app-no-drag"
+                data-tone="fire"
+                disabled={busy}
+                onClick={() => {
+                  setFireArmed(false)
+                  onFire?.(tr)
+                }}
+                data-testid="trigger-fire"
+                data-armed
+              >
+                {`${fireLabel} ${t('trading.trigger.fireAgain')}`}
+              </button>
+            </span>
           ) : (
             <Button
               variant="ghost"
@@ -1049,33 +1055,37 @@ export function BracketControls({
               <Pause className="size-3.5" strokeWidth={1.75} aria-hidden />
             </Button>
           ) : (
-            <Button
-              variant="ghost"
-              size="icon"
-              disabled={busy}
-              aria-label={t('trading.trigger.resume')}
-              title={t('trading.trigger.resume')}
-              onClick={() => onResume?.(b)}
-              data-testid="bracket-resume"
-            >
-              <Play className="size-3.5" strokeWidth={1.75} aria-hidden />
-            </Button>
+            <span ref={answerRow} className="contents">
+              <Button
+                variant="ghost"
+                size="icon"
+                disabled={busy}
+                aria-label={t('trading.trigger.resume')}
+                title={t('trading.trigger.resume')}
+                onClick={() => onResume?.(b)}
+                data-testid="bracket-resume"
+              >
+                <Play className="size-3.5" strokeWidth={1.75} aria-hidden />
+              </Button>
+            </span>
           )}
           {fireArmed ? (
-            <button
-              type="button"
-              className="trd-mctl__confirm app-no-drag"
-              data-tone="fire"
-              disabled={busy}
-              onClick={() => {
-                setFireArmed(false)
-                onFire?.(b)
-              }}
-              data-testid="bracket-fire"
-              data-armed
-            >
-              {`${fireLabel} ${t('trading.trigger.fireAgain')}`}
-            </button>
+            <span ref={answerRow} className="contents">
+              <button
+                type="button"
+                className="trd-mctl__confirm app-no-drag"
+                data-tone="fire"
+                disabled={busy}
+                onClick={() => {
+                  setFireArmed(false)
+                  onFire?.(b)
+                }}
+                data-testid="bracket-fire"
+                data-armed
+              >
+                {`${fireLabel} ${t('trading.trigger.fireAgain')}`}
+              </button>
+            </span>
           ) : (
             <Button
               variant="ghost"

@@ -1,6 +1,7 @@
 import { Flame, Sparkles, TriangleAlert } from 'lucide-react'
-import { useEffect, useMemo, useState } from 'react'
+import { useMemo, useState } from 'react'
 import { toast } from 'sonner'
+import { answerRow } from '@/lib/answer-press'
 import { Button } from '~/components/ui/button'
 import { t } from '~/i18n'
 import { isTouchIdDeclined } from '~/lib/biometric-gate'
@@ -17,6 +18,7 @@ import {
 } from '../logic'
 import { Sheet } from '../parts'
 import { CHAINS, type Balance, type Wallet } from '../types'
+import { useArmed } from '../use-armed'
 import {
   BURN_ADDRESS,
   composeBurnPrompt,
@@ -26,7 +28,6 @@ import {
   type BurnHolding,
 } from './desk-logic'
 
-const ARM_RESET_MS = 4000
 /** Above this, the sheet stops calling it dust and says sell it instead. */
 const WORTH_SELLING_USD = 1
 
@@ -81,20 +82,15 @@ export function BurnSheet({
     note: '',
   })
   const [touched, setTouched] = useState(false)
-  const [armed, setArmed] = useState(false)
   const send = useSend()
-
-  useEffect(() => {
-    if (!armed) return
-    const id = window.setTimeout(() => setArmed(false), ARM_RESET_MS)
-    return () => window.clearTimeout(id)
-  }, [armed])
 
   const walletRow =
     wallets.find((w) => sameAddress(w.address, form.wallet)) ??
     wallets.find((w) => w.primary) ??
     wallets[0] ??
     null
+  // What is confirmed must be what was read.
+  const [armed, setArmed] = useArmed(JSON.stringify([walletRow?.address, form]))
 
   // The junk is the point: this is the one balance read in the desk that
   // asks for hidden rows too.
@@ -208,21 +204,24 @@ export function BurnSheet({
           <Button variant="ghost" onClick={onClose} disabled={pending}>
             {t('trading.sheet.cancel')}
           </Button>
-          <Button
-            variant="secondary"
-            disabled={pending}
-            onClick={burnNow}
-            data-armed={armed || undefined}
-            title={t('trading.burn.now.help')}
-            data-testid="burn-now"
-          >
-            <Flame className="size-3.5" strokeWidth={2} aria-hidden />
-            {pending
-              ? t('trading.burn.burning')
-              : armed
-                ? t('trading.burn.now.confirm')
-                : t('trading.burn.now')}
-          </Button>
+          {/* Asks in the same place, and the second press burns (lib/answer-press.ts). */}
+          <span ref={answerRow} className="contents">
+            <Button
+              variant="secondary"
+              disabled={pending}
+              onClick={burnNow}
+              data-armed={armed || undefined}
+              title={t('trading.burn.now.help')}
+              data-testid="burn-now"
+            >
+              <Flame className="size-3.5" strokeWidth={2} aria-hidden />
+              {pending
+                ? t('trading.burn.burning')
+                : armed
+                  ? t('trading.burn.now.confirm')
+                  : t('trading.burn.now')}
+            </Button>
+          </span>
           <Button
             variant="primary"
             disabled={pending}
