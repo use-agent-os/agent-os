@@ -357,7 +357,8 @@ textarea.field::-webkit-resizer {
 @layer components {
   /* A box: what a page is made of. The ground of the list pane and a large corner, no
      edge, no shadow, nothing raised. The outline is for forced colours, which draw
-     it. */
+     it. Never on what has the focus: this layer comes after that of the ring, and would
+     take it away. */
   .box,
   .set-card,
   .set-list,
@@ -374,9 +375,11 @@ textarea.field::-webkit-resizer {
   .sp-card {
     min-width: 0;
     border-radius: var(--box-radius);
-    outline: 1px solid transparent;
-    outline-offset: -1px;
     background: var(--box-bg);
+    &:not(:focus-visible) {
+      outline: 1px solid transparent;
+      outline-offset: -1px;
+    }
   }
   /* A box in a box, and one in a dialog or a sheet, is a well. */
   :is(.box, .set-card, .us-panel, .sp-card) > *,
@@ -393,9 +396,11 @@ textarea.field::-webkit-resizer {
   .well {
     min-width: 0;
     border-radius: var(--radius-well);
-    outline: 1px solid transparent;
-    outline-offset: -1px;
     background-color: var(--well);
+    &:not(:focus-visible) {
+      outline: 1px solid transparent;
+      outline-offset: -1px;
+    }
   }
 
   .btn-soft {

@@ -8,13 +8,27 @@ const bare = (css: string) => css.replace(/\/\*[\s\S]*?\*\//g, '')
 const base = bare(read('src/web/styles/base.css'))
 /** The declarations of the rule whose selector list has *selector*. */
 const rule = (css: string, selector: string) => {
-  for (const [, list, body] of css.matchAll(/([^{}]+)\{([^{}]*)\}/g))
+  for (const [, list, body] of css.matchAll(/([^{}]+)\{((?:[^{}]|&[^{}]*\{[^{}]*\})*)\}/g))
     if (list!.split(/,\s*\n/).some((one) => one.trim() === selector)) return body!
   throw new Error(`no rule for ${selector}`)
 }
 
-const SHEETS = globSync('src/web/styles/{page-*,settings,setup-proposal,overview}.css')
-// The chat has its own, in its own stylesheets.
+// The chat and its side panel have their own look, in their own stylesheets; the tokens
+// are only named in theirs.
+const SHEETS = globSync('src/web/styles/*.css').filter(
+  (file) =>
+    !/[\\/](chat.*|transcript|waiting|workspace-panel|session-panel|tokens)\.css$/.test(file),
+)
+/** Who has an edge with a ground or a shadow all the same, and why. */
+const OWN_LOOK = {
+  '.lift:hover': 'a card of the chat',
+  '.sx-bulk': 'floats: the bar for selected sessions',
+  '.set-search-results': 'floats: drops over the menu of Settings',
+  '.set-savebar-inner': 'floats: the save bar',
+  '.set-restart-dock > .set-notice': 'floats: takes the place of the save bar',
+  '.gr-standing[data-newer-there] > .gr-notice': 'floats: stays in view over the files',
+  '.set-stepper-dot': 'no box: the mark of a step',
+}
 const MARKUP = globSync('src/web/{features,shell,components}/**/*.tsx').filter(
   (file) => !/\.test\.tsx$|[\\/]features[\\/]chat[\\/]/.test(file),
 )
@@ -29,23 +43,49 @@ describe('boxes, wells and fields', () => {
       expect(body).toContain(`border-radius: var(${radius})`)
       expect(body).not.toMatch(/\bborder:|shadow/)
       // Forced colours have no ground: they draw this line.
-      expect(body).toContain('outline: 1px solid transparent')
+      expect(body).toMatch(/&:not\(:focus-visible\) \{\s*outline: 1px solid transparent/)
+      // Only there: on one that has the focus it would take the ring away.
+      expect(body.replace(/&[^{}]*\{[^{}]*\}/g, '')).not.toContain('outline')
     }
   })
 
-  it('no stylesheet of a page raises or frames anything by itself', () => {
-    expect(SHEETS.length).toBeGreaterThan(9)
+  it('no stylesheet takes the focus ring from what has the focus', () => {
+    // `:focus-visible` is in the base layer: an outline of any other rule wins over it.
+    const draws = /outline:\s*(none|0|[^;]*transparent)/
     for (const sheet of SHEETS)
-      expect(bare(read(sheet)), sheet).not.toMatch(/--(elevation|shadow)-card|--inset-shadow/)
+      for (const [, list, body] of bare(read(sheet)).matchAll(/([^{}]+)\{([^{}]*)\}/g))
+        if (draws.test(body!)) expect(list, sheet).toMatch(/focus/)
+  })
+
+  it('no stylesheet frames or raises anything by itself', () => {
+    expect(SHEETS.length).toBeGreaterThan(12)
+    const own = SHEETS.flatMap((sheet) =>
+      [...bare(read(sheet)).matchAll(/([^{}]+)\{([^{}]*)\}/g)]
+        .filter(([, , body]) => {
+          const edge = /(^|[\s;])border:\s*[\d.]+px (solid|dashed) (?!transparent)/.test(body!)
+          const ground = /background(-color)?:[^;]*--surface-/.test(body!)
+          return (edge && ground) || /--inset-shadow|--(elevation|shadow)-(?!color)/.test(body!)
+        })
+        .map(([, selector]) => selector!.trim()),
+    )
+    // Nor is anything here that does so no more.
+    expect(own.sort()).toEqual(Object.keys(OWN_LOOK).sort())
   })
 
   it('no page writes the classes of an old box or an old field', () => {
     expect(MARKUP.length).toBeGreaterThan(100)
     for (const file of MARKUP) {
       const source = read(file)
-      expect(source, file).not.toMatch(
-        /border border-border bg-(surface-[123]|surface-inset|card)\b/,
-      )
+      // In any order, as long as they are in one string.
+      for (const [text, , classes] of source.matchAll(/(['"`])((?:(?!\1)[^\n])*)\1/g)) {
+        const has = (one: RegExp) => classes!.split(/\s+/).some((name) => one.test(name))
+        const box =
+          has(/^border$/) &&
+          has(/^border-border(-strong)?$/) &&
+          has(/^bg-(surface-([0-3]|inset)|card)(\/\d+)?$/)
+        // A key of the keyboard is drawn as one.
+        if (!file.endsWith('kbd.tsx')) expect(box, `${file}: ${text}`).toBe(false)
+      }
       expect(source, file).not.toMatch(/shadow-(card|inset)\b/)
       // The switch keeps the edge: it is what tells an open one from the page.
       if (!file.endsWith('switch.tsx')) expect(source, file).not.toContain('border-border-control')

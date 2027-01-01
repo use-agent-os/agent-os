@@ -534,3 +534,21 @@
     padding: 0 2.25rem 0 0.875rem;
   }
 }
+
+/* Forced colours have no grounds: each part of a card draws its edge. */
+@media (forced-colors: active) {
+  .sp-remembered-one,
+  .sp-risks,
+  .sp-role,
+  .sp-diff,
+  .sp-affected > li,
+  .sp-locked,
+  .sp-restart,
+  .sp-console-only,
+  .sp-code-value {
+    border: 1px solid CanvasText;
+  }
+  .sp-role[data-lead] {
+    border-width: 2px;
+  }
+}

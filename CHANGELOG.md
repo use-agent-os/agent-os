@@ -56,7 +56,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
   of one after the other. A dialog that asks about something names it until it is gone.
   The macOS app does not change.
 - **Web console: fields and boxes are flat, like the menu and the buttons.** A field is a
-  rounded ground a step darker than a button, without an outline, and so is a select; what
+  rounded ground a step stronger than a button, without an outline, and so is a select; what
   you cannot change has a dashed edge instead of a ground. A box on every page has the
   ground of the Sessions list and a large corner, without an outline or a shadow, and
   nothing lifts under the pointer. What lies inside a box, such as a log, a command or a

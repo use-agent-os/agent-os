@@ -58,7 +58,7 @@ export function Textarea({ className, ...props }: React.ComponentProps<'textarea
       data-slot="textarea"
       className={cn(
         fieldVariants({ size: null }),
-        'min-h-20 px-4 py-2.5 leading-normal [resize:vertical]',
+        'min-h-20 px-4 py-2 leading-normal [resize:vertical]',
         className,
       )}
       {...props}

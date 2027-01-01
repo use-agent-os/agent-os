@@ -172,7 +172,7 @@ export function CommandPalette({
         hideClose
         data-palette
         aria-describedby={undefined}
-        className="top-[14vh] max-w-[620px] translate-y-0 gap-0 overflow-hidden rounded-2xl p-0"
+        className="top-[14vh] max-w-[620px] translate-y-0 gap-0 overflow-hidden p-0"
         onCloseAutoFocus={(e) => {
           // Back to wherever focus was when the palette opened (the composer,
           // a row) — a shortcut-opened dialog has no trigger to return to.

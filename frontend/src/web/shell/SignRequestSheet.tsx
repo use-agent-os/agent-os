@@ -10,6 +10,7 @@ import {
   AlertDialogTitle,
 } from '@/web/components/ui/alert-dialog'
 import { Button } from '@/web/components/ui/button'
+import { cn } from '@/lib/utils'
 
 /**
  * What this browser's passkey is about to sign, and the tap that asks it.
@@ -60,9 +61,10 @@ export function SignRequestSheet() {
               {prompt.lines ? <p className="text-text-muted">{t('webSign.exact')}</p> : null}
               <dl
                 data-testid="sign-rows"
-                className={
-                  (prompt.lines ? 'max-h-[16vh]' : 'max-h-[40vh]') + 'well overflow-auto px-3 py-2'
-                }
+                className={cn(
+                  'well overflow-auto px-3 py-2',
+                  prompt.lines ? 'max-h-[16vh]' : 'max-h-[40vh]',
+                )}
               >
                 {prompt.rows.map((row, i) => (
                   <div key={`${row.path}:${i}`} className="py-1">
