@@ -2588,7 +2588,7 @@ output.trd-amount {
 }
 /* The note is the only thing in the row allowed to wrap. A footer button
    whose label folded in half ("Create / new") read as a broken control. */
-.trd-modal__foot > .mac-button {
+.trd-modal__foot .mac-button {
   flex-shrink: 0;
   white-space: nowrap;
 }

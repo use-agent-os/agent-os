@@ -1,5 +1,5 @@
 import { ArrowDownUp, ChevronDown, CircleCheck, ShieldAlert, TriangleAlert } from 'lucide-react'
-import { useMemo, useRef, useState, type CSSProperties } from 'react'
+import { useMemo, useRef, useState, type ComponentProps, type CSSProperties } from 'react'
 import { t, type MessageKey } from '~/i18n'
 import { useNow } from '~/lib/use-now'
 import { useBalances, useBridgeQuote, type BridgeParams } from '~/stores/trading'
@@ -36,6 +36,12 @@ import {
   type Wallet,
 } from './types'
 
+/** What stood in the ticket when its confirm sheet was opened; `about`, what it had asked for. */
+type Confirming = { about: string } & Pick<
+  ComponentProps<typeof ConfirmBridge>,
+  'quote' | 'fetchedAt' | 'wallet' | 'tokenIn' | 'tokenOut' | 'amount'
+>
+
 /**
  * The ticket, bridging: the same asset from one chain to the other through
  * the AgentOS DEX (docs/bridge.md). It is the swap ticket's twin on purpose: one
@@ -64,8 +70,8 @@ export function BridgePanel({
   const [chainId, setChainId] = useState<ChainId>(8453)
   const [asset, setAsset] = useState<BridgeAsset>('ETH')
   const [amount, setAmount] = useState('')
-  // The wallet the confirm sheet was opened for.
-  const [confirm, setConfirm] = useState<string | null>(null)
+  // What the confirm sheet was opened for. It stays with it, whatever the ticket is about by now.
+  const [confirm, setConfirm] = useState<Confirming | null>(null)
   const now = useNow(1000)
   const toChainId = otherChain(chainId)
 
@@ -153,9 +159,21 @@ export function BridgePanel({
   }
 
   const selectedWalletObj = wallets.find((w) => sameAddress(w.address, wallet)) ?? null
-  // Gone with its price, as another wallet pays now: it does not come back for that one.
-  // While it is there it closes by itself.
-  if (confirm !== null && !fresh && !sameAddress(confirm, wallet)) setConfirm(null)
+  // The ledger may spell an address in another way than the table of routes.
+  const about = JSON.stringify(params).toLowerCase()
+  const gone = !fresh || confirm?.about !== about
+  function review() {
+    if (!fresh || !selectedWalletObj || !parsed) return
+    setConfirm({
+      about,
+      quote: fresh,
+      fetchedAt: quote.fetchedAt,
+      wallet: selectedWalletObj,
+      tokenIn,
+      tokenOut,
+      amount: parsed,
+    })
+  }
   const live = ready && fresh !== null
   const eta = fresh ? formatEta(fresh.timeEstimateSeconds) : null
 
@@ -373,7 +391,7 @@ export function BridgePanel({
           style={
             { '--fresh': live && !countdown.expired ? countdown.fraction : 0 } as CSSProperties
           }
-          onClick={() => setConfirm(wallet)}
+          onClick={review}
         >
           {ctaKey ? t(ctaKey) : t('trading.bridge.cta')}
         </button>
@@ -397,14 +415,15 @@ export function BridgePanel({
         ) : null}
       </div>
 
-      {confirm && fresh && selectedWalletObj ? (
+      {confirm ? (
         <ConfirmBridge
-          quote={fresh}
-          fetchedAt={quote.fetchedAt}
-          wallet={selectedWalletObj}
-          tokenIn={tokenIn}
-          tokenOut={tokenOut}
-          amount={parsed as string}
+          quote={gone ? confirm.quote : fresh}
+          fetchedAt={gone ? confirm.fetchedAt : quote.fetchedAt}
+          wallet={confirm.wallet}
+          gone={gone}
+          tokenIn={confirm.tokenIn}
+          tokenOut={confirm.tokenOut}
+          amount={confirm.amount}
           refreshing={quote.isFetching}
           quoteError={quoteError}
           onRefresh={() => void quote.refetch()}

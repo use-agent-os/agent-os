@@ -12,7 +12,7 @@ from typing import Any
 import httpx
 import structlog
 
-from agentos.mcp.client import MCPClient
+from agentos.mcp.client import MCPClient, describe_binary
 from agentos.mcp.types import MCPServerConfig, MCPToolDef
 from agentos.safety.injection_guard import wrap_untrusted_boundary
 from agentos.tools.registry import ToolRegistry
@@ -419,12 +419,8 @@ def _render_resource(result: dict[str, Any]) -> str:
         text = item.get("text")
         if isinstance(text, str):
             chunks.append(text)
-        elif isinstance(item.get("blob"), str):
-            mime = item.get("mimeType") or "application/octet-stream"
-            chunks.append(
-                f"[binary resource {item.get('uri', '')}: {mime}, "
-                f"{len(item['blob'])} base64 characters not shown]"
-            )
+        elif note := describe_binary({"type": "resource", "resource": item}):
+            chunks.append(note)
     return "\n".join(chunks)
 
 

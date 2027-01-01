@@ -539,6 +539,7 @@ describe('ConfirmSwap', () => {
         quote={quote()}
         fetchedAt={0}
         wallet={WALLET}
+        gone={false}
         tokenIn={ETH}
         tokenOut={USDC}
         amount="0.1"

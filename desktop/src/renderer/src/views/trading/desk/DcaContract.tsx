@@ -20,11 +20,7 @@ import {
   type DcaForm,
 } from './mandate-logic'
 import { presetDefaults, type MissionPreset } from './presets'
-
-function positive(text: string): number | null {
-  const n = Number(text.replace(/,/g, '').trim())
-  return text.trim() && Number.isFinite(n) && n > 0 ? n : null
-}
+import { positive } from './typed-number'
 
 /** "Key main · 0x89e0…da97": the wallet an existing mandate buys from. */
 function fixedWallet(m: Mandate, wallets: readonly Wallet[]): string {
