@@ -56,7 +56,6 @@
     height: 0.5rem;
     border-radius: 9999px;
     background: var(--surface-3);
-    box-shadow: var(--inset-shadow);
   }
   /* Reveals the fills left to right on mount, staggered by the bar's index. */
   .us-bar-reveal {
@@ -83,11 +82,7 @@
     flex-direction: column;
     gap: 1.5rem;
     overflow: hidden;
-    padding: 1.5rem;
-    border: 1px solid var(--border);
-    border-radius: var(--radius-card);
-    background: var(--surface-1);
-    box-shadow: var(--elevation-card);
+    padding: var(--box-pad);
   }
   /* A faint lime wash from the figure's corner. */
   .us-lead::before {
@@ -172,14 +167,9 @@
   }
   .us-panel {
     display: flex;
-    min-width: 0;
     flex-direction: column;
     gap: 1rem;
-    padding: 1.25rem;
-    border: 1px solid var(--border);
-    border-radius: var(--radius-card);
-    background: var(--surface-1);
-    box-shadow: var(--elevation-card);
+    padding: var(--box-pad);
   }
 
   /* Top sessions: key and value on one line, the bar beneath. */
@@ -359,13 +349,9 @@
     height: 3rem;
     margin-bottom: 0.25rem;
     place-items: center;
-    border-radius: var(--radius-card);
+    border-radius: var(--radius-well);
     color: var(--accent);
     background: var(--accent-tint);
-    box-shadow:
-      inset 0 0 0 1px color-mix(in oklab, var(--accent) 26%, transparent),
-      0 0 0 6px color-mix(in oklab, var(--accent) 5%, transparent),
-      0 8px 28px -8px var(--accent-glow);
   }
   .us-zero-mark > svg {
     width: 1.5rem;
@@ -382,10 +368,8 @@
     min-width: 0;
     flex-direction: column;
     gap: 1rem;
-    padding: 1.25rem;
-    border: 1px dashed var(--border-strong);
+    padding: var(--box-pad);
     border-radius: var(--radius-card);
-    background: color-mix(in oklab, var(--surface-1) 55%, transparent);
   }
   /* The shapes are muted: a preview, not data. */
   .us-zero-preview .us-bar,
@@ -426,10 +410,6 @@
   .us-table-wrap {
     container: us-table / inline-size;
     overflow: hidden;
-    border: 1px solid var(--border);
-    border-radius: var(--radius-card);
-    background: var(--surface-1);
-    box-shadow: var(--elevation-card);
   }
   .us-table {
     width: 100%;
@@ -439,7 +419,7 @@
     position: sticky;
     top: 0;
     z-index: 1;
-    background: var(--surface-2);
+    background: var(--pane-top);
     box-shadow: inset 0 -1px 0 var(--border);
   }
   .us-table td:is([data-col='session'], [data-col='model']) {
@@ -463,11 +443,8 @@
    layer as the utilities they replace. */
 @layer utilities {
   /* On a phone the range takes the full width as four equal segments, and
-     the lead loses some padding, so it never wraps into two rows. */
+     the lead's figures get smaller, so it never wraps into two rows. */
   @media (max-width: 639px) {
-    .us-lead {
-      padding: 1.25rem 1rem;
-    }
     .us-lead-figure {
       font-size: 2.5rem;
     }
@@ -506,14 +483,14 @@
       position: sticky;
       top: 0;
       z-index: 1;
-      background: var(--surface-2);
+      background: var(--pane-top);
       box-shadow: inset 0 -1px 0 var(--border);
     }
     .us-table thead tr {
       display: flex;
       flex-wrap: wrap;
       gap: 0 1rem;
-      padding: 0.25rem 1rem;
+      padding: 0.25rem var(--box-pad);
     }
     .us-table thead th:nth-child(n) {
       position: static;
@@ -529,7 +506,7 @@
       display: grid;
       grid-template-columns: repeat(3, minmax(0, 1fr));
       gap: 0.375rem 0.75rem;
-      padding: 0.625rem 1rem 0.75rem;
+      padding: 0.625rem var(--box-pad) 0.75rem;
     }
     .us-table tbody td:nth-child(n) {
       min-width: 0;

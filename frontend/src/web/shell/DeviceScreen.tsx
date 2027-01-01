@@ -181,13 +181,10 @@ export function DeviceScreen() {
     >
       <section
         aria-labelledby="device-title"
-        className="anim-enter relative flex w-full max-w-[420px] flex-col gap-5 rounded-2xl border border-border bg-surface-1 p-7 shadow-overlay max-sm:p-5"
+        className="box anim-enter relative flex w-full max-w-[420px] flex-col gap-5 p-7 max-sm:p-5"
       >
         <div className="flex flex-col items-start gap-4">
-          <span
-            aria-hidden
-            className="grid size-11 place-items-center rounded-xl border border-border-strong bg-surface-2 shadow-highlight"
-          >
+          <span aria-hidden className="grid size-11 place-items-center rounded-xl bg-soft">
             <Fingerprint className="size-5 text-accent" />
           </span>
           <div className="flex flex-col gap-1.5">
@@ -202,14 +199,14 @@ export function DeviceScreen() {
           </div>
         </div>
         {altered ? (
-          <p className="text-pretty rounded-card border border-danger/30 bg-danger/[0.07] px-3 py-2.5">
+          <p className="text-pretty rounded-well border border-transparent bg-danger/[0.07] px-3 py-2.5">
             {t('webConnection.deviceListAltered')}
           </p>
         ) : null}
         {alert ? (
           <p
             role="alert"
-            className="anim-fade-in flex items-start gap-2.5 rounded-card border border-danger/30 bg-danger/[0.07] px-3 py-2.5"
+            className="anim-fade-in flex items-start gap-2.5 rounded-well border border-transparent bg-danger/[0.07] px-3 py-2.5"
           >
             <AlertTriangle
               className="mt-0.5 size-4 shrink-0 text-danger"

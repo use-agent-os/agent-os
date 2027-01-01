@@ -294,7 +294,7 @@ export function ApprovalCard({
           onKeyDown={(e) => {
             if (enterAnswers(e) && !busy && !offline.disabled) void decide('deny')
           }}
-          className="req-reason"
+          className="field req-reason"
         />
       ) : null}
       {ask ? (

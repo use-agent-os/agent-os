@@ -273,6 +273,49 @@ describe('design tokens', () => {
     },
   )
 
+  // A field lies on the page, in a box, in a dialog and in a well of each of them; a well
+  // holds text of its own, in every tone.
+  function fieldViolations(css: string, theme: Theme): string[] {
+    const { value, over } = reader(css, theme)
+    const bare = [
+      ...['--surface-0', '--surface-1', '--surface-overlay'].map(value),
+      ...value('--pane-bg').match(/#[0-9a-f]{6}/gi)!,
+    ]
+    const wells = bare.map((ground) => over('--well', ground))
+    const out: string[] = []
+    const check = (what: string, ink: string, ground: string, min: number) => {
+      const ratio = contrast(value(ink), ground)
+      if (ratio < min) out.push(`${what}: ${ratio.toFixed(2)} on ${ground}`)
+    }
+    for (const ground of [...bare, ...wells]) {
+      for (const fill of ['--field', '--field-hover']) {
+        check(`text in ${fill}`, '--text', over(fill, ground), TEXT)
+        check(`hint in ${fill}`, '--field-hint', over(fill, ground), TEXT)
+        check(`icon in ${fill}`, '--text-muted', over(fill, ground), MARK)
+      }
+    }
+    for (const ink of TEXT_TOKENS)
+      for (const ground of wells) check(`${ink} in a well`, ink, ground, TEXT)
+    return out
+  }
+
+  it.each(['dark', 'light'] as const)(
+    'a field and a well can be read wherever they lie, %s theme',
+    (theme) => {
+      expect(fieldViolations(tokensCss, theme)).toEqual([])
+      const { value, over } = reader(tokensCss, theme)
+      for (const ground of ['--surface-0', '--surface-1', '--surface-overlay'].map(value)) {
+        // One sees where to type: a field stands out more than the button beside it.
+        const step = contrast(over('--field', ground), ground)
+        expect(step).toBeGreaterThan(1.2)
+        expect(step).toBeGreaterThan(contrast(over('--btn-soft', ground), ground))
+      }
+      // Muted text is too weak on a field under the pointer: that is why the hint has an ink.
+      const broken = tokensCss.replace(/--field-hint: #\w+;/g, '--field-hint: var(--text-muted);')
+      expect(fieldViolations(broken, theme).join()).toMatch(/hint in --field-hover: /)
+    },
+  )
+
   it.each(['dark', 'light'] as const)(
     'the menu and the list pane can be read on all of their ground, %s theme',
     (theme) => expect(groundViolations(tokensCss, theme)).toEqual([]),

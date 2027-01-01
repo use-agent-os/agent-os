@@ -753,23 +753,13 @@
 /* The session filter: a filled pill, with a border only while it has the focus. */
 .session-filter {
   height: 36px;
-  padding-inline: 34px 14px;
-  border-radius: 9999px;
-  background: color-mix(in oklab, var(--text) 6%, transparent);
-  box-shadow: none;
-}
-.session-filter:not(:focus) {
-  border-color: transparent;
-}
-span:has(+ .session-filter) {
-  left: 13px;
 }
 @media (pointer: coarse) {
   .session-filter {
     height: 44px;
   }
 }
-/* The filter by agent beside it: the same ground, tinted while it filters. */
+/* The filter by agent beside it, tinted while it filters. */
 .agent-filter {
   background-color: color-mix(in oklab, var(--text) 6%, transparent);
   color: var(--text-muted);
@@ -805,18 +795,6 @@ span:has(+ .session-filter) {
     .session-line {
     padding-right: 28px;
   }
-}
-.session-rename {
-  height: 32px;
-  padding-inline: 12px;
-  border-radius: 9999px;
-}
-/* Empty and failed lists sit in a soft dashed card, as the thread's notes. */
-.session-list .empty-state {
-  margin: 8px 2px;
-  border: 1px dashed var(--border-strong);
-  border-radius: var(--chat-radius-card);
-  background: color-mix(in oklab, var(--surface-2), transparent 55%);
 }
 .session-list .error-strip {
   border-radius: var(--chat-radius-inner);

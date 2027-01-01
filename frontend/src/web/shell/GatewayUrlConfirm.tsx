@@ -87,7 +87,7 @@ export function GatewayUrlConfirm() {
         <AlertDialogHeader>
           <span
             aria-hidden
-            className="mb-1 grid size-10 place-items-center rounded-card border border-warn/25 bg-warn/10 text-warn [&_svg]:size-[18px]"
+            className="mb-1 grid size-10 place-items-center rounded-well border border-transparent bg-warn/10 text-warn [&_svg]:size-[18px]"
           >
             <Globe />
           </span>
@@ -97,7 +97,7 @@ export function GatewayUrlConfirm() {
               <p>{t('webConnection.gatewayUrlBody', { host })}</p>
               <code
                 data-testid="gateway-url-target"
-                className="rounded-md border border-border bg-surface-inset px-2.5 py-2 font-mono text-small break-all text-text shadow-inset"
+                className="well px-2.5 py-2 font-mono text-small break-all text-text"
               >
                 {url}
               </code>

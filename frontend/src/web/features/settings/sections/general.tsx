@@ -246,7 +246,7 @@ export function NotificationsSection({ env: envOverride }: { env?: WebPushEnv } 
         <div className="flex min-w-0 gap-3">
           <span
             aria-hidden
-            className="grid size-9 shrink-0 place-items-center rounded-control bg-surface-2 text-text-muted shadow-highlight"
+            className="grid size-9 shrink-0 place-items-center rounded-xl bg-soft text-text-muted"
           >
             <BellRing className="size-4" />
           </span>

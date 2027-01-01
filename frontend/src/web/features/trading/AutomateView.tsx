@@ -104,7 +104,7 @@ export function ChainField({
     <Field id={id} label={t('webTrading.autoNetwork')}>
       <select
         id={id}
-        className="trd-select"
+        className="field trd-select"
         value={value}
         onChange={(e) => onChange(Number(e.target.value))}
       >
@@ -159,7 +159,7 @@ function QuoteField({
     <Field id={id} label={label} hint={quote ? undefined : t('webTrading.autoQuoteUnnamed')}>
       <select
         id={id}
-        className="trd-select"
+        className="field trd-select"
         value={quote ? holdingKey(quote) : ''}
         onChange={(e) => pick(e.target.value)}
       >
@@ -290,7 +290,7 @@ function DcaForm({ payer, onSubmitted }: FormProps) {
       <Field id={`${id}-every`} label={t('webTrading.dcaEvery')}>
         <select
           id={`${id}-every`}
-          className="trd-select"
+          className="field trd-select"
           value={every}
           onChange={(e) => setEvery(Number(e.target.value))}
         >
@@ -381,7 +381,7 @@ function TriggerForm({ payer, onSubmitted }: FormProps) {
       <Field id={`${id}-kind`} label={t('webTrading.triggerDoes')}>
         <select
           id={`${id}-kind`}
-          className="trd-select"
+          className="field trd-select"
           value={kind}
           onChange={(e) => setKind(e.target.value as TriggerKind)}
         >
@@ -420,7 +420,7 @@ function TriggerForm({ payer, onSubmitted }: FormProps) {
       <Field id={`${id}-dir`} label={t('webTrading.triggerWhen')}>
         <select
           id={`${id}-dir`}
-          className="trd-select"
+          className="field trd-select"
           value={way}
           onChange={(e) => setDirection(e.target.value as Direction)}
         >
@@ -538,7 +538,7 @@ function BracketForm({ payer, onSubmitted }: FormProps) {
       <Field id={`${id}-stopkind`} label={t('webTrading.bracketStopKind')}>
         <select
           id={`${id}-stopkind`}
-          className="trd-select"
+          className="field trd-select"
           value={trailing ? 'trail' : 'fixed'}
           onChange={(e) => setTrailing(e.target.value === 'trail')}
         >
@@ -607,7 +607,7 @@ export function AutomateView({
       <Field id={`${id}-kind`} label={t('webTrading.autoKind')}>
         <select
           id={`${id}-kind`}
-          className="trd-select"
+          className="field trd-select"
           value={kind}
           onChange={(e) => setKind(e.target.value as Kind)}
         >

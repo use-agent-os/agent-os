@@ -839,7 +839,7 @@ function SessionItem(props: ItemProps) {
                   disabled={busy}
                   aria-invalid={error ? true : undefined}
                   aria-describedby={error ? `${row.key}-error` : undefined}
-                  className="session-rename h-8 min-w-0 flex-1 rounded-md border border-border-control bg-surface-inset px-2 text-ui"
+                  className="h-8 min-w-0 field flex-1 px-3.5 text-ui"
                 />
                 <Button size="sm" variant="primary" type="submit" disabled={busy}>
                   {t('webShell.renameSave')}

@@ -345,10 +345,10 @@
     gap: 0.75rem;
   }
   .gr-file {
-    border: 1px solid var(--border);
-    border-radius: var(--radius-control);
+    border: 1px solid transparent;
+    border-radius: var(--radius-well);
     scroll-margin-top: 0.5rem;
-    background: var(--surface-1);
+    background: var(--pane-bg);
   }
   .gr-file-head {
     border-radius: inherit;

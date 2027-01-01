@@ -86,9 +86,9 @@ function OrderList({ title, orders }: { title: string; orders: Order[] }) {
   return (
     <Card asChild padding="none">
       <section aria-label={title}>
-        <CardHeader title={title} className="px-4 pt-4 pb-2" />
+        <CardHeader title={title} className="px-box pt-5 pb-2" />
         {orders.length === 0 ? (
-          <p className="trd-note px-4 pb-4">{t('webTrading.noOpenOrders')}</p>
+          <p className="trd-note px-box pb-4">{t('webTrading.noOpenOrders')}</p>
         ) : (
           <ul className="trd-rows">
             {orders.map((o) => (

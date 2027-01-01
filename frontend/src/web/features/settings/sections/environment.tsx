@@ -192,7 +192,7 @@ function EnvRow({ row, write }: { row: EnvVarRow; write: Gate }) {
 
   return (
     <Row data-env-row={row.name}>
-      <div className="flex flex-col gap-2.5 px-4 py-3 transition-colors duration-[var(--duration-fast)] hover:bg-surface-2/40">
+      <div className="flex flex-col gap-2.5 px-box py-3 transition-colors duration-[var(--duration-fast)] hover:bg-well">
         <div className="grid gap-x-4 gap-y-2 @xl:grid-cols-[minmax(0,1fr)_minmax(0,15rem)] @xl:items-start">
           <div className="min-w-0">
             <div className="flex flex-wrap items-center gap-1.5">
@@ -241,7 +241,7 @@ function EnvRow({ row, write }: { row: EnvVarRow; write: Gate }) {
               </a>
             ) : null}
           </div>
-          <div className="flex min-w-0 items-center gap-1 rounded-control border border-border bg-surface-inset py-0.5 pr-0.5 pl-2.5 shadow-inset">
+          <div className="well flex min-w-0 items-center gap-1 py-0.5 pr-0.5 pl-2.5">
             <code
               className={cn(
                 'min-w-0 flex-1 py-1 font-mono text-small break-all',
@@ -672,7 +672,7 @@ export function EnvironmentSection() {
               aria-label={group.label}
               className="set-list @container flex flex-col"
             >
-              <h2 className="flex items-center gap-2 bg-surface-2/60 px-4 py-2.5 set-card-title">
+              <h2 className="flex items-center gap-2 px-box pt-4 pb-2.5 set-card-title">
                 {group.label}
                 <span className="ml-auto text-small font-normal text-text-muted tabular-nums">
                   {t('webSetAccess.envGroupCount', {
@@ -691,7 +691,7 @@ export function EnvironmentSection() {
                 </ul>
               ) : null}
               {rest.length > 0 ? (
-                <div className="p-1.5">
+                <div className="px-[calc(var(--box-pad)-0.75rem)] pb-3">
                   <Button
                     size="sm"
                     variant="ghost"

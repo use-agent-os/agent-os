@@ -217,7 +217,7 @@ function ModeField({
     <Labeled id={id} label={t('webTrading.vaultMode')} hint={t('webTrading.vaultModeHint')}>
       <select
         id={id}
-        className="trd-select"
+        className="field trd-select"
         value={value}
         onChange={(e) => onChange(e.target.value as UnlockChoice)}
       >
@@ -491,7 +491,7 @@ export function ImportWalletForm() {
       <Labeled id={`${id}-kind`} label={t('webTrading.walletImportFrom')}>
         <select
           id={`${id}-kind`}
-          className="trd-select"
+          className="field trd-select"
           value={kind}
           onChange={(e) => setKind(e.target.value as ImportKind)}
         >
@@ -642,7 +642,7 @@ function ExportForm({ wallet, onDone }: { wallet: Wallet; onDone: () => void }) 
       <Labeled id={`${id}-format`} label={t('webTrading.walletExportFormat')}>
         <select
           id={`${id}-format`}
-          className="trd-select"
+          className="field trd-select"
           value={format}
           onChange={(e) => setFormat(e.target.value as ExportFormat)}
         >

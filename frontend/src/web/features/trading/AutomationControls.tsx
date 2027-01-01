@@ -241,7 +241,7 @@ export function DcaEdit({ mandate, onDone }: { mandate: Mandate; onDone: () => v
           <span className="trd-note">{t('webTrading.dcaEvery')}</span>
           <select
             id={`${id}-every`}
-            className="trd-select"
+            className="field trd-select"
             value={every}
             onChange={(e) => setEvery(Number(e.target.value))}
           >

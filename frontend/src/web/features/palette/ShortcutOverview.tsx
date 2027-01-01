@@ -36,10 +36,7 @@ function Section({ title, bindings }: { title: string; bindings: readonly Bindin
   return (
     <section aria-label={title}>
       <SectionHeader as="h3" size="sm" title={title} className="mb-2" />
-      <ul
-        role="list"
-        className="flex flex-col rounded-card border border-border bg-surface-2/50 px-3 shadow-highlight"
-      >
+      <ul role="list" className="well flex flex-col px-3">
         {bindings.map((b) => (
           <li
             key={b.combo}

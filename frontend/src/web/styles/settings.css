@@ -19,19 +19,18 @@
     }
   }
 
-  /* The nav: one accent-tinted mark glides between links across groups. The lime
-     bar on its leading edge is painted into it (a 2px layer, which its round
-     corners trim to a bar), so the two move as one piece. */
+  /* The nav: one mark glides between links across groups, the same tint as on the
+     current row of the list pane. */
   .set-nav {
-    --mark: linear-gradient(to right, var(--accent) 0 2px, transparent 2px), var(--accent-tint);
+    --mark: var(--row-current);
   }
   .set-nav-link {
     position: relative;
     display: flex;
     align-items: center;
     gap: 0.625rem;
-    border-radius: 8px;
-    padding: 0.375rem 0.625rem;
+    border-radius: 14px;
+    padding: 0.375rem 0.75rem;
     color: var(--text-muted);
     transition:
       color var(--duration-fast) var(--ease-out),
@@ -51,7 +50,7 @@
     }
   }
   .set-nav-link[aria-current='page'] {
-    color: var(--text);
+    color: var(--accent);
     font-weight: 500;
     background: transparent;
   }
@@ -63,7 +62,7 @@
   /* Search results: a dropdown-like list under the field. */
   .set-search-results {
     border: 1px solid var(--border);
-    border-radius: var(--radius-card);
+    border-radius: var(--radius-well);
     background: var(--surface-overlay);
     box-shadow: var(--shadow-overlay);
     padding: 0.25rem;
@@ -111,12 +110,7 @@
   /* ---- Cards and groups -------------------------------------------------- */
 
   .set-card {
-    min-width: 0;
-    border: 1px solid var(--border);
-    border-radius: var(--radius-card);
-    background: var(--surface-1);
-    box-shadow: var(--shadow-card);
-    padding: 1rem 1.25rem;
+    padding: 1.25rem var(--box-pad);
   }
   .set-card-title {
     font-size: var(--text-section);
@@ -126,10 +120,6 @@
   }
   /* A list of things inside a card or on the page: hairline separators. */
   .set-list {
-    border: 1px solid var(--border);
-    border-radius: var(--radius-card);
-    background: var(--surface-1);
-    box-shadow: var(--shadow-card);
     overflow: hidden;
   }
   .set-list > * + * {
@@ -274,14 +264,10 @@
   }
   /* Boxed variant: the disclosure is its own card. */
   .set-disclosure[data-variant='card'] {
-    border: 1px solid var(--border);
-    border-radius: var(--radius-card);
-    background: var(--surface-1);
-    box-shadow: var(--shadow-card);
-    padding: 0.375rem 1.25rem;
+    padding: 0.5rem var(--box-pad);
   }
   .set-disclosure[data-variant='card'][open] {
-    padding-bottom: 1rem;
+    padding-bottom: 1.25rem;
   }
 
   /* ---- Save bar ---------------------------------------------------------- */
@@ -335,12 +321,12 @@
   .set-notice {
     --tone: var(--info);
     display: flex;
+    border: 1px solid transparent;
     flex-wrap: wrap;
     align-items: center;
     gap: 0.5rem 0.75rem;
-    border: 1px solid color-mix(in oklab, var(--tone) 32%, transparent);
-    border-radius: var(--radius-card);
-    background: color-mix(in oklab, var(--tone) 9%, var(--surface-1));
+    border-radius: var(--radius-well);
+    background: color-mix(in oklab, var(--tone) 12%, var(--surface-0));
     padding: 0.625rem 0.875rem;
   }
   :is(.set-notice, .set-mark)[data-tone='warn'] {
@@ -358,8 +344,7 @@
   /* On the pane's own ground: something that is so, not something that happened. */
   .set-notice[data-tone='neutral'] {
     --tone: var(--text-muted);
-    border-color: var(--border);
-    background: var(--surface-1);
+    background: var(--pane-bg);
   }
   .set-notice-icon {
     display: grid;
@@ -379,13 +364,9 @@
   /* ---- Data grids (tier rows, variables, findings) ---------------------- */
 
   .set-grid {
-    border: 1px solid var(--border);
-    border-radius: var(--radius-card);
     overflow: hidden;
-    background: var(--surface-1);
   }
   .set-grid-head {
-    background: var(--surface-2);
     font-size: var(--text-label);
     font-weight: 500;
     letter-spacing: 0.04em;
@@ -400,9 +381,8 @@
   .set-key {
     display: inline-flex;
     align-items: center;
-    border: 1px solid var(--border);
     border-radius: 6px;
-    background: var(--surface-inset);
+    background: var(--btn-soft);
     padding: 0.0625rem 0.375rem;
     font-family: var(--font-mono);
     font-size: var(--text-small);
@@ -412,10 +392,6 @@
   /* ---- Log viewer -------------------------------------------------------- */
 
   .set-log {
-    border: 1px solid var(--border);
-    border-radius: var(--radius-card);
-    background: var(--surface-inset);
-    box-shadow: var(--shadow-inset);
     font-family: var(--font-mono);
     font-size: var(--text-small);
     line-height: 1.55;
@@ -424,7 +400,7 @@
     display: grid;
     grid-template-columns: auto auto minmax(0, 1fr);
     gap: 0.75rem;
-    padding: 0.125rem 0.75rem;
+    padding: 0.125rem var(--box-pad);
   }
   .set-log-line:hover {
     background: color-mix(in oklab, var(--surface-3) 50%, transparent);

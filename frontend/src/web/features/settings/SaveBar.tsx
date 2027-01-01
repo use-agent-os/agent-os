@@ -165,7 +165,7 @@ export function SaveBar({
             {kind === 'conflict' ? (
               <div
                 role="alert"
-                className="anim-fade-in flex w-full flex-wrap items-center gap-2 rounded-control border border-warn/30 bg-warn/10 px-3 py-2"
+                className="anim-fade-in flex w-full flex-wrap items-center gap-2 rounded-well border border-transparent bg-warn/10 px-3 py-2"
               >
                 <TriangleAlert className="size-4 text-warn" aria-hidden data-status-icon />
                 <span className="flex-1 text-small">

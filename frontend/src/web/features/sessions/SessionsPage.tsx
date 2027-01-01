@@ -384,10 +384,8 @@ export function SessionsPage() {
           <p
             role={notice.tone === 'ok' ? 'status' : 'alert'}
             className={cn(
-              'anim-fade-in flex items-start gap-2 rounded-card border px-3 py-2',
-              notice.tone === 'danger'
-                ? 'border-danger/30 bg-danger/10'
-                : 'border-warn/30 bg-warn/10',
+              'anim-fade-in flex items-start gap-2 rounded-well border border-transparent px-3 py-2',
+              notice.tone === 'danger' ? 'bg-danger/10' : 'bg-warn/10',
             )}
           >
             <AlertTriangle
@@ -571,7 +569,7 @@ export function SessionsPage() {
       {totals.truncated && rows.length > 0 ? (
         <p
           role="note"
-          className="flex items-start gap-2 rounded-card border border-warn/30 bg-warn/10 px-3 py-2 text-small"
+          className="flex items-start gap-2 rounded-well border border-transparent bg-warn/10 px-3 py-2 text-small"
         >
           <AlertTriangle className="mt-px size-4 shrink-0 text-warn" aria-hidden data-status-icon />
           {totals.total !== null

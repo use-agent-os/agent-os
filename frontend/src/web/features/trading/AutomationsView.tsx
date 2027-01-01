@@ -294,7 +294,7 @@ export function AutomationsView({
           .map((g) => (
             <Card asChild padding="none" key={g.value}>
               <section aria-label={t(g.key)}>
-                <CardHeader title={t(g.key)} className="px-4 pt-4 pb-2" />
+                <CardHeader title={t(g.key)} className="px-box pt-5 pb-2" />
                 <ul className="trd-rows">
                   {g.items.map((a) => (
                     <AutomationRow key={`${a.type}:${a.item.id}`} a={a} wallets={wallets} />

@@ -55,6 +55,16 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
   show their result at once. When a page opens, its parts come in together with it instead
   of one after the other. A dialog that asks about something names it until it is gone.
   The macOS app does not change.
+- **Web console: fields and boxes are flat, like the menu and the buttons.** A field is a
+  rounded ground a step stronger than a button, without an outline, and so is a select; what
+  you cannot change has a dashed edge instead of a ground. A box on every page has the
+  ground of the Sessions list and a large corner, without an outline or a shadow, and
+  nothing lifts under the pointer. What lies inside a box, such as a log, a command or a
+  list, is a soft ground and not a second frame. The current item of the Settings menu
+  looks like the one of the Sessions list, and neither it nor an open request in the Inbox
+  has a bar at its edge. With the system's "increase contrast" a field has its
+  outline again. What each control does, its text and its size have not changed. The
+  macOS app does not change.
 
 ### Fixed
 - **Web console: a double press on Approve no longer lets in the next person too.** When

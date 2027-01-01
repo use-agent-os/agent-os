@@ -219,7 +219,7 @@ export function TradingPage() {
             <span className="sr-only">{t('webTrading.walletPicker')}</span>
             <select
               id={pickerId}
-              className="trd-select"
+              className="field trd-select"
               value={wallet}
               onChange={(e) => setWallet(e.target.value)}
             >

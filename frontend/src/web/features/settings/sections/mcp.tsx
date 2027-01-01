@@ -416,7 +416,7 @@ export function McpSection() {
                 {t('webSetCapabilities.mcpAdd')}
               </Button>
             }
-            className="set-card border-dashed py-10 shadow-none"
+            className="set-card py-10"
           />
         ) : (
           <ul role="list" className="set-list">
@@ -550,11 +550,11 @@ function ServerRow({
   const rowBusy = busy?.endsWith(`:${server.name}`) ?? false
 
   return (
-    <div className="flex flex-col gap-2 px-4 py-3.5 transition-colors duration-[var(--duration-fast)] hover:bg-surface-2/50">
+    <div className="flex flex-col gap-2 px-box py-3.5 transition-colors duration-[var(--duration-fast)] hover:bg-well">
       <div className="flex flex-wrap items-start gap-3">
         <span
           className={cn(
-            'relative grid size-9 shrink-0 place-items-center rounded-control bg-surface-2 text-text-muted shadow-highlight',
+            'relative grid size-9 shrink-0 place-items-center rounded-xl bg-soft text-text-muted',
             state.tone === 'connected' && 'text-ok',
           )}
           aria-hidden
@@ -755,10 +755,10 @@ function AddServer({ draft, servers, onChange, ...props }: ServerFormProps) {
     <label
       key={id}
       className={cn(
-        'press flex min-h-11 cursor-pointer items-center gap-3 rounded-control border px-3 py-2 has-focus-visible:ring-2 has-focus-visible:ring-ring',
+        'press flex min-h-11 cursor-pointer items-center gap-3 border px-3.5 py-2 has-focus-visible:ring-2 has-focus-visible:ring-ring',
         id === choice
-          ? 'border-accent/60 bg-accent-tint'
-          : 'border-border bg-surface-1 hover:bg-surface-2',
+          ? 'rounded-well border-accent/60 bg-accent-tint'
+          : 'well border-transparent hover:bg-soft',
       )}
     >
       <input
@@ -947,7 +947,7 @@ function ServerForm({ draft, servers, onChange, onClose, onSave }: ServerFormPro
             />
           </Field>
           {draft.transport === 'streamable_http' ? (
-            <div className="flex items-start justify-between gap-4 rounded-control border border-border bg-surface-2/60 px-3 py-2.5">
+            <div className="well flex items-start justify-between gap-4 px-3 py-2.5">
               <div className="min-w-0">
                 <label htmlFor={`${id}-oauth`} className="font-medium">
                   {t('webSetCapabilities.mcpFieldOAuth')}
