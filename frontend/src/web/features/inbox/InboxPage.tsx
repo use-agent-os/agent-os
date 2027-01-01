@@ -1265,8 +1265,8 @@ export function InboxPage() {
                       const { item, leaving } = entry
                       const index = leaving ? -1 : shown++
                       return (
-                        // One wrapper per row: it rises in, and when the item
-                        // is resolved it fades while the list closes up over it.
+                        // One wrapper per row: it fades in, and when the item is
+                        // resolved it fades where it stands before it is gone.
                         <div
                           key={item.id}
                           className="ib-presence"

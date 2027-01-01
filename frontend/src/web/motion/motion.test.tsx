@@ -136,7 +136,10 @@ describe('once it has loaded', () => {
     // A new one starts from nothing.
     rerender(wrap(ui(['new', 'a', 'c'])))
     expect(screen.getByText('new').style.opacity).toBe('0')
+    expect(screen.getByText('new').style.overflow).toBe('hidden')
     await waitFor(() => there(screen.getByText('new')))
+    // Nor does it clip what it holds, a ring around the focus, until the list is drawn again.
+    await waitFor(() => expect(screen.getByText('new').style.overflow).toBe(''))
     // A filter shows its result, not the way there.
     rerender(wrap(ui(['c', 'd'], 'typed')))
     there(screen.getByText('d'))
@@ -149,6 +152,10 @@ describe('once it has loaded', () => {
     rerender(wrap([<Ready key="r" />, <Page key="p" />]))
     // Its opacity, and nothing that moves it.
     expect(played.mock.calls).toEqual([[ENTRANCES.page.keyframes, expect.anything()]])
+    // Nothing of it stays on the element, where it would keep a layer.
+    const main = screen.getByText('page')
+    act(() => (played.mock.results[0]!.value as { onfinish(): void }).onfinish())
+    await waitFor(() => expect(main.style.opacity).toBe(''))
   })
 })
 
@@ -225,7 +232,8 @@ describe('rows that change places', () => {
   })
 
   it('fade in where the others made room, and only those in sight glide', async () => {
-    const ui = (rows: string[]) => wrap([<Ready key="r" />, <List key="l" rows={rows} />])
+    const ui = (rows: string[], quiet?: string) =>
+      wrap([<Ready key="r" />, <List key="l" rows={rows} quiet={quiet} />])
     const { rerender } = render(ui(many))
     await screen.findByTestId('ready')
     await act(async () => {})
@@ -246,6 +254,13 @@ describe('rows that change places', () => {
     await waitFor(() => expect(row('row 3').style.transform).toMatch(/translate/))
     expect(row('row 5').style.transform || 'none').toBe('none')
     await waitFor(() => expect(row('row 3').style.transform).toBe('none'))
+
+    // Nor later, when a filter shows its result at once.
+    rerender(ui(['row 3', ...rows.filter((name) => name !== 'row 3')]))
+    rerender(ui(['row 0', 'row 1', 'row 3', 'row 4'], 'typed'))
+    await act(() => new Promise((done) => setTimeout(done, 50)))
+    expect(row('row 3').style.transform || 'none').toBe('none')
+    rerender(ui(rows))
 
     // More than a few at once are simply there.
     played.mockClear()

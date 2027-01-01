@@ -132,9 +132,10 @@ non-root mounts such as `/console/` work without rebuilding. Root, `/api`, and
   is instant too (no delays either), except a slow opacity pulse on running
   indicators.
 - **The answers of a request never move by an animation.** What holds them (the
-  composer's panel, the approval tray, the Inbox, a page) only fades, and when
-  a row of the Inbox or a notice above the page comes, opens or goes, what is
-  below it moves in one step. `motion/requests.test.ts` checks the styles for it.
+  composer's panel, the approval tray, the Inbox, a page) only fades. When a row
+  of the Inbox or a notice above the page comes, opens, closes or goes, what is
+  below it is in its new place at once. `motion/requests.test.ts` checks the
+  styles for it.
 - **Every RPC method the console calls is listed** in
   `frontend/src/lib/required-methods.ts` (the desktop's extra ones in
   `desktop/src/renderer/src/lib/required-methods.ts`). A vitest fails when a

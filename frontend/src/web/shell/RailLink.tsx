@@ -15,8 +15,13 @@ export function RailTip({ label, children }: { label: string; children: ReactEle
   )
 }
 
-/** Where the user is, in the rail or the phone's bar: only one of the two is drawn. */
-export const RailMark = () => <Mark of="menu" className="rail-mark" />
+/**
+ * Where the user is. The rail and the phone's bar each have their own: with one name the
+ * mark would fly from one to the other when a phone is turned.
+ */
+export const RailMark = ({ of = 'rail' }: { of?: 'rail' | 'phone-bar' }) => (
+  <Mark of={of} className="rail-mark" />
+)
 
 /**
  * An icon link of the rail or the phone's bar, marked while its page is open
@@ -25,8 +30,8 @@ export const RailMark = () => <Mark of="menu" className="rail-mark" />
  */
 export const RailLink = forwardRef<
   HTMLAnchorElement,
-  ComponentProps<typeof Link> & { to: string; current?: boolean }
->(function RailLink({ to, current, className, children, ...props }, ref) {
+  ComponentProps<typeof Link> & { to: string; current?: boolean; menu?: 'rail' | 'phone-bar' }
+>(function RailLink({ to, current, menu, className, children, ...props }, ref) {
   const { pathname } = useLocation()
   const here = current ?? atPath(pathname, to)
   return (
@@ -37,7 +42,7 @@ export const RailLink = forwardRef<
       className={cn(buttonVariants({ variant: 'ghost', size: 'icon' }), 'rail-item', className)}
       {...props}
     >
-      {here ? <RailMark /> : null}
+      {here ? <RailMark of={menu} /> : null}
       {children}
     </Link>
   )

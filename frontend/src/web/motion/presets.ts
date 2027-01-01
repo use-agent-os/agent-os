@@ -34,10 +34,6 @@ export const GLIDE: Transition = { duration: TIME.slow, ease: EASE.inOut }
 /** This many rows of a list may come, go or change places one by one; more at once. */
 export const FEW_ROWS = 4
 
-/** On the way a box is clipped and as low as it says; then its stylesheet has it again. */
-const settled = { overflow: '', minHeight: '' }
-const onTheWay = { overflow: 'hidden', minHeight: 'auto' }
-
 /**
  * What opens and closes its own box, so what is below makes room or closes the gap:
  * a row of a list, a group of rows.
@@ -47,12 +43,12 @@ export const box: Variants = {
     height: 'auto',
     opacity: 1,
     transition: { height: opening, opacity: opening },
-    transitionEnd: settled,
+    transitionEnd: { overflow: '' },
   },
   away: {
     height: 0,
     opacity: 0,
-    ...onTheWay,
+    overflow: 'hidden',
     transition: { height: closing, opacity: fading },
   },
 }

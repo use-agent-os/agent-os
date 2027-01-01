@@ -1,8 +1,8 @@
 /* Inbox: triage by kind. Each group is one card of compact rows that expand
- * in place; a resolved row fades while the list closes up over it; the empty
- * inbox draws a check in a ring. Durations and easings come from tokens.css;
- * the global reduced-motion rule in base.css makes all of it instant, and
- * every element rests in its final state. */
+ * in place; a resolved row fades where it stands, and then the list closes up
+ * in one step; the empty inbox draws a check in a ring. Durations and easings
+ * come from tokens.css; the global reduced-motion rule in base.css makes all of
+ * it instant, and every element rests in its final state. */
 
 @layer components {
   /* ---- Group header ------------------------------------------------------ */
@@ -78,15 +78,6 @@
   }
   .ib-row[data-open] .ib-chevron {
     rotate: 180deg;
-  }
-
-  /* A row opens in one step and its content fades in: one below may hold answers. */
-  .ib-row > .collapsible,
-  .ib-row > .collapsible > * {
-    transition: none;
-  }
-  .ib-row > .collapsible[data-open='true'] > * {
-    animation: agentos-fade-in var(--duration-base) var(--ease-out);
   }
 
   /* ---- Rows (and whole groups) enter and leave ---------------------------- */
@@ -176,6 +167,17 @@
    the layers, so it beats the preview's own display utility. */
 .ib-row[data-open] .ib-preview {
   display: none;
+}
+
+/* A row opens and closes in one step and its content fades in: the row below may hold
+   answers, which nothing pushes slowly. Unlayered: `.collapsible` is a utility, and its
+   own transition would win over this in a layer, whatever the selector. */
+.ib-row > .collapsible,
+.ib-row > .collapsible > * {
+  transition: none;
+}
+.ib-row > .collapsible[data-open='true'] > * {
+  animation: agentos-fade-in var(--duration-base) var(--ease-out);
 }
 
 @keyframes ib-draw {

@@ -707,7 +707,8 @@ function SessionItem(props: ItemProps) {
     pinnedIndex >= 0
       ? {
           draggable: true,
-          onDragStart: (e: DragEvent) => {
+          // As the event comes down: `onDragStart` of a `Row` is the library's own, for its type.
+          onDragStartCapture: (e: DragEvent) => {
             e.dataTransfer.setData('text/x-agentos-pin', row.key)
             e.dataTransfer.effectAllowed = 'move'
           },
@@ -777,11 +778,10 @@ function SessionItem(props: ItemProps) {
     </span>
   )
   return (
-    <Row data-session-key={row.key}>
+    <Row data-session-key={row.key} {...dragProps}>
       <ContextMenu>
         <ContextMenuTrigger asChild>
           <div
-            {...dragProps}
             data-current={current || undefined}
             className="session-row group relative flex items-center transition-colors duration-[var(--duration-fast)]"
             style={depth ? { paddingLeft: depth * 20 } : undefined}

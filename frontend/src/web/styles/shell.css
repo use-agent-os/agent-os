@@ -380,13 +380,11 @@
 .session-group > li {
   padding-bottom: 1px;
 }
-/* Far out of sight (motion/Rows.tsx) a row is not drawn, and keeps the height it had:
-   while others move the whole list would be drawn again for each frame. */
-.session-list li {
-  contain-intrinsic-height: auto 50px;
-}
+/* A row far out of sight (motion/Rows.tsx) has nothing outside its box, so the browser
+   need not look into it for each frame in which others move. Not `content-visibility`:
+   that takes the row from assistive technology until the list is scrolled. */
 .session-list li[data-far] {
-  content-visibility: auto;
+  contain: content;
 }
 /* A date over its sessions. */
 .pane-group-label {

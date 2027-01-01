@@ -6,22 +6,60 @@ import { join } from 'node:path'
 import { expect, it } from 'vitest'
 import { ENTRANCES } from './presets'
 
-const styles = join('src/web', 'styles')
-const css = readdirSync(styles)
-  .filter((file) => file.endsWith('.css'))
-  .map((file) => readFileSync(join(styles, file), 'utf8'))
-  .join('\n')
+interface Rule {
+  file: string
+  /** What it stands in: `@layer …`, `@media …`, `@keyframes …`. */
+  inside: string[]
+  selector: string
+  styles: Map<string, string>
+}
 
-/** What the keyframes of every rule with this selector change. */
+/** Every rule of the stylesheets, in their order. */
+function rulesOf(file: string): Rule[] {
+  const css = readFileSync(join('src/web/styles', file), 'utf8').replace(/\/\*[\s\S]*?\*\//g, '')
+  const rules: Rule[] = []
+  const open: string[] = []
+  let text = ''
+  for (const char of css) {
+    if (char === '{') {
+      open.push(text.replace(/\s+/g, ' ').trim().split('; ').at(-1)!)
+      text = ''
+    } else if (char === '}') {
+      const selector = open.pop()!
+      const styles = new Map(
+        text.split(';').flatMap((line) => {
+          const at = line.indexOf(':')
+          return at < 0 ? [] : [[line.slice(0, at).trim(), line.slice(at + 1).trim()] as const]
+        }),
+      )
+      if (styles.size) rules.push({ file, inside: [...open], selector, styles })
+      text = ''
+    } else text += char
+  }
+  return rules
+}
+const rules = readdirSync('src/web/styles')
+  .filter((file) => file.endsWith('.css'))
+  .flatMap(rulesOf)
+const layerOf = (rule: Rule) => rule.inside.find((one) => one.startsWith('@layer'))
+const moves = (rule: Rule) =>
+  [...rule.styles.keys()].filter((name) => /^(transition|animation)/.test(name))
+
+/** The rules with this selector, alone or in a list. */
+function ruled(selector: string): Rule[] {
+  const found = rules.filter((rule) => rule.selector.split(', ').includes(selector))
+  expect(found.length, selector).toBeGreaterThan(0)
+  return found
+}
+
+/** What the animation of a selector changes. */
 function animates(selector: string): string[] {
-  const rules = css.split(new RegExp(`\\n *${selector.replace(/[.*[\]()]/g, '\\$&')} \\{`)).slice(1)
-  expect(rules.length, selector).toBeGreaterThan(0)
-  return rules.flatMap((rule) => {
-    const name = /animation(?:-name)?:\s*([\w-]+)/.exec(rule.slice(0, rule.indexOf('}')))?.[1]
-    if (!name) return []
-    const body = new RegExp(`@keyframes ${name} \\{([\\s\\S]*?)\\n\\}`).exec(css)?.[1]
-    expect(body, name).toBeTruthy()
-    return [...body!.matchAll(/([\w-]+):/g)].map((found) => found[1]!)
+  return ruled(selector).flatMap((rule) => {
+    const name = (rule.styles.get('animation') ?? rule.styles.get('animation-name'))?.split(' ')[0]
+    if (!name || name === 'none') return []
+    const frames = rules.filter((one) => one.inside.includes(`@keyframes ${name}`))
+    expect(frames.length, name).toBeGreaterThan(0)
+    return frames.flatMap((frame) => [...frame.styles.keys()])
   })
 }
 
@@ -37,7 +75,32 @@ it.each([
 })
 
 it('a notice above the page takes its room at once', () => {
-  expect(animates('.shell-bar')).toEqual([])
+  expect(ruled('.shell-bar').flatMap(moves)).toEqual([])
+})
+
+it('a row of the Inbox opens and closes at once', () => {
+  for (const selector of ['.ib-row > .collapsible', '.ib-row > .collapsible > *']) {
+    const still = ruled(selector).filter((rule) => rule.styles.get('transition') === 'none')
+    expect(still, selector).toHaveLength(1)
+  }
+})
+
+// The utilities come after the components, and a later layer wins whatever the selector
+// says: a component that is to stop or change the movement of a utility stands in neither.
+it('no component says how a utility moves from a layer that the utility wins over', () => {
+  const utilities = new Set(
+    rules
+      .filter((rule) => layerOf(rule) === '@layer utilities' && moves(rule).length)
+      .flatMap((rule) => rule.selector.match(/\.[a-z][\w-]*/g) ?? []),
+  )
+  expect(utilities).toContain('.collapsible')
+  const lost = rules.filter(
+    (rule) =>
+      layerOf(rule) === '@layer components' &&
+      moves(rule).length &&
+      rule.selector.match(/\.[a-z][\w-]*/g)?.some((name) => utilities.has(name)),
+  )
+  expect(lost.map(({ file, selector }) => `${file}: ${selector}`)).toEqual([])
 })
 
 it('a page and a conversation only fade', () => {
@@ -54,4 +117,12 @@ it.each([
 ])('%s has no animation but a fade', (file, fades) => {
   const used = readFileSync(join('src/web', file), 'utf8').match(/\banim-[\w-]+/g) ?? []
   expect(used).toEqual(Array.from({ length: fades }, () => 'anim-fade-in'))
+})
+
+// A row that is skipped is not in the accessibility tree, and its height is a guess.
+it('the list of sessions leaves no row out', () => {
+  const skips = rules.filter((rule) => rule.styles.has('content-visibility'))
+  expect(skips.map((rule) => rule.selector).filter((one) => /session-|data-far/.test(one))).toEqual(
+    [],
+  )
 })
