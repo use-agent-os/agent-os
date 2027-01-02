@@ -1,11 +1,15 @@
-import { act, fireEvent, screen, waitFor, within } from '@testing-library/react'
+import { act, cleanup, fireEvent, screen, waitFor, within } from '@testing-library/react'
+import userEvent from '@testing-library/user-event'
 import { Route, Routes, useNavigate } from 'react-router'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { DEFAULT_SETTINGS } from '@shared/settings'
 import { KeyboardShortcutProvider } from '@/components/KeyboardShortcuts'
+import { useApprovals } from '@/services/approval-monitor'
+import { ApprovalDialog } from '~/components/approval/ApprovalDialog'
 import { useGateway } from '~/stores/gateway'
 import { useSettings } from '~/stores/settings'
 import { useTradingUi, writeTradingSessionKey } from '~/stores/trading-ui'
+import { useUi } from '~/stores/ui'
 import { SessionRoute } from '~/views/trading/desk/SessionRoute'
 import { renderDesk, WALLET } from '~/views/trading/test-utils'
 import type { Wallet } from '~/views/trading/types'
@@ -15,7 +19,7 @@ import { AppShell } from './AppShell'
 // The first wallets of a vault change what the desk draws, often before the answer
 // that says what was made is here. Recovery phrases are handed out once, by the sheet
 // that asked: nothing but closing it may take it away. The shell, the session route and
-// the full desk are the app's own here; the chat and what else the shell carries are not.
+// the full desk are the app's own here; what else the shell carries is not.
 
 const rpcCall = vi.fn()
 const rpc = { call: rpcCall, waitForConnection: async () => {}, on: () => () => {} }
@@ -28,7 +32,10 @@ vi.mock('~/stores/updates', () => ({ bindUpdateEvents: () => () => {} }))
 vi.mock('~/stores/bootstrap', () => ({ bindBootstrapEvents: () => () => {} }))
 vi.mock('~/lib/use-notifications', () => ({ useNotificationSignals: () => {} }))
 vi.mock('~/lib/use-tray-summary', () => ({ useTraySummary: () => {} }))
-vi.mock('~/lib/use-quick-ask', () => ({ useQuickAskRouting: () => {} }))
+vi.mock('~/lib/use-quick-ask', async (original) => ({
+  ...(await original<typeof import('~/lib/use-quick-ask')>()),
+  useQuickAskRouting: () => {},
+}))
 vi.mock('~/views/github/use-github-sync', () => ({
   useGitHubOffered: () => false,
   useGitHubSync: () => {},
@@ -41,7 +48,16 @@ vi.mock('~/views/setup/SetupOverlay', () => ({ SetupOverlay: () => null }))
 vi.mock('~/views/jobs/JobsPanel', () => ({ JobsPanel: () => null }))
 vi.mock('~/views/settings/SettingsPanel', () => ({ SettingsPanel: () => null }))
 vi.mock('~/views/skills/SkillsPanel', () => ({ SkillsPanel: () => null }))
-vi.mock('~/views/chat/ChatView', () => ({ ChatView: () => <div data-testid="chat-view" /> }))
+vi.mock('@/views/chat/RoutePicker', () => ({ RoutePicker: () => null }))
+/** The app's own chat, where a test is about what is typed. */
+const chat = { real: false }
+vi.mock('~/views/chat/ChatView', async (original) => {
+  const { ChatView } = await original<typeof import('~/views/chat/ChatView')>()
+  return {
+    ChatView: (props: Parameters<typeof ChatView>[0]) =>
+      chat.real ? <ChatView {...props} /> : <div data-testid="chat-view" />,
+  }
+})
 
 const DESK = 'agent:trading:webchat:trading-t1'
 const MADE: Wallet[] = ['a', 'b'].map((c, i) => ({
@@ -101,6 +117,7 @@ beforeEach(() => {
   vi.stubGlobal('ResizeObserver', NoResize)
   wallets = []
   unlocked = true
+  chat.real = false
   saved = []
   rpcCall.mockReset()
   rpcCall.mockImplementation(async (method: string) => {
@@ -141,6 +158,7 @@ beforeEach(() => {
 })
 
 afterEach(() => {
+  cleanup() // While the gateway still answers: a chat says goodbye to it.
   vi.unstubAllGlobals()
   vi.restoreAllMocks()
 })
@@ -155,6 +173,7 @@ function mount() {
           <Route path="*" element={<p>elsewhere</p>} />
         </Route>
       </Routes>
+      <ApprovalDialog />
     </KeyboardShortcutProvider>,
   )
   act(() => void go(`/sessions/${encodeURIComponent(DESK)}`))
@@ -490,5 +509,100 @@ describe('a vault that is locked while a sheet stands', () => {
     type('Vault password', 'hunter22')
     fireEvent.click(screen.getByTestId('batch-download'))
     expect(await screen.findByTestId('batch-expired')).toBeInTheDocument()
+  })
+})
+
+describe('what is typed while a wallet sheet stands, with the chat behind it', () => {
+  const NEXT = `/sessions/${encodeURIComponent('agent:trading:webchat:trading-t2')}`
+  const composer = () => document.querySelector('textarea')!
+  const field = () => screen.getByLabelText<HTMLInputElement>('Vault password')
+
+  beforeEach(() => {
+    chat.real = true
+    useTradingUi.setState({ deskMode: false })
+    // jsdom knows `inert` as an attribute only. A browser gives no focus to what is in it.
+    const focus = HTMLElement.prototype.focus
+    vi.spyOn(HTMLElement.prototype, 'focus').mockImplementation(function (
+      this: HTMLElement,
+      ...how
+    ) {
+      if (!this.closest('[inert]')) focus.apply(this, how)
+    })
+  })
+  afterEach(() => useApprovals.getState().clear())
+
+  async function phrases() {
+    const desk = mount()
+    await createTwo()
+    await giveAnswer()
+    await desk.readList()
+    return { ...desk, user: userEvent.setup() }
+  }
+
+  it.each<[string, () => void]>([
+    [
+      'the gateway is away for a moment',
+      () => {
+        gateway('starting')
+        gateway('running')
+      },
+    ],
+    [
+      'chat desk and full desk change places',
+      () => {
+        act(() => useTradingUi.setState({ deskMode: true }))
+        act(() => useTradingUi.setState({ deskMode: false }))
+      },
+    ],
+    ['another desk session opens', () => act(() => void go(NEXT))],
+    ['something asks for the chat', () => act(() => useUi.getState().requestComposerFocus())],
+  ])('goes on into its field when %s, and never to the agent', async (_when, happens) => {
+    const { user } = await phrases()
+    await user.click(field())
+    await user.keyboard('made-')
+    happens()
+    expect(composer()).toBeInTheDocument()
+    await user.keyboard('up-password')
+    expect(field()).toHaveValue('made-up-password')
+    expect(composer()).toHaveValue('')
+    await user.keyboard('{Enter}')
+    await waitFor(() => expect(sent('wallet.exportBatch')).toHaveLength(1))
+    expect(sent('wallet.exportBatch')[0]![1]).toMatchObject({ password: 'made-up-password' })
+    expect(sent('chat.send')).toEqual([])
+  })
+
+  it('goes into the field of the page with the phrases without a click', async () => {
+    const { user } = await phrases()
+    expect(field()).toHaveFocus()
+    await user.keyboard('made-up{Enter}')
+    await waitFor(() => expect(sent('wallet.exportBatch')).toHaveLength(1))
+    expect(composer()).toHaveValue('')
+    expect(screen.getByTestId('batch-wallets')).toBeInTheDocument()
+  })
+
+  it('goes to a dialog above the sheet, and back into the field after it', async () => {
+    const { user } = await phrases()
+    await user.keyboard('made-')
+    act(() =>
+      useApprovals.getState().upsert({ id: 'p1', namespace: 'exec', toolName: 'exec' } as never),
+    )
+    expect(await screen.findByRole('button', { name: 'Deny' })).toHaveFocus()
+    act(() => useApprovals.getState().clear())
+    await waitFor(() => expect(field()).toHaveFocus())
+    await user.keyboard('up')
+    expect(field()).toHaveValue('made-up')
+  })
+
+  it('goes to the chat once the sheet is closed, and in a new session', async () => {
+    const { user } = await phrases()
+    vi.spyOn(performance, 'now').mockReturnValue(performance.now() + 1000)
+    fireEvent.click(screen.getByTestId('batch-done'))
+    expect(screen.queryByTestId('batch-wallets')).toBeNull()
+    await waitFor(() => expect(composer()).toHaveFocus())
+    await user.keyboard('hello')
+    expect(composer()).toHaveValue('hello')
+    act(() => composer().blur())
+    act(() => useUi.getState().requestComposerFocus())
+    expect(composer()).toHaveFocus()
   })
 })

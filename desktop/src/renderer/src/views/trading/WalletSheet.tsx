@@ -36,6 +36,7 @@ import {
   useWalletStatus,
 } from '~/stores/trading'
 import { useTradingUi } from '~/stores/trading-ui'
+import { useUi } from '~/stores/ui'
 import { ChainBadge } from './ChainMark'
 import {
   activeFirst,
@@ -81,6 +82,15 @@ export type WalletSheetMode =
  */
 export function WalletSheetHost() {
   const mode = useTradingUi((s) => s.walletSheet)
+  // Nothing behind the sheet can take the focus while it stands (`AppShell`): once it is gone
+  // and its opener with it, the focus goes where every dialog of the app leaves it.
+  const open = mode !== null
+  useEffect(() => {
+    if (!open) return
+    return () => {
+      if (document.activeElement === document.body) useUi.getState().requestComposerFocus()
+    }
+  }, [open])
   return mode ? <HostedSheet mode={mode} /> : null
 }
 
@@ -1132,6 +1142,11 @@ function BatchCreatedSheet({ batch, onClose }: { batch: CreatedBatch; onClose: (
     if (locked) setPw('')
   }
 
+  // Not on the X, where a dialog begins: who types the password at once and presses Return
+  // would close the page with it.
+  const field = useRef<HTMLInputElement>(null)
+  useEffect(() => field.current?.focus(), [])
+
   useEffect(() => {
     let live = true
     desktopApi()
@@ -1250,6 +1265,7 @@ function BatchCreatedSheet({ batch, onClose }: { batch: CreatedBatch; onClose: (
         >
           <div className="trd-minted__pw">
             <input
+              ref={field}
               id={id}
               className="mac-input"
               type="password"

@@ -19,6 +19,15 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
   tab; for a batch, the vault password now shows them again, for as long as the gateway
   holds them.
 
+- **macOS app: what is typed into a wallet sheet no longer lands in the chat behind it.**
+  When the chat was drawn anew while the sheet stood, for instance because the gateway was
+  away for a moment, the chat took the focus: the rest of the vault password went into the
+  message box, and Return sent it to the agent. Nothing behind a wallet sheet can have the
+  focus now, and the page with the download begins in its password field.
+- **macOS app: no key or password stays in a wallet sheet over a locked vault.** An exported
+  key, keys typed for an import and typed passwords are emptied once the vault is known to
+  be locked.
+
 ## [2027.1.2] - 2027-01-02
 
 ### Added
