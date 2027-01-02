@@ -300,6 +300,16 @@ function later(ms: number) {
   const now = performance.now.bind(performance)
   vi.spyOn(performance, 'now').mockImplementation(() => now() + ms)
 }
+/** A shortcut the app takes. A browser lets React act on it before the key reaches the window. */
+async function shortcut(does: () => void) {
+  const takes = (e: Event) => {
+    e.preventDefault()
+    act(does)
+  }
+  document.addEventListener('keydown', takes, { once: true })
+  fireEvent.keyDown(document.activeElement!, { key: 'y', metaKey: true })
+  await act(() => new Promise((done) => setTimeout(done)))
+}
 const sent = () => rpcCall.mock.calls.filter((c) => c[0] === 'chat.send')
 
 describe('a word that is unfinished where the gateway takes the field away', () => {
@@ -398,6 +408,14 @@ describe('a word that is unfinished where the gateway takes the field away', () 
       },
     ],
     [
+      'led to by a shortcut just now',
+      async () => {
+        const field = document.activeElement as HTMLElement
+        act(() => composer().focus())
+        await shortcut(() => field.focus())
+      },
+    ],
+    [
       'reached by Tab from the answer before',
       async (user) => {
         const [first, next] = document.querySelectorAll('.attn__reply input')
@@ -458,6 +476,30 @@ describe('a word that is unfinished where the gateway takes the field away', () 
     expect(composer()).toHaveFocus()
   })
 
+  it('nor is the box kept out by what a shortcut closes while the key is on its way', async () => {
+    const user = await mount()
+    await user.click(search())
+    await user.keyboard('chat')
+    act(() => search().blur())
+    await shortcut(() => useUi.getState().offerComposerFocus())
+    expect(composer()).toHaveFocus()
+    // And the word is over.
+    away()
+    await back()
+    expect(composer()).toHaveFocus()
+  })
+
+  it('a shortcut ends the word before it, not the one after it', async () => {
+    const user = await mount()
+    await user.click(search())
+    await shortcut(() => {})
+    // Put in by the menu of the mouse.
+    fireEvent.input(search(), { target: { value: 'pasted' } })
+    act(() => search().blur())
+    drawnAnew()
+    expect(document.body).toHaveFocus()
+  })
+
   it('and not by ten seconds of typing on while the field is gone', async () => {
     const user = await mount()
     await user.click(search())
@@ -469,6 +511,26 @@ describe('a word that is unfinished where the gateway takes the field away', () 
     }
     drawnAnew()
     expect(document.body).toHaveFocus()
+  })
+
+  it('a field that takes the focus by itself, and hands it on, ends no word', async () => {
+    const user = await mount()
+    await user.click(search())
+    await user.keyboard('made-')
+    act(() => search().blur())
+    act(() => useUi.getState().openSettings())
+    act(() => screen.getByRole('link', { name: /New session/ }).focus())
+    act(() => useUi.getState().closeSettings())
+    drawnAnew()
+    expect(composer()).not.toHaveFocus()
+  })
+
+  it('a tick box is no word', async () => {
+    await mount()
+    act(() => composer().blur())
+    fireEvent(document.body, new Event('input', { bubbles: true }))
+    drawnAnew()
+    expect(composer()).toHaveFocus()
   })
 
   it('and who was typing in the chat itself gets the box back', async () => {
@@ -514,13 +576,17 @@ describe('the owner asks for the chat while there is none', () => {
     else expect(at).toHaveFocus()
   })
 
-  it('from the menu of the app, and Settings goes with it', async () => {
-    await mount()
+  it.each([
+    ['nothing', ''],
+    ['a word', 'mod'],
+  ])('from the menu of the app, and Settings goes with %s typed in it', async (_what, typed) => {
+    const user = await mount()
     act(() => void go('/flows'))
     act(() => screen.getByRole('link', { name: /New session/ }).focus())
     act(() => useUi.getState().openSettings())
     const field = settingsSearch()
     expect(field).toHaveFocus()
+    if (typed) await user.keyboard(typed)
     act(() => {
       useUi.getState().closeSettings()
       void go('/sessions')

@@ -42,9 +42,9 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
   files or browser panel, the search for a session, an agent or a model, a session's name or
   the reason for an approval went on into a message, and Return sent it to the agent. By
   itself the box now takes the focus only when nobody is typing in another place, and not
-  while a word is unfinished there: until Return, Escape, Tab, a click, a shortcut or ten
-  seconds without a key. Text from voice input that comes late is put into the box without
-  taking the focus from you.
+  while a word is unfinished there or a field was taken from under your caret: until Return,
+  Escape, Tab, a click, a shortcut or ten seconds without a key. Text from voice input that
+  comes late is put into the box without taking the focus from you.
 - **macOS app: the chat has the focus once a dialog closes** that was opened while nothing
   had it, for instance Settings opened while the gateway was away.
 

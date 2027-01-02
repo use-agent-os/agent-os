@@ -13,6 +13,8 @@ let typedAt = 0
 let takenAt = 0
 /** The last press of the owner that led into no field. */
 let pressedAt = -Infinity
+/** A key with Cmd on its way through the page. Whether it is a shortcut shows once it is taken. */
+let shortcut: KeyboardEvent | null = null
 
 /** The owner goes on to something else. */
 function done() {
@@ -32,8 +34,12 @@ export function watchTyping(): () => void {
     // A click in the field that has the focus only moves the caret.
     if (e.target !== document.activeElement || !isField(document.activeElement)) done()
   }
+  // The press that led into a field is over. One that takes the focus by itself ends no word.
   const onFocusIn = (e: FocusEvent) => {
-    if (isField(e.target as Element)) pressedAt = -Infinity
+    if (!isField(e.target as Element)) return
+    if (shortcut?.defaultPrevented) field = null
+    pressedAt = -Infinity
+    shortcut = null
   }
   // To nobody, and not by a press: the field was switched off or has gone.
   const onFocusOut = (e: FocusEvent) => {
@@ -47,14 +53,15 @@ export function watchTyping(): () => void {
     if (e.key === 'Enter' || e.key === 'Escape' || e.key === 'Tab') done()
     // Typed on, though the field has gone.
     else if (!isField(document.activeElement)) typedAt = performance.now()
-  }
-  // After the page: a shortcut that the app took.
-  const onShortcut = (e: KeyboardEvent) => {
-    if (e.metaKey && e.defaultPrevented) done()
+    shortcut = e.metaKey ? e : null
+    setTimeout(() => {
+      if (shortcut !== e) return
+      if (e.defaultPrevented) done()
+      shortcut = null
+    })
   }
   window.addEventListener('input', onInput, true)
   window.addEventListener('keydown', onKeyDown, true)
-  window.addEventListener('keydown', onShortcut)
   window.addEventListener('pointerdown', onPointerDown, true)
   window.addEventListener('focusin', onFocusIn, true)
   window.addEventListener('focusout', onFocusOut, true)
@@ -62,7 +69,6 @@ export function watchTyping(): () => void {
     done()
     window.removeEventListener('input', onInput, true)
     window.removeEventListener('keydown', onKeyDown, true)
-    window.removeEventListener('keydown', onShortcut)
     window.removeEventListener('pointerdown', onPointerDown, true)
     window.removeEventListener('focusin', onFocusIn, true)
     window.removeEventListener('focusout', onFocusOut, true)
@@ -77,6 +83,8 @@ export function watchTyping(): () => void {
 export function typingElsewhere(box: Element | null): boolean {
   const at = document.activeElement
   if (overlayDepth() > 0 || (at !== box && isField(at))) return true
+  // What a shortcut closes offers the focus while the key is still on its way.
+  if (shortcut?.defaultPrevented) return false
   return field !== null && performance.now() - Math.max(typedAt, takenAt) < TYPED_ON_MS
 }
 
