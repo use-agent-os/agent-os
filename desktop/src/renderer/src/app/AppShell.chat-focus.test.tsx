@@ -8,6 +8,7 @@ import { useApprovals } from '@/services/approval-monitor'
 import { useConnection } from '@/stores/connection'
 import { ApprovalDialog } from '~/components/approval/ApprovalDialog'
 import { dropTypedOn, MEANT_MS, TYPED_ON_MS } from '~/lib/typed-on'
+import { useAttentionPanel } from '~/stores/attention'
 import { useBootstrap } from '~/stores/bootstrap'
 import { useGateway } from '~/stores/gateway'
 import { useTradingUi } from '~/stores/trading-ui'
@@ -153,6 +154,7 @@ afterEach(() => {
   vi.restoreAllMocks()
   useApprovals.getState().clear()
   usePendingQuestions.setState(usePendingQuestions.getInitialState())
+  useAttentionPanel.setState({ open: false })
   resetWorkspacePanelForTests()
 })
 
@@ -283,7 +285,10 @@ function away() {
   gateway('starting')
   // A browser takes the focus from a field that is switched off. jsdom leaves it there.
   const at = document.activeElement
-  if (at instanceof HTMLInputElement && at.disabled) act(() => document.body.focus())
+  if (at instanceof HTMLInputElement && at.disabled) {
+    fireEvent.focusOut(at)
+    act(() => document.body.focus())
+  }
 }
 async function back() {
   gateway('running')
@@ -306,6 +311,25 @@ describe('a word that is unfinished where the gateway takes the field away', () 
         state: { ...s.state, phase: 'succeeded' },
       })),
     )
+  /** The inbox with a question of each of these agents, and the fields for the answers. */
+  const inbox = (...agents: string[]) => {
+    for (const key of agents.map((agent) => `agent:main:webchat:${agent}`))
+      act(() =>
+        usePendingQuestions.getState().present({
+          id: `question:${key}`,
+          sessionKey: key,
+          toolUseId: key,
+          presentedAt: Date.now(),
+          questions: [
+            { question: `Which, ${key}?`, header: 'One', options: [], multiSelect: false },
+          ],
+        } as never),
+      )
+    fireEvent.click(document.querySelector('.attn > button')!)
+    const fields = [...document.querySelectorAll<HTMLInputElement>('.attn__reply input')]
+    expect(fields).toHaveLength(agents.length)
+    return fields
+  }
   const FIELDS: [string, () => Promise<HTMLInputElement>][] = [
     [
       'the provider key in set-up',
@@ -320,22 +344,7 @@ describe('a word that is unfinished where the gateway takes the field away', () 
         })
       },
     ],
-    [
-      'the answer to an agent in the inbox',
-      async () => {
-        act(() =>
-          usePendingQuestions.getState().present({
-            id: 'question:agent:main:webchat:y',
-            sessionKey: 'agent:main:webchat:y',
-            toolUseId: 't1',
-            presentedAt: Date.now(),
-            questions: [{ question: 'Which one?', header: 'One', options: [], multiSelect: false }],
-          } as never),
-        )
-        fireEvent.click(document.querySelector('.attn > button')!)
-        return document.querySelector<HTMLInputElement>('.attn__reply input')!
-      },
-    ],
+    ['the answer to an agent in the inbox', async () => inbox('y')[0]!],
     [
       'the search for a model beside the message box',
       async () => {
@@ -371,6 +380,46 @@ describe('a word that is unfinished where the gateway takes the field away', () 
     expect(sent()).toEqual([])
   })
 
+  const BEFORE: [string, (user: ReturnType<typeof userEvent.setup>) => unknown][] = [
+    ['clicked just now', () => {}],
+    ['clicked two seconds ago', () => later(2_000)],
+    [
+      'clicked once more in the half word',
+      async (user) => {
+        await user.keyboard('made-')
+        await user.click(document.activeElement!)
+      },
+    ],
+    [
+      'with half a word and no key for more than ten seconds',
+      async (user) => {
+        await user.keyboard('made-')
+        later(TYPED_ON_MS + 1)
+      },
+    ],
+    [
+      'reached by Tab from the answer before',
+      async (user) => {
+        const [first, next] = document.querySelectorAll('.attn__reply input')
+        expect(first).toHaveFocus()
+        await user.keyboard('made-')
+        for (let i = 0; i < 9 && document.activeElement !== next; i++) await user.tab()
+        expect(next).toHaveFocus()
+      },
+    ],
+  ]
+  it.each(BEFORE)('nor does a whole answer, the field of the inbox %s', async (_when, before) => {
+    const user = await mount()
+    await user.click(inbox('y', 'z')[0]!)
+    await before(user)
+    away()
+    expect(document.body).toHaveFocus()
+    await back()
+    await user.keyboard('a whole answer{Enter}')
+    expect(composer()).toHaveValue('')
+    expect(sent()).toEqual([])
+  })
+
   it('nothing behind set-up takes the focus, and the chat has it once it is finished', async () => {
     const user = await mount()
     drawSetup()
@@ -391,7 +440,13 @@ describe('a word that is unfinished where the gateway takes the field away', () 
     ['Tab', (user) => user.keyboard('{Tab}')],
     ['a click', (user) => user.click(document.body)],
     ['a shortcut of the app', (user) => user.keyboard('{Meta>}b{/Meta}')],
-    ['a pause of ten seconds', () => later(TYPED_ON_MS + 1)],
+    [
+      'a pause of ten seconds once the field has gone',
+      () => {
+        act(() => search().blur())
+        later(TYPED_ON_MS + 1)
+      },
+    ],
   ]
   it.each(ENDS)('is finished with %s: the chat drawn anew has the focus', async (_how, ends) => {
     const user = await mount()
@@ -457,6 +512,23 @@ describe('the owner asks for the chat while there is none', () => {
     await back()
     if (takes) expect(composer()).toHaveFocus()
     else expect(at).toHaveFocus()
+  })
+
+  it('from the menu of the app, and Settings goes with it', async () => {
+    await mount()
+    act(() => void go('/flows'))
+    act(() => screen.getByRole('link', { name: /New session/ }).focus())
+    act(() => useUi.getState().openSettings())
+    const field = settingsSearch()
+    expect(field).toHaveFocus()
+    act(() => {
+      useUi.getState().closeSettings()
+      void go('/sessions')
+      useUi.getState().requestComposerFocus()
+      // jsdom tells nobody of a field that goes.
+      fireEvent.focusOut(field)
+    })
+    await waitFor(() => expect(composer()).toHaveFocus())
   })
 
   it('and it is answered once', async () => {

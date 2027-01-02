@@ -1,7 +1,7 @@
 import { create } from 'zustand'
 import { DEFAULT_SECTION, type SettingsSection } from '~/views/settings/sections'
 import { closePanelIfSheet, useWorkspacePanel } from './workspace-panel'
-import type { Asked } from '~/lib/typing'
+import { ask, type Asked } from '~/lib/typing'
 
 export const SIDEBAR_MIN = 180
 export const SIDEBAR_MAX = 420
@@ -191,7 +191,7 @@ export const useUi = create<UiStore>((set) => ({
   requestComposerFocus: () =>
     set((s) => ({
       composerFocusRequest: s.composerFocusRequest + 1,
-      composerFocusAsked: { at: performance.now(), from: document.activeElement },
+      composerFocusAsked: ask(),
     })),
   offerComposerFocus: () => set((s) => ({ composerFocusOffer: s.composerFocusOffer + 1 })),
   requestSearchFocus: () => set({ sidebarOpen: true, searchFocusPending: true }),
