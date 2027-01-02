@@ -189,7 +189,7 @@ export function WorkspacePanelHost() {
  */
 function useModalFocusFallback() {
   useEffect(() => {
-    setModalFocusFallback(() => useUi.getState().requestComposerFocus())
+    setModalFocusFallback(() => useUi.getState().offerComposerFocus())
     return () => setModalFocusFallback(null)
   }, [])
 }

@@ -79,8 +79,9 @@ export function ModalShell({
   useOverlayLayer()
 
   useEffect(() => {
-    const previousFocus =
-      document.activeElement instanceof HTMLElement ? document.activeElement : null
+    // `body` is nobody: then the fallback is asked as for an opener that is gone.
+    const opener = document.activeElement
+    const previousFocus = opener instanceof HTMLElement && opener !== document.body ? opener : null
     const panel = panelRef.current
     const first = panel ? focusableElements(panel)[0] : undefined
     ;(first ?? panel)?.focus()

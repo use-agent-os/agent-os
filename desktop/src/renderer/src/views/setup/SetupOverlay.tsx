@@ -1,12 +1,14 @@
 import { Check, ChevronDown, ChevronUp, LoaderCircle, Minus, X } from 'lucide-react'
 import { useEffect, useRef, useState, type ReactNode } from 'react'
 import { toast } from 'sonner'
+import { useOverlayLayer } from '@/components/overlay-layer'
 import { useConnection } from '@/stores/connection'
 import { bootstrapProgress, type BootstrapState, type StageProgress } from '@shared/bootstrap'
 import { Button } from '~/components/ui/button'
 import { t } from '~/i18n'
 import { useBootstrap } from '~/stores/bootstrap'
 import { useGateway } from '~/stores/gateway'
+import { useUi } from '~/stores/ui'
 import agentosMark from '@/assets/agentos-mark.png'
 import { ProviderStep } from './ProviderStep'
 import './setup.css'
@@ -26,8 +28,14 @@ type Step = 1 | 2 | 3
 export function SetupOverlay() {
   const state = useBootstrap((s) => s.state)
   const dismissed = useBootstrap((s) => s.dismissed)
-  if (dismissed) return null
-  if (state.phase === 'ready' || state.phase === 'checking') return null
+  const drawn = !dismissed && state.phase !== 'ready' && state.phase !== 'checking'
+  // It covers the whole app: the chat behind it takes no focus, and no shortcut acts on what
+  // nobody sees, until it goes.
+  useOverlayLayer(drawn)
+  useEffect(() => {
+    if (drawn) return () => useUi.getState().offerComposerFocus()
+  }, [drawn])
+  if (!drawn) return null
   const step: Step = state.phase === 'succeeded' ? 2 : 1
   return (
     <div className="setup__overlay" role="dialog" aria-modal="true" aria-label={t('setup.brand')}>

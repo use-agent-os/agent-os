@@ -21,15 +21,19 @@ import {
   type Ref,
 } from 'react'
 import { toast } from 'sonner'
-import type { ComposerHandle } from '@/views/chat/Composer'
+import type { ComposerHandle as SharedHandle } from '@/views/chat/Composer'
 import { MAX_PENDING, sendButtonState } from '@/views/chat/logic'
 import { t } from '~/i18n'
 import { quick } from '~/lib/motion'
+import { typingElsewhere } from '~/lib/typing'
 import { readDraft, useComposerDrafts } from '~/stores/composer-drafts'
 import { useVoiceInput } from './use-voice-input'
 import { VoiceWave } from './VoiceWave'
 
-export type { ComposerHandle }
+export interface ComposerHandle extends SharedHandle {
+  /** *asked*: for the owner. Else only when nobody is typing in another place. */
+  focus: (asked?: boolean) => void
+}
 
 /**
  * Same contract as the web console's Composer (frontend/src/views/chat/
@@ -230,9 +234,14 @@ export function Composer({
     historyDraftRef.current = ''
   }, [draftKey, setProgrammatic])
 
+  /** By itself the box takes the focus only when nobody is typing in another place. */
+  const takeFocus = useCallback((asked: boolean) => {
+    const box = textareaRef.current
+    if (asked || !typingElsewhere(box)) box?.focus({ preventScroll: true })
+  }, [])
   useEffect(() => {
-    if (autoFocus) textareaRef.current?.focus({ preventScroll: true })
-  }, [autoFocus])
+    if (autoFocus) takeFocus(false)
+  }, [autoFocus, takeFocus])
 
   useImperativeHandle(
     composerRef,
@@ -242,16 +251,17 @@ export function Composer({
         historyIdxRef.current = null
         historyDraftRef.current = ''
       },
-      focus: () => textareaRef.current?.focus({ preventScroll: true }),
+      focus: (asked = true) => takeFocus(asked),
       setValue: (text: string) => {
         setProgrammatic(text)
         historyIdxRef.current = null
         historyDraftRef.current = ''
-        textareaRef.current?.focus({ preventScroll: true })
+        // Also a draft or a queue that is put back. Who edits a message asks by `focus`.
+        takeFocus(false)
       },
       getValue: () => textareaRef.current?.value ?? '',
     }),
-    [setProgrammatic],
+    [setProgrammatic, takeFocus],
   )
 
   const cycleHistory = useCallback(
@@ -283,16 +293,17 @@ export function Composer({
   )
 
   // Voice input: what was said goes after whatever is already typed, so a
-  // take can continue a sentence, and the field takes focus back for edits.
+  // take can continue a sentence, and the field takes focus back for edits. The text may come
+  // late: not from somebody who has gone on to type in another place.
   const voice = useVoiceInput(
     useCallback(
       (spoken: string) => {
         const current = textareaRef.current?.value ?? ''
         const joined = current.trim() ? `${current.replace(/\s+$/, '')} ${spoken}` : spoken
         setProgrammatic(joined)
-        textareaRef.current?.focus({ preventScroll: true })
+        takeFocus(false)
       },
-      [setProgrammatic],
+      [setProgrammatic, takeFocus],
     ),
   )
   const recording = voice.state === 'recording' ? voice.recording : null

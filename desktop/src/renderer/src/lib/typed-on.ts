@@ -3,7 +3,7 @@ export const TYPED_ON_MS = 10_000
 /** After such a pause a key is meant for where the owner's own key led the focus. */
 export const MEANT_MS = 1_000
 
-const isField = (el: Element | null): el is HTMLElement =>
+export const isField = (el: Element | null): el is HTMLElement =>
   el instanceof HTMLElement && (el.isContentEditable || el.matches('input, textarea, select'))
 
 /** Keys that are typed, and the one an input method shows in their place. */
@@ -52,7 +52,8 @@ export function dropTypedOn(): void {
     const el = e.target as Element
     if (shortcut?.defaultPrevented) return end()
     const moved = moving
-    moving = false
+    // A dialog's sheet only hands it on to its first field.
+    if (!el.matches('[aria-modal="true"]')) moving = false
     led = moved ? el : null
     if (moved || el === other) return
     // A dialog that asks something begins on a button of its own, not in a field.

@@ -53,6 +53,7 @@ import { useTradingUi } from '~/stores/trading-ui'
 import { useLive } from '~/stores/live'
 import { useQuickAsk } from '~/stores/quick-ask'
 import { useSettings } from '~/stores/settings'
+import { stillAsked } from '~/lib/typing'
 import { useUi } from '~/stores/ui'
 import { useWorkspacePanel } from '~/stores/workspace-panel'
 import { configuredProvider } from '@/views/setup/logic'
@@ -259,9 +260,14 @@ function ConnectedChat({
   //   sidebar's New session on the home itself, where nothing changes, and
   //   the desk's "Start fresh" once it has minted its new key.
   const composerFocusRequest = useUi((s) => s.composerFocusRequest)
+  const composerFocusOffer = useUi((s) => s.composerFocusOffer)
+  // Only the second is asked for. A new key, an offer, or this view mounted anew leaves the
+  // focus to who is typing in another place.
   useEffect(() => {
-    composerHandleRef.current?.focus()
-  }, [freshKey, composerFocusRequest])
+    const asked = useUi.getState().composerFocusAsked
+    if (asked) useUi.setState({ composerFocusAsked: null })
+    composerHandleRef.current?.focus(asked !== null && stillAsked(asked))
+  }, [freshKey, composerFocusRequest, composerFocusOffer])
 
   // Skills → "Use in chat" leaves text in the UI store. Drop it into the
   // composer of whichever chat is showing, once, and forget it. Nothing is
@@ -782,7 +788,7 @@ function ConnectedChat({
         setStartedKey(sessionKey)
         void navigate(sessionPath(sessionKey), { replace: true })
       }
-      useUi.getState().requestComposerFocus()
+      useUi.getState().offerComposerFocus()
     },
     [
       acpClosedReason,

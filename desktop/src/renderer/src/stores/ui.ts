@@ -1,6 +1,7 @@
 import { create } from 'zustand'
 import { DEFAULT_SECTION, type SettingsSection } from '~/views/settings/sections'
 import { closePanelIfSheet, useWorkspacePanel } from './workspace-panel'
+import { ask, type Asked } from '~/lib/typing'
 
 export const SIDEBAR_MIN = 180
 export const SIDEBAR_MAX = 420
@@ -54,6 +55,10 @@ interface UiStore {
    * session, so the composer's own focus-on-mount never runs again.
    */
   composerFocusRequest: number
+  /** The last request, until a chat has taken it: there may be none on screen yet. */
+  composerFocusAsked: Asked | null
+  /** The same from the app itself, for the focus that nobody has. */
+  composerFocusOffer: number
   /**
    * ⇧⌘K asked for the sidebar's search field. One-shot: the field takes focus
    * once it is mounted (the sidebar may have been closed) and clears it.
@@ -80,7 +85,10 @@ interface UiStore {
   toggleSettings(): void
   setSettingsSection(section: SettingsSection): void
   setPendingPrompt(text: string | null): void
+  /** The owner asks for the chat, and is done where the focus is. */
   requestComposerFocus(): void
+  /** The app offers the focus to the chat, which leaves it to who is typing in another place. */
+  offerComposerFocus(): void
   /** Show the sidebar and put the caret in its search field (⇧⌘K). */
   requestSearchFocus(): void
   clearSearchFocus(): void
@@ -98,6 +106,8 @@ export const useUi = create<UiStore>((set) => ({
   settingsSection: DEFAULT_SECTION,
   pendingPrompt: null,
   composerFocusRequest: 0,
+  composerFocusAsked: null,
+  composerFocusOffer: 0,
   searchFocusPending: false,
   toggleSidebar: () => set((s) => ({ sidebarOpen: !s.sidebarOpen })),
   setSidebarWidth: (width) => {
@@ -178,7 +188,12 @@ export const useUi = create<UiStore>((set) => ({
   },
   setSettingsSection: (settingsSection) => set({ settingsSection }),
   setPendingPrompt: (pendingPrompt) => set({ pendingPrompt }),
-  requestComposerFocus: () => set((s) => ({ composerFocusRequest: s.composerFocusRequest + 1 })),
+  requestComposerFocus: () =>
+    set((s) => ({
+      composerFocusRequest: s.composerFocusRequest + 1,
+      composerFocusAsked: ask(),
+    })),
+  offerComposerFocus: () => set((s) => ({ composerFocusOffer: s.composerFocusOffer + 1 })),
   requestSearchFocus: () => set({ sidebarOpen: true, searchFocusPending: true }),
   clearSearchFocus: () => set({ searchFocusPending: false }),
 }))
