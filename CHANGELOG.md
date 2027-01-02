@@ -30,10 +30,12 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 - **macOS app: what is typed on for a wallet sheet that has gone goes nowhere.** A sheet
   that is waiting for a password or a key goes by itself when the gateway is away for a
   moment or another chat is opened. The chat took the focus then as well, and Return sent
-  the rest to the agent. What is typed on is dropped now, presses nothing, and nothing takes
-  the focus by itself, until you click, use a shortcut or another window, or have typed
-  nothing for ten seconds. With the keyboard alone: Tab to where you want to go on, and
-  wait a second before you type or press Return.
+  the rest to the agent. What is typed on goes nowhere now, and the chat does not take the
+  focus by itself, until you click, use a shortcut of the app or another window, or have
+  typed nothing for ten seconds. With the keyboard alone: press Tab to where you want to go
+  on and wait a second, then type, or press Return or Space; a paste there needs a letter
+  or a click first. A button of a request that comes up meanwhile can be pressed after a
+  second too.
 
 ## [2027.1.2] - 2027-01-02
 

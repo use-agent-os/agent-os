@@ -1,6 +1,6 @@
 /** So long without a key, and nobody is still typing for what has gone. */
 export const TYPED_ON_MS = 10_000
-/** After such a pause a key is meant for what has the focus. Within a word nobody waits so long. */
+/** After such a pause a key is meant for where the owner's own key led the focus. */
 export const MEANT_MS = 1_000
 
 const isField = (el: Element | null): el is HTMLElement =>
@@ -30,6 +30,8 @@ export function dropTypedOn(): void {
   let last = performance.now()
   /** A key moves the focus now: once, and not what comes after that. */
   let moving = false
+  /** What the owner's own key gave the focus to, until it goes anywhere by itself. */
+  let led: Element | null = null
   let shortcut: KeyboardEvent | null = null
   const end = () => {
     if (stop === end) stop = null
@@ -51,6 +53,7 @@ export function dropTypedOn(): void {
     if (shortcut?.defaultPrevented) return end()
     const moved = moving
     moving = false
+    led = moved ? el : null
     if (moved || el === other) return
     // A dialog that asks something begins on a button of its own, not in a field.
     if (el.closest('[aria-modal="true"]') && !isField(el)) return
@@ -75,15 +78,21 @@ export function dropTypedOn(): void {
       setTimeout(() => (moving = false))
     } else if (TYPED.test(e.key) && !e.ctrlKey && !(other && at === other)) {
       const press = at !== document.body && (e.key === 'Enter' || e.key === ' ')
-      if (meant && (isField(at) || press)) return end()
+      if (meant && at === led && (isField(at) || press)) return end()
+      // A button that took the focus by itself may be pressed, but that ends nothing.
+      if (meant && press && !isField(at)) return
       e.preventDefault()
       e.stopPropagation()
     }
   }
+  // Space clicks as it is let go, however long it was held.
+  const onKeyUp = (e: KeyboardEvent) => {
+    if (!MODIFIER.test(e.key)) last = e.timeStamp
+  }
   const onInput = (e: Event) => {
     if (!other || e.target !== other) e.preventDefault()
   }
-  // Without a pointer: assistive technology, or a key that went down before all this.
+  // Without a pointer: assistive technology, or a key.
   const onClick = (e: MouseEvent) => {
     if (e.timeStamp - last >= MEANT_MS) end()
   }
@@ -97,6 +106,7 @@ export function dropTypedOn(): void {
   const listeners = [
     ['focusin', onFocusIn],
     ['keydown', onKeyDown],
+    ['keyup', onKeyUp],
     ['beforeinput', onInput],
     ['pointerdown', end],
     ['click', onClick],
