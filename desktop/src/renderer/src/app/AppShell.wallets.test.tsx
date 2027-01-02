@@ -6,6 +6,7 @@ import { DEFAULT_SETTINGS } from '@shared/settings'
 import { KeyboardShortcutProvider } from '@/components/KeyboardShortcuts'
 import { useApprovals } from '@/services/approval-monitor'
 import { ApprovalDialog } from '~/components/approval/ApprovalDialog'
+import { TYPED_ON_MS } from '~/lib/typed-on'
 import { useGateway } from '~/stores/gateway'
 import { useSettings } from '~/stores/settings'
 import { useTradingUi, writeTradingSessionKey } from '~/stores/trading-ui'
@@ -540,6 +541,14 @@ describe('a vault that is locked while a sheet stands', () => {
   })
 })
 
+/** jsdom knows `inert` as an attribute only. A browser gives no focus to what is in it. */
+function focusAsInABrowser() {
+  const focus = HTMLElement.prototype.focus
+  vi.spyOn(HTMLElement.prototype, 'focus').mockImplementation(function (this: HTMLElement, ...how) {
+    if (!this.closest('[inert]')) focus.apply(this, how)
+  })
+}
+
 describe('what is typed while a wallet sheet stands, with the chat behind it', () => {
   const NEXT = `/sessions/${encodeURIComponent('agent:trading:webchat:trading-t2')}`
   const composer = () => document.querySelector('textarea')!
@@ -548,14 +557,7 @@ describe('what is typed while a wallet sheet stands, with the chat behind it', (
   beforeEach(() => {
     chat.real = true
     useTradingUi.setState({ deskMode: false })
-    // jsdom knows `inert` as an attribute only. A browser gives no focus to what is in it.
-    const focus = HTMLElement.prototype.focus
-    vi.spyOn(HTMLElement.prototype, 'focus').mockImplementation(function (
-      this: HTMLElement,
-      ...how
-    ) {
-      if (!this.closest('[inert]')) focus.apply(this, how)
-    })
+    focusAsInABrowser()
   })
   afterEach(() => useApprovals.getState().clear())
 
@@ -632,5 +634,112 @@ describe('what is typed while a wallet sheet stands, with the chat behind it', (
     act(() => composer().blur())
     act(() => useUi.getState().requestComposerFocus())
     expect(composer()).toHaveFocus()
+  })
+})
+
+describe('what is typed on for a wallet sheet that is gone', () => {
+  const SHEETS: [string, WalletSheetMode, RegExp][] = [
+    ['an export', { kind: 'export', wallet: MADE[0]! }, /password/i],
+    ['a removal', { kind: 'remove', wallet: MADE[0]! }, /password/i],
+    ['an import', { kind: 'import' }, /^Private key/],
+  ]
+  const WAYS: [string, () => void][] = [
+    [
+      'the gateway was away for a moment',
+      () => {
+        gateway('starting')
+        gateway('running')
+      },
+    ],
+    ['another chat was opened', () => act(() => void go('/sessions/agent%3Amain%3Awebchat%3Ax'))],
+  ]
+  const composer = () => document.querySelector('textarea')!
+  const asked = () => act(() => useUi.getState().requestComposerFocus())
+
+  beforeEach(() => {
+    chat.real = true
+    wallets = MADE
+    useTradingUi.setState({ deskMode: false })
+    focusAsInABrowser()
+  })
+  // The guard of one test is not that of the next.
+  afterEach(() => void fireEvent.pointerDown(document.body))
+
+  async function typing([, mode, field]: (typeof SHEETS)[number], user = userEvent.setup()) {
+    mount()
+    await screen.findByTestId('wallet-seat')
+    act(() => useTradingUi.getState().openWalletSheet(mode))
+    await user.click(screen.getByLabelText(field))
+    await user.keyboard('made-')
+    return user
+  }
+  const gone = () => expect(useTradingUi.getState().walletSheet).toBeNull()
+
+  it.each(SHEETS.flatMap((sheet) => WAYS.map((way) => [sheet[0], way[0], sheet, way[1]] as const)))(
+    'goes nowhere: %s, and %s',
+    async (_sheet, _way, sheet, goes) => {
+      const user = await typing(sheet)
+      goes()
+      gone()
+      await user.keyboard('up-pass')
+      // Whatever asks for the chat meanwhile, and however often it is drawn anew.
+      asked()
+      await user.keyboard('word?{Enter}')
+      await act(drawn)
+      expect(sent('chat.send')).toEqual([])
+      expect(composer()).toHaveValue('')
+      expect(document.body).toHaveFocus()
+      expect(screen.queryByRole('dialog')).toBeNull()
+    },
+  )
+
+  it.each<[string, (user: ReturnType<typeof userEvent.setup>) => Promise<unknown>]>([
+    ['a click', (user) => user.click(composer())],
+    ['Cmd+N', (user) => user.keyboard('{Meta>}n{/Meta}')],
+    [
+      'Tab',
+      async (user) => {
+        for (let i = 0; i < 60 && document.activeElement !== composer(); i++) await user.tab()
+      },
+    ],
+  ])('%s gives the chat the focus again', async (_how, moves) => {
+    const user = await typing(SHEETS[0]!)
+    WAYS[1]![1]()
+    await user.keyboard('up')
+    await moves(user)
+    await waitFor(() => expect(composer()).toHaveFocus())
+    await user.keyboard('hello')
+    expect(composer()).toHaveValue('hello')
+  })
+
+  it('a program may move the focus again after a pause, not while the hand types', async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true })
+    const user = await typing(
+      SHEETS[0]!,
+      userEvent.setup({ advanceTimers: (ms) => void vi.advanceTimersByTime(ms) }),
+    )
+    WAYS[0]![1]()
+    for (let i = 0; i < 3; i++) {
+      act(() => void vi.advanceTimersByTime(TYPED_ON_MS - 1000))
+      await user.keyboard('u')
+      asked()
+      expect(document.body).toHaveFocus()
+    }
+    act(() => void vi.advanceTimersByTime(TYPED_ON_MS))
+    asked()
+    expect(composer()).toHaveFocus()
+    vi.useRealTimers()
+  })
+
+  it.each([
+    ['Escape', () => userEvent.keyboard('{Escape}')],
+    ['Cancel', () => userEvent.click(screen.getAllByRole('button', { name: 'Cancel' }).at(-1)!)],
+  ])('closed with %s by the owner, the chat takes letters', async (_how, closes) => {
+    const user = await typing(SHEETS[0]!)
+    await closes()
+    gone()
+    await waitFor(() => expect(composer()).toHaveFocus())
+    await user.keyboard('hello')
+    expect(composer()).toHaveValue('hello')
   })
 })

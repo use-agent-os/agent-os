@@ -27,6 +27,11 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 - **macOS app: no key or password stays in a wallet sheet over a locked vault.** An exported
   key, keys typed for an import and typed passwords are emptied once the vault is known to
   be locked.
+- **macOS app: what is typed on for a wallet sheet that has gone goes nowhere.** A sheet
+  that is waiting for a password or a key goes by itself when the gateway is away for a
+  moment or another chat is opened. The chat took the focus then as well, and Return sent
+  the rest to the agent. Now nothing takes the focus by itself after that, until you click,
+  press Tab or use a shortcut, or have typed nothing for ten seconds.
 
 ## [2027.1.2] - 2027-01-02
 
