@@ -6,6 +6,33 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
 ## [Unreleased]
 
+## [2027.1.2] - 2027-01-02
+
+### Added
+- **API keys for the OpenAI-compatible API.** A client no longer has to hold the
+  gateway token, which controls the whole gateway. `agentos gateway api-key <name>`
+  prints a key once, with the `[[gateway.http.api_keys]]` entry for your config;
+  `agentos config reload` applies it. A key opens only `GET /v1/models` and
+  `POST /v1/chat/completions`, in token mode. An entry can limit it to named agents
+  (`agents`), to a number of requests per minute (`rate_limit_per_minute`) and to
+  sessions it began itself (`own_sessions`). See
+  [`docs/http-api.md`](docs/http-api.md). (#4759, #4762, #4805, #4814)
+- **macOS app: MCP servers in Settings.** **Settings › MCP** shows each server with its
+  state, sign-in and tools. You can add, edit, switch on and off, remove, connect and
+  sign in to a server there, and set its tool filter, environment, folder and timeout.
+  Changes to the settings wait for **Save**.
+  (#4792, #4810, #4817, #4818, #4833, #4834)
+- **macOS app: the default permission mode in Settings.** **Settings › Approvals** sets
+  Ask, Auto or Bypass permissions, and asks first before it makes Bypass permissions
+  the default. It applies after a restart of the gateway. (#4809)
+- **macOS app: Subagents at once.** The form of an agent has this limit now, as the web
+  console does. (#4784)
+- **Web console: why an MCP server is down.** Settings › MCP says **Reconnecting**, with
+  the last error, the failed attempts and the time of the next one. (#4807)
+- **Channels say at once that a connection is lost or back.** This holds for Slack in
+  Socket Mode, Discord and email. A Telegram channel whose polling has failed for 30
+  seconds reads `disconnected`; before, it said `connected`. (#4748, #4791)
+
 ### Changed
 - **Web console: the pages are in the menu, and phones have a bar at the bottom.**
   The rail at the left edge is now a rounded menu with an item for each page, with
@@ -88,6 +115,61 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
   page. With "increase contrast" the composer has an outline. What each control does,
   the text and the size of the controls have not changed. The macOS app does not
   change. See [`docs/web-ui.md`](docs/web-ui.md).
+- **Web console: your MCP servers come first.** In Settings › MCP the servers and **Add
+  server** stand right under the main switch. The Robinhood card is gone: it is one of
+  the presets in **Add server**. (#4787)
+- **A gateway command goes by the gateway that runs.** `agentos upgrade`, `restart`,
+  `stop` and `status` find it on the host it was started on, and `upgrade` also on its
+  port. After a change of `host` in the config, use `stop` and `start` to move it.
+  `upgrade` exits with 1 when a gateway does not answer after the install or runs with
+  another `--config`, and says what to run. (#4746, #4778, #4796)
+- **Saving settings no longer writes every default into `config.toml`.** A default that
+  you never wrote stays out of the file. A file that already holds them is not cleaned
+  up. (#4821)
+- **Scripts: some commands have other exit codes.** `agentos sessions resume`, `delete`
+  and `export` exit with 1 or 2 when they fail, and no longer with 0. Most commands exit
+  with 2 when the config does not load, with one line in place of a traceback that could
+  show a token. `agentos cost --by-model` is grouped by model with `--csv` and `--export`
+  too. (#4857, #4895, #4896)
+- **A tool result of an MCP server no longer holds base64 data.** For an image, audio or
+  other binary data the model gets one line that says what it was. One screenshot could
+  fill most of the room for tool results. (#4921)
+- **`/reset` and deleting a session.** The usage shown for a session starts at zero after
+  `/reset`; its spending limit still counts what was spent. Deleting a session also
+  deletes the messages from before a reset, and the files attached to the chat unless
+  something else may still need them. (#4750, #4892, #4893)
+
+### Removed
+- **The pools.fun token launcher is no longer bundled.** It was outdated. A copy that you
+  installed yourself no longer gets `POOLSFUN_PRIVATE_KEY`, and an agent cannot broadcast
+  with it. (#4777)
+
+### Security
+- **The file tools use the file that was checked.** When a folder on the path is replaced
+  by a link between the check and the use, reading, writing, editing, patching, publishing
+  and deleting are refused. This covers the file, media, memory and skill tools,
+  screenshots and the files a reply attaches. `grep_search` still opens files by path, and
+  on Windows a folder that is swapped more than once in that moment is not noticed.
+  (#4752, #4789, #4798, #4801, #4823, #4825, #4831, #4837, #4841, #4850)
+- **`publish_artifact` follows the rules for protected files.** Publishing a workspace
+  `.env`, for example, is refused. (#4812)
+- **Auto asks about more spellings of destructive commands**, such as
+  `git clean --force`, `git push --mirror`, `git update-ref -d`, `grm` and a delete behind
+  `caffeinate`. See
+  [`docs/approvals-and-permissions.md`](docs/approvals-and-permissions.md). (#4804)
+- **Turns from the OpenAI-compatible API are held closer.** They can no longer create,
+  edit, delete or install skills. What their shell starts through the `agentos` CLI keeps
+  their limits and cannot schedule jobs, and so does work handed to a subagent.
+  (#4756, #4758, #4760)
+- **A signed trading request with a field that nothing reads is refused.** The approval
+  sheet showed such a field as if it were a term. (#4754)
+- **Keys stay out of more messages.** Errors of MCP servers show only the host of a URL and
+  mask configured headers and variables. The `robinhood-chain-stocks` skill names an RPC
+  provider by its host. (#4765, #4807, #4832, #4844)
+- **No hook runs while the branch of a managed worktree is made or deleted**, also one that
+  a coding harness added to the git config just before. (#4751)
+- **The saved sign-in of an MCP server is deleted with it**, and also when the server is
+  renamed or gets another URL. You sign in again then. (#4806)
 
 ### Fixed
 - **Usage history: two rare ways to lose or hold up rows are closed.** The first model call
@@ -223,6 +305,71 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
   refuses. No request reached the server, and the chat retried for about a minute
   before failing with `Illegal header value`. The header is now left out when there
   is no key.
+- **Checkpoints: a restore keeps the files the checkpoint left out.** A file that was
+  ignored when the checkpoint was taken, such as a `.env`, could be deleted by a restore
+  after `.gitignore` had changed. The same holds for files over the size limit, with new
+  checkpoints. A new repository inside the workspace no longer stops checkpoints.
+  (#4920, #4926)
+- **macOS app: "12,5" in the recurring-buy form is 12.5, not 125.** Text that can be read
+  in more than one way, such as "1.234,50", is refused. (#4917)
+- **macOS app: small fixes.** With a Japanese, Chinese or Korean input method, Enter
+  accepts the word and no longer sends the answer. Each of several dropped images that
+  carry a flow is asked about. The app includes its license notices. (#4803, #4899, #4900)
+- **Scheduled jobs.** (#4851, #4852, #4853, #4856, #4901, #4918, #4924)
+  - A job that errors had stopped runs again when you turn it on.
+  - **Run now** keeps the own time of a one-shot job.
+  - Editing a job no longer moves its reminder to another chat, or changes its session,
+    its arguments or its failure alert.
+  - Sunday written as `7`, and steps such as `5/15`, are read as the scheduler reads them.
+    In the macOS app, editing such a Sunday job could make it a daily one.
+  - In the macOS app an interval is saved as shown, and **Duplicate** copies the schedule
+    and the delivery.
+  - The `cron-watchers` scripts no longer report a list of over 500 items again and again.
+- **Channels.** (#4799, #4800, #4845, #4846, #4854, #4855, #4903)
+  - Slack: files are uploaded again, and `&`, `<` and `>` reach the agent as typed.
+  - Telegram: a reply in a group without topics is no longer refused, a reply whose
+    formatting Telegram refuses is sent as plain text, and files go to the topic of the
+    chat. In Slack they go to its thread.
+  - Telegram and Discord stop with the reason when the token is refused, and wait longer
+    after each failure.
+  - Email with `mark_seen = false`: new mail is answered also with many unread mails in
+    the folder. Older unread mail counts as handled at the first poll.
+- **Subagents answer in the chat that began the work.** In a session that several chats
+  share, an answer or a notice could go to the chat that spoke last. A notice also
+  survives a restart, and an answer no longer follows the notice that none is coming.
+  (#4763, #4764, #4820, #4829, #4836, #4843)
+- **Coding harnesses.** When a session is removed before its turn starts, the task no
+  longer runs on the agent's own model. Two gateways that share a media folder no longer
+  delete each other's images. (#4824, #4839, #4847, #4894)
+- **Memory.** Search finds a Chinese word inside a longer one, no longer finds notes that
+  were deleted while the gateway was stopped, and reads a note again that was replaced by
+  an older file. Session hits that cannot be read no longer take the place of others.
+  What a turn without memory capture starts has none either.
+  (#4708, #4757, #4790, #4815, #4890, #4891)
+- **Usage: lost calls are no longer shown as $0.** A day whose calls could not be recorded
+  reads "Not recorded", and figures that miss some calls read "at least", in the console
+  and in `agentos cost`. (#4755, #4793, #4797, #4816)
+- **Models.** An error that OpenAI or Anthropic reports inside a stream is tried again, and
+  then the fallback model is used. (#4925)
+- **Tools.** `web_fetch` returns the links of a page that has no article. `web_search` says
+  when DuckDuckGo refused the search. `read_spreadsheet` shows Excel dates as dates.
+  `edit_file`, `apply_patch` and `memory_save` name a file that is not UTF-8. On a Mac with
+  Apple's git, the git tools work in confined turns. `skill_edit` keeps the description of
+  a skill saved with a byte-order mark. The `wallet-trading` skill names only options that
+  exist. (#4828, #4830, #4838, #4842, #4848, #4849, #4889, #4902, #4919)
+- **MCP servers.** Editing one in the web console keeps the fields the form does not show
+  and arguments with spaces. A sign-in that is refused ends at once, and one that is never
+  finished after 10 minutes. A masked secret is matched to its entry by name and content;
+  when it cannot be, you are asked to enter it again. (#4786, #4808, #4813)
+- **Gateway.** `agentos gateway start` ends at once when the gateway has exited, with the
+  reason. A gateway whose start fails exits and does not stay without serving. A start
+  no longer looks up the host of `x_search`, and one database file that cannot be opened
+  no longer changes how all are read. (#4747, #4781, #4782, #4826)
+- **Moving from Hermes.** `agentos migrate hermes` imports the MCP servers, and the skills
+  that sit in category folders. Run it again if you migrated before. (#4922, #4923)
+- **Web console: small fixes.** The GitHub page waits for its tickets before it says there
+  are none, the agent switcher opens again without an old spinner, and screen readers get
+  better headings in Settings. (#4753, #4788, #4827)
 
 ## [2026.12.31] - 2026-12-31
 
