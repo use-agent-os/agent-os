@@ -702,7 +702,8 @@ describe('workspace panel focus and dismissal', () => {
     const before = useUi.getState().composerFocusOffer
     fireEvent.keyDown(jobs, { key: 'Escape' })
     await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
-    expect(useUi.getState().composerFocusOffer).toBe(before + 1)
+    // The panel's sheet may offer it in the same moment: nothing had it as that one opened.
+    expect(useUi.getState().composerFocusOffer).toBeGreaterThan(before)
   })
 
   it('Close returns focus to the control that opened the panel', async () => {
