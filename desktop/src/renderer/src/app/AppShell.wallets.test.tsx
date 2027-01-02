@@ -374,4 +374,19 @@ describe('a press that began before the page with the phrases stood', () => {
     if (screen.queryByTestId('batch-wallets')) end()
     expect(screen.queryByTestId('batch-wallets')).toBeNull()
   })
+  it.each(['Enter', 'Space', 'Escape'])('%s held, and Shift touched: no new press', async (way) => {
+    const [begin, end] = ways[way]!
+    mount()
+    await createTwo()
+    await giveAnswer()
+    now += 200
+    begin()
+    now += 500
+    key(close(), 'Shift')
+    at(close(), new KeyboardEvent('keyup', { key: 'Shift', bubbles: true }))
+    now += 300
+    if (way === 'Space') key(close(), ' ', true)
+    end()
+    expect(screen.getByTestId('batch-wallets')).toBeInTheDocument()
+  })
 })

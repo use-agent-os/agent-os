@@ -299,6 +299,42 @@ describe.each(['swap', 'bridge'])('Confirm %s', (kind) => {
   )
 
   it.each([
+    ['tapped', 0],
+    ['kept', 1],
+  ])(
+    'Space held since right after a new price, Shift %s meanwhile: not sent',
+    async (_how, kept) => {
+      const shift = { key: 'Shift', code: 'ShiftLeft' }
+      const space = { key: ' ', code: 'Space' }
+      const hand = open()
+      const user = userEvent.setup()
+      hand.pause()
+      while (document.activeElement !== confirm()) await user.tab()
+      fireEvent.click(screen.getByTestId('confirm-refresh-quote'))
+      hand.pass(900)
+      lands('199')
+      const press = async (before: number, after: number) => {
+        fireEvent.keyDown(confirm(), space)
+        hand.pass(before)
+        fireEvent.keyDown(confirm(), shift)
+        if (!kept) fireEvent.keyUp(confirm(), shift)
+        hand.pass(after)
+        fireEvent.keyDown(confirm(), { ...space, repeat: true })
+        fireEvent.keyUp(confirm(), space)
+        fireEvent.click(confirm(), { detail: 0 })
+        await act(async () => new Promise((done) => setTimeout(done)))
+      }
+      hand.pass(240)
+      await press(460, 400)
+      expect(sent()).toBe(0)
+      // Meant, and Shift touched all the same.
+      hand.pause()
+      await press(60, 60)
+      expect(sent()).toBe(1)
+    },
+  )
+
+  it.each([
     ['let go', () => fireEvent.pointerUp(document.body)],
     ['taken away', () => fireEvent.pointerCancel(window)],
     ['left with the window', () => fireEvent.blur(window)],

@@ -11,32 +11,38 @@ export function watchPresses(): { began: () => number; stop: () => void } {
   let pointer: number | null = null
   let space: number | null = null
   let enter: number | null = null
-  let key: number | null = null
   let began: number | null = null
+  /** The keys that are down, each with its own beginning: another one does not make it new. */
+  const down = new Map<string, number>()
+  // By its place on the keyboard: Shift makes another letter of the same key.
+  const keyOf = (e: KeyboardEvent) => e.code || e.key
   const isSpace = (e: Event) => e instanceof KeyboardEvent && e.key === ' '
   const pointerDown = (e: Event) => {
     pointer = e.timeStamp
   }
-  const keyDown = (e: Event) => {
+  const keyDown = (e: KeyboardEvent) => {
     // A repeat of one that was not seen to begin, or not since the focus went, is old.
-    key = (e as KeyboardEvent).repeat ? (key ?? -Infinity) : e.timeStamp
-    began = key
-    if (isSpace(e)) space = key
+    const since = e.repeat ? (down.get(keyOf(e)) ?? -Infinity) : e.timeStamp
+    down.set(keyOf(e), since)
+    began = since
+    if (isSpace(e)) space = since
     // With Cmd nobody hears of its end, and it clicks nothing.
-    const { key: name, metaKey } = e as KeyboardEvent
-    enter = name === 'Enter' && !metaKey ? key : null
+    enter = e.key === 'Enter' && !e.metaKey ? since : null
   }
-  const keyUp = (e: Event) => {
-    const ended = space
+  const keyUp = (e: KeyboardEvent) => {
+    enter = null
+    const ended = down.get(keyOf(e)) ?? -Infinity
+    down.delete(keyOf(e))
+    if (!isSpace(e)) return
     // Its click comes right after.
-    if (isSpace(e)) setTimeout(() => (space = space === ended ? null : space))
-    else enter = null
+    space = ended
+    setTimeout(() => (space = space === ended ? null : space))
   }
   // No click comes of a Space any more, unless it repeats. One does come of a pointer.
   const blur = () => {
     space = null
     enter = null
-    key = null
+    down.clear()
   }
   // What answers as the button goes down, like the ground around a sheet.
   const mouseDown = () => {
@@ -44,7 +50,8 @@ export function watchPresses(): { began: () => number; stop: () => void } {
   }
   // Only a pointer counts its clicks.
   const click = (e: Event) => {
-    began = (e as MouseEvent).detail > 0 ? pointer : (space ?? enter)
+    // Enter clicks as it goes down, whatever else is held.
+    began = (e as MouseEvent).detail > 0 ? pointer : (enter ?? space)
   }
   const listeners = [
     ['pointerdown', pointerDown],
@@ -54,11 +61,13 @@ export function watchPresses(): { began: () => number; stop: () => void } {
     ['blur', blur],
     ['click', click],
   ] as const
-  for (const [type, listener] of listeners) window.addEventListener(type, listener, true)
+  for (const [type, listener] of listeners)
+    window.addEventListener(type, listener as EventListener, true)
   return {
     began: () => began ?? performance.now(),
     stop: () => {
-      for (const [type, listener] of listeners) window.removeEventListener(type, listener, true)
+      for (const [type, listener] of listeners)
+        window.removeEventListener(type, listener as EventListener, true)
     },
   }
 }
