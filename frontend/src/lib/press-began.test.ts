@@ -1,5 +1,5 @@
 import { fireEvent } from '@testing-library/react'
-import { afterEach, beforeEach, expect, it, onTestFinished, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest'
 import { watchPresses } from './press-began'
 
 let now = 1_000
@@ -105,4 +105,128 @@ it('hears nothing any more once it is stopped', () => {
   onTestFinished(() => void vi.restoreAllMocks())
   watchPresses().stop()
   expect(removed.mock.calls).toEqual(added.mock.calls)
+})
+
+it('an Enter that is held clicks again and again, each time as old as it is', () => {
+  const enter = { key: 'Enter' }
+  fireEvent.keyDown(button, enter)
+  expect(click(0)).toBe(0)
+  now += 600
+  fireEvent.keyDown(button, { ...enter, repeat: true })
+  expect(click(0)).toBe(600)
+  fireEvent.keyUp(button, enter)
+  expect(click(0)).toBe(0)
+})
+
+it('what a held key does by itself is as old as it is', () => {
+  fireEvent.keyDown(field, { key: 'Escape' })
+  expect(now - presses.began()).toBe(0)
+  now += 600
+  fireEvent.keyDown(field, { key: 'Escape', repeat: true })
+  expect(now - presses.began()).toBe(600)
+  fireEvent.blur(window)
+  fireEvent.keyDown(field, { key: 'Escape', repeat: true })
+  expect(now - presses.began()).toBe(Infinity)
+})
+
+it('what answers as the button goes down began with it, whatever was clicked before', () => {
+  fireEvent.pointerDown(button)
+  click(1)
+  now += 5_000
+  fireEvent.pointerDown(field)
+  fireEvent.mouseDown(field)
+  expect(now - presses.began()).toBe(0)
+})
+
+it('a shortcut with Cmd, whose end nobody hears of, makes no later click old', () => {
+  fireEvent.keyDown(button, { key: 'Enter', metaKey: true })
+  now += 600
+  expect(click(0)).toBe(0)
+})
+
+describe('another key goes down while one is held', () => {
+  const SPACE = { key: ' ', code: 'Space' }
+  const ENTER = { key: 'Enter', code: 'Enter' }
+  const ESCAPE = { key: 'Escape', code: 'Escape' }
+  const down = (key: object, repeat = false) => fireEvent.keyDown(button, { ...key, repeat })
+  const up = (key: object) => fireEvent.keyUp(button, key)
+  /** What the key answers with: Space as it is let go, Enter as it goes down, Escape by itself. */
+  const acts = (key: object) => {
+    if (key === SPACE) up(SPACE)
+    return key === ESCAPE ? now - presses.began() : click(0)
+  }
+  const HELD = [
+    ['Space', SPACE],
+    ['Enter', ENTER],
+    ['Escape', ESCAPE],
+  ] as const
+  const OTHER = [
+    ['Shift', { key: 'Shift', code: 'ShiftLeft' }],
+    ['Control', { key: 'Control', code: 'ControlLeft' }],
+    ['Caps Lock', { key: 'CapsLock', code: 'CapsLock' }],
+    ['a letter', { key: 'j', code: 'KeyJ' }],
+    ['Enter', ENTER],
+    ['Space', SPACE],
+  ] as const
+  const TABLE = HELD.flatMap(([held, key]) =>
+    OTHER.filter(([other]) => other !== held).flatMap(([other, touched]) =>
+      (['tapped', 'kept'] as const).map((how) => [held, other, how, key, touched] as const),
+    ),
+  )
+
+  it.each(TABLE)('%s held, %s %s: as old as it is', async (_held, _other, how, key, touched) => {
+    down(key)
+    now += 400
+    down(touched)
+    if (how === 'tapped') up(touched)
+    await tick()
+    now += 200
+    down(key, true)
+    expect(acts(key)).toBe(600)
+  })
+
+  it.each(TABLE)('%s pressed after %s was %s: begins then', async (_h, _o, how, key, touched) => {
+    down(touched)
+    now += 400
+    if (how === 'tapped') up(touched)
+    await tick()
+    now += 200
+    down(key)
+    expect(acts(key)).toBe(0)
+  })
+
+  it.each([
+    ['tapped', true],
+    ['kept', false],
+  ])('a shortcut with Cmd begins then, also with Shift %s', (_how, ends) => {
+    down({ key: 'Shift', code: 'ShiftLeft' })
+    if (ends) up({ key: 'Shift', code: 'ShiftLeft' })
+    now += 600
+    down({ ...ENTER, metaKey: true })
+    expect(now - presses.began()).toBe(0)
+  })
+
+  it('of two that are held each has its own beginning, whichever is let go first', async () => {
+    for (const first of [SPACE, ENTER]) {
+      down(SPACE)
+      now += 300
+      down(ENTER)
+      expect(click(0)).toBe(0) // Enter clicks as it goes down.
+      now += 300
+      if (first === ENTER) up(ENTER)
+      up(SPACE)
+      expect(click(0)).toBe(600)
+      await tick()
+      if (first === SPACE) {
+        down(ENTER, true)
+        expect(click(0)).toBe(300)
+        up(ENTER)
+      }
+    }
+  })
+
+  it('a Space that was not seen to begin is old when it is let go', () => {
+    up(SPACE)
+    expect(click(0)).toBe(Infinity)
+  })
 })

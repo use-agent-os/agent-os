@@ -1,5 +1,6 @@
 import { useEffect, useId, useRef, useState, type FormEvent, type ReactNode } from 'react'
 import { toast } from 'sonner'
+import { useStood } from '@/lib/use-stood'
 import { t, tPlural } from '@/i18n'
 import '@/i18n/en/webTrading'
 import { errorText, sameAddress } from '@/views/trading/logic'
@@ -41,6 +42,8 @@ function useAct() {
     method: TradingWriteMethod,
     params: Record<string, unknown>,
     done?: string,
+    /** Says why it was refused, in place of this form's own line. */
+    refused: (text: string) => void = setProblem,
   ): Promise<T | undefined> => {
     setProblem(null)
     try {
@@ -48,7 +51,7 @@ function useAct() {
       if (done) toast.success(done)
       return result ?? ({} as T)
     } catch (err) {
-      if (!isSignCancelled(err)) setProblem(errorText(err))
+      if (!isSignCancelled(err)) refused(errorText(err))
       return undefined
     }
   }
@@ -149,17 +152,33 @@ function Area({
 }
 
 /** A key or keystore that came back: on screen until hidden, and nowhere else. */
-function Revealed({ label, text, onHide }: { label: string; text: string; onHide: () => void }) {
+function Revealed({
+  label,
+  text,
+  warning = t('webTrading.walletSecretWarning'),
+  onHide,
+  onGone = onHide,
+  mayHide = () => true,
+}: {
+  label: string
+  text: string
+  warning?: string
+  onHide: () => void
+  /** It went off the screen by itself; without this, as if it was hidden. */
+  onGone?: () => void
+  /** Whether the press on Hide was meant for it, where the key cannot be shown again. */
+  mayHide?: () => boolean
+}) {
   const id = useId()
   // A key is not left on a screen nobody is looking at: it goes when the
   // page is hidden (another tab, another app, a locked phone) and after two
   // minutes. Showing it again is signed again.
-  const hide = useRef(onHide)
+  const take = useRef(onGone)
   useEffect(() => {
-    hide.current = onHide
+    take.current = onGone
   })
   useEffect(() => {
-    const gone = () => hide.current()
+    const gone = () => take.current()
     const left = () => {
       if (document.visibilityState === 'hidden') gone()
     }
@@ -174,7 +193,7 @@ function Revealed({ label, text, onHide }: { label: string; text: string; onHide
   }, [])
   return (
     <div className="flex flex-col gap-2" data-testid="trd-wallet-secret">
-      <Warning>{t('webTrading.walletSecretWarning')}</Warning>
+      <Warning>{warning}</Warning>
       <Labeled id={id} label={label}>
         <Area id={id} value={text} readOnly rows={6} />
       </Labeled>
@@ -192,7 +211,7 @@ function Revealed({ label, text, onHide }: { label: string; text: string; onHide
         >
           {t('webTrading.walletCopy')}
         </Button>
-        <Button type="button" variant="outline" size="sm" onClick={onHide}>
+        <Button type="button" variant="outline" size="sm" onClick={() => mayHide() && onHide()}>
           {t('webTrading.walletHide')}
         </Button>
       </div>
@@ -285,17 +304,63 @@ export function VaultSetupForm() {
   )
 }
 
-interface Batch {
+export interface Batch {
   batchId: string
   count: number
 }
 
-/** The keys of the wallets a batch just made: asked for with the vault password, shown once. */
-function BatchKeys({ batch, onDone }: { batch: Batch; onDone: () => void }) {
+/** What a bulk write said in words: the lines of an import, or why it was refused. */
+export interface BulkSaid {
+  form: 'create' | 'import'
+  text: string
+  refused?: boolean
+}
+
+/**
+ * What a bulk create or import answers goes to the page, not to the form that
+ * asked: the first wallets take the place of that form, often before the
+ * answer is here.
+ */
+export interface Bulk {
+  said: BulkSaid | null
+  onSaid: (said: BulkSaid | null) => void
+  onBatch: (batch: Batch) => void
+  /** One more bulk write is on its way (1), or one has its answer (-1). */
+  onSending?: (change: 1 | -1) => void
+}
+
+/** Hands *onSaid* the words, and toasts them when the form they belong to is not on screen. */
+function useSay(onSaid: Bulk['onSaid']): (said: BulkSaid) => void {
+  const here = useRef(false)
+  useEffect(() => {
+    here.current = true
+    return () => {
+      here.current = false
+    }
+  }, [])
+  return (said) => {
+    onSaid(said)
+    if (!here.current) (said.refused ? toast.error : toast.success)(said.text)
+  }
+}
+
+function refusal(said: BulkSaid | null, form: BulkSaid['form']): string | null {
+  return said?.refused && said.form === form ? said.text : null
+}
+
+/**
+ * The keys of the wallets a batch just made, for as long as the gateway holds
+ * them, each time for the vault password. What takes them off the screen by
+ * itself leads back to the password; only the owner ends the batch.
+ */
+export function BatchKeys({ batch, onDone }: { batch: Batch; onDone: () => void }) {
   const id = useId()
   const [password, setPassword] = useState('')
   const [shown, setShown] = useState<string | null>(null)
   const { act, problem, pending } = useAct()
+  // It takes the place of a form or of another view, and the keys that of its own form: a
+  // press meant for what was there closes nothing.
+  const stood = useStood(`${batch.batchId}:${shown !== null}`)
   const submit = async (event: FormEvent) => {
     event.preventDefault()
     if (!password || pending) return
@@ -304,7 +369,8 @@ function BatchKeys({ batch, onDone }: { batch: Batch; onDone: () => void }) {
     const result = await act<{
       wallets?: { address?: string; privateKey?: string; mnemonic?: string }[]
     }>('wallet.exportBatch', { batchId: batch.batchId, password: secret })
-    if (!result) return
+    // Keys that come when nobody is looking are not put up: the password asks for them again.
+    if (!result || document.visibilityState === 'hidden') return
     setShown(
       (result.wallets ?? [])
         .map((w) => [w.address, w.privateKey, w.mnemonic].filter(Boolean).join('\n'))
@@ -312,7 +378,16 @@ function BatchKeys({ batch, onDone }: { batch: Batch; onDone: () => void }) {
     )
   }
   if (shown !== null)
-    return <Revealed label={t('webTrading.walletBatchKeys')} text={shown} onHide={onDone} />
+    return (
+      <Revealed
+        label={t('webTrading.walletBatchKeys')}
+        text={shown}
+        warning={t('webTrading.walletBatchWarning')}
+        onHide={onDone}
+        onGone={() => setShown(null)}
+        mayHide={stood}
+      />
+    )
   return (
     <form onSubmit={submit} className="flex flex-col gap-3" data-testid="trd-wallet-batch">
       <p className="trd-note">{tPlural('webTrading.walletBatchMade', batch.count)}</p>
@@ -327,7 +402,7 @@ function BatchKeys({ batch, onDone }: { batch: Batch; onDone: () => void }) {
         <Button type="submit" variant="primary" disabled={!password || pending}>
           {pending ? t('webTrading.swapSending') : t('webTrading.walletBatchShow')}
         </Button>
-        <Button type="button" variant="ghost" onClick={onDone}>
+        <Button type="button" variant="ghost" onClick={() => stood() && onDone()}>
           {t('webTrading.walletBatchSkip')}
         </Button>
       </div>
@@ -343,32 +418,36 @@ export function wholeCount(text: string, max: number): number | null {
   return n >= 1 && n <= max ? n : null
 }
 
-export function CreateWalletForm() {
+export function CreateWalletForm({ said, onSaid, onBatch, onSending }: Bulk) {
   const id = useId()
   const [label, setLabel] = useState('')
   const [countText, setCountText] = useState('1')
-  const [batch, setBatch] = useState<Batch | null>(null)
   const { act, problem, pending } = useAct()
+  const say = useSay(onSaid)
   const count = wholeCount(countText, WALLET_BATCH_MAX)
   const submit = async (event: FormEvent) => {
     event.preventDefault()
     if (count === null || pending) return
+    onSaid(null)
     const name = label.trim()
     if (count === 1) {
       const made = await act('wallet.create', { label: name }, t('webTrading.walletCreated'))
       if (made) setLabel('')
       return
     }
-    const made = await act<{ batchId?: string; wallets?: unknown[] }>('wallet.createBatch', {
-      count,
-      label: name,
-    })
+    onSending?.(1)
+    const made = await act<{ batchId?: string; wallets?: unknown[] }>(
+      'wallet.createBatch',
+      { count, label: name },
+      undefined,
+      (text) => say({ form: 'create', text, refused: true }),
+    )
+    onSending?.(-1)
     if (!made) return
     setLabel('')
     setCountText('1')
-    if (made.batchId) setBatch({ batchId: made.batchId, count: made.wallets?.length ?? count })
+    if (made.batchId) onBatch({ batchId: made.batchId, count: made.wallets?.length ?? count })
   }
-  if (batch) return <BatchKeys batch={batch} onDone={() => setBatch(null)} />
   return (
     <form onSubmit={submit} className="flex flex-col gap-3" data-testid="trd-wallet-create">
       <Labeled id={`${id}-label`} label={t('webTrading.walletName')}>
@@ -394,7 +473,7 @@ export function CreateWalletForm() {
           onChange={(e) => setCountText(e.target.value)}
         />
       </Labeled>
-      <Problem text={problem} />
+      <Problem text={problem ?? refusal(said, 'create')} />
       <Button type="submit" variant="primary" disabled={count === null || pending}>
         {pending
           ? t('webTrading.swapSending')
@@ -438,15 +517,15 @@ export function importSummary(rows: readonly ImportRow[]): string {
 
 type ImportKind = 'keys' | 'keystore'
 
-export function ImportWalletForm() {
+export function ImportWalletForm({ said, onSaid, onSending }: Omit<Bulk, 'onBatch'>) {
   const id = useId()
   const [kind, setKind] = useState<ImportKind>('keys')
   const [keys, setKeys] = useState('')
   const [keystore, setKeystore] = useState('')
   const [keystorePassword, setKeystorePassword] = useState('')
   const [label, setLabel] = useState('')
-  const [summary, setSummary] = useState<string | null>(null)
   const { act, problem, pending } = useAct()
+  const say = useSay(onSaid)
   const rows = keyRows(keys)
   const tooMany = rows.length > WALLET_IMPORT_MAX
   const ready =
@@ -455,7 +534,7 @@ export function ImportWalletForm() {
     event.preventDefault()
     if (!ready || pending) return
     const name = label.trim()
-    setSummary(null)
+    onSaid(null)
     // What was typed leaves this form as it is sent: a closed sheet asks again.
     setKeys('')
     setKeystore('')
@@ -478,13 +557,17 @@ export function ImportWalletForm() {
       if (made) setLabel('')
       return
     }
-    const made = await act<{ results?: ImportRow[] }>('wallet.importBatch', {
-      privateKeys: rows,
-      label: name,
-    })
+    onSending?.(1)
+    const made = await act<{ results?: ImportRow[] }>(
+      'wallet.importBatch',
+      { privateKeys: rows, label: name },
+      undefined,
+      (text) => say({ form: 'import', text, refused: true }),
+    )
+    onSending?.(-1)
     if (!made) return
     setLabel('')
-    setSummary(importSummary(made.results ?? []))
+    say({ form: 'import', text: importSummary(made.results ?? []) })
   }
   return (
     <form onSubmit={submit} className="flex flex-col gap-3" data-testid="trd-wallet-import">
@@ -533,10 +616,10 @@ export function ImportWalletForm() {
       {tooMany ? (
         <Problem text={t('webTrading.walletKeysTooMany', { max: WALLET_IMPORT_MAX })} />
       ) : null}
-      <Problem text={problem} />
-      {summary ? (
+      <Problem text={problem ?? refusal(said, 'import')} />
+      {said?.form === 'import' && !said.refused ? (
         <p className="trd-note" role="status" data-testid="trd-wallet-import-summary">
-          {summary}
+          {said.text}
         </p>
       ) : null}
       <Button type="submit" variant="primary" disabled={!ready || pending}>
@@ -548,16 +631,16 @@ export function ImportWalletForm() {
 }
 
 /** Create and import, side by side: also what the page offers when there is no wallet yet. */
-export function AddWallets() {
+export function AddWallets(bulk: Bulk) {
   return (
     <div className="grid w-full gap-4 md:grid-cols-2" data-testid="trd-wallet-add">
       <Card padding="md" className="flex flex-col gap-3 text-left">
         <CardHeader title={t('webTrading.walletCreateTitle')} />
-        <CreateWalletForm />
+        <CreateWalletForm {...bulk} />
       </Card>
       <Card padding="md" className="flex flex-col gap-3 text-left">
         <CardHeader title={t('webTrading.walletImportTitle')} />
-        <ImportWalletForm />
+        <ImportWalletForm {...bulk} />
       </Card>
     </div>
   )
@@ -900,9 +983,11 @@ function UnlockModeForm({ current }: { current: 'auto' | 'manual' | undefined })
 export function WalletsView({
   wallets,
   vault,
+  bulk,
 }: {
   wallets: readonly Wallet[]
   vault: WalletStatus | undefined
+  bulk: Bulk
 }) {
   const [picked, setPicked] = useState<readonly string[]>([])
   const [removing, setRemoving] = useState(false)
@@ -954,7 +1039,7 @@ export function WalletsView({
           }}
         />
       ) : null}
-      <AddWallets />
+      <AddWallets {...bulk} />
       <div className="grid gap-4 md:grid-cols-2">
         <Card padding="md" className="flex flex-col gap-3">
           <CardHeader title={t('webTrading.vaultPasswordTitle')} />

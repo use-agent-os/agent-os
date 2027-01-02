@@ -17,7 +17,6 @@ import {
 import { useUi } from '~/stores/ui'
 import { sameAddress } from '../logic'
 import { DEFAULT_PROVIDER, type Order, type ProviderId } from '../types'
-import { WalletSheet, type WalletSheetMode } from '../WalletSheet'
 import { Book } from './Book'
 import { bookConcession } from './desk-logic'
 import { useMissions } from './missions'
@@ -54,7 +53,6 @@ export function useDeskFrame(input: {
   book: ReactNode
   /** The full-width desk replaces chat + BOOK (the strip's Desk toggle, `?desk=1`). */
   fullDesk: boolean
-  sheet: ReactNode
   frameRef: React.RefObject<HTMLDivElement | null>
   collapsed: boolean
 } {
@@ -66,7 +64,7 @@ export function useDeskFrame(input: {
   const openSettings = useUi((s) => s.openSettings)
   const location = useLocation()
   const navigate = useNavigate()
-  const [sheet, setSheet] = useState<WalletSheetMode | null>(null)
+  const openWalletSheet = useTradingUi((s) => s.openWalletSheet)
 
   const disabled = Boolean(status.data && !status.data.enabled)
   const v = vault.data
@@ -180,7 +178,6 @@ export function useDeskFrame(input: {
       desk: null,
       book: null,
       fullDesk: false,
-      sheet: null,
       frameRef,
       collapsed: false,
     }
@@ -230,7 +227,7 @@ export function useDeskFrame(input: {
         action={
           <Button
             variant="primary"
-            onClick={() => setSheet({ kind: locked ? 'unlock' : 'setup' })}
+            onClick={() => openWalletSheet({ kind: locked ? 'unlock' : 'setup' })}
             data-testid={locked ? 'vault-unlock' : 'vault-setup'}
           >
             {locked ? t('trading.locked.cta') : t('trading.setup.cta')}
@@ -246,12 +243,12 @@ export function useDeskFrame(input: {
         body={t('trading.noWallets.body')}
         action={
           <>
-            <Button onClick={() => setSheet({ kind: 'import' })}>
+            <Button onClick={() => openWalletSheet({ kind: 'import' })}>
               {t('trading.noWallets.import')}
             </Button>
             <Button
               variant="primary"
-              onClick={() => setSheet({ kind: 'create' })}
+              onClick={() => openWalletSheet({ kind: 'create' })}
               data-testid="wallet-create"
             >
               {t('trading.noWallets.create')}
@@ -318,7 +315,6 @@ export function useDeskFrame(input: {
       />
     ) : null,
     fullDesk,
-    sheet: sheet ? <WalletSheet mode={sheet} onClose={() => setSheet(null)} /> : null,
     frameRef,
     collapsed: concession.collapsed,
   }

@@ -24,6 +24,7 @@ import { SetupOverlay } from '~/views/setup/SetupOverlay'
 import { JobsPanel } from '~/views/jobs/JobsPanel'
 import { SettingsPanel } from '~/views/settings/SettingsPanel'
 import { SkillsPanel } from '~/views/skills/SkillsPanel'
+import { WalletSheetHost } from '~/views/trading/WalletSheet'
 import { useDeskToggle } from '~/views/trading/desk/useDeskToggle'
 import { useGitHubOffered, useGitHubSync } from '~/views/github/use-github-sync'
 import {
@@ -45,23 +46,30 @@ export function AppShell() {
   useQuickAskRouting()
   useGitHubSync()
   const github = useGitHubOffered()
+  // The wallet sheet stands while the chat behind it is drawn anew, and the chat takes the
+  // focus then: the password typed into the sheet went into a message. Nothing behind it
+  // can have the focus. What lies above the sheet is not in here.
+  const behindWallets = useTradingUi((s) => s.walletSheet !== null)
 
   return (
     <div className="flex h-full">
-      <Sidebar />
-      <div className="mac-content flex min-w-0 flex-1 flex-col">
-        {/* Sibling of the toolbar so the view's backdrop starts at the top of
+      <div className="contents" inert={behindWallets}>
+        <Sidebar />
+        <div className="mac-content flex min-w-0 flex-1 flex-col">
+          {/* Sibling of the toolbar so the view's backdrop starts at the top of
             the column rather than under the chrome. See .mac-canvas. */}
-        <div className="mac-canvas" aria-hidden />
-        <Toolbar />
-        <main className="relative z-[2] min-h-0 flex-1 overflow-auto" data-selectable>
-          <Outlet />
-        </main>
+          <div className="mac-canvas" aria-hidden />
+          <Toolbar />
+          <main className="relative z-[2] min-h-0 flex-1 overflow-auto" data-selectable>
+            <Outlet />
+          </main>
+        </div>
       </div>
       {/* Layers over the whole window, whichever route is showing. */}
       <JobsPanel />
       <SkillsPanel />
       <SettingsPanel />
+      <WalletSheetHost />
       {/* The workspace panel's content, and its sheet. Beside a chat it is
           drawn in the session route's column instead (WorkspaceSide). */}
       <WorkspacePanelHost />

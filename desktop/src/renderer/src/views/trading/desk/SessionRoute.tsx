@@ -103,7 +103,6 @@ export function SessionRoute() {
           {chatMode ? <WorkspaceSide /> : null}
         </div>
       )}
-      {frame.sheet}
       {enter === 'trading' ? (
         <div className="trd-poweron" aria-hidden>
           {t('trading.mode.stamp')}

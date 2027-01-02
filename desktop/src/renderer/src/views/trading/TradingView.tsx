@@ -65,7 +65,6 @@ import {
 } from './types'
 import { WalletHead } from './WalletHead'
 import { Budget, WalletRail, type WalletAction, type WalletSelection } from './WalletRail'
-import { WalletSheet, type WalletSheetMode } from './WalletSheet'
 
 type Tab =
   | 'holdings'
@@ -123,7 +122,7 @@ function Gate({ entering, automations }: { entering: boolean; automations?: Desk
   const status = useTradingStatus()
   const vault = useWalletStatus()
   const openSettings = useUi((s) => s.openSettings)
-  const [sheet, setSheet] = useState<WalletSheetMode | null>(null)
+  const openWalletSheet = useTradingUi((s) => s.openWalletSheet)
 
   // A failed status call is not "no vault yet": say the gateway did not
   // answer, and offer the one thing that helps — asking again. Only while
@@ -182,44 +181,38 @@ function Gate({ entering, automations }: { entering: boolean; automations?: Desk
   const v = vault.data
   if (!v || !v.initialized) {
     return (
-      <>
-        <State
-          icon={<Lock className="trd-state__mark size-9" strokeWidth={1.25} aria-hidden />}
-          title={t('trading.setup.title')}
-          body={t('trading.setup.body')}
-          action={
-            <Button
-              variant="primary"
-              onClick={() => setSheet({ kind: 'setup' })}
-              data-testid="vault-setup"
-            >
-              {t('trading.setup.cta')}
-            </Button>
-          }
-        />
-        {sheet ? <WalletSheet mode={sheet} onClose={() => setSheet(null)} /> : null}
-      </>
+      <State
+        icon={<Lock className="trd-state__mark size-9" strokeWidth={1.25} aria-hidden />}
+        title={t('trading.setup.title')}
+        body={t('trading.setup.body')}
+        action={
+          <Button
+            variant="primary"
+            onClick={() => openWalletSheet({ kind: 'setup' })}
+            data-testid="vault-setup"
+          >
+            {t('trading.setup.cta')}
+          </Button>
+        }
+      />
     )
   }
   if (!v.unlocked) {
     return (
-      <>
-        <State
-          icon={<Lock className="trd-state__mark size-9" strokeWidth={1.25} aria-hidden />}
-          title={t('trading.locked.title')}
-          body={t('trading.locked.body')}
-          action={
-            <Button
-              variant="primary"
-              onClick={() => setSheet({ kind: 'unlock' })}
-              data-testid="vault-unlock"
-            >
-              {t('trading.locked.cta')}
-            </Button>
-          }
-        />
-        {sheet ? <WalletSheet mode={sheet} onClose={() => setSheet(null)} /> : null}
-      </>
+      <State
+        icon={<Lock className="trd-state__mark size-9" strokeWidth={1.25} aria-hidden />}
+        title={t('trading.locked.title')}
+        body={t('trading.locked.body')}
+        action={
+          <Button
+            variant="primary"
+            onClick={() => openWalletSheet({ kind: 'unlock' })}
+            data-testid="vault-unlock"
+          >
+            {t('trading.locked.cta')}
+          </Button>
+        }
+      />
     )
   }
   const provider = status.data?.provider ?? DEFAULT_PROVIDER
@@ -280,7 +273,7 @@ function Desk({
   useEffect(() => {
     if (swapRequest) clearSwapRequest(swapRequest.seq)
   }, [swapRequest, clearSwapRequest])
-  const [sheet, setSheet] = useState<WalletSheetMode | null>(null)
+  const openWalletSheet = useTradingUi((s) => s.openWalletSheet)
   const [highlight, setHighlight] = useState<string | null>(null)
   const [railWanted, setRailWanted] = useRailPreference()
   const now = useNow(30_000)
@@ -397,7 +390,7 @@ function Desk({
       )
       return
     }
-    setSheet(action)
+    openWalletSheet(action)
   }
 
   function onSync() {
@@ -415,28 +408,25 @@ function Desk({
 
   if (!walletsPending && wallets.length === 0) {
     return (
-      <>
-        <State
-          icon={<WalletIcon className="trd-state__mark size-9" strokeWidth={1.25} aria-hidden />}
-          title={t('trading.noWallets.title')}
-          body={t('trading.noWallets.body')}
-          action={
-            <>
-              <Button onClick={() => setSheet({ kind: 'import' })}>
-                {t('trading.noWallets.import')}
-              </Button>
-              <Button
-                variant="primary"
-                onClick={() => setSheet({ kind: 'create' })}
-                data-testid="wallet-create"
-              >
-                {t('trading.noWallets.create')}
-              </Button>
-            </>
-          }
-        />
-        {sheet ? <WalletSheet mode={sheet} onClose={() => setSheet(null)} /> : null}
-      </>
+      <State
+        icon={<WalletIcon className="trd-state__mark size-9" strokeWidth={1.25} aria-hidden />}
+        title={t('trading.noWallets.title')}
+        body={t('trading.noWallets.body')}
+        action={
+          <>
+            <Button onClick={() => openWalletSheet({ kind: 'import' })}>
+              {t('trading.noWallets.import')}
+            </Button>
+            <Button
+              variant="primary"
+              onClick={() => openWalletSheet({ kind: 'create' })}
+              data-testid="wallet-create"
+            >
+              {t('trading.noWallets.create')}
+            </Button>
+          </>
+        }
+      />
     )
   }
 
@@ -494,7 +484,7 @@ function Desk({
                 totals={railTotals}
                 onAction={onWalletAction}
                 onSetPrimary={onSetPrimary}
-                onManage={() => setSheet({ kind: 'manage' })}
+                onManage={() => openWalletSheet({ kind: 'manage' })}
                 chains={status.data?.chains ?? []}
                 railOpen={railOpen}
                 onToggleRail={() => setRailWanted(!railWanted)}
@@ -720,7 +710,6 @@ function Desk({
           onSent={() => setTab('orders')}
         />
 
-        {sheet ? <WalletSheet mode={sheet} onClose={() => setSheet(null)} /> : null}
         {sending ? (
           <SendHolding
             holding={sending}

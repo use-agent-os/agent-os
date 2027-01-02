@@ -16,7 +16,7 @@ import {
   TriangleAlert,
   Wallet as WalletIcon,
 } from 'lucide-react'
-import { useEffect, useId, useMemo, useRef, useState } from 'react'
+import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { toast } from 'sonner'
 import { qrDataUrl } from '@/lib/qr'
 import { Button } from '~/components/ui/button'
@@ -26,6 +26,8 @@ import { isTouchIdDeclined, useTouchIdPrompt } from '~/lib/biometric-gate'
 import { copySecret } from '~/lib/clipboard-secret'
 import { desktopApi } from '~/lib/desktop-api'
 import { signsRequest } from '~/lib/signed-request'
+import { useStood } from '~/lib/use-stood'
+import { useGateway } from '~/stores/gateway'
 import {
   usePortfolio,
   useTradingStatus,
@@ -33,6 +35,8 @@ import {
   useWallets,
   useWalletStatus,
 } from '~/stores/trading'
+import { useTradingUi } from '~/stores/trading-ui'
+import { useUi } from '~/stores/ui'
 import { ChainBadge } from './ChainMark'
 import {
   activeFirst,
@@ -70,6 +74,49 @@ export type WalletSheetMode =
   | { kind: 'receive'; wallet: Wallet }
 
 /**
+ * The one place a wallet sheet is drawn, mounted by the shell beside the other
+ * layers over the window. Recovery phrases are handed out once, by the sheet
+ * that made the wallets. Drawn by the view that opened it, the sheet went with
+ * that view: as soon as the first wallets were on the list, in a window made
+ * narrow, when the gateway was away for a moment.
+ */
+export function WalletSheetHost() {
+  const mode = useTradingUi((s) => s.walletSheet)
+  // Nothing behind the sheet can take the focus while it stands (`AppShell`): once it is gone
+  // and its opener with it, the focus goes where every dialog of the app leaves it.
+  const open = mode !== null
+  useEffect(() => {
+    if (!open) return
+    return () => {
+      if (document.activeElement === document.body) useUi.getState().requestComposerFocus()
+    }
+  }, [open])
+  return mode ? <HostedSheet mode={mode} /> : null
+}
+
+/**
+ * Leaving the desk, or losing the gateway, takes a sheet away with the password
+ * or key in it, but not one whose answer is on its way or unread. Nothing is
+ * kept for another gateway: it has no such batch, and must not get the password.
+ */
+function HostedSheet({ mode }: { mode: WalletSheetMode }) {
+  const openWalletSheet = useTradingUi((s) => s.openWalletSheet)
+  const [answering, setAnswering] = useState(false)
+  // Published by the desk's frame for as long as the desk is up.
+  const atDesk = useTradingUi((s) => s.startFreshDesk !== null)
+  const url = useGateway((s) => s.status.url)
+  const [opened] = useState(url)
+  const over = (!atDesk && !answering) || (url !== null && url !== opened)
+  useEffect(() => {
+    if (over) openWalletSheet(null)
+  }, [over, openWalletSheet])
+  if (over) return null
+  return (
+    <WalletSheet mode={mode} onClose={() => openWalletSheet(null)} onAnswering={setAnswering} />
+  )
+}
+
+/**
  * Every write to the vault, one sheet each: create the vault, unlock it,
  * manage the wallets, create or import one, rename, export, remove. Secrets
  * typed here live in component state and are gone when the sheet closes. What a
@@ -80,7 +127,16 @@ export type WalletSheetMode =
  * the manager, so renaming three wallets is three clicks and not three trips
  * out to the rail.
  */
-export function WalletSheet({ mode, onClose }: { mode: WalletSheetMode; onClose: () => void }) {
+export function WalletSheet({
+  mode,
+  onClose,
+  onAnswering,
+}: {
+  mode: WalletSheetMode
+  onClose: () => void
+  /** Whether wallets are being made or imported, or what came of it waits to be read. */
+  onAnswering?: (answering: boolean) => void
+}) {
   const [sub, setSub] = useState<WalletSheetMode | null>(null)
   // The manager's selection (lowercase addresses), or null when it is not
   // selecting. Held here, not in the manager, so it survives a trip to the
@@ -104,9 +160,9 @@ export function WalletSheet({ mode, onClose }: { mode: WalletSheetMode; onClose:
     case 'manage':
       return <ManageSheet onClose={close} onOpen={setSub} picked={picked} onPick={setPicked} />
     case 'create':
-      return <CreateSheet onClose={close} />
+      return <CreateSheet onClose={close} onAnswering={onAnswering} />
     case 'import':
-      return <ImportSheet onClose={close} />
+      return <ImportSheet onClose={close} onAnswering={onAnswering} />
     case 'rename':
       return <RenameSheet wallet={active.wallet} onClose={close} />
     case 'export':
@@ -128,6 +184,30 @@ export function WalletSheet({ mode, onClose }: { mode: WalletSheetMode; onClose:
       return <ReceiveSheet wallet={active.wallet} onClose={close} />
   }
 }
+
+/** Says to *tell* that there is an answer to wait for or to read, until the sheet is gone. */
+function useAnswering(answering: boolean, tell?: (answering: boolean) => void): void {
+  useLayoutEffect(() => {
+    if (!answering || !tell) return
+    tell(true)
+    return () => tell(false)
+  }, [answering, tell])
+}
+
+/**
+ * Whether the vault is known to be locked; then *clear* empties what the sheet *holds*: a key
+ * or a password is not left in it, and none goes in, as nothing can be done with one. A read
+ * that failed, or none yet, says nothing.
+ */
+function useLockClears(holds: boolean, clear: () => void): boolean {
+  const locked = useWalletStatus().data?.unlocked === false
+  if (locked && holds) clear()
+  return locked
+}
+
+/** For a field that takes a key or a password the vault has to be open for. */
+const lockedField = (locked: boolean) =>
+  locked ? { disabled: true, title: t('trading.sheet.manage.lockedAction') } : {}
 
 /**
  * "Copied" shown for a moment after a copy. The timer that takes it down is
@@ -873,7 +953,13 @@ interface CreatedBatch {
  * New wallets: one, or a batch of up to `MAX_BATCH_CREATE`. A batch ends on
  * its own page, where its keys and recovery phrases download as a CSV.
  */
-function CreateSheet({ onClose }: { onClose: () => void }) {
+function CreateSheet({
+  onClose,
+  onAnswering,
+}: {
+  onClose: () => void
+  onAnswering?: (answering: boolean) => void
+}) {
   const ids = { label: useId(), count: useId(), prefix: useId() }
   const [tab, setTab] = useState<'one' | 'bulk'>('one')
   const [label, setLabel] = useState('')
@@ -884,6 +970,7 @@ function CreateSheet({ onClose }: { onClose: () => void }) {
   const bulk = useWalletMutation<CreatedBatch>()
   const pending = m.isPending || bulk.isPending
   const count = wholeCount(countText, MAX_BATCH_CREATE)
+  useAnswering(pending || batch !== null, onAnswering)
 
   if (batch) return <BatchCreatedSheet batch={batch} onClose={onClose} />
 
@@ -1040,6 +1127,25 @@ function BatchCreatedSheet({ batch, onClose }: { batch: CreatedBatch; onClose: (
   const prompting = useTouchIdPrompt((s) => s.key === 'wallet:batch')
   const [asking, setAsking] = useState(false)
   const busy = m.isPending || asking
+  // It comes into the place of the form: a press that was still meant for that one, a second
+  // click or a key held down, would close the only page that has the phrases.
+  const stood = useStood(batch.batchId)
+  const close = () => {
+    if (!busy && stood()) onClose()
+  }
+  // Over a locked vault the page can still be asked, and says that the batch is gone. What was
+  // typed before that is not left in it.
+  const locked = useWalletStatus().data?.unlocked === false
+  const [wasLocked, setWasLocked] = useState(locked)
+  if (locked !== wasLocked) {
+    setWasLocked(locked)
+    if (locked) setPw('')
+  }
+
+  // Not on the X, where a dialog begins: who types the password at once and presses Return
+  // would close the page with it.
+  const field = useRef<HTMLInputElement>(null)
+  useEffect(() => field.current?.focus(), [])
 
   useEffect(() => {
     let live = true
@@ -1069,6 +1175,7 @@ function BatchCreatedSheet({ batch, onClose }: { batch: CreatedBatch; onClose: (
           if (isTouchIdDeclined(err)) return
           if ((err as { code?: string }).code === 'wallet.batch_expired') {
             setExpired(true)
+            setPw('')
             return
           }
           toast.error(`${t('trading.sheet.error')}: ${errorText(err)}`)
@@ -1107,12 +1214,12 @@ function BatchCreatedSheet({ batch, onClose }: { batch: CreatedBatch; onClose: (
   return (
     <Sheet
       title={fill(t('trading.sheet.create.bulk.title'), { count: batch.wallets.length })}
-      onClose={busy ? () => {} : onClose}
+      onClose={close}
       role="alertdialog"
       wide
       foot={
         <>
-          <Button onClick={onClose} disabled={busy} data-testid="batch-done">
+          <Button onClick={close} disabled={busy} data-testid="batch-done">
             {saved || expired ? t('trading.sheet.create.bulk.done.cta') : t('trading.sheet.close')}
           </Button>
           {touchId && !expired ? (
@@ -1158,6 +1265,7 @@ function BatchCreatedSheet({ batch, onClose }: { batch: CreatedBatch; onClose: (
         >
           <div className="trd-minted__pw">
             <input
+              ref={field}
               id={id}
               className="mac-input"
               type="password"
@@ -1198,7 +1306,13 @@ interface ImportBatchResult {
   }[]
 }
 
-function ImportSheet({ onClose }: { onClose: () => void }) {
+function ImportSheet({
+  onClose,
+  onAnswering,
+}: {
+  onClose: () => void
+  onAnswering?: (answering: boolean) => void
+}) {
   const ids = { label: useId(), key: useId(), ks: useId(), kspw: useId(), bulk: useId() }
   const [kind, setKind] = useState<'key' | 'keystore' | 'bulk'>('key')
   const [label, setLabel] = useState('')
@@ -1210,6 +1324,14 @@ function ImportSheet({ onClose }: { onClose: () => void }) {
   const m = useWalletMutation<{ wallet: Wallet }>()
   const bulk = useWalletMutation<ImportBatchResult>()
   const pending = m.isPending || bulk.isPending
+  useAnswering(pending || failures !== null, onAnswering)
+  // The words that say which rows did not go in name no key: they stay.
+  const locked = useLockClears(Boolean(key || keystore || ksPassword || bulkText), () => {
+    setKey('')
+    setKeystore('')
+    setKsPassword('')
+    setBulkText('')
+  })
   const rows = useMemo(() => parseKeyRows(bulkText), [bulkText])
   const tooMany = rows.length > MAX_BATCH_IMPORT
   const ready =
@@ -1356,6 +1478,7 @@ function ImportSheet({ onClose }: { onClose: () => void }) {
           >
             <textarea
               id={ids.bulk}
+              {...lockedField(locked)}
               className="mac-textarea trd-bulk-keys"
               data-mono="true"
               rows={8}
@@ -1404,6 +1527,7 @@ function ImportSheet({ onClose }: { onClose: () => void }) {
             >
               <input
                 id={ids.key}
+                {...lockedField(locked)}
                 className="mac-input"
                 data-mono="true"
                 type="password"
@@ -1419,6 +1543,7 @@ function ImportSheet({ onClose }: { onClose: () => void }) {
               <Field id={ids.ks} label={t('trading.sheet.import.keystore')}>
                 <textarea
                   id={ids.ks}
+                  {...lockedField(locked)}
                   className="mac-textarea"
                   data-mono="true"
                   rows={5}
@@ -1431,6 +1556,7 @@ function ImportSheet({ onClose }: { onClose: () => void }) {
               <Field id={ids.kspw} label={t('trading.sheet.import.keystore.password')}>
                 <input
                   id={ids.kspw}
+                  {...lockedField(locked)}
                   className="mac-input"
                   type="password"
                   autoComplete="off"
@@ -1501,6 +1627,10 @@ function ExportSheet({ wallet, onClose }: { wallet: Wallet; onClose: () => void 
   const [secret, setSecret] = useState<string | null>(null)
   const [copied, setCopied] = useState(false)
   const m = useWalletMutation<{ keystoreJson?: string; privateKey?: string }>()
+  const locked = useLockClears(Boolean(pw || secret), () => {
+    setPw('')
+    setSecret(null)
+  })
   // Touch ID (Settings › Security) runs inside the mutation, before the
   // password is sent; the button says so while the sheet is up.
   const prompting = useTouchIdPrompt((s) => s.key === `wallet:${wallet.address.toLowerCase()}`)
@@ -1631,6 +1761,7 @@ function ExportSheet({ wallet, onClose }: { wallet: Wallet; onClose: () => void 
           <Field id={ids.pw} label={t('trading.sheet.export.password')}>
             <input
               id={ids.pw}
+              {...lockedField(locked)}
               className="mac-input"
               type="password"
               autoComplete="current-password"
@@ -1651,6 +1782,7 @@ function ExportSheet({ wallet, onClose }: { wallet: Wallet; onClose: () => void 
 function RemoveSheet({ wallet, onClose }: { wallet: Wallet; onClose: () => void }) {
   const id = useId()
   const [pw, setPw] = useState('')
+  const locked = useLockClears(Boolean(pw), () => setPw(''))
   const m = useWalletMutation()
   // Touch ID (Settings › Security) runs inside the mutation, before the password is sent.
   const prompting = useTouchIdPrompt((s) => s.key === `wallet:${wallet.address.toLowerCase()}`)
@@ -1720,6 +1852,7 @@ function RemoveSheet({ wallet, onClose }: { wallet: Wallet; onClose: () => void 
       <Field id={id} label={t('trading.sheet.remove.password')}>
         <input
           id={id}
+          {...lockedField(locked)}
           className="mac-input"
           type="password"
           autoComplete="current-password"
@@ -1748,6 +1881,7 @@ function RemoveManySheet({
 }) {
   const id = useId()
   const [pw, setPw] = useState('')
+  const locked = useLockClears(Boolean(pw), () => setPw(''))
   const m = useWalletMutation<{ removed: string[] }>()
   const prompting = useTouchIdPrompt((s) => s.key === 'wallet:remove-batch')
   const portfolio = usePortfolio(undefined, true)
@@ -1841,6 +1975,7 @@ function RemoveManySheet({
       <Field id={id} label={t('trading.sheet.remove.password')}>
         <input
           id={id}
+          {...lockedField(locked)}
           className="mac-input"
           type="password"
           autoComplete="current-password"

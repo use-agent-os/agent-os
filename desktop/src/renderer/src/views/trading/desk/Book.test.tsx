@@ -4,6 +4,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { useTradingUi } from '~/stores/trading-ui'
 import { holding, LP_ROW, order, renderDesk, USDC, WALLET } from '../test-utils'
 import type { LpBook, MarketsPayload, Token, Totals, Wallet } from '../types'
+import { WalletSheetHost } from '../WalletSheet'
 import { Book } from './Book'
 
 const rpcCall = vi.fn()
@@ -124,14 +125,18 @@ describe('Book · the desk beside the chat', () => {
   })
 
   it('keeps the wallet manager one click away, now inside the switcher', async () => {
+    // The shell draws the sheet, for as long as the desk's frame says the desk is up.
+    useTradingUi.setState({ startFreshDesk: vi.fn() })
+    renderDesk(<WalletSheetHost />)
     render()
     await screen.findByTestId('wallet-switcher')
     fireEvent.click(screen.getByTestId('wallet-switcher'))
     fireEvent.click(screen.getByRole('menuitem', { name: 'Manage wallets' }))
     // The manager lists every wallet, which is what the chip row used to do.
     const sheet = await screen.findByRole('dialog')
-    expect(sheet).toHaveTextContent('Wallet 02')
+    await waitFor(() => expect(sheet).toHaveTextContent('Wallet 02'))
     expect(sheet).toHaveTextContent('Main')
+    act(() => useTradingUi.setState({ startFreshDesk: null, walletSheet: null }))
   })
 
   it('offers no rail toggle: there is no rail beside the chat', async () => {

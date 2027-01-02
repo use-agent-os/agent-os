@@ -68,14 +68,16 @@ export const webTrading = defineNamespace('webTrading', {
   walletCreateSubmit_other: 'Create {count} wallets',
   walletCreated: 'Wallet created',
   walletBatchMade_one:
-    '{count} wallet created. Its key and recovery phrase can be shown once, for a few minutes.',
+    '{count} wallet created. Its key and recovery phrase can be shown here for 15 minutes, with the vault password. After Hide or Not now the phrase cannot be shown again.',
   walletBatchMade_other:
-    '{count} wallets created. Their keys and recovery phrases can be shown once, for a few minutes.',
+    '{count} wallets created. Their keys and recovery phrases can be shown here for 15 minutes, with the vault password. After Hide or Not now the phrases cannot be shown again.',
   walletBatchShow: 'Show the keys',
   walletBatchSkip: 'Not now',
   walletBatchKeys: 'Address, private key and recovery phrase of each wallet',
   walletSecretWarning:
     'Anyone who sees this can take everything the wallet holds. Store it somewhere safe, then hide it. It is hidden after two minutes and when you leave this page. Copy puts it on your clipboard, which other apps can read and which Apple devices signed in to the same account share.',
+  walletBatchWarning:
+    'Anyone who sees this can take everything the wallets hold. Store it somewhere safe, then hide it. It goes off the screen after two minutes and when this tab is out of sight; the vault password shows it again, for 15 minutes after the wallets were made. After Hide, a reload or another page of this console, the recovery phrases cannot be shown again. Copy puts it on your clipboard, which other apps can read and which Apple devices signed in to the same account share.',
   walletCopy: 'Copy',
   walletCopied: 'Copied',
   walletCopyFailed: 'Could not copy',

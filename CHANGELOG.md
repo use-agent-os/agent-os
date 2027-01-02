@@ -6,6 +6,28 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
 ## [Unreleased]
 
+### Fixed
+- **The first wallets of a vault, made in bulk, keep their recovery phrases.** In the
+  macOS app's full desk and on the web console's Trading page, the page that hands out
+  the keys and phrases of a batch went away as soon as the new wallets were on the list,
+  or never came. The keys stayed in the vault; the phrases, which only that page could
+  still ask for, were lost. That page now stays until you close it, also in a narrowed window, when the
+  gateway or the connection is away for a moment, or when another view was chosen; and
+  a second click or a held key that was meant for the form before it does not close it.
+  The same holds for the answer of an import in bulk that says which keys failed.
+  On the web console, shown keys still leave the screen after two minutes or in another
+  tab; for a batch, the vault password now shows them again, for as long as the gateway
+  holds them.
+
+- **macOS app: what is typed into a wallet sheet no longer lands in the chat behind it.**
+  When the chat was drawn anew while the sheet stood, for instance because the gateway was
+  away for a moment, the chat took the focus: the rest of the vault password went into the
+  message box, and Return sent it to the agent. Nothing behind a wallet sheet can have the
+  focus now, and the page with the download begins in its password field.
+- **macOS app: no key or password stays in a wallet sheet over a locked vault.** An exported
+  key, keys typed for an import and typed passwords are emptied once the vault is known to
+  be locked.
+
 ## [2027.1.2] - 2027-01-02
 
 ### Added

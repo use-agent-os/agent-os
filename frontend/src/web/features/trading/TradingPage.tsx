@@ -4,6 +4,7 @@ import { t } from '@/i18n'
 import '@/i18n/en/webTrading'
 import { activeFirst, errorText, sameAddress, syncShown, walletLabel } from '@/views/trading/logic'
 import { Button } from '@/web/components/ui/button'
+import { Card, CardHeader } from '@/web/components/ui/card'
 import { PageHeader } from '@/web/components/ui/page-header'
 import { SegmentedControl } from '@/web/components/ui/segmented-control'
 import { EmptyState, ErrorState, LoadingRegion, Skeleton } from '@/web/components/ui/states'
@@ -29,7 +30,14 @@ import { OverviewView } from './OverviewView'
 import { clampText, useBalancePrivacy } from './safety'
 import { TradeView } from './TradeView'
 import { LockButton, UnlockForm } from './VaultAccess'
-import { AddWallets, VaultSetupForm, WalletsView } from './WalletsView'
+import {
+  AddWallets,
+  BatchKeys,
+  VaultSetupForm,
+  WalletsView,
+  type Batch,
+  type BulkSaid,
+} from './WalletsView'
 import { useCanWrite } from './writes'
 
 // The Trading page: the engine's wallets, holdings, orders, automations,
@@ -134,7 +142,21 @@ export function TradingPage() {
   const [picked, setWallet] = useState<string>('')
   // A wallet removed elsewhere falls back to all wallets, as the picker shows.
   const wallet = wallets.wallets.some((w) => sameAddress(w.address, picked)) ? picked : ''
-  const [view, setView] = useState<TradingView>('overview')
+  const [chosen, setView] = useState<TradingView | null>(null)
+  // What a bulk create or import answers stands until the owner closes it. A
+  // batch whose keys can still be shown is the whole page, above every state
+  // below. Words wait in the forms of Wallets until the next try; the first
+  // wallets open that view for them, and no view that was chosen is left.
+  const [batches, setBatches] = useState<readonly Batch[]>([])
+  const [said, setSaid] = useState<BulkSaid | null>(null)
+  const view = chosen ?? (said ? 'wallets' : 'overview')
+  const bulk = {
+    said,
+    onSaid: setSaid,
+    onBatch: (batch: Batch) => setBatches((prev) => [...prev, batch]),
+  }
+  // The first wallets, sent for in bulk: on the list or not, their forms wait for the answer.
+  const [sendingFirst, setSendingFirst] = useState(0)
   const ready = open && wallets.wallets.length > 0
   const portfolio = usePortfolio(wallet || undefined, ready)
   const atTotals = view === 'overview' || view === 'holdings'
@@ -146,7 +168,19 @@ export function TradingPage() {
 
   const statusFailed = status.isError && !status.data
   let body: ReactNode
-  if (status.isPending || (enabled && vault.isPending)) body = <PageLoading />
+  // A locked vault has forgotten the batch, and no key stays on screen over it.
+  if (batches[0] && vault.data?.unlocked !== false)
+    body = (
+      <Card padding="md" className="flex flex-col gap-3">
+        <CardHeader title={t('webTrading.walletCreateTitle')} />
+        <BatchKeys
+          key={batches[0].batchId}
+          batch={batches[0]}
+          onDone={() => setBatches((prev) => prev.slice(1))}
+        />
+      </Card>
+    )
+  else if (status.isPending || (enabled && vault.isPending)) body = <PageLoading />
   // A refresh that fails leaves the last answer, and the page, standing.
   else if (statusFailed || (vault.isError && !vault.data))
     body = (
@@ -183,7 +217,7 @@ export function TradingPage() {
       />
     )
   else if (wallets.isPending) body = <PageLoading />
-  else if (wallets.isError)
+  else if (wallets.isError && !wallets.data)
     body = (
       <ErrorState
         title={t('webTrading.errorTitle')}
@@ -191,13 +225,25 @@ export function TradingPage() {
         onRetry={() => void wallets.refetch()}
       />
     )
-  else if (wallets.wallets.length === 0)
+  else if (wallets.wallets.length === 0 || sendingFirst > 0)
     body = (
       <Gate
         icon={<WalletIcon />}
         title={t('webTrading.noWalletsTitle')}
         body={t(canWrite ? 'webTrading.noWalletsBodyPaired' : 'webTrading.noWalletsBody')}
-        action={canWrite ? <AddWallets /> : undefined}
+        action={
+          canWrite ? (
+            <AddWallets
+              {...bulk}
+              onSaid={(next) => {
+                // Whatever was chosen before the last wallet went: the words are read first.
+                if (next) setView(null)
+                setSaid(next)
+              }}
+              onSending={(n) => setSendingFirst((prev) => prev + n)}
+            />
+          ) : undefined
+        }
       />
     )
   else
@@ -243,7 +289,18 @@ export function TradingPage() {
         ) : view === 'allowances' && canWrite ? (
           <AllowancesView wallet={wallet || undefined} />
         ) : view === 'wallets' && canWrite ? (
-          <WalletsView wallets={wallets.wallets} vault={vault.data} />
+          <WalletsView
+            wallets={wallets.wallets}
+            vault={vault.data}
+            bulk={{
+              ...bulk,
+              onSaid: (next) => {
+                // A new try from here: the view stays, without the words that opened it.
+                if (!next) setView('wallets')
+                setSaid(next)
+              },
+            }}
+          />
         ) : view === 'orders' ? (
           <OrdersView wallet={wallet || undefined} />
         ) : view === 'automations' ? (

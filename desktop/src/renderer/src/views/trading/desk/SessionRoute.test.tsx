@@ -21,7 +21,6 @@ const useDeskFrame = vi.fn((input: unknown) => ({
   desk: null,
   book: null,
   fullDesk: frameState.fullDesk,
-  sheet: null,
   frameRef: { current: null },
   collapsed: false,
 }))
