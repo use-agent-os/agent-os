@@ -24,6 +24,7 @@ import { SetupOverlay } from '~/views/setup/SetupOverlay'
 import { JobsPanel } from '~/views/jobs/JobsPanel'
 import { SettingsPanel } from '~/views/settings/SettingsPanel'
 import { SkillsPanel } from '~/views/skills/SkillsPanel'
+import { WalletSheetHost } from '~/views/trading/WalletSheet'
 import { useDeskToggle } from '~/views/trading/desk/useDeskToggle'
 import { useGitHubOffered, useGitHubSync } from '~/views/github/use-github-sync'
 import {
@@ -62,6 +63,7 @@ export function AppShell() {
       <JobsPanel />
       <SkillsPanel />
       <SettingsPanel />
+      <WalletSheetHost />
       {/* The workspace panel's content, and its sheet. Beside a chat it is
           drawn in the session route's column instead (WorkspaceSide). */}
       <WorkspacePanelHost />

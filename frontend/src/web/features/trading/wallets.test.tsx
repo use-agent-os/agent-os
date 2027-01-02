@@ -67,6 +67,7 @@ beforeEach(() => {
 afterEach(() => {
   useDeviceGate.setState({ ...NO_DEVICE_GATE })
   vi.useRealTimers()
+  vi.restoreAllMocks()
   seen('visible')
 })
 
@@ -348,6 +349,9 @@ describe('the wallets view', () => {
     )
     const secret = await screen.findByTestId('trd-wallet-secret')
     expect(within(secret).getByRole('textbox')).toHaveValue(`${WALLET_A}\n${KEY}\none two three`)
+    // A press counts once they stood there for half a second.
+    const later = performance.now() + 1000
+    vi.spyOn(performance, 'now').mockReturnValue(later)
     fireEvent.click(within(secret).getByRole('button', { name: 'Hide' }))
     expect(document.body.innerHTML).not.toContain(KEY)
     expect(screen.getByTestId('trd-wallet-create')).toBeInTheDocument()

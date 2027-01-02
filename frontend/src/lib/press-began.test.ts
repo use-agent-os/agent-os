@@ -106,3 +106,40 @@ it('hears nothing any more once it is stopped', () => {
   watchPresses().stop()
   expect(removed.mock.calls).toEqual(added.mock.calls)
 })
+
+it('an Enter that is held clicks again and again, each time as old as it is', () => {
+  const enter = { key: 'Enter' }
+  fireEvent.keyDown(button, enter)
+  expect(click(0)).toBe(0)
+  now += 600
+  fireEvent.keyDown(button, { ...enter, repeat: true })
+  expect(click(0)).toBe(600)
+  fireEvent.keyUp(button, enter)
+  expect(click(0)).toBe(0)
+})
+
+it('what a held key does by itself is as old as it is', () => {
+  fireEvent.keyDown(field, { key: 'Escape' })
+  expect(now - presses.began()).toBe(0)
+  now += 600
+  fireEvent.keyDown(field, { key: 'Escape', repeat: true })
+  expect(now - presses.began()).toBe(600)
+  fireEvent.blur(window)
+  fireEvent.keyDown(field, { key: 'Escape', repeat: true })
+  expect(now - presses.began()).toBe(Infinity)
+})
+
+it('what answers as the button goes down began with it, whatever was clicked before', () => {
+  fireEvent.pointerDown(button)
+  click(1)
+  now += 5_000
+  fireEvent.pointerDown(field)
+  fireEvent.mouseDown(field)
+  expect(now - presses.began()).toBe(0)
+})
+
+it('a shortcut with Cmd, whose end nobody hears of, makes no later click old', () => {
+  fireEvent.keyDown(button, { key: 'Enter', metaKey: true })
+  now += 600
+  expect(click(0)).toBe(0)
+})

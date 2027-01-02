@@ -3,6 +3,7 @@ import { isTradingAgentKey } from '~/views/trading/desk/agent'
 import { BOOK_DEFAULT, BOOK_MAX, BOOK_MIN } from '~/views/trading/desk/desk-logic'
 import { DEFAULT_MIN_TVL } from '~/views/trading/markets-logic'
 import type { Token } from '~/views/trading/types'
+import type { WalletSheetMode } from '~/views/trading/WalletSheet'
 
 /**
  * The desk's own chrome state: the BOOK's width and whether it is open, the
@@ -106,6 +107,8 @@ interface TradingUiStore {
   /** The full-width desk instead of chat + BOOK. */
   deskMode: boolean
   sheet: DeskSheet
+  /** The wallet sheet on screen; `WalletSheetHost` draws it, whoever asked for it. */
+  walletSheet: WalletSheetMode | null
   /**
    * The active desk's "Start fresh" (pause the missions filed to this chat,
    * then mint a new desk session), published while the desk is up so the
@@ -121,6 +124,7 @@ interface TradingUiStore {
   setBookTab(tab: BookTab): void
   setDeskMode(on: boolean): void
   openSheet(sheet: DeskSheet): void
+  openWalletSheet(mode: WalletSheetMode | null): void
   setStartFreshDesk(fn: (() => void) | null): void
   /**
    * Fill a ticket with this pair. Beside the chat it also brings the BOOK
@@ -148,6 +152,7 @@ export const useTradingUi = create<TradingUiStore>((set) => ({
   bookTab: 'portfolio',
   deskMode: false,
   sheet: null,
+  walletSheet: null,
   startFreshDesk: null,
   swapRequest: null,
   markets: MARKETS_VIEW,
@@ -175,6 +180,9 @@ export const useTradingUi = create<TradingUiStore>((set) => ({
   },
   openSheet(sheet) {
     set({ sheet })
+  },
+  openWalletSheet(mode) {
+    set({ walletSheet: mode })
   },
   setStartFreshDesk(fn) {
     set({ startFreshDesk: fn })

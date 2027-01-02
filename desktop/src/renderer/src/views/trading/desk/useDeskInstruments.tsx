@@ -21,7 +21,6 @@ import {
 import { useTradingUi, type BookTab } from '~/stores/trading-ui'
 import { useUi } from '~/stores/ui'
 import { errorText, isAwaitingApproval, sameAddress } from '../logic'
-import { WalletSheet, type WalletSheetMode } from '../WalletSheet'
 import type { Bracket, Limits, Mandate, Order, Trigger, Wallet } from '../types'
 import { ApprovalsRegion } from './ApprovalsRegion'
 import { ComposerSeats } from './ComposerSeats'
@@ -424,7 +423,8 @@ export function useDeskInstruments(
   >(null)
   // The composer's wallet chip is the one wallet affordance that is always on
   // screen in Trading, so it opens the manager rather than nudging a tab.
-  const [walletSheet, setWalletSheet] = useState<WalletSheetMode | null>(null)
+  const walletSheet = useTradingUi((s) => s.walletSheet)
+  const openWalletSheet = useTradingUi((s) => s.openWalletSheet)
   // The Send sheet posts into this chat, so the chat owns it; the BOOK's
   // Tools tab and the composer chip both open it through the store.
   const sheet = useTradingUi((s) => s.sheet)
@@ -591,16 +591,15 @@ export function useDeskInstruments(
           wallet={primaryWallet}
           typing={composerValue.length > 0}
           onOpenSettings={() => openSettings('trading')}
-          onOpenWallets={() => setWalletSheet({ kind: 'manage' })}
+          onOpenWallets={() => openWalletSheet({ kind: 'manage' })}
           onQuick={(kind) => setContract({ mode: 'form', kind, preset: null })}
           onSend={() => openSheet('send')}
           onOpenTools={() => openSheet('pick')}
         />
       </div>
     ),
-    modal: walletSheet ? (
-      <WalletSheet mode={walletSheet} onClose={() => setWalletSheet(null)} />
-    ) : sheet === 'pick' ? (
+    // One sheet at a time, and a wallet sheet (`WalletSheetHost`) goes first.
+    modal: walletSheet ? null : sheet === 'pick' ? (
       <ToolsPicker
         wallet={primaryWallet?.address}
         onPick={(tool) => openSheet(tool)}

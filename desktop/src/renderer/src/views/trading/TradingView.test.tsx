@@ -7,6 +7,7 @@ import type { MissionsApi } from './desk/missions'
 import { holding, LP_ROW, renderDesk, USDC, WALLET } from './test-utils'
 import { TradingView } from './TradingView'
 import type { LpBook } from './types'
+import { WalletSheetHost } from './WalletSheet'
 
 const rpcCall = vi.fn()
 vi.mock('@/app/providers', () => ({
@@ -514,13 +515,21 @@ describe('TradingView · the wallet rail', () => {
           return {}
       }
     })
-    renderDesk(<TradingView />)
+    // The shell draws the sheet, for as long as the desk's frame says the desk is up.
+    useTradingUi.setState({ startFreshDesk: vi.fn() })
+    renderDesk(
+      <>
+        <TradingView />
+        <WalletSheetHost />
+      </>,
+    )
     await waitFor(() =>
       expect(screen.getByTestId('trading-desk')).toHaveAttribute('data-rail', 'on'),
     )
     const rail = screen.getByRole('complementary', { name: 'Wallets' })
     fireEvent.click(within(rail).getByRole('button', { name: 'Manage wallets' }))
     expect(await screen.findAllByTestId('manage-address')).toHaveLength(2)
+    act(() => useTradingUi.setState({ startFreshDesk: null, walletSheet: null }))
   })
 })
 

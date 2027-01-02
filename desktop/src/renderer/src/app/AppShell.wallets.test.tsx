@@ -1,0 +1,377 @@
+import { act, fireEvent, screen, waitFor, within } from '@testing-library/react'
+import { Route, Routes, useNavigate } from 'react-router'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { DEFAULT_SETTINGS } from '@shared/settings'
+import { KeyboardShortcutProvider } from '@/components/KeyboardShortcuts'
+import { useGateway } from '~/stores/gateway'
+import { useSettings } from '~/stores/settings'
+import { useTradingUi, writeTradingSessionKey } from '~/stores/trading-ui'
+import { SessionRoute } from '~/views/trading/desk/SessionRoute'
+import { renderDesk, WALLET } from '~/views/trading/test-utils'
+import type { Wallet } from '~/views/trading/types'
+import { AppShell } from './AppShell'
+
+// The first wallets of a vault change what the desk draws, often before the answer
+// that says what was made is here. Recovery phrases are handed out once, by the sheet
+// that asked: nothing but closing it may take it away. The shell, the session route and
+// the full desk are the app's own here; the chat and what else the shell carries are not.
+
+const rpcCall = vi.fn()
+const rpc = { call: rpcCall, waitForConnection: async () => {}, on: () => () => {} }
+vi.mock('@/app/providers', () => ({ useRpc: () => rpc }))
+vi.mock('~/stores/gateway', async (original) => ({
+  ...(await original<typeof import('~/stores/gateway')>()),
+  bindGatewayEvents: () => () => {},
+}))
+vi.mock('~/stores/updates', () => ({ bindUpdateEvents: () => () => {} }))
+vi.mock('~/stores/bootstrap', () => ({ bindBootstrapEvents: () => () => {} }))
+vi.mock('~/lib/use-notifications', () => ({ useNotificationSignals: () => {} }))
+vi.mock('~/lib/use-tray-summary', () => ({ useTraySummary: () => {} }))
+vi.mock('~/lib/use-quick-ask', () => ({ useQuickAskRouting: () => {} }))
+vi.mock('~/views/github/use-github-sync', () => ({
+  useGitHubOffered: () => false,
+  useGitHubSync: () => {},
+}))
+vi.mock('~/components/Sidebar', () => ({ Sidebar: () => null }))
+vi.mock('~/components/Toolbar', () => ({ Toolbar: () => null }))
+vi.mock('~/components/UpdateNotices', () => ({ UpdateNotices: () => null }))
+vi.mock('~/components/pet/PetOverlay', () => ({ PetOverlay: () => null }))
+vi.mock('~/views/setup/SetupOverlay', () => ({ SetupOverlay: () => null }))
+vi.mock('~/views/jobs/JobsPanel', () => ({ JobsPanel: () => null }))
+vi.mock('~/views/settings/SettingsPanel', () => ({ SettingsPanel: () => null }))
+vi.mock('~/views/skills/SkillsPanel', () => ({ SkillsPanel: () => null }))
+vi.mock('~/views/chat/ChatView', () => ({ ChatView: () => <div data-testid="chat-view" /> }))
+
+const DESK = 'agent:trading:webchat:trading-t1'
+const MADE: Wallet[] = ['a', 'b'].map((c, i) => ({
+  ...WALLET,
+  address: `0x${c.repeat(40)}`,
+  label: `Bot ${i + 1}`,
+  primary: i === 0,
+}))
+const SECRETS = MADE.map((w, i) => ({
+  address: w.address,
+  privateKey: `made-up-key-${i + 1}`,
+  mnemonic: `made up phrase ${i + 1}`,
+}))
+const ANSWERS: Record<string, unknown> = {
+  'wallet.createBatch': { batchId: 'batch-1', expiresInS: 900, wallets: MADE },
+  'wallet.importBatch': {
+    imported: 1,
+    results: [
+      { index: 0, status: 'imported' },
+      { index: 1, status: 'invalid', error: 'too short' },
+    ],
+  },
+}
+
+// The query library tells what it read one timer later.
+const drawn = () => new Promise((done) => setTimeout(done))
+
+let wallets: Wallet[]
+let unlocked: boolean
+/** Gives the answer the bulk write waits for. */
+let answer: () => void
+let saved: Blob[]
+let go: ReturnType<typeof useNavigate>
+
+function Nav() {
+  const navigate = useNavigate()
+  // eslint-disable-next-line react-hooks/globals
+  go = navigate
+  return null
+}
+
+function gateway(state: string, url: string | null = 'http://x') {
+  act(() =>
+    useGateway.setState({ status: { state, pid: 1, url, error: null } } as Parameters<
+      typeof useGateway.setState
+    >[0]),
+  )
+}
+
+class NoResize {
+  observe() {}
+  unobserve() {}
+  disconnect() {}
+}
+
+beforeEach(() => {
+  vi.stubGlobal('ResizeObserver', NoResize)
+  wallets = []
+  unlocked = true
+  saved = []
+  rpcCall.mockReset()
+  rpcCall.mockImplementation(async (method: string) => {
+    if (method in ANSWERS)
+      return new Promise((resolve) => {
+        answer = () => resolve(ANSWERS[method])
+      })
+    switch (method) {
+      case 'trading.status':
+        return {
+          enabled: true,
+          chains: [],
+          limits: { approvalThresholdUsd: 100, dailyCapUsd: 1000, approvalTtlSeconds: 900 },
+        }
+      case 'wallet.status':
+        return { initialized: true, unlocked, unlockMode: 'auto', walletCount: wallets.length }
+      case 'wallet.list':
+        return { wallets, primary: wallets[0]?.address ?? null }
+      case 'wallet.exportBatch':
+        return { wallets: SECRETS }
+      case 'wallet.export':
+        return { keystoreJson: 'made-up-keystore' }
+      default:
+        return {}
+    }
+  })
+  URL.createObjectURL = vi.fn((blob: Blob) => {
+    saved.push(blob)
+    return 'blob:csv'
+  })
+  URL.revokeObjectURL = vi.fn()
+  vi.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(() => {})
+  localStorage.clear()
+  writeTradingSessionKey(DESK)
+  useTradingUi.setState({ deskMode: true, walletSheet: null })
+  useSettings.setState({ loaded: true, settings: structuredClone(DEFAULT_SETTINGS) })
+  gateway('running')
+})
+
+afterEach(() => {
+  vi.unstubAllGlobals()
+  vi.restoreAllMocks()
+})
+
+function mount() {
+  const desk = renderDesk(
+    <KeyboardShortcutProvider>
+      <Nav />
+      <Routes>
+        <Route element={<AppShell />}>
+          <Route path="/sessions/:key?" element={<SessionRoute />} />
+          <Route path="*" element={<p>elsewhere</p>} />
+        </Route>
+      </Routes>
+    </KeyboardShortcutProvider>,
+  )
+  act(() => void go(`/sessions/${encodeURIComponent(DESK)}`))
+  /** The list as the gateway has it now, read again and drawn. */
+  const readList = (now: Wallet[] = MADE) =>
+    act(async () => {
+      wallets = now
+      await desk.client.refetchQueries({ queryKey: ['trading', 'wallets'] })
+      await drawn()
+    })
+  return { ...desk, readList }
+}
+
+async function createTwo() {
+  fireEvent.click(await screen.findByTestId('wallet-create'))
+  fireEvent.click(screen.getByTestId('create-tab-bulk'))
+  fireEvent.change(screen.getByLabelText('Number of wallets'), { target: { value: '2' } })
+  fireEvent.click(screen.getByTestId('create-bulk-submit'))
+  await waitFor(() => expect(rpcCall).toHaveBeenCalledWith('wallet.createBatch', expect.anything()))
+}
+
+async function importTwo() {
+  fireEvent.click(await screen.findByRole('button', { name: 'Import wallet' }))
+  fireEvent.click(screen.getByTestId('import-tab-bulk'))
+  fireEvent.change(screen.getByRole('textbox'), { target: { value: `${'ab'.repeat(32)}\n0x2` } })
+  fireEvent.click(screen.getByTestId('import-bulk-submit'))
+  await waitFor(() => expect(rpcCall).toHaveBeenCalledWith('wallet.importBatch', expect.anything()))
+}
+
+const giveAnswer = () => act(async () => answer())
+const sent = (method: string) => rpcCall.mock.calls.filter((c) => c[0] === method)
+
+describe('the first wallets, made or imported in bulk at the full desk', () => {
+  it.each(['before', 'after'])('hands out the phrases when the list is there %s', async (when) => {
+    const { readList } = mount()
+    await createTwo()
+    if (when === 'before') {
+      await readList()
+      // The desk of a vault with wallets is drawn, and the sheet still works on it.
+      expect(screen.getByTestId('trading-desk')).toBeInTheDocument()
+      expect(screen.getByTestId('create-bulk-submit')).toBeDisabled()
+    }
+    await giveAnswer()
+    if (when === 'after') await readList()
+    expect(screen.getByTestId('trading-desk')).toBeInTheDocument()
+    expect(screen.getByTestId('batch-wallets')).toHaveTextContent('Bot 2')
+
+    fireEvent.change(screen.getByLabelText('Vault password'), { target: { value: 'hunter22' } })
+    fireEvent.click(screen.getByTestId('batch-download'))
+    await waitFor(() => expect(saved).toHaveLength(1))
+    expect(await saved[0]!.text()).toContain('made up phrase 2')
+    expect(sent('wallet.exportBatch').map((c) => c[1])).toEqual([
+      { batchId: 'batch-1', password: 'hunter22' },
+    ])
+    expect(sent('wallet.createBatch')).toHaveLength(1)
+  })
+
+  it.each(['before', 'after'])('says which keys failed when the list is %s', async (when) => {
+    const { readList } = mount()
+    await importTwo()
+    if (when === 'before') await readList()
+    await giveAnswer()
+    if (when === 'after') await readList()
+    expect(screen.getByTestId('trading-desk')).toBeInTheDocument()
+    expect(screen.getByTestId('import-bulk-failures')).toHaveTextContent('too short')
+  })
+})
+
+describe('what else changed around the page with the phrases', () => {
+  async function phrases() {
+    const desk = mount()
+    await createTwo()
+    await giveAnswer()
+    await desk.readList()
+    return desk
+  }
+  const stands = () => expect(screen.getByTestId('batch-wallets')).toBeInTheDocument()
+
+  it('stands while the gateway is away for a moment', async () => {
+    await phrases()
+    gateway('starting')
+    stands()
+    gateway('running')
+    stands()
+  })
+
+  it('stands when the chat desk and the full desk change places', async () => {
+    await phrases()
+    act(() => useTradingUi.setState({ deskMode: false }))
+    expect(screen.getByTestId('chat-view')).toBeInTheDocument()
+    stands()
+  })
+
+  it('stands over another page', async () => {
+    await phrases()
+    act(() => void go('/flows'))
+    expect(screen.getByText('elsewhere')).toBeInTheDocument()
+    stands()
+  })
+
+  it('goes with its gateway: another one has no such batch and gets no password', async () => {
+    await phrases()
+    gateway('stopped', null)
+    stands()
+    gateway('running', 'http://other')
+    expect(screen.queryByRole('alertdialog')).toBeNull()
+    expect(useTradingUi.getState().walletSheet).toBeNull()
+  })
+})
+
+it('a sheet opened from the BOOK outlives a BOOK that had to fold', async () => {
+  wallets = MADE
+  useTradingUi.setState({ deskMode: false, bookOpen: true })
+  mount()
+  const book = await screen.findByTestId('book')
+  fireEvent.click(within(book).getByRole('button', { name: 'Switch wallet' }))
+  fireEvent.click(await screen.findByText('Manage wallets'))
+  fireEvent.click(await screen.findByTestId('manage-create'))
+  fireEvent.click(screen.getByTestId('create-tab-bulk'))
+  fireEvent.click(screen.getByTestId('create-bulk-submit'))
+  await waitFor(() => expect(sent('wallet.createBatch')).toHaveLength(1))
+  act(() => useTradingUi.setState({ bookOpen: false }))
+  expect(screen.queryByTestId('book')).toBeNull()
+  await giveAnswer()
+  expect(screen.getByTestId('batch-wallets')).toBeInTheDocument()
+})
+
+describe('a sheet that owes nothing', () => {
+  async function revealed() {
+    wallets = [MADE[0]!]
+    const desk = mount()
+    await screen.findByTestId('trading-desk')
+    act(() => useTradingUi.getState().openWalletSheet({ kind: 'export', wallet: MADE[0]! }))
+    fireEvent.change(screen.getByLabelText(/password/i), { target: { value: 'hunter22' } })
+    fireEvent.click(screen.getByTestId('export-reveal'))
+    expect(await screen.findByTestId('export-secret')).toHaveTextContent('made-up-keystore')
+    return desk
+  }
+
+  it('goes when the desk is left, and a key shown in it', async () => {
+    await revealed()
+    act(() => void go('/sessions/agent%3Amain%3Awebchat%3Ax'))
+    expect(screen.getByTestId('chat-view')).toBeInTheDocument()
+    expect(screen.queryByRole('alertdialog')).toBeNull()
+    act(() => void go(`/sessions/${encodeURIComponent(DESK)}`))
+    await screen.findByTestId('trading-desk')
+    expect(screen.queryByRole('alertdialog')).toBeNull()
+  })
+
+  it('goes when the gateway does', async () => {
+    await revealed()
+    gateway('starting')
+    expect(screen.queryByRole('alertdialog')).toBeNull()
+  })
+
+  it('leaves no key on screen over a vault that was locked', async () => {
+    const { client } = await revealed()
+    unlocked = false
+    await act(async () => {
+      await client.refetchQueries({ queryKey: ['trading', 'wallet-status'] })
+      await drawn()
+    })
+    expect(screen.queryByTestId('export-secret')).toBeNull()
+    expect(document.body.innerHTML).not.toContain('made-up-keystore')
+  })
+})
+
+describe('a press that began before the page with the phrases stood', () => {
+  let now = 0
+  beforeEach(() => {
+    now = 10_000
+    vi.spyOn(performance, 'now').mockImplementation(() => now)
+  })
+  /** An event of the hand, at the time it is by the clock of events. */
+  const at = (el: Element, event: Event) => {
+    Object.defineProperty(event, 'timeStamp', { value: now })
+    fireEvent(el, event)
+  }
+  const mouse = (el: Element, type: string) =>
+    at(el, new MouseEvent(type, { bubbles: true, cancelable: true, button: 0, detail: 1 }))
+  const key = (el: Element, name: string, repeat = false) =>
+    at(el, new KeyboardEvent('keydown', { key: name, bubbles: true, cancelable: true, repeat }))
+  const close = () => screen.getByTestId('batch-done')
+  const ways: Record<string, [() => void, () => void]> = {
+    'the mouse, on Close': [() => mouse(close(), 'pointerdown'), () => mouse(close(), 'click')],
+    'the mouse, on what is around the sheet': [
+      () => mouse(document.querySelector('.trd-modal__overlay')!, 'pointerdown'),
+      () => mouse(document.querySelector('.trd-modal__overlay')!, 'mousedown'),
+    ],
+    Enter: [
+      () => key(close(), 'Enter'),
+      () => {
+        key(close(), 'Enter', true)
+        at(close(), new MouseEvent('click', { bubbles: true, cancelable: true, detail: 0 }))
+      },
+    ],
+    Space: [
+      () => key(close(), ' '),
+      () => at(close(), new MouseEvent('click', { bubbles: true, cancelable: true, detail: 0 })),
+    ],
+    Escape: [() => key(close(), 'Escape'), () => key(close(), 'Escape', true)],
+  }
+
+  it.each(Object.keys(ways))('%s: does not close it, and the next one does', async (way) => {
+    const [begin, end] = ways[way]!
+    mount()
+    await createTwo()
+    await giveAnswer()
+    now += 300
+    begin()
+    expect(screen.getByTestId('batch-wallets')).toBeInTheDocument()
+    now += 600
+    end()
+    expect(screen.getByTestId('batch-wallets')).toBeInTheDocument()
+    at(close(), new KeyboardEvent('keyup', { key: way, bubbles: true }))
+    await act(drawn)
+    begin()
+    if (screen.queryByTestId('batch-wallets')) end()
+    expect(screen.queryByTestId('batch-wallets')).toBeNull()
+  })
+})

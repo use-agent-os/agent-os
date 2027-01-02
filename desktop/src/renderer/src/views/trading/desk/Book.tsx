@@ -56,7 +56,6 @@ import { useBalanceMask } from '~/stores/balance-privacy'
 import { SwapPanel, type SwapPrefill } from '../SwapPanel'
 import type { Holding, Order, ProviderId, Totals, Wallet } from '../types'
 import { WalletHead } from '../WalletHead'
-import { WalletSheet, type WalletSheetMode } from '../WalletSheet'
 import { Automations } from './Automations'
 import { forWallet } from './automations-logic'
 import { BOOK_MAX, BOOK_MIN, watchTabStrip } from './desk-logic'
@@ -162,7 +161,7 @@ export function Book({
   useEffect(() => {
     if (swapRequest) clearSwapRequest(swapRequest.seq)
   }, [swapRequest, clearSwapRequest])
-  const [sheet, setSheet] = useState<WalletSheetMode | null>(null)
+  const openWalletSheet = useTradingUi((s) => s.openWalletSheet)
   const [inspect, setInspect] = useState<{ chainId: number; hash?: string } | null>(null)
   const now = useNow(30_000)
   const decide = useOrderDecision()
@@ -399,7 +398,7 @@ export function Book({
                   // Locking the vault is the full desk's rail; the head never
                   // raises it, and the BOOK has no sheet for it.
                   onAction={(action) => {
-                    if (action.kind !== 'lock') setSheet(action)
+                    if (action.kind !== 'lock') openWalletSheet(action)
                   }}
                   onSetPrimary={(w) =>
                     walletWrite.mutate(
@@ -410,7 +409,7 @@ export function Book({
                       },
                     )
                   }
-                  onManage={() => setSheet({ kind: 'manage' })}
+                  onManage={() => openWalletSheet({ kind: 'manage' })}
                   chains={chains}
                 />
                 <div className="trd-hero__figure">
@@ -595,7 +594,6 @@ export function Book({
           )}
         </PanelBoundary>
       </div>
-      {sheet ? <WalletSheet mode={sheet} onClose={() => setSheet(null)} /> : null}
       {inspect ? (
         <DecodeSheet
           chainId={inspect.chainId}
