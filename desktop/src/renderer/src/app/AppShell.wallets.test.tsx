@@ -6,7 +6,7 @@ import { DEFAULT_SETTINGS } from '@shared/settings'
 import { KeyboardShortcutProvider } from '@/components/KeyboardShortcuts'
 import { useApprovals } from '@/services/approval-monitor'
 import { ApprovalDialog } from '~/components/approval/ApprovalDialog'
-import { TYPED_ON_MS } from '~/lib/typed-on'
+import { MEANT_MS, TYPED_ON_MS } from '~/lib/typed-on'
 import { useGateway } from '~/stores/gateway'
 import { useSettings } from '~/stores/settings'
 import { useTradingUi, writeTradingSessionKey } from '~/stores/trading-ui'
@@ -15,6 +15,7 @@ import { SessionRoute } from '~/views/trading/desk/SessionRoute'
 import { renderDesk, WALLET } from '~/views/trading/test-utils'
 import type { Wallet } from '~/views/trading/types'
 import type { WalletSheetMode } from '~/views/trading/WalletSheet'
+import { pressClock } from '~/test/press-clock'
 import { AppShell } from './AppShell'
 
 // The first wallets of a vault change what the desk draws, often before the answer
@@ -696,12 +697,6 @@ describe('what is typed on for a wallet sheet that is gone', () => {
   it.each<[string, (user: ReturnType<typeof userEvent.setup>) => Promise<unknown>]>([
     ['a click', (user) => user.click(composer())],
     ['Cmd+N', (user) => user.keyboard('{Meta>}n{/Meta}')],
-    [
-      'Tab',
-      async (user) => {
-        for (let i = 0; i < 60 && document.activeElement !== composer(); i++) await user.tab()
-      },
-    ],
   ])('%s gives the chat the focus again', async (_how, moves) => {
     const user = await typing(SHEETS[0]!)
     WAYS[1]![1]()
@@ -710,6 +705,123 @@ describe('what is typed on for a wallet sheet that is gone', () => {
     await waitFor(() => expect(composer()).toHaveFocus())
     await user.keyboard('hello')
     expect(composer()).toHaveValue('hello')
+  })
+
+  /** Tab until *el* has the focus. */
+  const tabTo = async (user: ReturnType<typeof userEvent.setup>, el: () => Element | null) => {
+    for (let i = 0; i < 60 && document.activeElement !== el(); i++) await user.tab()
+    expect(el()).toHaveFocus()
+  }
+  const approval = () =>
+    act(() =>
+      useApprovals.getState().upsert({ id: 'p1', namespace: 'exec', toolName: 'exec' } as never),
+    )
+  const deny = () => screen.findByRole('button', { name: 'Deny' })
+  const nothingArrived = async () => {
+    await act(drawn)
+    expect(sent('chat.send')).toEqual([])
+    expect(composer()).toHaveValue('')
+  }
+
+  it.each(WAYS)(
+    'goes nowhere when a request came up over the sheet, and %s',
+    async (_way, goes) => {
+      const user = await typing(SHEETS[0]!)
+      approval()
+      expect(await deny()).toHaveFocus()
+      goes()
+      gone()
+      await user.keyboard('up')
+      act(() => useApprovals.getState().clear())
+      asked()
+      await user.keyboard('word{Enter}')
+      await nothingArrived()
+    },
+  )
+
+  it('goes nowhere after Tab, which is typed between two passwords', async () => {
+    const user = await typing(['', { kind: 'import' }, /^Private key/])
+    WAYS[1]![1]()
+    await user.keyboard('up{Tab}made-')
+    expect(document.body).not.toHaveFocus()
+    asked()
+    await user.keyboard('word{Enter}')
+    await nothingArrived()
+    // The move of Tab is one: what a program does in the same moment is none of it.
+    const link = screen.getAllByRole('button')[0]!
+    fireEvent.keyDown(link, { key: 'Tab' })
+    act(() => link.focus())
+    act(() => composer().focus())
+    expect(document.body).toHaveFocus()
+  })
+
+  it('presses no button of a dialog, and is not over with one', async () => {
+    const user = await typing(SHEETS[0]!)
+    WAYS[0]![1]()
+    approval()
+    const button = await deny()
+    const pressed = vi.fn()
+    button.addEventListener('click', pressed)
+    await user.keyboard('up pa{Enter}')
+    expect(pressed).not.toHaveBeenCalled()
+    // The click of a key that went down before the sheet had gone.
+    fireEvent.click(button, { detail: 0 })
+    act(() => useApprovals.getState().clear())
+    asked()
+    await user.keyboard('word{Enter}')
+    await nothingArrived()
+  })
+
+  it('the keyboard alone is enough: a key after a short pause is meant where Tab led', async () => {
+    const hand = pressClock()
+    const user = await typing(SHEETS[0]!)
+    WAYS[1]![1]()
+    await user.keyboard('up')
+    await tabTo(user, composer)
+    await user.keyboard('pass')
+    expect(composer()).toHaveValue('')
+    hand.pass(MEANT_MS)
+    await user.keyboard('hello')
+    expect(composer()).toHaveValue('hello')
+  })
+
+  it('assistive technology may click, without a pointer, when nobody was typing', async () => {
+    const hand = pressClock()
+    await typing(SHEETS[0]!)
+    WAYS[1]![1]()
+    hand.pass(MEANT_MS)
+    fireEvent.click(composer(), { detail: 0 })
+    asked()
+    expect(composer()).toHaveFocus()
+  })
+
+  it('a frame that takes the focus, or Tab out of the page, is no other window', async () => {
+    const user = await typing(SHEETS[0]!)
+    WAYS[1]![1]()
+    const has = vi.spyOn(document, 'hasFocus').mockReturnValue(true)
+    fireEvent.blur(window)
+    asked()
+    expect(document.body).toHaveFocus()
+    has.mockReturnValue(false)
+    fireEvent.keyDown(document.body, { key: 'Tab' })
+    fireEvent.blur(window)
+    await act(drawn)
+    asked()
+    expect(document.body).toHaveFocus()
+    await user.keyboard('word{Enter}')
+    await nothingArrived()
+    fireEvent.blur(window)
+    asked()
+    expect(composer()).toHaveFocus()
+  })
+
+  it('a paste does not go into the box that gave the focus up', async () => {
+    await typing(SHEETS[0]!)
+    WAYS[1]![1]()
+    asked()
+    const paste = new InputEvent('beforeinput', { bubbles: true, cancelable: true })
+    fireEvent(composer(), paste)
+    expect(paste.defaultPrevented).toBe(true)
   })
 
   it('a program may move the focus again after a pause, not while the hand types', async () => {

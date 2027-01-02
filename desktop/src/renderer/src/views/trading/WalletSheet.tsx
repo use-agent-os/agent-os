@@ -110,8 +110,8 @@ function HostedSheet({ mode }: { mode: WalletSheetMode }) {
   const over = (!atDesk && !answering) || (url !== null && url !== opened)
   useEffect(() => {
     if (!over) return
-    // Nobody closed it: who was typing in it goes on. With a dialog above it nobody was.
-    if (document.activeElement === document.body) dropTypedOn()
+    // Nobody closed it: who was typing in it goes on, also when a request came up over it.
+    dropTypedOn()
     openWalletSheet(null)
   }, [over, openWalletSheet])
   if (over) return null
