@@ -274,6 +274,23 @@ describe('what else changed around the page with the phrases', () => {
     stands()
   })
 
+  it('comes up although the desk was left while the wallets were made', async () => {
+    mount()
+    await createTwo()
+    act(() => void go('/flows'))
+    await giveAnswer()
+    stands()
+  })
+
+  it('the words of an import stand over another page too', async () => {
+    mount()
+    await importTwo()
+    await giveAnswer()
+    act(() => void go('/flows'))
+    expect(screen.getByText('elsewhere')).toBeInTheDocument()
+    expect(screen.getByTestId('import-bulk-failures')).toHaveTextContent('too short')
+  })
+
   it('goes with its gateway: another one has no such batch and gets no password', async () => {
     await phrases()
     gateway('stopped', null)
@@ -326,6 +343,17 @@ describe('a sheet that owes nothing', () => {
   it('goes when the gateway does', async () => {
     await revealed()
     gateway('starting')
+    expect(screen.queryByRole('alertdialog')).toBeNull()
+  })
+
+  it('goes once its gateway is known, when it was opened at an unknown one', async () => {
+    wallets = MADE
+    gateway('running', null)
+    mount()
+    await screen.findByTestId('trading-desk')
+    act(() => useTradingUi.getState().openWalletSheet({ kind: 'export', wallet: MADE[0]! }))
+    expect(screen.getByRole('alertdialog')).toBeInTheDocument()
+    gateway('running')
     expect(screen.queryByRole('alertdialog')).toBeNull()
   })
 

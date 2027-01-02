@@ -234,6 +234,35 @@ describe('the page with the keys', () => {
   })
 })
 
+it('a second batch waits until the first is closed', async () => {
+  const { rpc } = mount(MADE)
+  const gives: ((batch: typeof BATCH) => void)[] = []
+  rpc.handle('wallet.createBatch', () => new Promise((resolve) => gives.push(resolve)))
+  for (const n of [1, 2]) {
+    await open('Wallets')
+    await create()
+    await waitFor(() => expect(gives).toHaveLength(n))
+    await open('Orders')
+  }
+  for (const [i, give] of gives.entries())
+    await act(async () => give({ ...BATCH, batchId: `b_${i + 1}` }))
+  let now = performance.now()
+  vi.spyOn(performance, 'now').mockImplementation(() => now)
+  for (const batchId of ['b_1', 'b_2']) {
+    const batch = screen.getByTestId('trd-wallet-batch')
+    fireEvent.change(within(batch).getByLabelText('Vault password'), {
+      target: { value: 'hunter22' },
+    })
+    fireEvent.click(within(batch).getByRole('button', { name: 'Show the keys' }))
+    const secret = await screen.findByTestId('trd-wallet-secret')
+    expect(rpc.callsTo('wallet.exportBatch').at(-1)).toMatchObject({ batchId })
+    now += 1000
+    fireEvent.click(within(secret).getByRole('button', { name: 'Hide' }))
+    now += 1000
+  }
+  expect(screen.queryByTestId('trd-wallet-batch')).toBeNull()
+})
+
 describe('the keys of a batch, once shown', () => {
   async function show() {
     const batch = screen.getByTestId('trd-wallet-batch')
@@ -282,6 +311,31 @@ describe('the keys of a batch, once shown', () => {
     fireEvent.click(within(secret).getByRole('button', { name: 'Hide' }))
     expect(screen.queryByTestId('trd-wallet-batch')).toBeNull()
     expect(screen.getByRole('radio', { name: 'Overview' })).toBeChecked()
+  })
+
+  it('are not put up when they come while the tab is out of sight', async () => {
+    const { rpc } = await shown()
+    act(() => void vi.advanceTimersByTime(WALLET_SECRET_SHOWN_MS))
+    let come = () => {}
+    const keys = rpc.handlers.get('wallet.exportBatch')!
+    rpc.handle('wallet.exportBatch', async () => {
+      await new Promise<void>((resolve) => (come = resolve))
+      return keys({})
+    })
+    const batch = screen.getByTestId('trd-wallet-batch')
+    fireEvent.change(within(batch).getByLabelText('Vault password'), {
+      target: { value: 'hunter22' },
+    })
+    fireEvent.click(within(batch).getByRole('button', { name: 'Show the keys' }))
+    await waitFor(() => expect(rpc.callsTo('wallet.exportBatch')).toHaveLength(2))
+    seen('hidden')
+    await act(async () => come())
+    seen('visible')
+    act(() => void document.dispatchEvent(new Event('visibilitychange')))
+    expect(document.body.innerHTML).not.toContain(KEY)
+    rpc.handle('wallet.exportBatch', keys)
+    await show()
+    expect(document.body.innerHTML).toContain(KEY)
   })
 
   it('are gone when the gateway no longer holds them, and the page can be left', async () => {

@@ -369,7 +369,8 @@ export function BatchKeys({ batch, onDone }: { batch: Batch; onDone: () => void 
     const result = await act<{
       wallets?: { address?: string; privateKey?: string; mnemonic?: string }[]
     }>('wallet.exportBatch', { batchId: batch.batchId, password: secret })
-    if (!result) return
+    // Keys that come when nobody is looking are not put up: the password asks for them again.
+    if (!result || document.visibilityState === 'hidden') return
     setShown(
       (result.wallets ?? [])
         .map((w) => [w.address, w.privateKey, w.mnemonic].filter(Boolean).join('\n'))
