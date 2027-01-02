@@ -182,6 +182,20 @@ describe('ModalShell', () => {
     }
   })
 
+  it('hands the focus to the app fallback when nothing had it as the dialog opened', () => {
+    const fallback = vi.fn()
+    setModalFocusFallback(fallback)
+    try {
+      render(<ModalHarness />)
+      expect(document.body).toHaveFocus()
+      fireEvent.click(screen.getByRole('button', { name: 'Open dialog' }))
+      fireEvent.keyDown(screen.getByRole('dialog'), { key: 'Escape' })
+      expect(fallback).toHaveBeenCalledOnce()
+    } finally {
+      setModalFocusFallback(null)
+    }
+  })
+
   it('does not call the fallback when focus returns to its trigger or stayed elsewhere', () => {
     const fallback = vi.fn()
     setModalFocusFallback(fallback)

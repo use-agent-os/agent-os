@@ -7,11 +7,13 @@ import { usePendingQuestions } from '@/lib/pending-questions'
 import { useApprovals } from '@/services/approval-monitor'
 import { useConnection } from '@/stores/connection'
 import { ApprovalDialog } from '~/components/approval/ApprovalDialog'
+import { dropTypedOn, MEANT_MS, TYPED_ON_MS } from '~/lib/typed-on'
 import { useBootstrap } from '~/stores/bootstrap'
 import { useGateway } from '~/stores/gateway'
 import { useTradingUi } from '~/stores/trading-ui'
 import { useUi } from '~/stores/ui'
 import { resetWorkspacePanelForTests } from '~/stores/workspace-panel'
+import { pressClock } from '~/test/press-clock'
 import { SessionRoute } from '~/views/trading/desk/SessionRoute'
 import { renderDesk } from '~/views/trading/test-utils'
 import { AppShell } from './AppShell'
@@ -378,7 +380,7 @@ describe('a word that is unfinished where the gateway takes the field away', () 
     ['Tab', (user) => user.keyboard('{Tab}')],
     ['a click', (user) => user.click(document.body)],
     ['a shortcut of the app', (user) => user.keyboard('{Meta>}b{/Meta}')],
-    ['a pause of ten seconds', () => later(10_001)],
+    ['a pause of ten seconds', () => later(TYPED_ON_MS + 1)],
   ]
   it.each(ENDS)('is finished with %s: the chat drawn anew has the focus', async (_how, ends) => {
     const user = await mount()
@@ -432,7 +434,7 @@ describe('the owner asks for the chat while there is none', () => {
       },
       false,
     ],
-    ['not much later', () => later(10_001), false],
+    ['not much later', () => later(TYPED_ON_MS + 1), false],
   ]
   it.each(THEN)('while the gateway is away: %s', async (_what, then, takes) => {
     const user = await mount()
@@ -462,4 +464,37 @@ it('a dialog opened while nobody had the focus leaves it to the chat', async () 
   await back()
   await user.keyboard('{Escape}')
   await waitFor(() => expect(composer()).toHaveFocus())
+})
+
+// What is typed on for a wallet sheet that has gone is dropped meanwhile: lib/typed-on.ts.
+describe('while typed keys are dropped', () => {
+  it('a click ends that and the unfinished word: the chat drawn anew has the focus', async () => {
+    const user = await mount()
+    await user.click(search())
+    await user.keyboard('made-')
+    dropTypedOn()
+    act(() => search().blur())
+    await user.keyboard('up')
+    drawnAnew()
+    expect(document.body).toHaveFocus()
+    await user.click(document.body)
+    drawnAnew()
+    expect(composer()).toHaveFocus()
+    expect(composer()).toHaveValue('')
+  })
+
+  it('Tab leads into Settings that was opened from the menu of the app', async () => {
+    const hand = pressClock()
+    const user = await mount()
+    act(() => composer().blur())
+    dropTypedOn()
+    act(() => useUi.getState().openSettings())
+    await user.keyboard('up')
+    expect(document.body).toHaveFocus()
+    await user.tab()
+    expect(settingsSearch()).toHaveFocus()
+    hand.pass(MEANT_MS)
+    await user.keyboard('mod')
+    expect(settingsSearch()).toHaveValue('mod')
+  })
 })

@@ -1,10 +1,5 @@
 import { overlayDepth } from '@/components/overlay-layer'
-
-const isField = (el: Element | null) =>
-  el instanceof HTMLElement && (el.isContentEditable || el.matches('input, textarea, select'))
-
-/** So long after the last letter, and nobody is still typing. */
-const TYPED_MS = 10_000
+import { isField, TYPED_ON_MS } from './typed-on'
 
 /**
  * Where a word is unfinished, and since when: the last one typed in a field that is not the
@@ -54,7 +49,7 @@ export function watchTyping(): () => void {
 export function typingElsewhere(box: Element | null): boolean {
   const at = document.activeElement
   if (overlayDepth() > 0 || (at !== box && isField(at))) return true
-  return field !== null && performance.now() - typedAt < TYPED_MS
+  return field !== null && performance.now() - typedAt < TYPED_ON_MS
 }
 
 /** When the owner asked for the chat, and where the focus was. */
@@ -67,7 +62,7 @@ export interface Asked {
 export function stillAsked({ at, from }: Asked): boolean {
   const now = document.activeElement
   return (
-    performance.now() - at < TYPED_MS &&
+    performance.now() - at < TYPED_ON_MS &&
     (now === from || now === document.body) &&
     !(field && typedAt > at)
   )
