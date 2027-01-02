@@ -1,6 +1,6 @@
 {
   "name": "agentos-desktop",
-  "version": "2026.12.31",
+  "version": "2027.1.2",
   "private": true,
   "description": "macOS desktop shell for AgentOS (Electron + React)",
   "repository": {
