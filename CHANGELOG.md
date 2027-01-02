@@ -27,6 +27,15 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 - **macOS app: no key or password stays in a wallet sheet over a locked vault.** An exported
   key, keys typed for an import and typed passwords are emptied once the vault is known to
   be locked.
+- **macOS app: what is typed on for a wallet sheet that has gone goes nowhere.** A sheet
+  that is waiting for a password or a key goes by itself when the gateway is away for a
+  moment or another chat is opened. The chat took the focus then as well, and Return sent
+  the rest to the agent. What is typed on goes nowhere now, and the chat does not take the
+  focus by itself, until you click, use a shortcut of the app or another window, or have
+  typed nothing for ten seconds. With the keyboard alone: press Tab to where you want to go
+  on and wait a second, then type, or press Return or Space; a paste there needs a letter
+  or a click first. A button of a request that comes up meanwhile can be pressed after a
+  second too.
 - **macOS app: the chat no longer takes the focus from where you type.** The message box
   took it whenever the chat was drawn anew, for instance when the gateway was away for a
   moment: what you were typing in set-up, Settings, Jobs, Skills, the session or agent
@@ -35,9 +44,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
   when nobody is typing in another place, and not while a word is unfinished there: until
   Return, Escape, Tab, a click, a shortcut or ten seconds without a key. Text from voice
   input that comes late is put into the box without taking the focus from you.
-- **macOS app: the chat has the focus where it was lost.** Cmd+N on another page or while
-  the gateway is away, and a dialog opened while nothing had the focus and closed again,
-  now lead to the message box.
+- **macOS app: the chat has the focus once a dialog closes** that was opened while nothing
+  had it, for instance Settings opened while the gateway was away.
 
 ## [2027.1.2] - 2027-01-02
 

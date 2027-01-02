@@ -6,6 +6,7 @@ import { DEFAULT_SETTINGS } from '@shared/settings'
 import { KeyboardShortcutProvider } from '@/components/KeyboardShortcuts'
 import { useApprovals } from '@/services/approval-monitor'
 import { ApprovalDialog } from '~/components/approval/ApprovalDialog'
+import { MEANT_MS, TYPED_ON_MS } from '~/lib/typed-on'
 import { useGateway } from '~/stores/gateway'
 import { useSettings } from '~/stores/settings'
 import { useTradingUi, writeTradingSessionKey } from '~/stores/trading-ui'
@@ -14,6 +15,7 @@ import { SessionRoute } from '~/views/trading/desk/SessionRoute'
 import { renderDesk, WALLET } from '~/views/trading/test-utils'
 import type { Wallet } from '~/views/trading/types'
 import type { WalletSheetMode } from '~/views/trading/WalletSheet'
+import { pressClock } from '~/test/press-clock'
 import { AppShell } from './AppShell'
 
 // The first wallets of a vault change what the desk draws, often before the answer
@@ -540,6 +542,14 @@ describe('a vault that is locked while a sheet stands', () => {
   })
 })
 
+/** jsdom knows `inert` as an attribute only. A browser gives no focus to what is in it. */
+function focusAsInABrowser() {
+  const focus = HTMLElement.prototype.focus
+  vi.spyOn(HTMLElement.prototype, 'focus').mockImplementation(function (this: HTMLElement, ...how) {
+    if (!this.closest('[inert]')) focus.apply(this, how)
+  })
+}
+
 describe('what is typed while a wallet sheet stands, with the chat behind it', () => {
   const NEXT = `/sessions/${encodeURIComponent('agent:trading:webchat:trading-t2')}`
   const composer = () => document.querySelector('textarea')!
@@ -548,14 +558,7 @@ describe('what is typed while a wallet sheet stands, with the chat behind it', (
   beforeEach(() => {
     chat.real = true
     useTradingUi.setState({ deskMode: false })
-    // jsdom knows `inert` as an attribute only. A browser gives no focus to what is in it.
-    const focus = HTMLElement.prototype.focus
-    vi.spyOn(HTMLElement.prototype, 'focus').mockImplementation(function (
-      this: HTMLElement,
-      ...how
-    ) {
-      if (!this.closest('[inert]')) focus.apply(this, how)
-    })
+    focusAsInABrowser()
   })
   afterEach(() => useApprovals.getState().clear())
 
@@ -632,5 +635,315 @@ describe('what is typed while a wallet sheet stands, with the chat behind it', (
     act(() => composer().blur())
     act(() => useUi.getState().requestComposerFocus())
     expect(composer()).toHaveFocus()
+  })
+})
+
+describe('what is typed on for a wallet sheet that is gone', () => {
+  const SHEETS: [string, WalletSheetMode, RegExp][] = [
+    ['an export', { kind: 'export', wallet: MADE[0]! }, /password/i],
+    ['a removal', { kind: 'remove', wallet: MADE[0]! }, /password/i],
+    ['an import', { kind: 'import' }, /^Private key/],
+  ]
+  const WAYS: [string, () => void][] = [
+    [
+      'the gateway was away for a moment',
+      () => {
+        gateway('starting')
+        gateway('running')
+      },
+    ],
+    ['another chat was opened', () => act(() => void go('/sessions/agent%3Amain%3Awebchat%3Ax'))],
+  ]
+  const composer = () => document.querySelector('textarea')!
+  const asked = () => act(() => useUi.getState().requestComposerFocus())
+
+  beforeEach(() => {
+    chat.real = true
+    wallets = MADE
+    useTradingUi.setState({ deskMode: false })
+    focusAsInABrowser()
+  })
+  // The guard of one test, and its request, are not those of the next.
+  afterEach(() => {
+    fireEvent.pointerDown(document.body)
+    useApprovals.getState().clear()
+  })
+
+  async function typing([, mode, field]: (typeof SHEETS)[number], user = userEvent.setup()) {
+    mount()
+    await screen.findByTestId('wallet-seat')
+    act(() => useTradingUi.getState().openWalletSheet(mode))
+    await user.click(screen.getByLabelText(field))
+    await user.keyboard('made-')
+    return user
+  }
+  const gone = () => expect(useTradingUi.getState().walletSheet).toBeNull()
+
+  it.each(SHEETS.flatMap((sheet) => WAYS.map((way) => [sheet[0], way[0], sheet, way[1]] as const)))(
+    'goes nowhere: %s, and %s',
+    async (_sheet, _way, sheet, goes) => {
+      const user = await typing(sheet)
+      goes()
+      gone()
+      await user.keyboard('up-pass')
+      // Whatever asks for the chat meanwhile, and however often it is drawn anew.
+      asked()
+      await user.keyboard('word?{Enter}')
+      await act(drawn)
+      expect(sent('chat.send')).toEqual([])
+      expect(composer()).toHaveValue('')
+      expect(document.body).toHaveFocus()
+      expect(screen.queryByRole('dialog')).toBeNull()
+    },
+  )
+
+  it.each<[string, (user: ReturnType<typeof userEvent.setup>) => Promise<unknown>]>([
+    ['a click', (user) => user.click(composer())],
+    ['Cmd+N', (user) => user.keyboard('{Meta>}n{/Meta}')],
+  ])('%s gives the chat the focus again', async (_how, moves) => {
+    const user = await typing(SHEETS[0]!)
+    WAYS[1]![1]()
+    await user.keyboard('up')
+    await moves(user)
+    await waitFor(() => expect(composer()).toHaveFocus())
+    await user.keyboard('hello')
+    expect(composer()).toHaveValue('hello')
+  })
+
+  /** Tab until *el* has the focus. */
+  const tabTo = async (user: ReturnType<typeof userEvent.setup>, el: () => Element | null) => {
+    for (let i = 0; i < 60 && document.activeElement !== el(); i++) await user.tab()
+    expect(el()).toHaveFocus()
+  }
+  const approval = () =>
+    act(() =>
+      useApprovals.getState().upsert({ id: 'p1', namespace: 'exec', toolName: 'exec' } as never),
+    )
+  const deny = () => screen.findByRole('button', { name: 'Deny' })
+  const nothingArrived = async () => {
+    await act(drawn)
+    expect(sent('chat.send')).toEqual([])
+    expect(composer()).toHaveValue('')
+  }
+
+  it.each(WAYS)(
+    'goes nowhere when a request came up over the sheet, and %s',
+    async (_way, goes) => {
+      const user = await typing(SHEETS[0]!)
+      approval()
+      expect(await deny()).toHaveFocus()
+      goes()
+      gone()
+      await user.keyboard('up')
+      act(() => useApprovals.getState().clear())
+      asked()
+      await user.keyboard('word{Enter}')
+      await nothingArrived()
+    },
+  )
+
+  it('goes nowhere after Tab, which is typed between two passwords', async () => {
+    const user = await typing(['', { kind: 'import' }, /^Private key/])
+    WAYS[1]![1]()
+    await user.keyboard('up{Tab}made-')
+    expect(document.body).not.toHaveFocus()
+    asked()
+    await user.keyboard('word{Enter}')
+    await nothingArrived()
+    // The move of Tab is one: what a program does in the same moment is none of it.
+    const link = screen.getAllByRole('button')[0]!
+    fireEvent.keyDown(link, { key: 'Tab' })
+    act(() => link.focus())
+    act(() => composer().focus())
+    expect(document.body).toHaveFocus()
+  })
+
+  it('presses no button of a dialog, and is not over with one', async () => {
+    const user = await typing(SHEETS[0]!)
+    WAYS[0]![1]()
+    approval()
+    const button = await deny()
+    const pressed = vi.fn()
+    button.addEventListener('click', pressed)
+    await user.keyboard('up pa{Enter}')
+    expect(pressed).not.toHaveBeenCalled()
+    // The click of a key that went down before the sheet had gone.
+    fireEvent.click(button, { detail: 0 })
+    act(() => useApprovals.getState().clear())
+    asked()
+    await user.keyboard('word{Enter}')
+    await nothingArrived()
+  })
+
+  it('the keyboard alone is enough: a key after a short pause is meant where Tab led', async () => {
+    const hand = pressClock()
+    const user = await typing(SHEETS[0]!)
+    WAYS[1]![1]()
+    await user.keyboard('up')
+    await tabTo(user, composer)
+    await user.keyboard('pass')
+    expect(composer()).toHaveValue('')
+    hand.pass(MEANT_MS)
+    await user.keyboard('hello')
+    expect(composer()).toHaveValue('hello')
+  })
+
+  it('a pause before a key on a button that took the focus by itself ends nothing', async () => {
+    const hand = pressClock()
+    const user = await typing(SHEETS[0]!)
+    approval()
+    await deny()
+    WAYS[1]![1]()
+    await user.keyboard('up')
+    const pressed = vi.fn()
+    ;(await deny()).addEventListener('click', pressed)
+    hand.pass(MEANT_MS)
+    // Held for longer than that, too: its click comes as it is let go.
+    await user.keyboard('{ >}')
+    hand.pass(MEANT_MS)
+    await user.keyboard('{/ }')
+    expect(pressed).toHaveBeenCalledOnce()
+    // Answered, and the dialog asks for the chat as it closes.
+    act(() => useApprovals.getState().clear())
+    asked()
+    await user.keyboard('pass-word{Enter}')
+    await nothingArrived()
+  })
+
+  it('nor does a key where Tab had led, once the focus came back there by itself', async () => {
+    const hand = pressClock()
+    const user = await typing(SHEETS[0]!)
+    WAYS[1]![1]()
+    approval()
+    await deny()
+    const reason = screen.getByRole('button', { name: 'Add Reason…' })
+    await tabTo(user, () => reason)
+    act(() => screen.getByRole('button', { name: 'Deny' }).focus())
+    act(() => reason.focus())
+    hand.pass(MEANT_MS)
+    await user.keyboard('{Enter}')
+    asked()
+    expect(composer()).not.toHaveFocus()
+    await user.keyboard('word{Enter}')
+    await nothingArrived()
+  })
+
+  it('a button that Tab led to, pressed after a short pause, opens a field that takes letters', async () => {
+    const hand = pressClock()
+    const user = await typing(SHEETS[0]!)
+    WAYS[1]![1]()
+    approval()
+    await deny()
+    await tabTo(user, () => screen.getByRole('button', { name: 'Add Reason…' }))
+    hand.pass(MEANT_MS)
+    await user.keyboard('{Enter}')
+    const reason = document.querySelector<HTMLInputElement>('.approval-dialog__reason')!
+    act(() => reason.focus())
+    await user.keyboard('hello')
+    expect(reason).toHaveValue('hello')
+  })
+
+  it('a dialog keeps the focus on its button, and is given none in a field', async () => {
+    pressClock()
+    await typing(SHEETS[0]!)
+    WAYS[1]![1]()
+    approval()
+    expect(await deny()).toHaveFocus()
+    fireEvent.click(screen.getByRole('button', { name: 'Add Reason…' }), { detail: 0 })
+    const reason = document.querySelector<HTMLInputElement>('.approval-dialog__reason')!
+    act(() => reason.focus())
+    expect(reason).not.toHaveFocus()
+  })
+
+  it('a key with Cmd that the app does not take ends nothing', async () => {
+    const user = await typing(SHEETS[0]!)
+    WAYS[1]![1]()
+    await user.keyboard('{Meta>}v{/Meta}')
+    await act(drawn)
+    asked()
+    expect(document.body).toHaveFocus()
+  })
+
+  it('who types in a field above the sheet goes on there', async () => {
+    const user = await typing(SHEETS[0]!)
+    approval()
+    await user.click(await screen.findByRole('button', { name: 'Add Reason…' }))
+    const reason = document.querySelector<HTMLInputElement>('.approval-dialog__reason')!
+    await user.click(reason)
+    await user.keyboard('not ')
+    WAYS[1]![1]()
+    gone()
+    await user.keyboard('now')
+    expect(reason).toHaveValue('not now')
+  })
+
+  it('assistive technology may click, without a pointer, when nobody was typing', async () => {
+    const hand = pressClock()
+    await typing(SHEETS[0]!)
+    WAYS[1]![1]()
+    hand.pass(MEANT_MS)
+    fireEvent.click(composer(), { detail: 0 })
+    asked()
+    expect(composer()).toHaveFocus()
+  })
+
+  it('a frame that takes the focus, or Tab out of the page, is no other window', async () => {
+    const user = await typing(SHEETS[0]!)
+    WAYS[1]![1]()
+    const has = vi.spyOn(document, 'hasFocus').mockReturnValue(true)
+    fireEvent.blur(window)
+    asked()
+    expect(document.body).toHaveFocus()
+    has.mockReturnValue(false)
+    fireEvent.keyDown(document.body, { key: 'Tab' })
+    fireEvent.blur(window)
+    await act(drawn)
+    asked()
+    expect(document.body).toHaveFocus()
+    await user.keyboard('word{Enter}')
+    await nothingArrived()
+    fireEvent.blur(window)
+    asked()
+    expect(composer()).toHaveFocus()
+  })
+
+  it('a paste does not go into the box that gave the focus up', async () => {
+    await typing(SHEETS[0]!)
+    WAYS[1]![1]()
+    asked()
+    const paste = new InputEvent('beforeinput', { bubbles: true, cancelable: true })
+    fireEvent(composer(), paste)
+    expect(paste.defaultPrevented).toBe(true)
+  })
+
+  it('a program may move the focus again after a pause, not while the hand types', async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true })
+    const user = await typing(
+      SHEETS[0]!,
+      userEvent.setup({ advanceTimers: (ms) => void vi.advanceTimersByTime(ms) }),
+    )
+    WAYS[0]![1]()
+    for (let i = 0; i < 3; i++) {
+      act(() => void vi.advanceTimersByTime(TYPED_ON_MS - 1000))
+      await user.keyboard('u')
+      asked()
+      expect(document.body).toHaveFocus()
+    }
+    act(() => void vi.advanceTimersByTime(TYPED_ON_MS))
+    asked()
+    expect(composer()).toHaveFocus()
+    vi.useRealTimers()
+  })
+
+  it.each([
+    ['Escape', () => userEvent.keyboard('{Escape}')],
+    ['Cancel', () => userEvent.click(screen.getAllByRole('button', { name: 'Cancel' }).at(-1)!)],
+  ])('closed with %s by the owner, the chat takes letters', async (_how, closes) => {
+    const user = await typing(SHEETS[0]!)
+    await closes()
+    gone()
+    await waitFor(() => expect(composer()).toHaveFocus())
+    await user.keyboard('hello')
+    expect(composer()).toHaveValue('hello')
   })
 })

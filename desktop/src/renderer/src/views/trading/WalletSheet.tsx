@@ -26,6 +26,7 @@ import { isTouchIdDeclined, useTouchIdPrompt } from '~/lib/biometric-gate'
 import { copySecret } from '~/lib/clipboard-secret'
 import { desktopApi } from '~/lib/desktop-api'
 import { signsRequest } from '~/lib/signed-request'
+import { dropTypedOn } from '~/lib/typed-on'
 import { useStood } from '~/lib/use-stood'
 import { useGateway } from '~/stores/gateway'
 import {
@@ -108,7 +109,10 @@ function HostedSheet({ mode }: { mode: WalletSheetMode }) {
   const [opened] = useState(url)
   const over = (!atDesk && !answering) || (url !== null && url !== opened)
   useEffect(() => {
-    if (over) openWalletSheet(null)
+    if (!over) return
+    // Nobody closed it: who was typing in it goes on, also when a request came up over it.
+    dropTypedOn()
+    openWalletSheet(null)
   }, [over, openWalletSheet])
   if (over) return null
   return (
