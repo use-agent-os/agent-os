@@ -259,9 +259,14 @@ function ConnectedChat({
   //   sidebar's New session on the home itself, where nothing changes, and
   //   the desk's "Start fresh" once it has minted its new key.
   const composerFocusRequest = useUi((s) => s.composerFocusRequest)
+  const composerFocusOffer = useUi((s) => s.composerFocusOffer)
+  // Only the second is asked for. A new key, an offer, or this view mounted anew leaves the
+  // focus to who is typing in another place.
+  const focusRequestSeen = useRef(composerFocusRequest)
   useEffect(() => {
-    composerHandleRef.current?.focus()
-  }, [freshKey, composerFocusRequest])
+    composerHandleRef.current?.focus(focusRequestSeen.current !== composerFocusRequest)
+    focusRequestSeen.current = composerFocusRequest
+  }, [freshKey, composerFocusRequest, composerFocusOffer])
 
   // Skills → "Use in chat" leaves text in the UI store. Drop it into the
   // composer of whichever chat is showing, once, and forget it. Nothing is
@@ -782,7 +787,7 @@ function ConnectedChat({
         setStartedKey(sessionKey)
         void navigate(sessionPath(sessionKey), { replace: true })
       }
-      useUi.getState().requestComposerFocus()
+      useUi.getState().offerComposerFocus()
     },
     [
       acpClosedReason,

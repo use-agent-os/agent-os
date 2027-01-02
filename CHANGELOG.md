@@ -27,6 +27,11 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 - **macOS app: no key or password stays in a wallet sheet over a locked vault.** An exported
   key, keys typed for an import and typed passwords are emptied once the vault is known to
   be locked.
+- **macOS app: the chat no longer takes the focus from where you type.** The message box
+  took it whenever the chat was drawn anew, for instance when the gateway was away for a
+  moment: what you were typing in Settings, Jobs, Skills, the session search or the reason
+  for an approval went on into a message, and Return sent it to the agent. By itself the
+  box now takes the focus only when nobody is typing in another place.
 
 ## [2027.1.2] - 2027-01-02
 
