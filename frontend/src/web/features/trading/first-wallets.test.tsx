@@ -1,7 +1,7 @@
 // The first wallets of a vault, made or imported in bulk from a paired browser. They
 // change what the page draws, often before the answer that says what was made is here;
-// the keys and phrases of a batch can be shown once. Nothing but the owner takes what
-// was answered off the page.
+// the keys and phrases of a batch are handed out for a few minutes only. Nothing but the
+// owner takes what was answered off the page.
 import { act, fireEvent, screen, waitFor, within } from '@testing-library/react'
 import { toast } from 'sonner'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
@@ -11,6 +11,7 @@ import { NO_DEVICE_GATE, useDeviceGate } from '@/lib/device-gate'
 import { useConnection } from '@/stores/connection'
 import { WALLET_A, WALLET_B, tradingRpc, vaultStatus, wallet } from '@/test/web-trading'
 import { TradingPage } from './TradingPage'
+import { WALLET_SECRET_SHOWN_MS } from './WalletsView'
 
 vi.mock('sonner', () => ({ toast: { success: vi.fn(), error: vi.fn() } }))
 
@@ -28,6 +29,10 @@ const SAYS = '1 wallet imported. Not a private key, line 2.'
 // The query library tells what it read one timer later.
 const drawn = () => new Promise((done) => setTimeout(done))
 
+/** What the browser says of the page: on screen, or not. */
+const seen = (state: 'visible' | 'hidden') =>
+  Object.defineProperty(document, 'visibilityState', { configurable: true, get: () => state })
+
 const paired = (via: 'device_session' | null) =>
   act(() => useDeviceGate.setState({ ...NO_DEVICE_GATE, required: true, via }))
 
@@ -40,6 +45,8 @@ beforeEach(() => {
 })
 
 afterEach(() => {
+  vi.useRealTimers()
+  seen('visible')
   useDeviceGate.setState({ ...NO_DEVICE_GATE })
   vi.restoreAllMocks()
 })
@@ -227,8 +234,78 @@ describe('the page with the keys', () => {
   })
 })
 
+describe('the keys of a batch, once shown', () => {
+  async function show() {
+    const batch = screen.getByTestId('trd-wallet-batch')
+    const field = within(batch).getByLabelText('Vault password')
+    expect(field).toHaveValue('')
+    fireEvent.change(field, { target: { value: 'hunter22' } })
+    fireEvent.click(within(batch).getByRole('button', { name: 'Show the keys' }))
+    return screen.findByTestId('trd-wallet-secret')
+  }
+  async function shown() {
+    vi.useFakeTimers({ shouldAdvanceTime: true })
+    const page = mount()
+    await create()
+    await page.answer('wallet.createBatch', BATCH)
+    await page.listComes()
+    await show()
+    expect(document.body.innerHTML).toContain(KEY)
+    return page
+  }
+  const asked = { batchId: 'b_1', password: 'hunter22' }
+
+  it.each<[string, () => void]>([
+    ['after two minutes', () => void vi.advanceTimersByTime(WALLET_SECRET_SHOWN_MS)],
+    [
+      'when the tab is out of sight',
+      () => {
+        seen('hidden')
+        document.dispatchEvent(new Event('visibilitychange'))
+      },
+    ],
+    ['when the page is kept or unloaded', () => void window.dispatchEvent(new Event('pagehide'))],
+  ])('leave the screen %s, and the password shows them again', async (_when, goes) => {
+    const { rpc } = await shown()
+    act(goes)
+    expect(document.body.innerHTML).not.toContain(KEY)
+    seen('visible')
+    act(() => void document.dispatchEvent(new Event('visibilitychange')))
+    expect(document.body.innerHTML).not.toContain(KEY)
+
+    const secret = await show()
+    expect(within(secret).getByRole('textbox')).toHaveValue(`${WALLET_A}\n${KEY}\none two three`)
+    expect(rpc.callsTo('wallet.exportBatch')).toEqual([asked, asked])
+
+    // Hide is the owner's, and ends it.
+    act(() => void vi.advanceTimersByTime(600))
+    fireEvent.click(within(secret).getByRole('button', { name: 'Hide' }))
+    expect(screen.queryByTestId('trd-wallet-batch')).toBeNull()
+    expect(screen.getByRole('radio', { name: 'Overview' })).toBeChecked()
+  })
+
+  it('are gone when the gateway no longer holds them, and the page can be left', async () => {
+    const { rpc } = await shown()
+    act(() => void vi.advanceTimersByTime(WALLET_SECRET_SHOWN_MS))
+    const gone = "Those wallets' keys are no longer held for download; export each wallet instead"
+    rpc.handle('wallet.exportBatch', () => {
+      throw new Error(gone)
+    })
+    const batch = screen.getByTestId('trd-wallet-batch')
+    fireEvent.change(within(batch).getByLabelText('Vault password'), {
+      target: { value: 'hunter22' },
+    })
+    fireEvent.click(within(batch).getByRole('button', { name: 'Show the keys' }))
+    expect(await within(batch).findByTestId('trd-wallet-problem')).toHaveTextContent(gone)
+    act(() => void vi.advanceTimersByTime(600))
+    fireEvent.click(within(batch).getByRole('button', { name: 'Not now' }))
+    expect(screen.queryByTestId('trd-wallet-batch')).toBeNull()
+    expect(views()).toBeInTheDocument()
+  })
+})
+
 describe('a bulk write from the Wallets view, and another view chosen meanwhile', () => {
-  it('a batch comes up there: its keys are shown this once', async () => {
+  it('a batch comes up there: its keys are not held for long', async () => {
     const { answer } = mount(MADE)
     await open('Wallets')
     await create()

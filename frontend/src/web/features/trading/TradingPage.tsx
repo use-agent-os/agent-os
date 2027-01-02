@@ -144,7 +144,7 @@ export function TradingPage() {
   const wallet = wallets.wallets.some((w) => sameAddress(w.address, picked)) ? picked : ''
   const [chosen, setView] = useState<TradingView | null>(null)
   // What a bulk create or import answers stands until the owner closes it. A
-  // batch whose keys can be shown once is the whole page, above every state
+  // batch whose keys can still be shown is the whole page, above every state
   // below. Words wait in the forms of Wallets until the next try; the first
   // wallets open that view for them, and no view that was chosen is left.
   const [batches, setBatches] = useState<readonly Batch[]>([])

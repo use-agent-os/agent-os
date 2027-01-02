@@ -10,11 +10,14 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 - **The first wallets of a vault, made in bulk, keep their recovery phrases.** In the
   macOS app's full desk and on the web console's Trading page, the page that hands out
   the keys and phrases of a batch went away as soon as the new wallets were on the list,
-  or never came. The keys stayed in the vault; the phrases are handed out once, and were
-  lost. That page now stays until you close it, also in a narrowed window, when the
+  or never came. The keys stayed in the vault; the phrases, which only that page could
+  still ask for, were lost. That page now stays until you close it, also in a narrowed window, when the
   gateway or the connection is away for a moment, or when another view was chosen; and
   a second click or a held key that was meant for the form before it does not close it.
   The same holds for the answer of an import in bulk that says which keys failed.
+  On the web console, shown keys still leave the screen after two minutes or in another
+  tab; for a batch, the vault password now shows them again, for as long as the gateway
+  holds them.
 
 ## [2027.1.2] - 2027-01-02
 

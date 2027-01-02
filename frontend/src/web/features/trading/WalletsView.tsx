@@ -155,12 +155,17 @@ function Area({
 function Revealed({
   label,
   text,
+  warning = t('webTrading.walletSecretWarning'),
   onHide,
+  onGone = onHide,
   mayHide = () => true,
 }: {
   label: string
   text: string
+  warning?: string
   onHide: () => void
+  /** It went off the screen by itself; without this, as if it was hidden. */
+  onGone?: () => void
   /** Whether the press on Hide was meant for it, where the key cannot be shown again. */
   mayHide?: () => boolean
 }) {
@@ -168,12 +173,12 @@ function Revealed({
   // A key is not left on a screen nobody is looking at: it goes when the
   // page is hidden (another tab, another app, a locked phone) and after two
   // minutes. Showing it again is signed again.
-  const hide = useRef(onHide)
+  const take = useRef(onGone)
   useEffect(() => {
-    hide.current = onHide
+    take.current = onGone
   })
   useEffect(() => {
-    const gone = () => hide.current()
+    const gone = () => take.current()
     const left = () => {
       if (document.visibilityState === 'hidden') gone()
     }
@@ -188,7 +193,7 @@ function Revealed({
   }, [])
   return (
     <div className="flex flex-col gap-2" data-testid="trd-wallet-secret">
-      <Warning>{t('webTrading.walletSecretWarning')}</Warning>
+      <Warning>{warning}</Warning>
       <Labeled id={id} label={label}>
         <Area id={id} value={text} readOnly rows={6} />
       </Labeled>
@@ -343,7 +348,11 @@ function refusal(said: BulkSaid | null, form: BulkSaid['form']): string | null {
   return said?.refused && said.form === form ? said.text : null
 }
 
-/** The keys of the wallets a batch just made: asked for with the vault password, shown once. */
+/**
+ * The keys of the wallets a batch just made, for as long as the gateway holds
+ * them, each time for the vault password. What takes them off the screen by
+ * itself leads back to the password; only the owner ends the batch.
+ */
 export function BatchKeys({ batch, onDone }: { batch: Batch; onDone: () => void }) {
   const id = useId()
   const [password, setPassword] = useState('')
@@ -372,7 +381,9 @@ export function BatchKeys({ batch, onDone }: { batch: Batch; onDone: () => void 
       <Revealed
         label={t('webTrading.walletBatchKeys')}
         text={shown}
+        warning={t('webTrading.walletBatchWarning')}
         onHide={onDone}
+        onGone={() => setShown(null)}
         mayHide={stood}
       />
     )
