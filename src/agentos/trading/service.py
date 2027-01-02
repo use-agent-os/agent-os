@@ -1211,6 +1211,7 @@ class TradingService:
             "syncing": self.syncing,
             "syncKind": self.sync_kind,
             "rebuild": self.syncer.rebuild_progress,
+            "catchUp": self.syncer.catch_up_progress,
             "lastSyncAt": int(self.last_sync_at * 1000) if self.last_sync_at else None,
             "ledgerRepair": self._ledger_repair(),
         }
@@ -2444,6 +2445,7 @@ class TradingService:
             "syncing": self.syncing,
             "syncKind": self.sync_kind,
             "rebuild": self.syncer.rebuild_progress,
+            "catchUp": self.syncer.catch_up_progress,
         }
 
     @staticmethod

@@ -69,7 +69,11 @@ reads (with `unlock_mode = "auto"` a read can unlock the vault).
   `requested` (a resync, a wallet import, a `--refresh`) or `initial` (a
   wallet/chain swept for the first time, or rebuilt); `null` while none
   runs. The desktop shows "Syncing" for the last two only: with many
-  wallets the background pass runs most of the time.
+  wallets the background pass runs most of the time. A catch-up after
+  downtime is that background pass, so both payloads also carry `catchUp`
+  while its sweep runs: the chain and wallet, the `from`/`latest` blocks,
+  `scannedUpTo` and `pct`; `null` otherwise (a first sweep or rebuild
+  already reports `initial`, and a steady pass is not a catch-up).
 - **Junk stays out of sight** — anyone can airdrop a token to any address.
   A token is hidden automatically when nobody lists it (not in the chain's
   token lists), nobody trades it (no DexScreener pool with at least
