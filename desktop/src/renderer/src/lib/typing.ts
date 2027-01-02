@@ -13,7 +13,7 @@ export function watchTyping(): () => void {
   const onInput = (e: Event) => {
     // A checkbox or a list sends one that is no `InputEvent`.
     if (!(e instanceof InputEvent) || !(e.target instanceof Element)) return
-    field = e.target.closest('.composer') ? null : e.target
+    field = e.target.matches('.composer textarea') ? null : e.target
     typedAt = performance.now()
   }
   const done = () => {

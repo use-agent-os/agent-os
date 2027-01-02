@@ -68,7 +68,6 @@ vi.mock('~/components/UpdateNotices', () => ({ UpdateNotices: () => null }))
 vi.mock('~/components/pet/PetOverlay', () => ({ PetOverlay: () => null }))
 vi.mock('~/views/jobs/JobsPanel', () => ({ JobsPanel: () => null }))
 vi.mock('~/views/skills/SkillsPanel', () => ({ SkillsPanel: () => null }))
-vi.mock('@/views/chat/RoutePicker', () => ({ RoutePicker: () => null }))
 
 const CHAT = '/sessions/agent%3Amain%3Awebchat%3Ax'
 let go: ReturnType<typeof useNavigate>
@@ -107,6 +106,7 @@ const ANSWERS: Record<string, unknown> = {
     revision: 'r1',
   },
   'models.list': [],
+  'router.hold.get': { enabled: true, hold: null, tiers: [] },
   'providers.status': { providers: [] },
   'workspace.files.list': {
     path: '',
@@ -337,6 +337,15 @@ describe('a word that is unfinished where the gateway takes the field away', () 
       },
     ],
     [
+      'the search for a model beside the message box',
+      async () => {
+        const trigger = () => document.querySelector('.chat-route-trigger')!
+        await waitFor(() => expect(trigger()).toBeEnabled())
+        fireEvent.click(trigger())
+        return document.querySelector<HTMLInputElement>('.chat-route-search')!
+      },
+    ],
+    [
       'the filter of the files panel',
       async () => {
         act(() => useUi.getState().toggleFiles())
@@ -350,8 +359,10 @@ describe('a word that is unfinished where the gateway takes the field away', () 
   ]
   it.each(FIELDS)('does not go on into a message: %s', async (_what, field) => {
     const user = await mount()
-    await user.click(await field())
+    const place = await field()
+    await user.click(place)
     await user.keyboard('made-')
+    expect(place).toHaveValue('made-')
     away()
     await user.keyboard('up')
     await back()
