@@ -10,6 +10,7 @@ import { sessionPath } from '~/components/sidebar/SessionRow'
 import { t } from '~/i18n'
 import { desktopApi } from '~/lib/desktop-api'
 import { readLastSession } from '~/lib/last-session'
+import { watchTyping } from '~/lib/typing'
 import { useNotificationSignals } from '~/lib/use-notifications'
 import { useTraySummary } from '~/lib/use-tray-summary'
 import { useQuickAskRouting } from '~/lib/use-quick-ask'
@@ -38,6 +39,7 @@ export function AppShell() {
   useEffect(() => bindGatewayEvents(), [])
   useEffect(() => bindUpdateEvents(), [])
   useEffect(() => bindBootstrapEvents(), [])
+  useEffect(() => watchTyping(), [])
   useOpenSettingsFromMenu()
   useShellShortcuts()
   useLaunchView()

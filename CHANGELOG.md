@@ -29,9 +29,15 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
   be locked.
 - **macOS app: the chat no longer takes the focus from where you type.** The message box
   took it whenever the chat was drawn anew, for instance when the gateway was away for a
-  moment: what you were typing in Settings, Jobs, Skills, the session search or the reason
-  for an approval went on into a message, and Return sent it to the agent. By itself the
-  box now takes the focus only when nobody is typing in another place.
+  moment: what you were typing in set-up, Settings, Jobs, Skills, the session or agent
+  search, the inbox, the files or browser panel, or the reason for an approval went on into
+  a message, and Return sent it to the agent. By itself the box now takes the focus only
+  when nobody is typing in another place, and not while a word is unfinished there: until
+  Return, Escape, Tab, a click, a shortcut or ten seconds without a key. Text from voice
+  input that comes late is put into the box without taking the focus from you.
+- **macOS app: the chat has the focus where it was lost.** Cmd+N on another page or while
+  the gateway is away, and a dialog opened while nothing had the focus and closed again,
+  now lead to the message box.
 
 ## [2027.1.2] - 2027-01-02
 

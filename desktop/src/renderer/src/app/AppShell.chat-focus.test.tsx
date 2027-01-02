@@ -3,18 +3,23 @@ import userEvent from '@testing-library/user-event'
 import { Route, Routes, useNavigate } from 'react-router'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { KeyboardShortcutProvider } from '@/components/KeyboardShortcuts'
+import { usePendingQuestions } from '@/lib/pending-questions'
 import { useApprovals } from '@/services/approval-monitor'
+import { useConnection } from '@/stores/connection'
 import { ApprovalDialog } from '~/components/approval/ApprovalDialog'
+import { useBootstrap } from '~/stores/bootstrap'
 import { useGateway } from '~/stores/gateway'
 import { useTradingUi } from '~/stores/trading-ui'
 import { useUi } from '~/stores/ui'
+import { resetWorkspacePanelForTests } from '~/stores/workspace-panel'
 import { SessionRoute } from '~/views/trading/desk/SessionRoute'
 import { renderDesk } from '~/views/trading/test-utils'
 import { AppShell } from './AppShell'
 
 // The chat is drawn anew behind what lies over it, and its box took the focus each time:
 // what was being typed in Settings, a dialog or the session search went on into a message.
-// The shell, the chat, Settings, the search field and the approval dialog are the app's own.
+// The shell, the chat, Settings, the search field, the approval dialog, set-up, the inbox and
+// the workspace panel are the app's own.
 
 const rpcCall = vi.fn()
 const rpc = { call: rpcCall, waitForConnection: async () => {}, on: () => () => {} }
@@ -53,10 +58,12 @@ vi.mock('~/components/Sidebar', async () => {
     ),
   }
 })
-vi.mock('~/components/Toolbar', () => ({ Toolbar: () => null }))
+vi.mock('~/components/Toolbar', async () => {
+  const { AttentionPanel } = await import('~/components/AttentionPanel')
+  return { Toolbar: () => <AttentionPanel /> }
+})
 vi.mock('~/components/UpdateNotices', () => ({ UpdateNotices: () => null }))
 vi.mock('~/components/pet/PetOverlay', () => ({ PetOverlay: () => null }))
-vi.mock('~/views/setup/SetupOverlay', () => ({ SetupOverlay: () => null }))
 vi.mock('~/views/jobs/JobsPanel', () => ({ JobsPanel: () => null }))
 vi.mock('~/views/skills/SkillsPanel', () => ({ SkillsPanel: () => null }))
 vi.mock('@/views/chat/RoutePicker', () => ({ RoutePicker: () => null }))
@@ -77,23 +84,74 @@ const gateway = (state: string) =>
     } as Parameters<typeof useGateway.setState>[0]),
   )
 
-const composer = () => document.querySelector<HTMLTextAreaElement>('textarea')!
+const composer = () => document.querySelector<HTMLTextAreaElement>('.composer textarea')!
+
+const ANSWERS: Record<string, unknown> = {
+  'config.snapshot': {
+    catalog: {
+      providers: [
+        {
+          providerId: 'openrouter',
+          label: 'OpenRouter',
+          runtimeSupported: true,
+          requiresApiKey: true,
+          deployment: 'cloud',
+          routerSupported: true,
+        },
+      ],
+    },
+    status: { hasConfig: false },
+    config: { llm: {} },
+    revision: 'r1',
+  },
+  'models.list': [],
+  'providers.status': { providers: [] },
+  'workspace.files.list': {
+    path: '',
+    entries: [
+      {
+        name: 'a.txt',
+        path: 'a.txt',
+        openable: true,
+        mtimeMs: 1,
+        type: 'file',
+        kind: 'text',
+        size: 3,
+      },
+    ],
+    truncated: false,
+    total: 1,
+  },
+}
 const search = () => screen.getByRole('searchbox', { name: /search sessions/i })
 const settingsSearch = () => screen.getByRole('searchbox', { name: /search settings/i })
 
 beforeEach(() => {
   Element.prototype.scrollTo = () => {} // Not in jsdom.
+  document.body.tabIndex = -1
+  // Room for the workspace panel beside the chat: too narrow, it is a dialog.
+  vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockImplementation(function (
+    this: HTMLElement,
+  ) {
+    const width = this.classList.contains('mode-body') ? 1400 : 0
+    return { width, height: 0, top: 0, left: 0, right: width, bottom: 0, x: 0, y: 0 } as DOMRect
+  })
   rpcCall.mockReset()
-  rpcCall.mockImplementation(async () => ({}))
+  rpcCall.mockImplementation(async (method: string) => ANSWERS[method] ?? {})
   localStorage.clear()
   useTradingUi.setState({ deskMode: false, walletSheet: null })
   useUi.setState({ settingsOpen: false, sessionQuery: '', pendingPrompt: null })
+  useBootstrap.setState({ dismissed: true, provider: { selected: null, saved: null } })
+  useConnection.getState().setState('connected')
   gateway('running')
 })
 
 afterEach(() => {
   cleanup()
+  vi.restoreAllMocks()
   useApprovals.getState().clear()
+  usePendingQuestions.setState(usePendingQuestions.getInitialState())
+  resetWorkspacePanelForTests()
 })
 
 async function mount() {
@@ -215,4 +273,193 @@ describe('the chat still has the focus', () => {
     act(() => useUi.getState().closeSettings())
     await waitFor(() => expect(composer()).toHaveFocus())
   })
+})
+
+/** The gateway is away and comes back, and what needs it goes or is switched off meanwhile. */
+function away() {
+  act(() => useConnection.getState().setState('disconnected'))
+  gateway('starting')
+  // A browser takes the focus from a field that is switched off. jsdom leaves it there.
+  const at = document.activeElement
+  if (at instanceof HTMLInputElement && at.disabled) act(() => document.body.focus())
+}
+async function back() {
+  gateway('running')
+  act(() => useConnection.getState().setState('connected'))
+  await waitFor(() => expect(composer()).toBeInTheDocument())
+}
+/** The clock goes on by itself from here. */
+function later(ms: number) {
+  const now = performance.now.bind(performance)
+  vi.spyOn(performance, 'now').mockImplementation(() => now() + ms)
+}
+const sent = () => rpcCall.mock.calls.filter((c) => c[0] === 'chat.send')
+
+describe('a word that is unfinished where the gateway takes the field away', () => {
+  const drawSetup = () =>
+    act(() =>
+      useBootstrap.setState((s) => ({
+        dismissed: false,
+        provider: { selected: 'openrouter', saved: null },
+        state: { ...s.state, phase: 'succeeded' },
+      })),
+    )
+  const FIELDS: [string, () => Promise<HTMLInputElement>][] = [
+    [
+      'the provider key in set-up',
+      async () => {
+        drawSetup()
+        return waitFor(() => {
+          const key = document.querySelector<HTMLInputElement>(
+            '.setup__overlay input[type="password"]',
+          )
+          expect(key).not.toBeNull()
+          return key!
+        })
+      },
+    ],
+    [
+      'the answer to an agent in the inbox',
+      async () => {
+        act(() =>
+          usePendingQuestions.getState().present({
+            id: 'question:agent:main:webchat:y',
+            sessionKey: 'agent:main:webchat:y',
+            toolUseId: 't1',
+            presentedAt: Date.now(),
+            questions: [{ question: 'Which one?', header: 'One', options: [], multiSelect: false }],
+          } as never),
+        )
+        fireEvent.click(document.querySelector('.attn > button')!)
+        return document.querySelector<HTMLInputElement>('.attn__reply input')!
+      },
+    ],
+    [
+      'the filter of the files panel',
+      async () => {
+        act(() => useUi.getState().toggleFiles())
+        return waitFor(() => {
+          const filter = document.querySelector<HTMLInputElement>('.wsp input')
+          expect(filter).not.toBeNull()
+          return filter!
+        })
+      },
+    ],
+  ]
+  it.each(FIELDS)('does not go on into a message: %s', async (_what, field) => {
+    const user = await mount()
+    await user.click(await field())
+    await user.keyboard('made-')
+    away()
+    await user.keyboard('up')
+    await back()
+    await user.keyboard('-word{Enter}')
+    expect(composer()).toHaveValue('')
+    expect(sent()).toEqual([])
+  })
+
+  it('nothing behind set-up takes the focus, and the chat has it once it is finished', async () => {
+    const user = await mount()
+    drawSetup()
+    act(() => (document.activeElement as HTMLElement).blur())
+    away()
+    await back()
+    act(() => useUi.getState().offerComposerFocus())
+    expect(document.body).toHaveFocus()
+    await user.keyboard('{Meta>}n{/Meta}')
+    expect(document.body).toHaveFocus()
+    act(() => useBootstrap.getState().dismiss())
+    expect(composer()).toHaveFocus()
+  })
+
+  const ENDS: [string, (user: ReturnType<typeof userEvent.setup>) => unknown][] = [
+    ['Return', (user) => user.keyboard('{Enter}')],
+    ['Escape', (user) => user.keyboard('{Escape}')],
+    ['Tab', (user) => user.keyboard('{Tab}')],
+    ['a click', (user) => user.click(document.body)],
+    ['a shortcut of the app', (user) => user.keyboard('{Meta>}b{/Meta}')],
+    ['a pause of ten seconds', () => later(10_001)],
+  ]
+  it.each(ENDS)('is finished with %s: the chat drawn anew has the focus', async (_how, ends) => {
+    const user = await mount()
+    await user.click(search())
+    await user.keyboard('chat')
+    await ends(user)
+    act(() => search().blur())
+    drawnAnew()
+    expect(composer()).toHaveFocus()
+  })
+
+  it('and not by ten seconds of typing on while the field is gone', async () => {
+    const user = await mount()
+    await user.click(search())
+    await user.keyboard('ch')
+    act(() => search().blur())
+    for (const letter of 'at') {
+      later(6_000)
+      await user.keyboard(letter)
+    }
+    drawnAnew()
+    expect(document.body).toHaveFocus()
+  })
+
+  it('and who was typing in the chat itself gets the box back', async () => {
+    const user = await mount()
+    await user.keyboard('hel')
+    away()
+    await back()
+    expect(composer()).toHaveFocus()
+  })
+})
+
+describe('the owner asks for the chat while there is none', () => {
+  it('on another page, the caret in the session search', async () => {
+    const user = await mount()
+    act(() => void go('/flows'))
+    await user.click(search())
+    await user.keyboard('{Meta>}n{/Meta}')
+    await waitFor(() => expect(composer()).toHaveFocus())
+  })
+
+  const THEN: [string, (user: ReturnType<typeof userEvent.setup>) => unknown, boolean][] = [
+    ['has it as it comes', () => {}, true],
+    ['not once he has typed on', (user) => user.keyboard('se'), false],
+    [
+      'not once he has gone to another field',
+      async (user) => {
+        act(() => useUi.getState().openSettings())
+        await user.click(settingsSearch())
+      },
+      false,
+    ],
+    ['not much later', () => later(10_001), false],
+  ]
+  it.each(THEN)('while the gateway is away: %s', async (_what, then, takes) => {
+    const user = await mount()
+    away()
+    await user.click(search())
+    await user.keyboard('{Meta>}n{/Meta}')
+    await then(user)
+    const at = document.activeElement
+    await back()
+    if (takes) expect(composer()).toHaveFocus()
+    else expect(at).toHaveFocus()
+  })
+
+  it('and it is answered once', async () => {
+    const user = await mount()
+    await user.keyboard('{Meta>}n{/Meta}')
+    await user.click(search())
+    drawnAnew()
+    expect(search()).toHaveFocus()
+  })
+})
+
+it('a dialog opened while nobody had the focus leaves it to the chat', async () => {
+  const user = await mount()
+  away()
+  act(() => useUi.getState().openSettings())
+  await back()
+  await user.keyboard('{Escape}')
+  await waitFor(() => expect(composer()).toHaveFocus())
 })

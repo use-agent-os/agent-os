@@ -21,11 +21,11 @@ import {
   type Ref,
 } from 'react'
 import { toast } from 'sonner'
-import { overlayDepth } from '@/components/overlay-layer'
 import type { ComposerHandle as SharedHandle } from '@/views/chat/Composer'
 import { MAX_PENDING, sendButtonState } from '@/views/chat/logic'
 import { t } from '~/i18n'
 import { quick } from '~/lib/motion'
+import { typingElsewhere } from '~/lib/typing'
 import { readDraft, useComposerDrafts } from '~/stores/composer-drafts'
 import { useVoiceInput } from './use-voice-input'
 import { VoiceWave } from './VoiceWave'
@@ -33,22 +33,6 @@ import { VoiceWave } from './VoiceWave'
 export interface ComposerHandle extends SharedHandle {
   /** *asked*: for the owner. Else only when nobody is typing in another place. */
   focus: (asked?: boolean) => void
-}
-
-/**
- * Whether somebody may be typing in another place: in a field, in a page of the browser
- * panel, or in a dialog, whose field may be switched off for a moment. What is typed on there
- * would end in a message.
- */
-function typingElsewhere(box: HTMLElement | null): boolean {
-  const at = document.activeElement
-  return (
-    overlayDepth() > 0 ||
-    (at !== box &&
-      at instanceof HTMLElement &&
-      (at.isContentEditable ||
-        at.matches('input, textarea, select, iframe, webview, [aria-modal="true"] *')))
-  )
 }
 
 /**
@@ -309,16 +293,17 @@ export function Composer({
   )
 
   // Voice input: what was said goes after whatever is already typed, so a
-  // take can continue a sentence, and the field takes focus back for edits.
+  // take can continue a sentence, and the field takes focus back for edits. The text may come
+  // late: not from somebody who has gone on to type in another place.
   const voice = useVoiceInput(
     useCallback(
       (spoken: string) => {
         const current = textareaRef.current?.value ?? ''
         const joined = current.trim() ? `${current.replace(/\s+$/, '')} ${spoken}` : spoken
         setProgrammatic(joined)
-        textareaRef.current?.focus({ preventScroll: true })
+        takeFocus(false)
       },
-      [setProgrammatic],
+      [setProgrammatic, takeFocus],
     ),
   )
   const recording = voice.state === 'recording' ? voice.recording : null

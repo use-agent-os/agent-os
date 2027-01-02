@@ -1,7 +1,15 @@
 import { act, render } from '@testing-library/react'
 import { createRef, useEffect, useRef } from 'react'
-import { describe, expect, it, onTestFinished, vi } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
 import { Composer, type ComposerHandle } from './Composer'
+
+let speak: (text: string) => void = () => {}
+vi.mock('./use-voice-input', () => ({
+  useVoiceInput: (said: (text: string) => void) => {
+    speak = said
+    return { state: 'idle', supported: false }
+  },
+}))
 
 // The box takes the focus by itself only when nobody is typing in another place.
 
@@ -29,16 +37,6 @@ describe('Composer · the focus', () => {
     expect(box()).toHaveFocus()
   })
 
-  it.each(['webview', 'iframe'])('is left in a page that is a %s', (kind) => {
-    const { rerender } = render(<Shell chat={false} />)
-    const page = document.body.appendChild(document.createElement(kind))
-    onTestFinished(() => page.remove())
-    page.tabIndex = 0
-    act(() => page.focus())
-    rerender(<Shell chat />)
-    expect(page).toHaveFocus()
-  })
-
   it('is left where it is when a draft is put back, and taken when it is asked for', () => {
     const handle = createRef<ComposerHandle>()
     render(<Shell chat handle={handle} />)
@@ -49,6 +47,17 @@ describe('Composer · the focus', () => {
     act(() => handle.current!.focus(false))
     expect(field()).toHaveFocus()
     act(() => handle.current!.focus())
+    expect(box()).toHaveFocus()
+  })
+  it('is left in a field when a spoken text comes late, and taken when nobody types', () => {
+    render(<Shell chat />)
+    act(() => field().focus())
+    act(() => speak('spoken'))
+    expect(box()).toHaveValue('spoken')
+    expect(field()).toHaveFocus()
+    act(() => field().blur())
+    act(() => speak('words'))
+    expect(box()).toHaveValue('spoken words')
     expect(box()).toHaveFocus()
   })
 })

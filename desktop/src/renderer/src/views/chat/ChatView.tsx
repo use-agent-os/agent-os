@@ -53,6 +53,7 @@ import { useTradingUi } from '~/stores/trading-ui'
 import { useLive } from '~/stores/live'
 import { useQuickAsk } from '~/stores/quick-ask'
 import { useSettings } from '~/stores/settings'
+import { stillAsked } from '~/lib/typing'
 import { useUi } from '~/stores/ui'
 import { useWorkspacePanel } from '~/stores/workspace-panel'
 import { configuredProvider } from '@/views/setup/logic'
@@ -262,10 +263,10 @@ function ConnectedChat({
   const composerFocusOffer = useUi((s) => s.composerFocusOffer)
   // Only the second is asked for. A new key, an offer, or this view mounted anew leaves the
   // focus to who is typing in another place.
-  const focusRequestSeen = useRef(composerFocusRequest)
   useEffect(() => {
-    composerHandleRef.current?.focus(focusRequestSeen.current !== composerFocusRequest)
-    focusRequestSeen.current = composerFocusRequest
+    const asked = useUi.getState().composerFocusAsked
+    if (asked) useUi.setState({ composerFocusAsked: null })
+    composerHandleRef.current?.focus(asked !== null && stillAsked(asked))
   }, [freshKey, composerFocusRequest, composerFocusOffer])
 
   // Skills → "Use in chat" leaves text in the UI store. Drop it into the
