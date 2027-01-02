@@ -185,6 +185,21 @@ function useAnswering(answering: boolean, tell?: (answering: boolean) => void): 
 }
 
 /**
+ * Whether the vault is known to be locked; then *clear* empties what the sheet *holds*: a key
+ * or a password is not left in it, and none goes in, as nothing can be done with one. A read
+ * that failed, or none yet, says nothing.
+ */
+function useLockClears(holds: boolean, clear: () => void): boolean {
+  const locked = useWalletStatus().data?.unlocked === false
+  if (locked && holds) clear()
+  return locked
+}
+
+/** For a field that takes a key or a password the vault has to be open for. */
+const lockedField = (locked: boolean) =>
+  locked ? { disabled: true, title: t('trading.sheet.manage.lockedAction') } : {}
+
+/**
  * "Copied" shown for a moment after a copy. The timer that takes it down is
  * cleared when the row or sheet goes away: left running, it fired into a
  * component (and, under test, a window) that was no longer there.
@@ -1108,6 +1123,14 @@ function BatchCreatedSheet({ batch, onClose }: { batch: CreatedBatch; onClose: (
   const close = () => {
     if (!busy && stood()) onClose()
   }
+  // Over a locked vault the page can still be asked, and says that the batch is gone. What was
+  // typed before that is not left in it.
+  const locked = useWalletStatus().data?.unlocked === false
+  const [wasLocked, setWasLocked] = useState(locked)
+  if (locked !== wasLocked) {
+    setWasLocked(locked)
+    if (locked) setPw('')
+  }
 
   useEffect(() => {
     let live = true
@@ -1137,6 +1160,7 @@ function BatchCreatedSheet({ batch, onClose }: { batch: CreatedBatch; onClose: (
           if (isTouchIdDeclined(err)) return
           if ((err as { code?: string }).code === 'wallet.batch_expired') {
             setExpired(true)
+            setPw('')
             return
           }
           toast.error(`${t('trading.sheet.error')}: ${errorText(err)}`)
@@ -1285,6 +1309,13 @@ function ImportSheet({
   const bulk = useWalletMutation<ImportBatchResult>()
   const pending = m.isPending || bulk.isPending
   useAnswering(pending || failures !== null, onAnswering)
+  // The words that say which rows did not go in name no key: they stay.
+  const locked = useLockClears(Boolean(key || keystore || ksPassword || bulkText), () => {
+    setKey('')
+    setKeystore('')
+    setKsPassword('')
+    setBulkText('')
+  })
   const rows = useMemo(() => parseKeyRows(bulkText), [bulkText])
   const tooMany = rows.length > MAX_BATCH_IMPORT
   const ready =
@@ -1431,6 +1462,7 @@ function ImportSheet({
           >
             <textarea
               id={ids.bulk}
+              {...lockedField(locked)}
               className="mac-textarea trd-bulk-keys"
               data-mono="true"
               rows={8}
@@ -1479,6 +1511,7 @@ function ImportSheet({
             >
               <input
                 id={ids.key}
+                {...lockedField(locked)}
                 className="mac-input"
                 data-mono="true"
                 type="password"
@@ -1494,6 +1527,7 @@ function ImportSheet({
               <Field id={ids.ks} label={t('trading.sheet.import.keystore')}>
                 <textarea
                   id={ids.ks}
+                  {...lockedField(locked)}
                   className="mac-textarea"
                   data-mono="true"
                   rows={5}
@@ -1506,6 +1540,7 @@ function ImportSheet({
               <Field id={ids.kspw} label={t('trading.sheet.import.keystore.password')}>
                 <input
                   id={ids.kspw}
+                  {...lockedField(locked)}
                   className="mac-input"
                   type="password"
                   autoComplete="off"
@@ -1576,9 +1611,10 @@ function ExportSheet({ wallet, onClose }: { wallet: Wallet; onClose: () => void 
   const [secret, setSecret] = useState<string | null>(null)
   const [copied, setCopied] = useState(false)
   const m = useWalletMutation<{ keystoreJson?: string; privateKey?: string }>()
-  // A key is not left on screen over a vault that was locked meanwhile.
-  const locked = useWalletStatus().data?.unlocked === false
-  if (locked && secret) setSecret(null)
+  const locked = useLockClears(Boolean(pw || secret), () => {
+    setPw('')
+    setSecret(null)
+  })
   // Touch ID (Settings › Security) runs inside the mutation, before the
   // password is sent; the button says so while the sheet is up.
   const prompting = useTouchIdPrompt((s) => s.key === `wallet:${wallet.address.toLowerCase()}`)
@@ -1709,6 +1745,7 @@ function ExportSheet({ wallet, onClose }: { wallet: Wallet; onClose: () => void 
           <Field id={ids.pw} label={t('trading.sheet.export.password')}>
             <input
               id={ids.pw}
+              {...lockedField(locked)}
               className="mac-input"
               type="password"
               autoComplete="current-password"
@@ -1729,6 +1766,7 @@ function ExportSheet({ wallet, onClose }: { wallet: Wallet; onClose: () => void 
 function RemoveSheet({ wallet, onClose }: { wallet: Wallet; onClose: () => void }) {
   const id = useId()
   const [pw, setPw] = useState('')
+  const locked = useLockClears(Boolean(pw), () => setPw(''))
   const m = useWalletMutation()
   // Touch ID (Settings › Security) runs inside the mutation, before the password is sent.
   const prompting = useTouchIdPrompt((s) => s.key === `wallet:${wallet.address.toLowerCase()}`)
@@ -1798,6 +1836,7 @@ function RemoveSheet({ wallet, onClose }: { wallet: Wallet; onClose: () => void 
       <Field id={id} label={t('trading.sheet.remove.password')}>
         <input
           id={id}
+          {...lockedField(locked)}
           className="mac-input"
           type="password"
           autoComplete="current-password"
@@ -1826,6 +1865,7 @@ function RemoveManySheet({
 }) {
   const id = useId()
   const [pw, setPw] = useState('')
+  const locked = useLockClears(Boolean(pw), () => setPw(''))
   const m = useWalletMutation<{ removed: string[] }>()
   const prompting = useTouchIdPrompt((s) => s.key === 'wallet:remove-batch')
   const portfolio = usePortfolio(undefined, true)
@@ -1919,6 +1959,7 @@ function RemoveManySheet({
       <Field id={id} label={t('trading.sheet.remove.password')}>
         <input
           id={id}
+          {...lockedField(locked)}
           className="mac-input"
           type="password"
           autoComplete="current-password"

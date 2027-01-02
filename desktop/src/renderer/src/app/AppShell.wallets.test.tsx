@@ -9,6 +9,7 @@ import { useTradingUi, writeTradingSessionKey } from '~/stores/trading-ui'
 import { SessionRoute } from '~/views/trading/desk/SessionRoute'
 import { renderDesk, WALLET } from '~/views/trading/test-utils'
 import type { Wallet } from '~/views/trading/types'
+import type { WalletSheetMode } from '~/views/trading/WalletSheet'
 import { AppShell } from './AppShell'
 
 // The first wallets of a vault change what the desk draws, often before the answer
@@ -388,5 +389,106 @@ describe('a press that began before the page with the phrases stood', () => {
     if (way === 'Space') key(close(), ' ', true)
     end()
     expect(screen.getByTestId('batch-wallets')).toBeInTheDocument()
+  })
+})
+
+describe('a vault that is locked while a sheet stands', () => {
+  const KEY = 'ab'.repeat(32)
+  const KEYSTORE = '{"made":"up"}'
+  const lock = (client: ReturnType<typeof mount>['client'], now: boolean | Error = false) =>
+    act(async () => {
+      if (typeof now === 'boolean') unlocked = now
+      else rpcCall.mockImplementation(async () => Promise.reject(now))
+      await client.refetchQueries({ queryKey: ['trading', 'wallet-status'] })
+      await drawn()
+    })
+  const type = (label: string | RegExp, value: string) =>
+    fireEvent.change(screen.getByLabelText(label), { target: { value } })
+  async function at(mode: WalletSheetMode) {
+    wallets = MADE
+    const desk = mount()
+    await screen.findByTestId('trading-desk')
+    act(() => useTradingUi.getState().openWalletSheet(mode))
+    return desk
+  }
+  const held = () =>
+    [...document.querySelectorAll<HTMLInputElement>('.trd-modal input, .trd-modal textarea')]
+      .filter((field) => !/radio|checkbox/.test(field.type))
+      .map((field) => field.value)
+      .join('')
+
+  const SHEETS: [string, WalletSheetMode, () => void][] = [
+    ['a key for an import', { kind: 'import' }, () => type('Private key', KEY)],
+    [
+      'a keystore and its password',
+      { kind: 'import' },
+      () => {
+        fireEvent.click(screen.getByRole('radio', { name: 'Keystore file' }))
+        type('Keystore JSON', KEYSTORE)
+        type('Keystore password', 'hunter22')
+      },
+    ],
+    [
+      'keys in bulk',
+      { kind: 'import' },
+      () => {
+        fireEvent.click(screen.getByTestId('import-tab-bulk'))
+        type('Private keys', `${KEY}\n${KEY}`)
+      },
+    ],
+    ['for an export', { kind: 'export', wallet: MADE[0]! }, () => type(/password/i, 'hunter22')],
+    ['for a removal', { kind: 'remove', wallet: MADE[0]! }, () => type(/password/i, 'hunter22')],
+    ['to remove two', { kind: 'removeMany', wallets: MADE }, () => type(/password/i, 'hunter22')],
+  ]
+
+  it.each(SHEETS)('holds nothing that was typed: %s', async (_what, mode, fill) => {
+    const { client } = await at(mode)
+    fill()
+    const typed = held()
+    expect(typed).not.toBe('')
+    // A read that fails says nothing about the vault.
+    const answers = rpcCall.getMockImplementation()!
+    await lock(client, new Error('busy'))
+    expect(held()).toBe(typed)
+    rpcCall.mockImplementation(answers)
+    await lock(client)
+    expect(held()).toBe('')
+    expect(document.body.innerHTML).not.toContain(KEY)
+    // Nor in the kinds of an import that are not on screen, once it is open again.
+    await lock(client, true)
+    for (const kind of screen.queryAllByRole('radio')) {
+      fireEvent.click(kind)
+      expect(held()).toBe('')
+    }
+  })
+
+  it('an import on its way still says which rows failed, and names no key', async () => {
+    const { client } = await at({ kind: 'import' })
+    fireEvent.click(screen.getByTestId('import-tab-bulk'))
+    type('Private keys', `${KEY}\n0x2`)
+    fireEvent.click(screen.getByTestId('import-bulk-submit'))
+    await waitFor(() => expect(sent('wallet.importBatch')).toHaveLength(1))
+    await lock(client)
+    expect(held()).toBe('')
+    await giveAnswer()
+    expect(screen.getByTestId('import-bulk-failures')).toHaveTextContent('Row 1: too short')
+    expect(held()).toBe('')
+  })
+
+  it('the page with the phrases loses the password, and can still be asked', async () => {
+    const { client } = await at({ kind: 'create' })
+    fireEvent.click(screen.getByTestId('create-tab-bulk'))
+    fireEvent.click(screen.getByTestId('create-bulk-submit'))
+    await waitFor(() => expect(sent('wallet.createBatch')).toHaveLength(1))
+    await giveAnswer()
+    type('Vault password', 'hunter22')
+    await lock(client)
+    expect(screen.getByLabelText('Vault password')).toHaveValue('')
+    rpcCall.mockImplementation(async () =>
+      Promise.reject(Object.assign(new Error('gone'), { code: 'wallet.batch_expired' })),
+    )
+    type('Vault password', 'hunter22')
+    fireEvent.click(screen.getByTestId('batch-download'))
+    expect(await screen.findByTestId('batch-expired')).toBeInTheDocument()
   })
 })
